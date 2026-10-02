@@ -288,3 +288,11 @@ s3_vga_io_readw(uint32_t addr, uint32_t val) "read addr=%04x: 0x%04x"
 s3_vga_io_writeb(uint32_t addr, uint32_t val) "write addr=%04x: 0x%02x"
 s3_vga_io_writew(uint32_t addr, uint32_t val) "write addr=%04x: 0x%04x"
 s3_vga_io_writel(uint32_t addr, uint32_t val) "write addr=%04x: 0x%08x"
+
+# cg14.c
+cg14_reg_read(uint64_t addr, unsigned size, uint64_t val) "read 0x%04"PRIx64" size %u = 0x%"PRIx64
+cg14_reg_write(uint64_t addr, unsigned size, uint64_t val) "write 0x%04"PRIx64" size %u = 0x%"PRIx64
+
+# sun-sx.c
+sun_sx_read(uint64_t addr, unsigned size, uint32_t val) "read 0x%04"PRIx64" size %u = 0x%08x"
+sun_sx_write(uint64_t addr, unsigned size, uint64_t val) "write 0x%04"PRIx64" size %u = 0x%"PRIx64

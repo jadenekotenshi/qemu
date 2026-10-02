@@ -102,6 +102,9 @@ config P9100
     default y if PCI_DEVICES
     depends on PCI
 
+config CG14
+    bool
+
 config ARTIST
     bool
     depends on PCI

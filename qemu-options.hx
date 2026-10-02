@@ -2601,7 +2601,7 @@ SRST
 ERST
 
 DEF("vga", HAS_ARG, QEMU_OPTION_vga,
-    "-vga [std|cirrus|vmware|qxl|xenfb|tcx|cg3|virtio|ati|quadro2|none]\n"
+    "-vga [std|cirrus|vmware|qxl|xenfb|tcx|cg3|cg14|virtio|ati|quadro2|none]\n"
     "                select video card type\n", QEMU_ARCH_ALL)
 SRST
 ``-vga type``
@@ -2647,6 +2647,14 @@ SRST
         framebuffer for sun4m machines, aimed at people wishing to run
         SunOS 4 and older Solaris versions. Its resolution is 1024x768
         unless ``-g`` gives another one.
+
+    ``cg14``
+        (SS-10/20 only) Sun cgfourteen framebuffer on a VSIMM, with a
+        register-level SX accelerator. 1152x900 by default.
+
+    ``cg14``
+        (SPARCstation 10/20 only) Sun cgfourteen framebuffer with its SX
+        accelerator, at 1152x900 by default.
 
     ``virtio``
         Virtio VGA card.
