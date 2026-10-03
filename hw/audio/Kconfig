@@ -49,6 +49,9 @@ config PL041
 config CS4231
     bool
 
+config SUN_DBRI
+    bool
+
 config ASC
     bool
 
