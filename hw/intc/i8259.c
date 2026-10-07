@@ -171,6 +171,17 @@ static void i8259_set_irq(void *opaque, int irq, int level)
                  * Legacy QEMU pulse sources require the compatibility mode.
                  */
                 cs->irr &= ~mask;
+            } else if (cs->cascade_drop && cs->master && irq == 2) {
+                /*
+                 * The master's IRQ2 is the slave's INT output. Drop the
+                 * latched request when the slave withdraws it (typically by
+                 * masking its last pending interrupt) before the CPU
+                 * acknowledged it; keeping it makes the CPU take a spurious
+                 * IRQ15 that guests such as OPENSTEP do not EOI on the
+                 * master, which then blocks every slave interrupt (mouse,
+                 * ...) for good. Off by default, as on a real 8259A.
+                 */
+                cs->irr &= ~mask;
             }
         }
     }
@@ -484,6 +495,7 @@ static const Property i8259_properties[] = {
     DEFINE_PROP_BOOL("ltim-supported", I8259CommonState, ltim_supported, true),
     DEFINE_PROP_BOOL("slave-int-drop", I8259CommonState, slave_int_drop,
                      false),
+    DEFINE_PROP_BOOL("cascade-drop", I8259CommonState, cascade_drop, false),
 };
 
 static void i8259_class_init(ObjectClass *klass, const void *data)

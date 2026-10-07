@@ -67,6 +67,8 @@ struct I8259CommonState {
     bool ltim_supported;
     /* a slave's INT drops during the acknowledge, then rises again */
     bool slave_int_drop;
+    /* the master forgets a latched IRQ2 when the slave withdraws its INT */
+    bool cascade_drop;
     qemu_irq int_out[1];
     uint32_t master; /* reflects /SP input pin */
     uint32_t iobase;
