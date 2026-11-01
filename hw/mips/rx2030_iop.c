@@ -1,0 +1,1271 @@
+/*
+ * MIPS RS2030 / RC2030 I/O processor (IOP)
+ *
+ * The RS2030 (and the RC2030, the same board without graphics) has two
+ * processors. The R2000 runs RISC/os and sees only its RAM, the graphics
+ * board and one command register. An NEC V50 runs the IOP firmware from
+ * the board's EPROM and drives every other chip: serial ports, keyboard,
+ * clock and NVRAM, floppy, SCSI and Ethernet. The two talk through
+ * mailboxes in R2000 RAM and through interrupts.
+ *
+ * This device runs the real V50 firmware in an interpreter (nec_v50.c).
+ * At power-on the V50 tests the board, prints the results on SCC channel B,
+ * copies the R2000 PROM from its EPROM into R2000 RAM and then releases the
+ * R2000 from reset.
+ *
+ * The chip models here are just enough for the power-on tests. Board
+ * layout from MAME's src/mame/mips/mips.cpp (BSD-3-Clause, Patrick
+ * Mackinlay).
+ *
+ * V50 memory:
+ *   00000-1ffff  128 KiB IOP RAM
+ *   20000-3ffff  window into R2000 memory: 32 pages of 4 KiB, page n goes
+ *                to the R2000 physical page in MMU register n
+ *   80000-bffff  256 KiB EPROM, mirrored at c0000-fffff
+ *
+ * V50 I/O ports (8-bit devices on the low byte unless noted):
+ *   0000-003f  MMU registers (16 bit)
+ *   0040-0048  WD37C65 floppy: status, data, DOR, CCR
+ *   0080-0082  AIC-6250 SCSI: address, data
+ *   00c0-00c4  8042 keyboard controller: data, status/command
+ *   0100-0106  Z85C30 SCC: B control, B data, A control, A data
+ *   0140-0142  Am7990 LANCE: RDP, RAP (16 bit)
+ *   0180-018a  Ethernet address PROM
+ *   01c0       interface status (both bytes)
+ *   0200-0202  Z8038 FIO
+ *   0241/0281  DS1287 address/data (high byte)
+ *   02c0       command to the R2000 side
+ *   0381       LED (high byte)
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+#include "qemu/osdep.h"
+#include "qemu/datadir.h"
+#include "qemu/error-report.h"
+#include "qemu/host-utils.h"
+#include "qemu/log.h"
+#include "qemu/timer.h"
+#include "qemu/units.h"
+#include "qapi/error.h"
+#include "chardev/char-fe.h"
+#include "hw/core/irq.h"
+#include "hw/core/loader.h"
+#include "hw/core/qdev-properties.h"
+#include "hw/core/qdev-properties-system.h"
+#include "hw/core/sysbus.h"
+#include "migration/vmstate.h"
+#include "system/address-spaces.h"
+#include "system/rtc.h"
+#include "system/system.h"
+#include "trace.h"
+
+#include "nec_v50.h"
+#include "rx2030_iop.h"
+
+#define IOP_HZ          10000000        /* 20 MHz crystal, divided by 2 */
+#define IOP_SLICE_NS    (1 * SCALE_MS)  /* run the V50 in 1 ms slices */
+#define IOP_RAM_SIZE    (128 * KiB)
+#define IOP_ROM_SIZE    (256 * KiB)
+#define SCC_RXQ_SIZE    256
+
+/* interface status: the V50 reads it at 0x1c0, the R2000 at 0x02000003 */
+#define IF_FPU_ABSENT   0x01
+#define IF_DBG_ABSENT   0x02
+#define IF_IOP_IRQ      0x04
+#define IF_VID_ABSENT   0x10
+#define IF_IOP_IACK     0x40
+#define IF_IOP_NERR     0x80
+
+OBJECT_DECLARE_SIMPLE_TYPE(RX2030IOPState, RX2030_IOP)
+
+typedef struct SCCChannel {
+    CharFrontend chr;
+    uint8_t wr[16];
+    uint8_t ptr;
+    uint8_t rxq[SCC_RXQ_SIZE];
+    unsigned rxh, rxt;
+} SCCChannel;
+
+struct RX2030IOPState {
+    SysBusDevice parent_obj;
+
+    /* properties */
+    char *romfile;
+    char *nvram_file;
+    bool video;
+
+    MemoryRegion cmdreg;
+    qemu_irq r2k_irq[4];        /* R2000 interrupts 0, 1, 2 and 4 */
+    qemu_irq r2k_reset;         /* high while the R2000 is held in reset */
+    QEMUTimer *timer;
+    int64_t base_ns;            /* virtual time of V50 cycle 0 */
+    uint64_t cycles;            /* V50 cycles since the last reset */
+    bool rom_loaded;            /* without the EPROM the V50 does not run */
+    bool r2k_held;
+
+    v50 v;
+    uint8_t ram[IOP_RAM_SIZE];
+    uint8_t rom[IOP_ROM_SIZE];
+    uint16_t mmu[32];
+    uint8_t iop_if;
+
+    /* DS1287 */
+    uint8_t rtc_addr;
+    uint8_t rtc[64];
+    uint64_t rtc_next;          /* V50 cycle of the next clock update */
+    bool nvram_dirty;
+    Notifier exit_notifier;
+
+    /* 8042 keyboard controller and keyboard */
+    uint8_t kbc_cmdbyte, kbc_outport, kbc_last;
+    bool kbc_sys, kbc_a2;
+    uint8_t kbc_q[32];
+    unsigned kbc_qh, kbc_qt;
+    uint8_t kbc_expect;         /* controller command waiting for its data */
+    uint8_t kbd_expect;         /* keyboard command waiting for its parameter */
+
+    /* Z85C30: 0 = channel A, 1 = channel B */
+    SCCChannel scc[2];
+
+    /* Am7990 */
+    uint16_t lance_rap, lance_csr[4];
+
+    /* WD37C65 */
+    uint8_t fdc_cmd[9], fdc_res[8];
+    int fdc_ncmd, fdc_need, fdc_nres, fdc_resi;
+    bool fdc_int;
+    uint8_t fdc_st0, fdc_pcn[4], fdc_dor;
+
+    /* AIC-6250 */
+    uint8_t aic_addr, aic_reg[16];
+
+    /* Z8038 */
+    uint8_t fio_reg[64];
+
+    /* log the first accesses to each unknown port only */
+    uint8_t unknown_seen[0x400];
+};
+
+/* ---- R2000 memory, seen through the window ----------------------------- */
+
+static uint8_t r2k_read(RX2030IOPState *s, uint32_t pa)
+{
+    return address_space_ldub(&address_space_memory, pa,
+                              MEMTXATTRS_UNSPECIFIED, NULL);
+}
+
+static void r2k_write(RX2030IOPState *s, uint32_t pa, uint8_t val)
+{
+    address_space_stb(&address_space_memory, pa, val,
+                      MEMTXATTRS_UNSPECIFIED, NULL);
+}
+
+static uint32_t window_pa(RX2030IOPState *s, uint32_t addr)
+{
+    return ((uint32_t)s->mmu[(addr >> 12) & 0x1f] << 12) | (addr & 0xfff);
+}
+
+static uint8_t iop_mem_read8(void *opaque, uint32_t addr)
+{
+    RX2030IOPState *s = opaque;
+
+    if (addr < 0x20000) {
+        return s->ram[addr];
+    }
+    if (addr < 0x40000) {
+        return r2k_read(s, window_pa(s, addr));
+    }
+    if (addr >= 0x80000) {
+        return s->rom[addr & (IOP_ROM_SIZE - 1)];
+    }
+    qemu_log_mask(LOG_GUEST_ERROR, "rx2030-iop: read of unmapped V50 memory "
+                  "0x%05x\n", addr);
+    return 0xff;
+}
+
+static void iop_mem_write8(void *opaque, uint32_t addr, uint8_t val)
+{
+    RX2030IOPState *s = opaque;
+
+    if (addr < 0x20000) {
+        s->ram[addr] = val;
+    } else if (addr < 0x40000) {
+        r2k_write(s, window_pa(s, addr), val);
+    } else {
+        qemu_log_mask(LOG_GUEST_ERROR, "rx2030-iop: write to unmapped V50 "
+                      "memory 0x%05x = 0x%02x\n", addr, val);
+    }
+}
+
+/* ---- DS1287 clock and NVRAM -------------------------------------------- */
+
+static bool rtc_binary(RX2030IOPState *s)
+{
+    return s->rtc[0x0b] & 0x04;
+}
+
+static int rtc_get(RX2030IOPState *s, int reg)
+{
+    uint8_t v = s->rtc[reg];
+
+    return rtc_binary(s) ? v : (v >> 4) * 10 + (v & 0x0f);
+}
+
+static void rtc_put(RX2030IOPState *s, int reg, int val)
+{
+    s->rtc[reg] = rtc_binary(s) ? val : ((val / 10) << 4) | (val % 10);
+}
+
+static void rtc_set_time(RX2030IOPState *s, const struct tm *tm)
+{
+    rtc_put(s, 0, tm->tm_sec);
+    rtc_put(s, 2, tm->tm_min);
+    rtc_put(s, 4, tm->tm_hour);             /* 24-hour mode assumed */
+    rtc_put(s, 6, tm->tm_wday + 1);
+    rtc_put(s, 7, tm->tm_mday);
+    rtc_put(s, 8, tm->tm_mon + 1);
+    rtc_put(s, 9, tm->tm_year % 100);
+}
+
+static void rtc_tick(RX2030IOPState *s)
+{
+    static const int mdays[12] = {
+        31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31
+    };
+    int sec, min, hour, day, mon, year, dim;
+
+    s->rtc_next += IOP_HZ;
+    if ((s->rtc[0x0b] & 0x80) || (s->rtc[0x0a] & 0x70) != 0x20) {
+        return;                             /* SET bit, or oscillator off */
+    }
+    sec = rtc_get(s, 0) + 1;
+    min = rtc_get(s, 2);
+    hour = rtc_get(s, 4);
+    day = rtc_get(s, 7);
+    mon = rtc_get(s, 8);
+    year = rtc_get(s, 9);
+    if (sec >= 60) {
+        sec = 0;
+        if (++min >= 60) {
+            min = 0;
+            if (++hour >= 24) {
+                hour = 0;
+                rtc_put(s, 6, rtc_get(s, 6) % 7 + 1);
+                dim = (mon >= 1 && mon <= 12) ? mdays[mon - 1] : 31;
+                if (mon == 2 && (year % 4) == 0) {
+                    dim = 29;
+                }
+                if (++day > dim) {
+                    day = 1;
+                    if (++mon > 12) {
+                        mon = 1;
+                        year = (year + 1) % 100;
+                    }
+                }
+            }
+        }
+    }
+    rtc_put(s, 0, sec);
+    rtc_put(s, 2, min);
+    rtc_put(s, 4, hour);
+    rtc_put(s, 7, day);
+    rtc_put(s, 8, mon);
+    rtc_put(s, 9, year);
+    s->rtc[0x0c] |= 0x10;                   /* update-ended flag */
+}
+
+static uint8_t rtc_read(RX2030IOPState *s)
+{
+    int reg = s->rtc_addr & 0x3f;
+    uint8_t v = s->rtc[reg];
+
+    switch (reg) {
+    case 0x0a:
+        v &= 0x7f;
+        if (s->rtc_next - s->cycles < IOP_HZ / 4096) {
+            v |= 0x80;                      /* update in progress soon */
+        }
+        break;
+    case 0x0c:
+        v = s->rtc[0x0c] ? (s->rtc[0x0c] | 0x80) : 0;
+        s->rtc[0x0c] = 0;
+        break;
+    case 0x0d:
+        v = 0x80;                           /* battery is good */
+        break;
+    }
+    return v;
+}
+
+static void rtc_write(RX2030IOPState *s, uint8_t val)
+{
+    int reg = s->rtc_addr & 0x3f;
+
+    if (reg == 0x0c || reg == 0x0d) {
+        return;
+    }
+    if (s->rtc[reg] != val) {
+        s->rtc[reg] = val;
+        s->nvram_dirty = true;
+    }
+}
+
+static void nvram_save(RX2030IOPState *s)
+{
+    GError *err = NULL;
+
+    s->nvram_dirty = false;
+    if (!s->nvram_file) {
+        return;
+    }
+    if (!g_file_set_contents(s->nvram_file, (const char *)s->rtc,
+                             sizeof(s->rtc), &err)) {
+        warn_report("rx2030-iop: could not write NVRAM file '%s': %s",
+                    s->nvram_file, err->message);
+        g_error_free(err);
+    }
+}
+
+static bool nvram_load(RX2030IOPState *s, Error **errp)
+{
+    g_autofree gchar *buf = NULL;
+    GError *err = NULL;
+    gsize len;
+
+    /* oscillator on, 24-hour BCD mode, battery good */
+    memset(s->rtc, 0, sizeof(s->rtc));
+    s->rtc[0x0a] = 0x20;
+    s->rtc[0x0b] = 0x02;
+    s->rtc[0x0d] = 0x80;
+    if (!s->nvram_file) {
+        return true;
+    }
+    if (!g_file_get_contents(s->nvram_file, &buf, &len, &err)) {
+        if (g_error_matches(err, G_FILE_ERROR, G_FILE_ERROR_NOENT)) {
+            g_error_free(err);
+            return true;                    /* created on the first write */
+        }
+        error_setg(errp, "could not read NVRAM file '%s': %s",
+                   s->nvram_file, err->message);
+        g_error_free(err);
+        return false;
+    }
+    if (len != sizeof(s->rtc)) {
+        error_setg(errp, "NVRAM file '%s' must be 64 bytes, not %zu",
+                   s->nvram_file, (size_t)len);
+        return false;
+    }
+    memcpy(s->rtc, buf, sizeof(s->rtc));
+    return true;
+}
+
+static void rx2030_iop_exit(Notifier *n, void *data)
+{
+    RX2030IOPState *s = container_of(n, RX2030IOPState, exit_notifier);
+
+    if (s->nvram_dirty) {
+        nvram_save(s);
+    }
+}
+
+/* ---- 8042 keyboard controller and keyboard ----------------------------- */
+
+static void kbc_push(RX2030IOPState *s, uint8_t val)
+{
+    unsigned next = (s->kbc_qt + 1) % ARRAY_SIZE(s->kbc_q);
+
+    if (next != s->kbc_qh) {
+        s->kbc_q[s->kbc_qt] = val;
+        s->kbc_qt = next;
+    }
+}
+
+/* a byte sent to the keyboard; it is always there and always answers */
+static void kbd_byte(RX2030IOPState *s, uint8_t val)
+{
+    if (s->kbd_expect) {
+        trace_rx2030_iop_kbd(s->kbd_expect, val);
+        kbc_push(s, 0xfa);
+        if (s->kbd_expect == 0xf0 && val == 0) {
+            kbc_push(s, 0x02);              /* scan code set 2 */
+        }
+        s->kbd_expect = 0;
+        return;
+    }
+    trace_rx2030_iop_kbd(val, 0);
+    switch (val) {
+    case 0xff:                              /* reset: ack, self-test passed */
+        kbc_push(s, 0xfa);
+        kbc_push(s, 0xaa);
+        break;
+    case 0xfe:                              /* resend */
+        kbc_push(s, s->kbc_last);
+        break;
+    case 0xf2:                              /* read ID */
+        kbc_push(s, 0xfa);
+        kbc_push(s, 0xab);
+        kbc_push(s, 0x83);
+        break;
+    case 0xee:                              /* echo */
+        kbc_push(s, 0xee);
+        break;
+    case 0xed:                              /* commands with a parameter */
+    case 0xf0:
+    case 0xf3:
+    case 0xfb:
+    case 0xfc:
+    case 0xfd:
+        kbc_push(s, 0xfa);
+        s->kbd_expect = val;
+        break;
+    default:
+        kbc_push(s, 0xfa);
+        break;
+    }
+}
+
+static uint8_t kbc_read_data(RX2030IOPState *s)
+{
+    if (s->kbc_qh != s->kbc_qt) {
+        s->kbc_last = s->kbc_q[s->kbc_qh];
+        s->kbc_qh = (s->kbc_qh + 1) % ARRAY_SIZE(s->kbc_q);
+    }
+    return s->kbc_last;
+}
+
+static uint8_t kbc_read_status(RX2030IOPState *s)
+{
+    return (s->kbc_qh != s->kbc_qt ? 0x01 : 0) | (s->kbc_sys ? 0x04 : 0) |
+           (s->kbc_a2 ? 0x08 : 0) | 0x10;
+}
+
+static void kbc_write_data(RX2030IOPState *s, uint8_t val)
+{
+    s->kbc_a2 = false;
+    switch (s->kbc_expect) {
+    case 0x60:
+        s->kbc_cmdbyte = val;
+        s->kbc_sys = val & 0x04;
+        break;
+    case 0xd1:
+        s->kbc_outport = val;
+        break;
+    default:
+        kbd_byte(s, val);
+        break;
+    }
+    s->kbc_expect = 0;
+}
+
+static void kbc_write_cmd(RX2030IOPState *s, uint8_t val)
+{
+    s->kbc_a2 = true;
+    trace_rx2030_iop_kbc(val);
+    switch (val) {
+    case 0x20:
+        kbc_push(s, s->kbc_cmdbyte);
+        break;
+    case 0x60:
+    case 0xd1:
+        s->kbc_expect = val;
+        break;
+    case 0xaa:                              /* self-test */
+        kbc_push(s, 0x55);
+        s->kbc_sys = true;
+        break;
+    case 0xab:                              /* interface test */
+        kbc_push(s, 0x00);
+        break;
+    case 0xad:
+        s->kbc_cmdbyte |= 0x10;
+        break;
+    case 0xae:
+        s->kbc_cmdbyte &= ~0x10;
+        break;
+    case 0xc0:                              /* input port */
+        kbc_push(s, 0xbf);
+        break;
+    case 0xd0:
+        kbc_push(s, s->kbc_outport);
+        break;
+    case 0xe0:                              /* test inputs */
+        kbc_push(s, 0x00);
+        break;
+    }
+}
+
+/* ---- Z85C30 serial ports ----------------------------------------------- */
+
+static int scc_can_receive(void *opaque)
+{
+    SCCChannel *ch = opaque;
+
+    return SCC_RXQ_SIZE - 1 - ((ch->rxt - ch->rxh) % SCC_RXQ_SIZE);
+}
+
+static void scc_rx_push(SCCChannel *ch, uint8_t val)
+{
+    unsigned next = (ch->rxt + 1) % SCC_RXQ_SIZE;
+
+    if (next != ch->rxh) {
+        ch->rxq[ch->rxt] = val;
+        ch->rxt = next;
+    }
+}
+
+static void scc_receive(void *opaque, const uint8_t *buf, int size)
+{
+    SCCChannel *ch = opaque;
+    int i;
+
+    for (i = 0; i < size; i++) {
+        scc_rx_push(ch, buf[i]);
+    }
+}
+
+static void scc_reset_chan(SCCChannel *ch)
+{
+    memset(ch->wr, 0, sizeof(ch->wr));
+    ch->ptr = 0;
+    ch->rxh = ch->rxt = 0;
+}
+
+static uint8_t scc_read_ctl(RX2030IOPState *s, int n)
+{
+    SCCChannel *ch = &s->scc[n];
+    int reg = ch->ptr;
+
+    ch->ptr = 0;
+    switch (reg) {
+    case 0:                     /* RX ready, TX empty, DCD, CTS, TX underrun */
+        return (ch->rxh != ch->rxt ? 0x01 : 0) | 0x04 | 0x08 | 0x20 | 0x40;
+    case 1:
+        return 0x01;            /* all sent */
+    case 2:
+        return s->scc[0].wr[2];
+    case 12:
+    case 13:
+    case 15:
+        return ch->wr[reg];
+    default:
+        return 0;
+    }
+}
+
+static void scc_write_ctl(RX2030IOPState *s, int n, uint8_t val)
+{
+    SCCChannel *ch = &s->scc[n];
+
+    if (ch->ptr == 0) {
+        ch->ptr = val & 7;
+        if (((val >> 3) & 7) == 1) {
+            ch->ptr |= 8;       /* point high */
+        }
+        return;
+    }
+    ch->wr[ch->ptr] = val;
+    if (ch->ptr == 9) {
+        switch (val >> 6) {
+        case 1:
+            scc_reset_chan(&s->scc[1]);
+            break;
+        case 2:
+            scc_reset_chan(&s->scc[0]);
+            break;
+        case 3:
+            scc_reset_chan(&s->scc[0]);
+            scc_reset_chan(&s->scc[1]);
+            break;
+        }
+        s->scc[0].wr[9] = s->scc[1].wr[9] = val & 0x3f;
+    }
+    ch->ptr = 0;
+}
+
+static uint8_t scc_read_data(RX2030IOPState *s, int n)
+{
+    SCCChannel *ch = &s->scc[n];
+    uint8_t val = 0;
+
+    if (ch->rxh != ch->rxt) {
+        val = ch->rxq[ch->rxh];
+        ch->rxh = (ch->rxh + 1) % SCC_RXQ_SIZE;
+        qemu_chr_fe_accept_input(&ch->chr);
+    }
+    return val;
+}
+
+static void scc_write_data(RX2030IOPState *s, int n, uint8_t val)
+{
+    SCCChannel *ch = &s->scc[n];
+
+    if (ch->wr[14] & 0x10) {    /* local loopback */
+        scc_rx_push(ch, val);
+        return;
+    }
+    /* XXX blocks the main loop; fine for a console at 9600 baud */
+    qemu_chr_fe_write_all(&ch->chr, &val, 1);
+}
+
+/* ---- Am7990 LANCE (registers only) ------------------------------------- */
+
+static void lance_update(RX2030IOPState *s)
+{
+    uint16_t c0 = s->lance_csr[0] & ~(0x8000 | 0x0080);
+
+    if (c0 & 0x7800) {
+        c0 |= 0x8000;           /* ERR */
+    }
+    if (c0 & 0x5f00) {
+        c0 |= 0x0080;           /* INTR */
+    }
+    s->lance_csr[0] = c0;
+    v50_set_intp(&s->v, 5, (c0 & 0x0080) && (c0 & 0x0040));
+}
+
+static uint16_t lance_read(RX2030IOPState *s, int reg)
+{
+    return reg ? s->lance_rap : s->lance_csr[s->lance_rap & 3];
+}
+
+static void lance_write(RX2030IOPState *s, int reg, uint16_t val)
+{
+    uint16_t *c0 = &s->lance_csr[0];
+
+    if (reg) {
+        s->lance_rap = val & 3;
+        return;
+    }
+    if (s->lance_rap & 3) {
+        if (*c0 & 0x0004) {     /* CSR1-3 can only be written while stopped */
+            s->lance_csr[s->lance_rap & 3] = val;
+        }
+        return;
+    }
+    if (val & 0x0004) {
+        *c0 = 0x0004;           /* STOP */
+    } else {
+        *c0 &= ~(val & 0x7f00); /* write one to clear */
+        *c0 = (*c0 & ~0x0040) | (val & 0x0040);
+        if ((val & 0x0001) && (*c0 & 0x0004)) {
+            trace_rx2030_iop_lance("INIT");
+            *c0 = (*c0 & ~0x0004) | 0x0001 | 0x0100;
+        }
+        if (val & 0x0002) {
+            trace_rx2030_iop_lance("STRT");
+            *c0 = (*c0 & ~0x0004) | 0x0002 | 0x0010 | 0x0020;
+        }
+    }
+    lance_update(s);
+}
+
+/* ---- WD37C65 floppy (765 commands, no drive) --------------------------- */
+
+static int fdc_params(uint8_t cmd)
+{
+    switch (cmd & 0x1f) {
+    case 0x02: case 0x05: case 0x06: case 0x09: case 0x0c:
+    case 0x11: case 0x19: case 0x1d:
+        return 9;
+    case 0x03: case 0x0f:
+        return 3;
+    case 0x04: case 0x07: case 0x0a:
+        return 2;
+    case 0x0d:
+        return 6;
+    default:
+        return 1;
+    }
+}
+
+static void fdc_set_int(RX2030IOPState *s, bool on)
+{
+    s->fdc_int = on;
+    v50_set_intp(&s->v, 6, on);
+}
+
+static void fdc_execute(RX2030IOPState *s)
+{
+    uint8_t cmd = s->fdc_cmd[0], drv = s->fdc_cmd[1] & 3;
+    int i;
+
+    s->fdc_nres = 0;
+    s->fdc_resi = 0;
+    switch (cmd & 0x1f) {
+    case 0x03:                              /* specify */
+        break;
+    case 0x04:                              /* sense drive status */
+        s->fdc_res[s->fdc_nres++] = 0x28 | (s->fdc_cmd[1] & 7);
+        break;
+    case 0x07:                              /* recalibrate */
+        s->fdc_pcn[drv] = 0;
+        s->fdc_st0 = 0x20 | drv;
+        fdc_set_int(s, true);
+        break;
+    case 0x0f:                              /* seek */
+        s->fdc_pcn[drv] = s->fdc_cmd[2];
+        s->fdc_st0 = 0x20 | drv;
+        fdc_set_int(s, true);
+        break;
+    case 0x08:                              /* sense interrupt status */
+        if (s->fdc_int) {
+            s->fdc_res[s->fdc_nres++] = s->fdc_st0;
+            s->fdc_res[s->fdc_nres++] = s->fdc_pcn[s->fdc_st0 & 3];
+            fdc_set_int(s, false);
+        } else {
+            s->fdc_res[s->fdc_nres++] = 0x80;
+        }
+        break;
+    case 0x02: case 0x05: case 0x06: case 0x09: case 0x0a:
+    case 0x0c: case 0x0d: case 0x11: case 0x19: case 0x1d:
+        /* data commands: there is no drive, so "not ready" */
+        s->fdc_res[s->fdc_nres++] = 0x48 | (s->fdc_cmd[1] & 7);
+        s->fdc_res[s->fdc_nres++] = 0x00;
+        s->fdc_res[s->fdc_nres++] = 0x00;
+        for (i = 0; i < 4; i++) {
+            s->fdc_res[s->fdc_nres++] =
+                s->fdc_ncmd > 2 + i ? s->fdc_cmd[2 + i] : 0;
+        }
+        s->fdc_st0 = 0x48 | drv;
+        fdc_set_int(s, true);
+        break;
+    default:
+        s->fdc_res[s->fdc_nres++] = 0x80;   /* invalid command */
+        break;
+    }
+    trace_rx2030_iop_fdc(cmd, s->fdc_nres);
+    s->fdc_ncmd = 0;
+}
+
+static uint8_t fdc_msr(RX2030IOPState *s)
+{
+    if (s->fdc_resi < s->fdc_nres) {
+        return 0x80 | 0x40 | 0x10;          /* RQM, to the CPU, busy */
+    }
+    return 0x80 | (s->fdc_ncmd ? 0x10 : 0);
+}
+
+static uint8_t fdc_read_data(RX2030IOPState *s)
+{
+    uint8_t val;
+
+    if (s->fdc_resi >= s->fdc_nres) {
+        return 0xff;
+    }
+    val = s->fdc_res[s->fdc_resi++];
+    if (s->fdc_resi == s->fdc_nres && s->fdc_nres == 7 && s->fdc_int) {
+        fdc_set_int(s, false);              /* result phase of a data command */
+    }
+    return val;
+}
+
+static void fdc_write_data(RX2030IOPState *s, uint8_t val)
+{
+    if (s->fdc_resi < s->fdc_nres) {
+        return;
+    }
+    if (s->fdc_ncmd == 0) {
+        s->fdc_need = fdc_params(val);
+        s->fdc_nres = s->fdc_resi = 0;
+    }
+    s->fdc_cmd[s->fdc_ncmd++] = val;
+    if (s->fdc_ncmd >= s->fdc_need) {
+        fdc_execute(s);
+    }
+}
+
+static void fdc_write_dor(RX2030IOPState *s, uint8_t val)
+{
+    if (!(s->fdc_dor & 0x04) && (val & 0x04)) {
+        s->fdc_st0 = 0xc0;                  /* out of reset: "ready changed" */
+        s->fdc_ncmd = s->fdc_nres = s->fdc_resi = 0;
+        fdc_set_int(s, true);
+    }
+    s->fdc_dor = val;
+}
+
+/* ---- AIC-6250 SCSI (registers only) ------------------------------------ */
+
+static uint8_t aic_read(RX2030IOPState *s)
+{
+    int reg = s->aic_addr & 0x0f;
+    uint8_t val;
+
+    switch (reg) {
+    case 0x5:                               /* FIFO status: empty */
+        val = 0x10;
+        break;
+    case 0x6:                               /* revision */
+    case 0x8:                               /* status 1 */
+        val = 0x00;
+        break;
+    case 0x7:                               /* status 0: DMA count zero */
+        val = (s->aic_reg[0] | s->aic_reg[1] | s->aic_reg[2]) ? 0 : 0x01;
+        break;
+    default:
+        val = s->aic_reg[reg];
+        break;
+    }
+    if (reg < 8) {
+        s->aic_addr = (s->aic_addr + 1) & 0x0f;
+    }
+    return val;
+}
+
+static void aic_write(RX2030IOPState *s, uint8_t val)
+{
+    int reg = s->aic_addr & 0x0f;
+
+    s->aic_reg[reg] = val;
+    if (reg < 8) {
+        s->aic_addr = (s->aic_addr + 1) & 0x0f;
+    }
+}
+
+/* ---- the link between the V50 and the R2000 ---------------------------- */
+
+/* the V50 writes port 0x2c0 */
+static void cpu_interface_write(RX2030IOPState *s, uint8_t val)
+{
+    static const int r2k_int[4] = { 0, 1, 2, 4 };
+
+    trace_rx2030_iop_cpu_interface(val);
+    switch (val) {
+    case 0: case 1: case 2: case 3:
+        trace_rx2030_iop_r2000_irq(r2k_int[val], 1);
+        qemu_irq_raise(s->r2k_irq[val]);
+        break;
+    case 4:
+        if (s->r2k_held) {
+            s->r2k_held = false;
+            trace_rx2030_iop_r2000_reset(0);
+            qemu_irq_lower(s->r2k_reset);
+        } else {
+            v50_set_intp(&s->v, 2, 0);
+        }
+        s->iop_if = (s->iop_if | IF_IOP_IACK) & ~IF_IOP_IRQ;
+        break;
+    }
+}
+
+/* the R2000 reads and writes 0x02000000-0x02000003; the register is byte 3 */
+static uint64_t cmdreg_read(void *opaque, hwaddr addr, unsigned size)
+{
+    RX2030IOPState *s = opaque;
+
+    return addr + size == 4 ? s->iop_if : 0;
+}
+
+static void cmdreg_write(void *opaque, hwaddr addr, uint64_t val,
+                         unsigned size)
+{
+    static const int r2k_int[4] = { 0, 1, 2, 4 };
+    RX2030IOPState *s = opaque;
+    uint8_t cmd = val;
+
+    if (addr + size != 4) {
+        return;
+    }
+    trace_rx2030_iop_cmdreg(cmd);
+    switch (cmd) {
+    case 0: case 1: case 2: case 3:
+        trace_rx2030_iop_r2000_irq(r2k_int[cmd], 0);
+        qemu_irq_lower(s->r2k_irq[cmd]);
+        break;
+    case 4:                                 /* interrupt the IOP */
+        s->iop_if = (s->iop_if | IF_IOP_IRQ) & ~IF_IOP_IACK;
+        v50_set_intp(&s->v, 2, 1);
+        break;
+    case 6:                                 /* LED on, LED off */
+    case 7:
+        break;
+    default:
+        qemu_log_mask(LOG_UNIMP, "rx2030-iop: R2000 command %u\n", cmd);
+        break;
+    }
+}
+
+static const MemoryRegionOps cmdreg_ops = {
+    .read = cmdreg_read,
+    .write = cmdreg_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid.min_access_size = 1,
+    .valid.max_access_size = 4,
+};
+
+/* ---- V50 I/O ports ----------------------------------------------------- */
+
+static void unknown_port(RX2030IOPState *s, bool write, uint16_t port,
+                         uint8_t val)
+{
+    if (port < ARRAY_SIZE(s->unknown_seen)) {
+        if (s->unknown_seen[port] >= 4) {
+            return;
+        }
+        s->unknown_seen[port]++;
+    }
+    qemu_log_mask(LOG_UNIMP, "rx2030-iop: %s unknown port 0x%04x%s0x%02x "
+                  "(V50 at %04x:%04x)\n", write ? "write to" : "read of", port,
+                  write ? " = " : " -> ", val, s->v.cpu.op_cs, s->v.cpu.op_ip);
+}
+
+static uint8_t iop_io_read8(void *opaque, uint16_t port)
+{
+    static const uint8_t mac[6] = { 0x00, 0x00, 0x6b, 0x12, 0x34, 0x56 };
+    RX2030IOPState *s = opaque;
+
+    if (port < 0x40) {
+        return s->mmu[port >> 1] >> ((port & 1) * 8);
+    }
+    switch (port) {
+    case 0x040:
+        return fdc_msr(s);
+    case 0x042:
+        return fdc_read_data(s);
+    case 0x080:
+        return s->aic_addr;
+    case 0x082:
+        return aic_read(s);
+    case 0x0c0:
+        return kbc_read_data(s);
+    case 0x0c4:
+        return kbc_read_status(s);
+    case 0x100:
+        return scc_read_ctl(s, 1);
+    case 0x102:
+        return scc_read_data(s, 1);
+    case 0x104:
+        return scc_read_ctl(s, 0);
+    case 0x106:
+        return scc_read_data(s, 0);
+    case 0x140:
+        return lance_read(s, 0);
+    case 0x141:
+        return lance_read(s, 0) >> 8;
+    case 0x142:
+        return lance_read(s, 1);
+    case 0x143:
+        return lance_read(s, 1) >> 8;
+    case 0x1c0:
+    case 0x1c1:
+        return s->iop_if;
+    case 0x200:                             /* Z8038 stub: logged, as unknown */
+        unknown_port(s, false, port, 0);
+        return 0;
+    case 0x202:
+        unknown_port(s, false, port, s->fio_reg[0]);
+        return s->fio_reg[0];
+    case 0x281:
+        return rtc_read(s);
+    }
+    if (port >= 0x180 && port <= 0x18a && !(port & 1)) {
+        return mac[(port - 0x180) >> 1];
+    }
+    unknown_port(s, false, port, 0xff);
+    return 0xff;
+}
+
+static void iop_io_write8(void *opaque, uint16_t port, uint8_t val)
+{
+    RX2030IOPState *s = opaque;
+
+    if (port < 0x40) {
+        uint16_t *m = &s->mmu[port >> 1];
+
+        *m = (port & 1) ? (*m & 0x00ff) | (val << 8) : (*m & 0xff00) | val;
+        return;
+    }
+    switch (port) {
+    case 0x042:
+        fdc_write_data(s, val);
+        return;
+    case 0x044:
+        fdc_write_dor(s, val);
+        return;
+    case 0x048: /* floppy CCR: data rate */
+        return;
+    case 0x080:
+        s->aic_addr = val & 0x0f;
+        return;
+    case 0x082:
+        aic_write(s, val);
+        return;
+    case 0x0c0:
+        kbc_write_data(s, val);
+        return;
+    case 0x0c4:
+        kbc_write_cmd(s, val);
+        return;
+    case 0x100:
+        scc_write_ctl(s, 1, val);
+        return;
+    case 0x102:
+        scc_write_data(s, 1, val);
+        return;
+    case 0x104:
+        scc_write_ctl(s, 0, val);
+        return;
+    case 0x106:
+        scc_write_data(s, 0, val);
+        return;
+    case 0x140:
+        lance_write(s, 0, (lance_read(s, 0) & 0xff00) | val);
+        return;
+    case 0x142:
+        lance_write(s, 1, val);
+        return;
+    case 0x202:
+        s->fio_reg[0] = val;
+        break;                              /* and log it below */
+    case 0x241:
+        s->rtc_addr = val;
+        return;
+    case 0x281:
+        rtc_write(s, val);
+        return;
+    case 0x2c0:
+        cpu_interface_write(s, val);
+        return;
+    case 0x381:
+        trace_rx2030_iop_led(val);
+        return;
+    }
+    unknown_port(s, true, port, val);
+}
+
+static uint16_t iop_io_read16(void *opaque, uint16_t port)
+{
+    RX2030IOPState *s = opaque;
+
+    if (port < 0x40) {
+        return s->mmu[port >> 1];
+    }
+    if (port == 0x140 || port == 0x142) {
+        return lance_read(s, (port >> 1) & 1);
+    }
+    return iop_io_read8(s, port) | (iop_io_read8(s, port + 1) << 8);
+}
+
+static void iop_io_write16(void *opaque, uint16_t port, uint16_t val)
+{
+    RX2030IOPState *s = opaque;
+
+    if (port < 0x40) {
+        s->mmu[port >> 1] = val;
+        return;
+    }
+    if (port == 0x140 || port == 0x142) {
+        lance_write(s, (port >> 1) & 1, val);
+        return;
+    }
+    iop_io_write8(s, port, val & 0xff);
+    iop_io_write8(s, port + 1, val >> 8);
+}
+
+static void iop_scu_tx(void *opaque, uint8_t byte)
+{
+    trace_rx2030_iop_scu_tx(byte);
+}
+
+static void iop_log(void *opaque, const char *msg)
+{
+    qemu_log_mask(LOG_GUEST_ERROR, "rx2030-iop: %s\n", msg);
+}
+
+/* ---- running the V50 --------------------------------------------------- */
+
+static void rx2030_iop_run(void *opaque)
+{
+    RX2030IOPState *s = opaque;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    uint64_t target = muldiv64(now - s->base_ns, IOP_HZ,
+                               NANOSECONDS_PER_SECOND);
+
+    while (s->cycles < target) {
+        s->cycles += v50_step(&s->v);
+        if (s->cycles >= s->rtc_next) {
+            rtc_tick(s);
+        }
+        if (s->v.cpu.stop) {
+            error_report("rx2030-iop: the V50 stopped at %04x:%04x; "
+                         "see the log (-d guest_errors)",
+                         s->v.cpu.op_cs, s->v.cpu.op_ip);
+            return;
+        }
+    }
+    if (s->nvram_dirty) {
+        nvram_save(s);
+    }
+    timer_mod(s->timer, now + IOP_SLICE_NS);
+}
+
+/* ---- device ------------------------------------------------------------ */
+
+static void rx2030_iop_reset_hold(Object *obj, ResetType type)
+{
+    RX2030IOPState *s = RX2030_IOP(obj);
+    int i;
+
+    timer_del(s->timer);
+    v50_reset(&s->v);
+    memset(s->ram, 0, sizeof(s->ram));
+    memset(s->mmu, 0, sizeof(s->mmu));
+    s->iop_if = IF_IOP_NERR | IF_DBG_ABSENT | (s->video ? 0 : IF_VID_ABSENT);
+    s->r2k_held = true;
+
+    /* the clock and NVRAM have a battery; only the flags start over */
+    s->rtc_addr = 0;
+    s->rtc[0x0c] = 0;
+
+    s->kbc_cmdbyte = s->kbc_outport = s->kbc_last = 0;
+    s->kbc_sys = s->kbc_a2 = false;
+    s->kbc_qh = s->kbc_qt = 0;
+    s->kbc_expect = s->kbd_expect = 0;
+
+    for (i = 0; i < 2; i++) {
+        scc_reset_chan(&s->scc[i]);
+    }
+
+    s->lance_rap = 0;
+    memset(s->lance_csr, 0, sizeof(s->lance_csr));
+    s->lance_csr[0] = 0x0004;
+
+    s->fdc_ncmd = s->fdc_need = s->fdc_nres = s->fdc_resi = 0;
+    s->fdc_int = false;
+    s->fdc_st0 = s->fdc_dor = 0;
+    memset(s->fdc_pcn, 0, sizeof(s->fdc_pcn));
+
+    s->aic_addr = 0;
+    memset(s->aic_reg, 0, sizeof(s->aic_reg));
+    memset(s->fio_reg, 0, sizeof(s->fio_reg));
+}
+
+static void rx2030_iop_reset_exit(Object *obj, ResetType type)
+{
+    RX2030IOPState *s = RX2030_IOP(obj);
+    int i;
+
+    for (i = 0; i < ARRAY_SIZE(s->r2k_irq); i++) {
+        qemu_irq_lower(s->r2k_irq[i]);
+    }
+    trace_rx2030_iop_r2000_reset(1);
+    qemu_irq_raise(s->r2k_reset);
+
+    s->base_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    s->cycles = 0;
+    s->rtc_next = IOP_HZ;
+    if (s->rom_loaded) {
+        timer_mod(s->timer, s->base_ns + IOP_SLICE_NS);
+    }
+}
+
+static void rx2030_iop_realize(DeviceState *dev, Error **errp)
+{
+    RX2030IOPState *s = RX2030_IOP(dev);
+    g_autofree char *filename = NULL;
+    v50_board board = {
+        .opaque = s,
+        .mem_read8 = iop_mem_read8,
+        .mem_write8 = iop_mem_write8,
+        .io_read8 = iop_io_read8,
+        .io_write8 = iop_io_write8,
+        .io_read16 = iop_io_read16,
+        .io_write16 = iop_io_write16,
+        .scu_tx = iop_scu_tx,
+        .log = iop_log,
+    };
+    struct tm tm;
+    ssize_t size;
+    int i;
+
+    /* no EPROM image: the device exists, but the V50 never starts */
+    memset(s->rom, 0xff, sizeof(s->rom));
+    if (s->romfile) {
+        filename = qemu_find_file(QEMU_FILE_TYPE_BIOS, s->romfile);
+        if (!filename) {
+            error_setg(errp, "could not find the IOP EPROM image '%s'",
+                       s->romfile);
+            return;
+        }
+        if (get_image_size(filename, NULL) != IOP_ROM_SIZE) {
+            error_setg(errp, "'%s' is not a 256 KiB IOP EPROM image",
+                       filename);
+            return;
+        }
+        size = load_image_size(filename, s->rom, IOP_ROM_SIZE);
+        if (size != IOP_ROM_SIZE) {
+            error_setg(errp, "could not read the IOP EPROM image '%s'",
+                       filename);
+            return;
+        }
+        s->rom_loaded = true;
+    }
+    if (!nvram_load(s, errp)) {
+        return;
+    }
+    qemu_get_timedate(&tm, 0);
+    rtc_set_time(s, &tm);
+    if (s->nvram_file) {
+        s->exit_notifier.notify = rx2030_iop_exit;
+        qemu_add_exit_notifier(&s->exit_notifier);
+    }
+
+    v50_init(&s->v, &board);
+    for (i = 0; i < 2; i++) {
+        qemu_chr_fe_set_handlers(&s->scc[i].chr, scc_can_receive, scc_receive,
+                                 NULL, NULL, &s->scc[i], NULL, true);
+    }
+    s->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, rx2030_iop_run, s);
+}
+
+static void rx2030_iop_init(Object *obj)
+{
+    RX2030IOPState *s = RX2030_IOP(obj);
+
+    memory_region_init_io(&s->cmdreg, obj, &cmdreg_ops, s,
+                          "rx2030-iop.cmdreg", 4);
+    sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->cmdreg);
+    qdev_init_gpio_out_named(DEVICE(obj), s->r2k_irq, "r2000-irq",
+                             ARRAY_SIZE(s->r2k_irq));
+    qdev_init_gpio_out_named(DEVICE(obj), &s->r2k_reset, "r2000-reset", 1);
+}
+
+static const Property rx2030_iop_properties[] = {
+    DEFINE_PROP_STRING("romfile", RX2030IOPState, romfile),
+    DEFINE_PROP_STRING("nvram", RX2030IOPState, nvram_file),
+    DEFINE_PROP_BOOL("video", RX2030IOPState, video, false),
+    DEFINE_PROP_CHR("chrA", RX2030IOPState, scc[0].chr),
+    DEFINE_PROP_CHR("chrB", RX2030IOPState, scc[1].chr),
+};
+
+/* the V50 state is not saved yet, so refuse snapshots instead of breaking */
+static const VMStateDescription vmstate_rx2030_iop = {
+    .name = TYPE_RX2030_IOP,
+    .unmigratable = 1,
+};
+
+static void rx2030_iop_class_init(ObjectClass *klass, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(klass);
+    ResettableClass *rc = RESETTABLE_CLASS(klass);
+
+    dc->desc = "MIPS RS2030 I/O processor (NEC V50)";
+    dc->realize = rx2030_iop_realize;
+    dc->vmsd = &vmstate_rx2030_iop;
+    rc->phases.hold = rx2030_iop_reset_hold;
+    rc->phases.exit = rx2030_iop_reset_exit;
+    device_class_set_props(dc, rx2030_iop_properties);
+}
+
+static const TypeInfo rx2030_iop_types[] = {
+    {
+        .name = TYPE_RX2030_IOP,
+        .parent = TYPE_SYS_BUS_DEVICE,
+        .instance_size = sizeof(RX2030IOPState),
+        .instance_init = rx2030_iop_init,
+        .class_init = rx2030_iop_class_init,
+    },
+};
+
+DEFINE_TYPES(rx2030_iop_types)

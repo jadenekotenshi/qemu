@@ -15,3 +15,15 @@ sni_mpa_read(int cpu, uint64_t addr, uint32_t val, uint64_t pc) "cpu%d [0x%03" P
 sni_mpa_write(int cpu, uint64_t addr, uint32_t val, uint64_t pc) "cpu%d [0x%03" PRIx64 "] <- 0x%08x pc 0x%" PRIx64
 sni_mpa_msg(int from, int to, uint32_t val) "cpu%d -> cpu%d 0x%08x"
 sni_xtimer(uint64_t period) "period %" PRIu64 " ns"
+
+# rx2030_iop.c
+rx2030_iop_led(uint8_t val) "LED 0x%02x"
+rx2030_iop_cpu_interface(uint8_t val) "V50 command %u to the R2000 side"
+rx2030_iop_cmdreg(uint8_t val) "R2000 command %u to the IOP"
+rx2030_iop_r2000_irq(int n, int level) "R2000 interrupt %d = %d"
+rx2030_iop_r2000_reset(int held) "R2000 held in reset = %d"
+rx2030_iop_kbc(uint8_t cmd) "8042 command 0x%02x"
+rx2030_iop_kbd(uint8_t cmd, uint8_t param) "keyboard command 0x%02x, parameter 0x%02x"
+rx2030_iop_fdc(uint8_t cmd, int nres) "floppy command 0x%02x, %d result bytes"
+rx2030_iop_lance(const char *what) "LANCE %s"
+rx2030_iop_scu_tx(uint8_t val) "V50 serial unit sends 0x%02x"

@@ -107,3 +107,8 @@ config SNI_RM200
     select SERIAL_ISA
     select PARALLEL
     select FDC_ISA
+
+config MIPS_RX2030
+    bool
+    default y
+    depends on MIPS && TARGET_BIG_ENDIAN
