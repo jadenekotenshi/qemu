@@ -103,6 +103,7 @@ struct sun4m_hwdef {
     hwaddr afx_base, idreg_base, dma_base, esp_base, le_base;
     hwaddr tcx_base, cs_base, apc_base, aux1_base, aux2_base;
     hwaddr bpp_base, dbri_base, sx_base, cg6_base, mctl_base;
+    hwaddr vme_base;
     struct {
         hwaddr reg_base, vram_base;
     } vsimm[MAX_VSIMMS];
@@ -1435,6 +1436,17 @@ static void sun4m_hw_init(MachineState *machine)
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     }
 
+    if (hwdef->vme_base) {
+        /*
+         * The SPARCserver 600MP's VMEbus interface registers (control,
+         * AFSR, AFAR), which SunOS 4.1.2 sets up through the MMU bypass
+         * before its banner. No VMEbus model: reads 0, writes ignored, and
+         * the VMEbus spaces themselves stay empty, so the kernel's probes
+         * for VME devices find none.
+         */
+        create_unimplemented_device("sun-vme", hwdef->vme_base, 0x1000);
+    }
+
     if (hwdef->bpp_base) {
         /* parallel port */
         sysbus_create_simple("sun-bpp", hwdef->bpp_base, NULL);
@@ -1740,6 +1752,7 @@ static void ss600mp_class_init(ObjectClass *oc, const void *data)
         .aux2_base    = 0xff1a01000ULL, /* XXX should not exist */
         .ecc_base     = 0xf00000000ULL,
         .ecc_version  = 0x00000000, /* version 0, implementation 0 */
+        .vme_base     = 0xfdf010000ULL,
         .nvram_machine_id = 0x71,
         .machine_id = ss600mp_id,
         /*
