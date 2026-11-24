@@ -38,6 +38,15 @@ struct LEDMADeviceState {
     DMADeviceState parent_obj;
 
     SysBusPCNetState lance;
+    /*
+     * lebuffer_size > 0: the lance works in a buffer memory of its own (an
+     * "lebuffer", as on the SPARCserver 600MP), not through the DMA engine
+     * and the IOMMU.
+     */
+    uint32_t lebuffer_size;
+    MemoryRegion lebuffer;
+    MemoryRegion lebuffer_alias;    /* what the board maps */
+    AddressSpace lebuffer_as;
 };
 
 #define TYPE_SPARC32_DMA "sparc32-dma"
@@ -50,6 +59,7 @@ struct SPARC32DMAState {
     MemoryRegion ledma_alias;
     ESPDMADeviceState espdma;
     LEDMADeviceState ledma;
+    uint32_t lebuffer_size;
 };
 
 /* sparc32_dma.c */

@@ -89,6 +89,8 @@
 #define MAX_CPUS 16
 #define MAX_PILS 16
 #define MAX_VSIMMS 4
+/* the SPARCserver 600MP's on-board lance buffer: 128 KB below the lance */
+#define SUN4M_LEBUFFER_SIZE 0x20000
 
 /* A real cg3 has 1 MB of video RAM; its SBus slot has room for 8 MB */
 #define CG3_VRAM_SIZE        (1 * MiB)
@@ -103,7 +105,7 @@ struct sun4m_hwdef {
     hwaddr afx_base, idreg_base, dma_base, esp_base, le_base;
     hwaddr tcx_base, cs_base, apc_base, aux1_base, aux2_base;
     hwaddr bpp_base, dbri_base, sx_base, cg6_base, mctl_base;
-    hwaddr vme_base;
+    hwaddr vme_base, lebuffer_base;
     struct {
         hwaddr reg_base, vram_base;
     } vsimm[MAX_VSIMMS];
@@ -316,7 +318,7 @@ static void *iommu_init(hwaddr addr, uint32_t version, qemu_irq irq)
 static void *sparc32_dma_init(hwaddr dma_base,
                               hwaddr esp_base, qemu_irq espdma_irq,
                               hwaddr le_base, qemu_irq ledma_irq,
-                              MACAddr *mac)
+                              hwaddr lebuffer_base, MACAddr *mac)
 {
     DeviceState *dma;
     ESPDMADeviceState *espdma;
@@ -345,7 +347,13 @@ static void *sparc32_dma_init(hwaddr dma_base,
         qdev_prop_set_macaddr(DEVICE(lance), "mac", mac->a);
     }
 
+    if (lebuffer_base) {
+        qdev_prop_set_uint32(dma, "lebuffer-size", SUN4M_LEBUFFER_SIZE);
+    }
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dma), &error_fatal);
+    if (lebuffer_base) {
+        sysbus_mmio_map(SYS_BUS_DEVICE(dma), 1, lebuffer_base);
+    }
 
     sysbus_connect_irq(SYS_BUS_DEVICE(espdma), 0, espdma_irq);
 
@@ -1124,7 +1132,8 @@ static void sun4m_hw_init(MachineState *machine)
 
     sparc32_dma_init(hwdef->dma_base,
                      hwdef->esp_base, slavio_irq[18],
-                     hwdef->le_base, slavio_irq[16], &hostid);
+                     hwdef->le_base, slavio_irq[16],
+                     hwdef->lebuffer_base, &hostid);
 
     /* SBus level 5 is shared by the framebuffer and the audio chip */
     sbus5_orgate = qdev_new(TYPE_OR_IRQ);
@@ -1753,6 +1762,7 @@ static void ss600mp_class_init(ObjectClass *oc, const void *data)
         .ecc_base     = 0xf00000000ULL,
         .ecc_version  = 0x00000000, /* version 0, implementation 0 */
         .vme_base     = 0xfdf010000ULL,
+        .lebuffer_base = 0xef0040000ULL,
         .nvram_machine_id = 0x71,
         .machine_id = ss600mp_id,
         /*

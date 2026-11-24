@@ -35,6 +35,7 @@
 #include "system/dma.h"
 #include "qapi/error.h"
 #include "qemu/module.h"
+#include "qemu/host-utils.h"
 #include "trace.h"
 
 /*
@@ -78,24 +79,38 @@ enum {
 };
 
 /* Note: on sparc, the lance 16 bit bus is swapped */
+/*
+ * Where the lance's 24-bit address goes: the lebuffer, when there is one,
+ * or DVMA through the IOMMU, with the upper byte from the DMA engine.
+ */
+static AddressSpace *ledma_target(DMADeviceState *s, hwaddr *addr)
+{
+    LEDMADeviceState *ls = SPARC32_LEDMA_DEVICE(s);
+    IOMMUState *is = (IOMMUState *)s->iommu;
+
+    if (ls->lebuffer_size) {
+        *addr &= ls->lebuffer_size - 1;
+        return &ls->lebuffer_as;
+    }
+    *addr |= s->dmaregs[3];
+    return &is->iommu_as;
+}
+
 bool ledma_memory_read(void *opaque, hwaddr addr,
                        uint8_t *buf, int len, int do_bswap)
 {
     DMADeviceState *s = opaque;
-    IOMMUState *is = (IOMMUState *)s->iommu;
+    AddressSpace *as = ledma_target(s, &addr);
     MemTxResult res;
     int i;
 
-    addr |= s->dmaregs[3];
     trace_ledma_memory_read(addr, len);
     if (do_bswap) {
-        res = dma_memory_read(&is->iommu_as, addr, buf, len,
-                              MEMTXATTRS_UNSPECIFIED);
+        res = dma_memory_read(as, addr, buf, len, MEMTXATTRS_UNSPECIFIED);
     } else {
         addr &= ~1;
         len &= ~1;
-        res = dma_memory_read(&is->iommu_as, addr, buf, len,
-                              MEMTXATTRS_UNSPECIFIED);
+        res = dma_memory_read(as, addr, buf, len, MEMTXATTRS_UNSPECIFIED);
         for (i = 0; i < len; i += 2) {
             bswap16s((uint16_t *)(buf + i));
         }
@@ -107,16 +122,14 @@ bool ledma_memory_write(void *opaque, hwaddr addr,
                         uint8_t *buf, int len, int do_bswap)
 {
     DMADeviceState *s = opaque;
-    IOMMUState *is = (IOMMUState *)s->iommu;
+    AddressSpace *as = ledma_target(s, &addr);
     MemTxResult res = MEMTX_OK;
     int l, i;
     uint16_t tmp_buf[32];
 
-    addr |= s->dmaregs[3];
     trace_ledma_memory_write(addr, len);
     if (do_bswap) {
-        res = dma_memory_write(&is->iommu_as, addr, buf, len,
-                               MEMTXATTRS_UNSPECIFIED);
+        res = dma_memory_write(as, addr, buf, len, MEMTXATTRS_UNSPECIFIED);
     } else {
         addr &= ~1;
         len &= ~1;
@@ -128,7 +141,7 @@ bool ledma_memory_write(void *opaque, hwaddr addr,
             for (i = 0; i < l; i += 2) {
                 tmp_buf[i >> 1] = bswap16(*(uint16_t *)(buf + i));
             }
-            res |= dma_memory_write(&is->iommu_as, addr, tmp_buf, l,
+            res |= dma_memory_write(as, addr, tmp_buf, l,
                                     MEMTXATTRS_UNSPECIFIED);
             len -= l;
             buf += l;
@@ -141,6 +154,14 @@ bool ledma_memory_write(void *opaque, hwaddr addr,
 static void dma_set_irq(void *opaque, int irq, int level)
 {
     DMADeviceState *s = opaque;
+    LEDMADeviceState *ls = (LEDMADeviceState *)
+        object_dynamic_cast(OBJECT(s), TYPE_SPARC32_LEDMA_DEVICE);
+
+    if (ls && ls->lebuffer_size) {
+        /* no DMA engine in the way: the lance interrupts by itself */
+        qemu_set_irq(s->irq, level);
+        return;
+    }
     if (level) {
         s->dmaregs[0] |= DMA_INTR;
         if (s->dmaregs[0] & DMA_INTREN) {
@@ -365,6 +386,23 @@ static void sparc32_ledma_device_realize(DeviceState *dev, Error **errp)
     LEDMADeviceState *s = SPARC32_LEDMA_DEVICE(dev);
     SysBusPCNetState *lance = SYSBUS_PCNET(&s->lance);
 
+    if (s->lebuffer_size) {
+        if (!is_power_of_2(s->lebuffer_size) ||
+            s->lebuffer_size > 0x1000000) {
+            error_setg(errp, "lebuffer-size must be a power of 2 up to 16 MB");
+            return;
+        }
+        if (!memory_region_init_ram(&s->lebuffer, OBJECT(dev), "lebuffer",
+                                    s->lebuffer_size, errp)) {
+            return;
+        }
+        address_space_init(&s->lebuffer_as, &s->lebuffer, "lebuffer");
+        /* the CPU's view of it: an alias, as the region roots that space */
+        memory_region_init_alias(&s->lebuffer_alias, OBJECT(dev),
+                                 "lebuffer-alias", &s->lebuffer, 0,
+                                 s->lebuffer_size);
+    }
+
     object_property_set_link(OBJECT(lance), "dma", OBJECT(dev), &error_abort);
     sysbus_realize(SYS_BUS_DEVICE(lance), &error_fatal);
 }
@@ -414,7 +452,10 @@ static void sparc32_dma_realize(DeviceState *dev, Error **errp)
 
     ledma = DEVICE(&s->ledma);
     object_property_set_link(OBJECT(ledma), "iommu", iommu, &error_abort);
-    sysbus_realize(SYS_BUS_DEVICE(ledma), &error_fatal);
+    s->ledma.lebuffer_size = s->lebuffer_size;
+    if (!sysbus_realize(SYS_BUS_DEVICE(ledma), errp)) {
+        return;
+    }
 
     lance = DEVICE(object_resolve_path_component(OBJECT(ledma), "lance"));
     sbd = SYS_BUS_DEVICE(lance);
@@ -424,6 +465,10 @@ static void sparc32_dma_realize(DeviceState *dev, Error **errp)
     sbd = SYS_BUS_DEVICE(ledma);
     memory_region_add_subregion(&s->dmamem, 0x10,
                                 sysbus_mmio_get_region(sbd, 0));
+    if (s->ledma.lebuffer_size) {
+        /* the lebuffer: MMIO region 1, for the board to map */
+        sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->ledma.lebuffer_alias);
+    }
 
     /* Add ledma alias to handle SunOS 5.7 - Solaris 9 invalid access bug */
     memory_region_init_alias(&s->ledma_alias, OBJECT(dev), "ledma-alias",
@@ -445,11 +490,17 @@ static void sparc32_dma_init(Object *obj)
                             TYPE_SPARC32_LEDMA_DEVICE);
 }
 
+static const Property sparc32_dma_properties[] = {
+    /* the size of the lance's buffer memory (lebuffer); 0: none, DVMA */
+    DEFINE_PROP_UINT32("lebuffer-size", SPARC32DMAState, lebuffer_size, 0),
+};
+
 static void sparc32_dma_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
 
     dc->realize = sparc32_dma_realize;
+    device_class_set_props(dc, sparc32_dma_properties);
 }
 
 static const TypeInfo sparc32_dma_info = {
