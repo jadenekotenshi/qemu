@@ -19,6 +19,7 @@
 
 #include "qemu/osdep.h"
 #include "qemu/log.h"
+#include "qemu/main-loop.h"
 #include "qemu/range.h"
 #include "qemu/main-loop.h"
 #include "cpu.h"
@@ -424,6 +425,9 @@ static void dump_asi(const char *txt, target_ulong addr, int asi, int size,
 
 #ifndef CONFIG_USER_ONLY
 #ifndef TARGET_SPARC64
+/* SFSR: the access ended in a bus error (an error acknowledge) */
+#define SFSR_BE (1 << 10)
+
 /*
  * A failed physical access (a bus error: nothing at the address, or an error
  * acknowledge). is_asi is set for an access through an ASI the CPU doesn't
@@ -436,7 +440,41 @@ static void sparc_raise_mmu_fault(CPUState *cs, hwaddr addr,
                                   uintptr_t retaddr)
 {
     CPUSPARCState *env = cpu_env(cs);
+    SPARCCPU *cpu = SPARC_CPU(cs);
     int fault_type;
+    /*
+     * buserr-trap (set by the SPARCserver 600MP machine): a load that
+     * nothing answers comes back to the SuperSPARC as an error acknowledge.
+     * It traps as a data access exception whether the MMU is on or off,
+     * also through the MMU bypass ASIs, with the bus error bit (BE, bit 10
+     * in SunOS's mmu.h) in the SFSR. The board's boot PROM checks this on
+     * the offsets of a device's page that the device doesn't decode.
+     */
+    bool buserr_trap = env->def.features & CPU_FEATURE_BUSERR_TRAP;
+    bool load_trap = buserr_trap && !is_write && !is_exec && !is_asi;
+
+    if (buserr_trap && is_write && !is_asi && cpu->store_error) {
+        /*
+         * A store goes through the store buffer and its error is
+         * asynchronous: the board reports it where it can (on the SS-600MP
+         * a store to the SBus is an M-to-S write error with a level 15
+         * interrupt), and nothing is recorded here.
+         */
+        BQL_LOCK_GUARD();
+
+        if (cpu->store_error(cpu->store_error_opaque, addr, size,
+                             (env->mxccregs[7] >> 24) & 0xf, env->psrs)) {
+            return;
+        }
+    }
+    if (buserr_trap && !load_trap && !(env->mmuregs[0] & MMU_E)) {
+        /*
+         * It doesn't trap (a store or a fetch with the MMU off): leave the
+         * SFSR and SFAR alone. Status left there would set the overwrite
+         * bit of the next fault, which the boot PROM checks.
+         */
+        return;
+    }
 
 #ifdef DEBUG_UNASSIGNED
     if (is_asi) {
@@ -468,6 +506,9 @@ static void sparc_raise_mmu_fault(CPUState *cs, hwaddr addr,
             env->mmuregs[3] |= 1 << 7;
         }
         env->mmuregs[3] |= (5 << 2) | 2;
+        if (load_trap) {
+            env->mmuregs[3] |= SFSR_BE;
+        }
         /* SuperSPARC will never place instruction fault addresses in the FAR */
         if (!is_exec) {
             env->mmuregs[4] = addr; /* Fault address register */
@@ -478,7 +519,8 @@ static void sparc_raise_mmu_fault(CPUState *cs, hwaddr addr,
         env->mmuregs[3] |= 1;
     }
 
-    if ((env->mmuregs[0] & MMU_E) && !(env->mmuregs[0] & MMU_NF)) {
+    if ((env->mmuregs[0] & MMU_E || load_trap) &&
+        !(env->mmuregs[0] & MMU_NF)) {
         int tt = is_exec ? TT_CODE_ACCESS : TT_DATA_ACCESS;
 
         /*
@@ -495,6 +537,10 @@ static void sparc_raise_mmu_fault(CPUState *cs, hwaddr addr,
             !is_write && !is_asi && !is_bypass) {
             tt = is_exec ? TT_TFAULT : TT_DFAULT;
             trace_sparc_bus_error_access_exc(addr, tt);
+        }
+        if (load_trap) {
+            tt = TT_DFAULT;
+            trace_sparc_bus_error_load_trap(addr, size, env->mmuregs[3]);
         }
         cpu_raise_exception_ra(env, tt, retaddr);
     }

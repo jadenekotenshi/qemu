@@ -85,15 +85,28 @@ static int get_physical_address(CPUSPARCState *env, CPUTLBEntryFull *full,
     is_user = mmu_idx == MMU_USER_IDX;
 
     if (mmu_idx == MMU_PHYS_IDX) {
+        /*
+         * In boot mode a fetch and a load from one address go to different
+         * places, the PROM and the bus, but share a TLB entry here. With
+         * buserr-trap, where a load from nothing traps, keep them apart: a
+         * fetch's entry serves fetches only and a load's or store's data
+         * only. Otherwise a load from the page of the trap table finds the
+         * PROM there instead of a time-out, and a fetch after a load from
+         * that page runs whatever the bus returned.
+         */
+        bool split = (env->def.features & CPU_FEATURE_BUSERR_TRAP) &&
+                     (env->mmuregs[0] & env->def.mmu_bm);
+
         full->lg_page_size = TARGET_PAGE_BITS;
         /* Boot mode: instruction fetches are taken from PROM */
         if (rw == 2 && (env->mmuregs[0] & env->def.mmu_bm)) {
             full->phys_addr = env->prom_addr | (address & 0x7ffffULL);
-            full->prot = PAGE_READ | PAGE_EXEC;
+            full->prot = split ? PAGE_EXEC : PAGE_READ | PAGE_EXEC;
             return 0;
         }
         full->phys_addr = address;
-        full->prot = PAGE_READ | PAGE_WRITE | PAGE_EXEC;
+        full->prot = split ? PAGE_READ | PAGE_WRITE
+                           : PAGE_READ | PAGE_WRITE | PAGE_EXEC;
         return 0;
     }
 
