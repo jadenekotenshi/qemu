@@ -20,6 +20,12 @@ struct DMADeviceState {
     qemu_irq irq;
     void *iommu;
     qemu_irq gpio[2];
+    /*
+     * The SCSI DMA is the ESC gate array (the SPARCserver 600MP's), not
+     * the DMA2: another device ID and register bits, and a slave size
+     * error for an access other than a word.
+     */
+    bool esc;
 };
 
 #define TYPE_SPARC32_ESPDMA_DEVICE "sparc32-espdma"

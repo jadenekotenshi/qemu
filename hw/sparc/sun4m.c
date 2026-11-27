@@ -122,6 +122,7 @@ struct sun4m_hwdef {
     uint8_t nvram_machine_id;
     bool timer_read_ahead;      /* a counter read moves on (slavio_timer) */
     bool sbus_bus_errors;       /* buserr-trap, SBus write errors (M-to-S) */
+    bool esp_dma_esc;           /* the SCSI DMA is the ESC gate array */
 };
 
 struct Sun4mMachineClass {
@@ -335,7 +336,7 @@ static void *sparc32_dma_init(hwaddr dma_base,
                               hwaddr esp_base, qemu_irq espdma_irq,
                               hwaddr le_base, qemu_irq ledma_irq,
                               hwaddr lebuffer_base, uint32_t le_rap_mask,
-                              MACAddr *mac)
+                              bool esp_dma_esc, MACAddr *mac)
 {
     DeviceState *dma;
     ESPDMADeviceState *espdma;
@@ -369,6 +370,9 @@ static void *sparc32_dma_init(hwaddr dma_base,
     }
     if (le_rap_mask) {
         qdev_prop_set_uint32(DEVICE(lance), "rap-mask", le_rap_mask);
+    }
+    if (esp_dma_esc) {
+        qdev_prop_set_bit(DEVICE(espdma), "esc", true);
     }
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dma), &error_fatal);
     if (lebuffer_base) {
@@ -1276,7 +1280,8 @@ static void sun4m_hw_init(MachineState *machine)
     sparc32_dma_init(hwdef->dma_base,
                      hwdef->esp_base, slavio_irq[18],
                      hwdef->le_base, slavio_irq[16],
-                     hwdef->lebuffer_base, hwdef->le_rap_mask, &hostid);
+                     hwdef->lebuffer_base, hwdef->le_rap_mask,
+                     hwdef->esp_dma_esc, &hostid);
 
     /* SBus level 5 is shared by the framebuffer and the audio chip */
     sbus5_orgate = qdev_new(TYPE_OR_IRQ);
@@ -1943,6 +1948,14 @@ static void ss600mp_class_init(ObjectClass *oc, const void *data)
          * (the drivers select only CSR0-CSR3 either way).
          */
         .le_rap_mask = 0x3,
+        /*
+         * Its on-board SCSI DMA is the ESC gate array (device ID 4, as
+         * SunOS's esp driver knows it), not the DMA2: the boot PROM
+         * writes a walking one to its registers, wants the ESC's bits
+         * back, and wants a byte, halfword or doubleword access to trap
+         * and set the slave size error bit.
+         */
+        .esp_dma_esc = true,
         .max_mem = 0xf00000000ULL,
     };
 

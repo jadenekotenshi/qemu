@@ -56,6 +56,7 @@
 
 #define DMA_VER 0xa0000000
 #define DMA_INTR 1
+#define DMA_SLAVE_ERR 0x40
 #define DMA_INTREN 0x10
 #define DMA_WRITE_MEM 0x100
 #define DMA_EN 0x200
@@ -72,6 +73,18 @@
 
 /* XXX SCSI and ethernet should have different read-only bit masks */
 #define DMA_CSR_RO_MASK 0xfe000007
+
+/*
+ * The ESC gate array (device ID 4 in SunOS's dmaga.h): a write of its
+ * control register keeps auto-drain, the count interrupt enable, the
+ * burst size, DMA enable, write, reset and interrupt enable.
+ * Its byte count register has 24 bits. It has no address-loaded bit
+ * (that is the DMA2's), and an access other than a word sets the slave
+ * size error bit, which a read of the control register clears.
+ */
+#define ESC_VER 0x40000000
+#define ESC_CSR_WMASK 0x00042b90
+#define ESC_COUNT_MASK 0x00ffffff
 
 enum {
     GPIO_RESET = 0,
@@ -249,13 +262,25 @@ static void dma_mem_write(void *opaque, hwaddr addr,
             qemu_irq_lower(s->gpio[GPIO_DMA]);
         }
 
+        if (s->esc) {
+            val &= ESC_CSR_WMASK;
+            val |= ESC_VER;
+            s->dmaregs[0] = (s->dmaregs[0] & ~ESC_CSR_WMASK) | val;
+            break;
+        }
         val &= ~DMA_CSR_RO_MASK;
         val |= DMA_VER;
         s->dmaregs[0] = (s->dmaregs[0] & DMA_CSR_RO_MASK) | val;
         break;
     case 1:
-        s->dmaregs[0] |= DMA_LOADED;
-        /* fall through */
+        if (!s->esc) {
+            s->dmaregs[0] |= DMA_LOADED;
+        }
+        s->dmaregs[saddr] = val;
+        break;
+    case 2:
+        s->dmaregs[saddr] = s->esc ? val & ESC_COUNT_MASK : val;
+        break;
     default:
         s->dmaregs[saddr] = val;
         break;
@@ -272,12 +297,62 @@ static const MemoryRegionOps dma_mem_ops = {
     },
 };
 
+/*
+ * The ESC answers a byte, halfword or doubleword access with an error
+ * acknowledge and sets the slave size error bit; a read of the control
+ * register returns the bit and clears it.
+ */
+static MemTxResult esc_mem_read(void *opaque, hwaddr addr, uint64_t *data,
+                                unsigned size, MemTxAttrs attrs)
+{
+    DMADeviceState *s = opaque;
+
+    if (size != 4) {
+        s->dmaregs[0] |= DMA_SLAVE_ERR;
+        trace_sparc32_dma_esc_size_error(addr, size);
+        return MEMTX_ERROR;
+    }
+    *data = dma_mem_read(opaque, addr, size);
+    if (((addr & DMA_MASK) >> 2) == 0) {
+        s->dmaregs[0] &= ~DMA_SLAVE_ERR;
+    }
+    return MEMTX_OK;
+}
+
+static MemTxResult esc_mem_write(void *opaque, hwaddr addr, uint64_t data,
+                                 unsigned size, MemTxAttrs attrs)
+{
+    DMADeviceState *s = opaque;
+
+    if (size != 4) {
+        s->dmaregs[0] |= DMA_SLAVE_ERR;
+        trace_sparc32_dma_esc_size_error(addr, size);
+        return MEMTX_ERROR;
+    }
+    dma_mem_write(opaque, addr, data, size);
+    return MEMTX_OK;
+}
+
+static const MemoryRegionOps esc_mem_ops = {
+    .read_with_attrs = esc_mem_read,
+    .write_with_attrs = esc_mem_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid = {
+        .min_access_size = 1,
+        .max_access_size = 8,
+    },
+    .impl = {
+        .min_access_size = 1,
+        .max_access_size = 8,
+    },
+};
+
 static void sparc32_dma_device_reset(DeviceState *d)
 {
     DMADeviceState *s = SPARC32_DMA_DEVICE(d);
 
     memset(s->dmaregs, 0, DMA_SIZE);
-    s->dmaregs[0] = DMA_VER;
+    s->dmaregs[0] = s->esc ? ESC_VER : DMA_VER;
     if (object_dynamic_cast(OBJECT(d), TYPE_SPARC32_LEDMA_DEVICE)) {
         s->dmaregs[3] = LEDMA_BASE_ADDR_RESET;
     }
@@ -312,12 +387,18 @@ static void sparc32_dma_device_init(Object *obj)
     qdev_init_gpio_out(dev, s->gpio, 2);
 }
 
+static const Property sparc32_dma_device_properties[] = {
+    /* the ESC gate array instead of the DMA2 (the SCSI DMA only) */
+    DEFINE_PROP_BOOL("esc", DMADeviceState, esc, false),
+};
+
 static void sparc32_dma_device_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
 
     device_class_set_legacy_reset(dc, sparc32_dma_device_reset);
     dc->vmsd = &vmstate_sparc32_dma_device;
+    device_class_set_props(dc, sparc32_dma_device_properties);
 }
 
 static const TypeInfo sparc32_dma_device_info = {
@@ -331,20 +412,21 @@ static const TypeInfo sparc32_dma_device_info = {
 
 static void sparc32_espdma_device_init(Object *obj)
 {
-    DMADeviceState *s = SPARC32_DMA_DEVICE(obj);
     ESPDMADeviceState *es = SPARC32_ESPDMA_DEVICE(obj);
-
-    memory_region_init_io(&s->iomem, OBJECT(s), &dma_mem_ops, s,
-                          "espdma-mmio", DMA_SIZE);
 
     object_initialize_child(obj, "esp", &es->esp, TYPE_SYSBUS_ESP);
 }
 
 static void sparc32_espdma_device_realize(DeviceState *dev, Error **errp)
 {
+    DMADeviceState *s = SPARC32_DMA_DEVICE(dev);
     ESPDMADeviceState *es = SPARC32_ESPDMA_DEVICE(dev);
     SysBusESPState *sysbus = SYSBUS_ESP(&es->esp);
     ESPState *esp = &sysbus->esp;
+
+    memory_region_init_io(&s->iomem, OBJECT(s),
+                          s->esc ? &esc_mem_ops : &dma_mem_ops, s,
+                          "espdma-mmio", DMA_SIZE);
 
     esp->dma_memory_read = espdma_memory_read;
     esp->dma_memory_write = espdma_memory_write;
