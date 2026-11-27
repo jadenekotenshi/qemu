@@ -86,6 +86,13 @@
 #define ESC_CSR_WMASK 0x00042b90
 #define ESC_COUNT_MASK 0x00ffffff
 
+/*
+ * As the ESC's SCSI DMA moves data its byte count counts down, and the
+ * transfer count zero bit (DMAESC_TCZERO in dmaga.h) is set when it
+ * reaches zero; a write of the count or a reset clears the bit.
+ */
+#define ESC_TCZERO 0x00001000
+
 enum {
     GPIO_RESET = 0,
     GPIO_DMA,
@@ -192,6 +199,17 @@ static void dma_set_irq(void *opaque, int irq, int level)
     }
 }
 
+static void esc_transfer_done(DMADeviceState *s, int len)
+{
+    if (s->dmaregs[2]) {
+        s->dmaregs[2] = len < s->dmaregs[2] ? s->dmaregs[2] - len : 0;
+        if (!s->dmaregs[2]) {
+            s->dmaregs[0] |= ESC_TCZERO;
+        }
+    }
+    trace_sparc32_dma_esc_transfer(s->dmaregs[1], len, s->dmaregs[2]);
+}
+
 void espdma_memory_read(void *opaque, uint8_t *buf, int len)
 {
     DMADeviceState *s = opaque;
@@ -200,6 +218,9 @@ void espdma_memory_read(void *opaque, uint8_t *buf, int len)
     trace_espdma_memory_read(s->dmaregs[1], len);
     dma_memory_read(&is->iommu_as, s->dmaregs[1], buf, len,
                     MEMTXATTRS_UNSPECIFIED);
+    if (s->esc) {
+        esc_transfer_done(s, len);
+    }
     s->dmaregs[1] += len;
 }
 
@@ -211,6 +232,9 @@ void espdma_memory_write(void *opaque, uint8_t *buf, int len)
     trace_espdma_memory_write(s->dmaregs[1], len);
     dma_memory_write(&is->iommu_as, s->dmaregs[1], buf, len,
                      MEMTXATTRS_UNSPECIFIED);
+    if (s->esc) {
+        esc_transfer_done(s, len);
+    }
     s->dmaregs[1] += len;
 }
 
@@ -263,6 +287,9 @@ static void dma_mem_write(void *opaque, hwaddr addr,
         }
 
         if (s->esc) {
+            if (val & DMA_RESET) {
+                s->dmaregs[0] &= ~ESC_TCZERO;
+            }
             val &= ESC_CSR_WMASK;
             val |= ESC_VER;
             s->dmaregs[0] = (s->dmaregs[0] & ~ESC_CSR_WMASK) | val;
@@ -279,7 +306,11 @@ static void dma_mem_write(void *opaque, hwaddr addr,
         s->dmaregs[saddr] = val;
         break;
     case 2:
-        s->dmaregs[saddr] = s->esc ? val & ESC_COUNT_MASK : val;
+        if (s->esc) {
+            s->dmaregs[0] &= ~ESC_TCZERO;
+            val &= ESC_COUNT_MASK;
+        }
+        s->dmaregs[saddr] = val;
         break;
     default:
         s->dmaregs[saddr] = val;
@@ -482,6 +513,10 @@ static void sparc32_espdma_device_realize(DeviceState *dev, Error **errp)
     esp->dma_opaque = SPARC32_DMA_DEVICE(dev);
     sysbus->it_shift = 2;
     esp->dma_enabled = 1;
+    if (s->esc) {
+        /* the boot PROM tests the DMA with the ESP in target test mode */
+        qdev_prop_set_bit(DEVICE(sysbus), "target-test", true);
+    }
     sysbus_realize(SYS_BUS_DEVICE(sysbus), &error_fatal);
 
     if (s->esc) {
