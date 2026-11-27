@@ -15,6 +15,10 @@
  * checks that it hands the descriptor back and raises its interrupt.
  * The SS-10 has neither.
  *
+ * The lance's register address port keeps bits 1-0 on the 600MP, as on
+ * the Am7990, whose boot PROM writes a walking one to it; the SS-10 keeps
+ * the PCnet core's bits 6-0.
+ *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
@@ -27,6 +31,7 @@
 #define LEBUFFER_SIZE   0x20000
 #define LE_RDP          0xef0060000ULL
 #define LE_RAP          0xef0060002ULL
+#define SS10_LE_RAP     0xef0c00002ULL
 /* the system interrupt pending register of the slavio interrupt controller */
 #define INTCTL_PENDING  0xff1410000ULL
 #define IRQ_LE          (1u << 16)
@@ -147,10 +152,11 @@ static void test_lance_in_lebuffer(void)
     csr_write(qts, 2, 0x0000);
     csr_write(qts, 0, CSR0_INIT);
     g_assert_cmphex(csr_read(qts, 0) & CSR0_IDON, ==, CSR0_IDON);
-    /* the station address came from the buffer */
-    g_assert_cmphex(csr_read(qts, 12), ==, 0x5254);
-    g_assert_cmphex(csr_read(qts, 13), ==, 0x0012);
-    g_assert_cmphex(csr_read(qts, 14), ==, 0x3456);
+    /*
+     * (The station address is in CSR12-14 of the PCnet core, which the
+     * Am7990's two-bit address port doesn't reach: the transmit below
+     * shows that the lance took the init block from the buffer.)
+     */
 
     /* clear IDON, start, send */
     csr_write(qts, 0, CSR0_IDON);
@@ -163,6 +169,29 @@ static void test_lance_in_lebuffer(void)
     g_assert_cmphex(qtest_readw(qts, LEBUFFER + 0x202) & TMD1_OWN, ==, 0);
     g_assert_cmphex(csr_read(qts, 0) & CSR0_TINT, ==, CSR0_TINT);
     g_assert_cmphex(qtest_readl(qts, INTCTL_PENDING) & IRQ_LE, ==, IRQ_LE);
+    qtest_quit(qts);
+}
+
+static void test_lance_rap(void)
+{
+    QTestState *qts = qtest_init("-machine SS-600MP -m 64");
+    uint32_t bit;
+
+    /* as the PROM does it: a walking one, then all ones */
+    for (bit = 1; bit <= 0x8000; bit <<= 1) {
+        qtest_writew(qts, LE_RAP, bit);
+        g_assert_cmphex(qtest_readw(qts, LE_RAP), ==, bit & 3);
+    }
+    qtest_writew(qts, LE_RAP, 0xffff);
+    g_assert_cmphex(qtest_readw(qts, LE_RAP), ==, 3);
+    /* CSR1 (the init block address) through RAP 5 */
+    csr_write(qts, 5, 0x1234);
+    g_assert_cmphex(csr_read(qts, 1), ==, 0x1234);
+    qtest_quit(qts);
+
+    qts = qtest_init("-machine SS-10 -m 64");
+    qtest_writew(qts, SS10_LE_RAP, 0xffff);
+    g_assert_cmphex(qtest_readw(qts, SS10_LE_RAP), ==, 0x7f);
     qtest_quit(qts);
 }
 
@@ -185,6 +214,7 @@ int main(int argc, char **argv)
     qtest_add_func("sun4m-ss600mp/vme-regs", test_vme_regs);
     qtest_add_func("sun4m-ss600mp/lebuffer-memory", test_lebuffer_memory);
     qtest_add_func("sun4m-ss600mp/lance-in-lebuffer", test_lance_in_lebuffer);
+    qtest_add_func("sun4m-ss600mp/lance-rap", test_lance_rap);
     qtest_add_func("sun4m-ss600mp/ss10-unchanged", test_ss10_unchanged);
 
     return g_test_run();
