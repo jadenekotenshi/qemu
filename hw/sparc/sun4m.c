@@ -117,6 +117,7 @@ struct sun4m_hwdef {
     uint32_t iommu_base_mask;   /* if set: the bits the base register keeps */
     uint32_t iommu_sbcfg_mask;  /* if set: the bits the slot registers keep */
     uint32_t iommu_tlb_data_mask; /* if set: the bits its TLB data keeps */
+    uint32_t le_rap_mask;       /* if set: the bits the lance's RAP keeps */
     uint16_t machine_id;
     uint8_t nvram_machine_id;
     bool timer_read_ahead;      /* a counter read moves on (slavio_timer) */
@@ -332,7 +333,8 @@ static void *iommu_init(hwaddr addr, uint32_t version, uint32_t base_mask,
 static void *sparc32_dma_init(hwaddr dma_base,
                               hwaddr esp_base, qemu_irq espdma_irq,
                               hwaddr le_base, qemu_irq ledma_irq,
-                              hwaddr lebuffer_base, MACAddr *mac)
+                              hwaddr lebuffer_base, uint32_t le_rap_mask,
+                              MACAddr *mac)
 {
     DeviceState *dma;
     ESPDMADeviceState *espdma;
@@ -363,6 +365,9 @@ static void *sparc32_dma_init(hwaddr dma_base,
 
     if (lebuffer_base) {
         qdev_prop_set_uint32(dma, "lebuffer-size", SUN4M_LEBUFFER_SIZE);
+    }
+    if (le_rap_mask) {
+        qdev_prop_set_uint32(DEVICE(lance), "rap-mask", le_rap_mask);
     }
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dma), &error_fatal);
     if (lebuffer_base) {
@@ -1243,7 +1248,7 @@ static void sun4m_hw_init(MachineState *machine)
     sparc32_dma_init(hwdef->dma_base,
                      hwdef->esp_base, slavio_irq[18],
                      hwdef->le_base, slavio_irq[16],
-                     hwdef->lebuffer_base, &hostid);
+                     hwdef->lebuffer_base, hwdef->le_rap_mask, &hostid);
 
     /* SBus level 5 is shared by the framebuffer and the audio chip */
     sbus5_orgate = qdev_new(TYPE_OR_IRQ);
@@ -1895,6 +1900,13 @@ static void ss600mp_class_init(ObjectClass *oc, const void *data)
         .iommu_base_mask = 0xfffffc00,
         .iommu_sbcfg_mask = 0x0003800f,
         .iommu_tlb_data_mask = 0xffffff86,
+        /*
+         * Its lance's register address port keeps bits 1-0, as on the
+         * Am7990 (CSR0-CSR3): the boot PROM writes a walking one to it and
+         * wants them back. The other machines keep the PCnet core's 7 bits
+         * (the drivers select only CSR0-CSR3 either way).
+         */
+        .le_rap_mask = 0x3,
         .max_mem = 0xf00000000ULL,
     };
 

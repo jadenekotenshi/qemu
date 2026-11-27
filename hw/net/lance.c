@@ -46,6 +46,9 @@
 #include "system/system.h"
 
 
+/* the register address port (RDP at 0, RAP at 2) */
+#define LANCE_RAP       2
+
 static void parent_lance_reset(void *opaque, int irq, int level)
 {
     SysBusPCNetState *d = opaque;
@@ -59,6 +62,9 @@ static void lance_mem_write(void *opaque, hwaddr addr,
     SysBusPCNetState *d = opaque;
 
     trace_lance_mem_writew(addr, val & 0xffff);
+    if (addr == LANCE_RAP) {
+        val &= d->rap_mask;
+    }
     pcnet_ioport_writew(&d->state, addr, val & 0xffff);
 }
 
@@ -142,6 +148,12 @@ static const Property lance_properties[] = {
     DEFINE_PROP_LINK("dma", SysBusPCNetState, state.dma_opaque,
                      TYPE_DEVICE, DeviceState *),
     DEFINE_NIC_PROPERTIES(SysBusPCNetState, state.conf),
+    /*
+     * The Am7990's register address port selects one of its four CSRs
+     * and keeps bits 1-0; the PCnet core behind it has 128 CSRs and keeps
+     * bits 6-0, the default here.
+     */
+    DEFINE_PROP_UINT32("rap-mask", SysBusPCNetState, rap_mask, 0x7f),
 };
 
 static void lance_class_init(ObjectClass *klass, const void *data)
