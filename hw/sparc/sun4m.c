@@ -108,6 +108,7 @@ struct sun4m_hwdef {
     hwaddr tcx_base, cs_base, apc_base, aux1_base, aux2_base;
     hwaddr bpp_base, dbri_base, sx_base, cg6_base, mctl_base;
     hwaddr vme_base, lebuffer_base;
+    hwaddr amd_audio_base;      /* if set: the AMD 79C30's 8 registers */
     struct {
         hwaddr reg_base, vram_base;
     } vsimm[MAX_VSIMMS];
@@ -1795,6 +1796,10 @@ static void sun4m_hw_init(MachineState *machine)
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     }
 
+    if (hwdef->amd_audio_base) {
+        create_unimplemented_device("sun-audio", hwdef->amd_audio_base, 8);
+    }
+
     if (hwdef->vme_base) {
         /*
          * The SPARCserver 600MP's VMEbus interface registers (control,
@@ -2117,6 +2122,13 @@ static void ss600mp_class_init(ObjectClass *oc, const void *data)
         .ecc_version  = 0x00000000, /* version 0, implementation 0 */
         .vme_base     = 0xfdf010000ULL,
         .lebuffer_base = 0xef0040000ULL,
+        /*
+         * Its boot PROM has an "audio" node at obio 0x500000 (an AMD
+         * 79C30, eight byte registers), and SunOS 4.1.2's audio driver
+         * attaches to it and writes the chip's registers; QEMU has no
+         * model of the chip. OpenBIOS makes no such node.
+         */
+        .amd_audio_base = 0xff1500000ULL,
         .nvram_machine_id = 0x71,
         .machine_id = ss600mp_id,
         /*
