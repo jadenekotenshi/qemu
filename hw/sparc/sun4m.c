@@ -114,6 +114,9 @@ struct sun4m_hwdef {
     uint64_t max_ram;   /* if set: the RAM the memory controller takes */
     uint32_t ecc_version;
     uint32_t iommu_version;
+    uint32_t iommu_base_mask;   /* if set: the bits the base register keeps */
+    uint32_t iommu_sbcfg_mask;  /* if set: the bits the slot registers keep */
+    uint32_t iommu_tlb_data_mask; /* if set: the bits its TLB data keeps */
     uint16_t machine_id;
     uint8_t nvram_machine_id;
     bool timer_read_ahead;      /* a counter read moves on (slavio_timer) */
@@ -300,13 +303,24 @@ static unsigned long sun4m_load_kernel(const char *kernel_filename,
     return kernel_size;
 }
 
-static void *iommu_init(hwaddr addr, uint32_t version, qemu_irq irq)
+static void *iommu_init(hwaddr addr, uint32_t version, uint32_t base_mask,
+                        uint32_t sbcfg_mask, uint32_t tlb_data_mask,
+                        qemu_irq irq)
 {
     DeviceState *dev;
     SysBusDevice *s;
 
     dev = qdev_new(TYPE_SUN4M_IOMMU);
     qdev_prop_set_uint32(dev, "version", version);
+    if (base_mask) {
+        qdev_prop_set_uint32(dev, "base-mask", base_mask);
+    }
+    if (sbcfg_mask) {
+        qdev_prop_set_uint32(dev, "sbcfg-mask", sbcfg_mask);
+    }
+    if (tlb_data_mask) {
+        qdev_prop_set_uint32(dev, "tlb-data-mask", tlb_data_mask);
+    }
     s = SYS_BUS_DEVICE(dev);
     sysbus_realize_and_unref(s, &error_fatal);
     sysbus_connect_irq(s, 0, irq);
@@ -1117,6 +1131,8 @@ static void sun4m_hw_init(MachineState *machine)
     }
 
     iommu = iommu_init(hwdef->iommu_base, hwdef->iommu_version,
+                       hwdef->iommu_base_mask, hwdef->iommu_sbcfg_mask,
+                       hwdef->iommu_tlb_data_mask,
                        slavio_irq[30]);
     sun4m_iommu_dev = iommu;
     memcpy(sun4m_slavio_irq, slavio_irq, sizeof(slavio_irq));
@@ -1772,6 +1788,19 @@ static void ss600mp_class_init(ObjectClass *oc, const void *data)
          */
         .timer_read_ahead = true,
         .iommu_version = 0x01000000,
+        /*
+         * Its IOMMU keeps all of the page table base address (bits 31-10,
+         * physical address bits 35-14, NetBSD's IOMMU_BAR_IBA) and bits
+         * 17-15 and 3-0 of each SBus slot's configuration register. The
+         * boot PROM writes 0x5a5a5a5a and 0xa5a5a5a5 to them and wants
+         * these bits back; the default masks are the microSPARC-II's (a
+         * 31-bit physical address) and the bits Linux names (SA30, BA8,
+         * bypass). Nothing in QEMU acts on bits 17, 15 and 3 of the slot
+         * registers.
+         */
+        .iommu_base_mask = 0xfffffc00,
+        .iommu_sbcfg_mask = 0x0003800f,
+        .iommu_tlb_data_mask = 0xffffff86,
         .max_mem = 0xf00000000ULL,
     };
 

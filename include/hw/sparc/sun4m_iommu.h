@@ -42,6 +42,9 @@ struct IOMMUState {
     qemu_irq irq;
     bool read_fault_irq; /* interrupt the CPU for a faulting read too */
     uint32_t version;
+    uint32_t base_mask;     /* the bits the page table base register keeps */
+    uint32_t sbcfg_mask;    /* the bits the SBus slot configuration keeps */
+    uint32_t tlb_data_mask; /* the bits the TLB data entries keep */
 };
 typedef struct IOMMUState IOMMUState;
 
