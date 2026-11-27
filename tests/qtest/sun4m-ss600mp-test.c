@@ -33,6 +33,13 @@
  * slave size error bit, which a read of the control register clears.
  * The SS-10's DMA2 reads ID 0xa and keeps more bits.
  *
+ * The 600MP's ESP doesn't keep bit 5 of configuration register 2: the
+ * boot PROM writes a walking one and all ones to it, each followed by a
+ * write elsewhere, and wants the value back without that bit. SunOS's
+ * esp driver tells the chips apart by bits 3-0 of that register and by
+ * configuration register 3, which read back as before. The SS-10's ESP
+ * keeps all eight bits.
+ *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
@@ -59,6 +66,12 @@
 #define ESC_CSR_MASK    0x00042b90
 #define DMA_SLAVE_ERR   0x00000040
 #define DMA_A_LOADED    0x04000000
+#define ESP_REGS        0xef0080000ULL  /* behind the ESC, 4 bytes apart */
+#define SS10_ESP_REGS   0xef0800000ULL
+#define ESP_CFG1        0x8
+#define ESP_CFG2        0xb
+#define ESP_CFG3        0xc
+#define ESP_CFG2_MASK   0xdf
 /* the system interrupt pending register of the slavio interrupt controller */
 #define INTCTL_PENDING  0xff1410000ULL
 #define IRQ_LE          (1u << 16)
@@ -417,6 +430,39 @@ static void test_dma_size_error(void)
     qtest_quit(qts);
 }
 
+static void test_esp_cfg2(void)
+{
+    QTestState *qts = qtest_init("-machine SS-600MP -m 64");
+    uint32_t bit;
+
+    /* as the PROM does it: a walking one, then all ones */
+    for (bit = 1; bit <= 0x100; bit <<= 1) {
+        uint8_t val = bit == 0x100 ? 0xff : bit;
+
+        qtest_writeb(qts, ESP_REGS + ESP_CFG2 * 4, val);
+        qtest_writel(qts, LEBUFFER, ~(uint32_t)val);
+        g_assert_cmphex(qtest_readb(qts, ESP_REGS + ESP_CFG2 * 4), ==,
+                        val & ESP_CFG2_MASK);
+    }
+    /* configuration register 1 keeps all eight */
+    qtest_writeb(qts, ESP_REGS + ESP_CFG1 * 4, 0xff);
+    g_assert_cmphex(qtest_readb(qts, ESP_REGS + ESP_CFG1 * 4), ==, 0xff);
+    /* SunOS's esp attach: config 2 bits 3-0, then config 3 */
+    qtest_writeb(qts, ESP_REGS + ESP_CFG2 * 4, 0);
+    qtest_writeb(qts, ESP_REGS + ESP_CFG2 * 4, 0xa);
+    g_assert_cmphex(qtest_readb(qts, ESP_REGS + ESP_CFG2 * 4) & 0xf, ==, 0xa);
+    qtest_writeb(qts, ESP_REGS + ESP_CFG3 * 4, 0);
+    qtest_writeb(qts, ESP_REGS + ESP_CFG3 * 4, 5);
+    g_assert_cmphex(qtest_readb(qts, ESP_REGS + ESP_CFG3 * 4), ==, 5);
+    qtest_quit(qts);
+
+    /* the SS-10's ESP keeps bit 5 */
+    qts = qtest_init("-machine SS-10 -m 64");
+    qtest_writeb(qts, SS10_ESP_REGS + ESP_CFG2 * 4, 0xff);
+    g_assert_cmphex(qtest_readb(qts, SS10_ESP_REGS + ESP_CFG2 * 4), ==, 0xff);
+    qtest_quit(qts);
+}
+
 static void test_ss10_unchanged(void)
 {
     QTestState *qts = qtest_init("-machine SS-10 -m 64");
@@ -442,6 +488,7 @@ int main(int argc, char **argv)
     qtest_add_func("sun4m-ss600mp/dma-csr", test_dma_csr);
     qtest_add_func("sun4m-ss600mp/dma-count", test_dma_count);
     qtest_add_func("sun4m-ss600mp/dma-size-error", test_dma_size_error);
+    qtest_add_func("sun4m-ss600mp/esp-cfg2", test_esp_cfg2);
     qtest_add_func("sun4m-ss600mp/ss10-unchanged", test_ss10_unchanged);
 
     return g_test_run();
