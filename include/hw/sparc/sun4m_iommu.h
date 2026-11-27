@@ -54,4 +54,7 @@ DECLARE_INSTANCE_CHECKER(IOMMUState, SUN4M_IOMMU,
 
 #define TYPE_SUN4M_IOMMU_MEMORY_REGION "sun4m-iommu-memory-region"
 
+void sun4m_iommu_cpu_write_error(IOMMUState *s, hwaddr addr, unsigned size,
+                                 unsigned mid, bool supervisor);
+
 #endif

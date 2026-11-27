@@ -121,6 +121,7 @@ struct sun4m_hwdef {
     uint16_t machine_id;
     uint8_t nvram_machine_id;
     bool timer_read_ahead;      /* a counter read moves on (slavio_timer) */
+    bool sbus_bus_errors;       /* buserr-trap, SBus write errors (M-to-S) */
 };
 
 struct Sun4mMachineClass {
@@ -994,8 +995,23 @@ static void sun4m_set_solaris_smp_idle(Object *obj, bool value, Error **errp)
     sun4m_solaris_smp_idle = value;
 }
 
+/*
+ * On the SS-600MP a CPU store to the SBus that the SBus answers with an error
+ * acknowledge comes back as an M-to-S write error in the IOMMU's AFSR and
+ * AFAR, with an interrupt; the CPU reports nothing itself.
+ */
+static bool sun4m_cpu_store_error(void *opaque, hwaddr addr, unsigned size,
+                                  unsigned mid, bool supervisor)
+{
+    if ((addr >> 32) != 0xe) {
+        return false;
+    }
+    sun4m_iommu_cpu_write_error(opaque, addr, size, mid, supervisor);
+    return true;
+}
+
 static DeviceState *cpu_devinit(const char *cpu_type, unsigned int id,
-                                uint64_t prom_addr)
+                                uint64_t prom_addr, bool buserr_trap)
 {
     SPARCCPU *cpu;
     CPUSPARCState *env;
@@ -1008,6 +1024,10 @@ static DeviceState *cpu_devinit(const char *cpu_type, unsigned int id,
     qemu_register_reset(sun4m_cpu_reset, cpu);
     object_property_set_bool(OBJECT(cpu), "start-powered-off", id != 0,
                              &error_abort);
+    if (buserr_trap) {
+        object_property_set_bool(OBJECT(cpu), "buserr-trap", true,
+                                 &error_abort);
+    }
     qdev_init_gpio_in_named(cpudev, cpu_set_irq, "pil", MAX_PILS);
     qdev_realize_and_unref(cpudev, NULL, &error_fatal);
     cpu_sparc_set_id(env, id);
@@ -1184,7 +1204,8 @@ static void sun4m_hw_init(MachineState *machine)
 
     /* init CPUs */
     for(i = 0; i < smp_cpus; i++) {
-        cpus[i] = cpu_devinit(machine->cpu_type, i, hwdef->slavio_base);
+        cpus[i] = cpu_devinit(machine->cpu_type, i, hwdef->slavio_base,
+                              hwdef->sbus_bus_errors);
         /* With more CPUs, one gives another work without an interrupt */
         SPARC_CPU(cpus[i])->env.sunos_idle = sun4m_sunos_idle && smp_cpus == 1;
         SPARC_CPU(cpus[i])->env.solaris_idle = sun4m_solaris_idle &&
@@ -1235,6 +1256,13 @@ static void sun4m_hw_init(MachineState *machine)
                        slavio_irq[30]);
     sun4m_iommu_dev = iommu;
     memcpy(sun4m_slavio_irq, slavio_irq, sizeof(slavio_irq));
+
+    if (hwdef->sbus_bus_errors) {
+        for (i = 0; i < smp_cpus; i++) {
+            SPARC_CPU(cpus[i])->store_error = sun4m_cpu_store_error;
+            SPARC_CPU(cpus[i])->store_error_opaque = iommu;
+        }
+    }
 
     if (hwdef->iommu_pad_base) {
         /* On the real hardware (SS-5, LX) the MMU is not padded, but aliased.
@@ -1886,6 +1914,14 @@ static void ss600mp_class_init(ObjectClass *oc, const void *data)
          * where a read takes longer than the 500 ns tick.
          */
         .timer_read_ahead = true,
+        /*
+         * Its boot PROM reads and writes the offsets of the lance's page
+         * the lance doesn't decode and wants each load to trap with a bus
+         * error in the SFSR, with the MMU off and through the MMU bypass
+         * ASIs, and each store to come back as an M-to-S write error in
+         * the IOMMU's AFSR and AFAR with a level 15 interrupt.
+         */
+        .sbus_bus_errors = true,
         .iommu_version = 0x01000000,
         /*
          * Its IOMMU keeps all of the page table base address (bits 31-10,
