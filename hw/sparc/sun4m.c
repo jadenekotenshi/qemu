@@ -118,6 +118,7 @@ struct sun4m_hwdef {
     uint32_t iommu_base_mask;   /* if set: the bits the base register keeps */
     uint32_t iommu_sbcfg_mask;  /* if set: the bits the slot registers keep */
     uint32_t iommu_tlb_data_mask; /* if set: the bits its TLB data keeps */
+    bool iommu_enable_bit;      /* the IOMMU's enable bit turns it off */
     uint32_t le_rap_mask;       /* if set: the bits the lance's RAP keeps */
     bool le_am7990;             /* the lance receives as the Am7990 */
     uint16_t machine_id;
@@ -311,7 +312,7 @@ static unsigned long sun4m_load_kernel(const char *kernel_filename,
 
 static void *iommu_init(hwaddr addr, uint32_t version, uint32_t base_mask,
                         uint32_t sbcfg_mask, uint32_t tlb_data_mask,
-                        qemu_irq irq)
+                        bool enable_bit, qemu_irq irq)
 {
     DeviceState *dev;
     SysBusDevice *s;
@@ -326,6 +327,9 @@ static void *iommu_init(hwaddr addr, uint32_t version, uint32_t base_mask,
     }
     if (tlb_data_mask) {
         qdev_prop_set_uint32(dev, "tlb-data-mask", tlb_data_mask);
+    }
+    if (enable_bit) {
+        qdev_prop_set_bit(dev, "enable-bit", true);
     }
     s = SYS_BUS_DEVICE(dev);
     sysbus_realize_and_unref(s, &error_fatal);
@@ -1349,7 +1353,7 @@ static void sun4m_hw_init(MachineState *machine)
 
     iommu = iommu_init(hwdef->iommu_base, hwdef->iommu_version,
                        hwdef->iommu_base_mask, hwdef->iommu_sbcfg_mask,
-                       hwdef->iommu_tlb_data_mask,
+                       hwdef->iommu_tlb_data_mask, hwdef->iommu_enable_bit,
                        slavio_irq[30]);
     sun4m_iommu_dev = iommu;
     memcpy(sun4m_slavio_irq, slavio_irq, sizeof(slavio_irq));
@@ -2039,6 +2043,13 @@ static void ss600mp_class_init(ObjectClass *oc, const void *data)
         .iommu_base_mask = 0xfffffc00,
         .iommu_sbcfg_mask = 0x0003800f,
         .iommu_tlb_data_mask = 0xffffff86,
+        /*
+         * Its boot PROM's ESP DMA read test turns the IOMMU off and gives
+         * the ESC physical addresses. The other machines translate
+         * whatever the enable bit says (their firmware and OSes turn the
+         * IOMMU on before any DVMA).
+         */
+        .iommu_enable_bit = true,
         /*
          * Its lance's register address port keeps bits 1-0, as on the
          * Am7990 (CSR0-CSR3): the boot PROM writes a walking one to it and

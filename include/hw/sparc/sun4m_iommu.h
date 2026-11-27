@@ -45,6 +45,11 @@ struct IOMMUState {
     uint32_t base_mask;     /* the bits the page table base register keeps */
     uint32_t sbcfg_mask;    /* the bits the SBus slot configuration keeps */
     uint32_t tlb_data_mask; /* the bits the TLB data entries keep */
+    /*
+     * Honour the control register's enable bit: with it clear, DVMA
+     * addresses go to memory untranslated.
+     */
+    bool enable_bit;
 };
 typedef struct IOMMUState IOMMUState;
 

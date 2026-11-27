@@ -366,6 +366,15 @@ static IOMMUTLBEntry sun4m_translate_iommu(IOMMUMemoryRegion *iommu,
     };
 
     page = addr & IOMMU_PAGE_MASK;
+    if (is->enable_bit && !(is->regs[IOMMU_CTRL] & IOMMU_CTRL_ENAB)) {
+        /* Turned off: DVMA addresses are physical addresses */
+        trace_sun4m_iommu_bypass(addr);
+        ret.iova = page;
+        ret.translated_addr = page;
+        ret.addr_mask = ~IOMMU_PAGE_MASK;
+        ret.perm = IOMMU_RW;
+        return ret;
+    }
     pte = iommu_page_get_flags(is, page);
     if (!(pte & IOPTE_VALID)) {
         iommu_bad_addr(is, page, is_write);
@@ -440,6 +449,8 @@ static const Property iommu_properties[] = {
     DEFINE_PROP_UINT32("sbcfg-mask", IOMMUState, sbcfg_mask,
                        IOMMU_SBCFG_MASK),
     DEFINE_PROP_UINT32("tlb-data-mask", IOMMUState, tlb_data_mask, 0xffffffff),
+    /* the control register's enable bit turns translation on and off */
+    DEFINE_PROP_BOOL("enable-bit", IOMMUState, enable_bit, false),
 };
 
 static void iommu_class_init(ObjectClass *klass, const void *data)
