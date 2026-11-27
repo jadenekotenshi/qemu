@@ -666,6 +666,100 @@ struct AFXState {
     MemoryRegion mem;
 };
 
+/*
+ * The SPARCserver 600MP's VMEbus interface registers: control, AFAR and
+ * AFSR (NetBSD's vmereg.h). The control register keeps its four enable
+ * bits: I/O cache, VME slave, loopback and VMEbus reset (bits 31-28);
+ * its implementation number (bits 3-0) reads 0. The boot PROM writes a
+ * walking one and all ones to it and wants these bits back. There is no
+ * VMEbus or I/O cache behind them; the fault registers read 0 and the
+ * rest of the page is ignored, as before.
+ */
+#define TYPE_SUN4M_VME "sun4m-vme"
+OBJECT_DECLARE_SIMPLE_TYPE(Sun4mVMEState, SUN4M_VME)
+
+#define VME_REGS_SIZE   0x1000
+#define VME_CR          0x0
+#define VME_CR_MASK     0xf0000000
+
+struct Sun4mVMEState {
+    SysBusDevice parent_obj;
+
+    MemoryRegion iomem;
+    uint32_t cr;
+};
+
+static uint64_t sun4m_vme_read(void *opaque, hwaddr addr, unsigned size)
+{
+    Sun4mVMEState *s = opaque;
+
+    return addr == VME_CR ? s->cr : 0;
+}
+
+static void sun4m_vme_write(void *opaque, hwaddr addr, uint64_t val,
+                            unsigned size)
+{
+    Sun4mVMEState *s = opaque;
+
+    if (addr == VME_CR) {
+        s->cr = val & VME_CR_MASK;
+    }
+}
+
+static const MemoryRegionOps sun4m_vme_ops = {
+    .read = sun4m_vme_read,
+    .write = sun4m_vme_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid = {
+        .min_access_size = 1,
+        .max_access_size = 8,
+    },
+    .impl = {
+        .min_access_size = 4,
+        .max_access_size = 4,
+    },
+};
+
+static void sun4m_vme_reset(DeviceState *d)
+{
+    SUN4M_VME(d)->cr = 0;
+}
+
+static void sun4m_vme_init(Object *obj)
+{
+    Sun4mVMEState *s = SUN4M_VME(obj);
+
+    memory_region_init_io(&s->iomem, obj, &sun4m_vme_ops, s, "sun-vme",
+                          VME_REGS_SIZE);
+    sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->iomem);
+}
+
+static const VMStateDescription vmstate_sun4m_vme = {
+    .name = TYPE_SUN4M_VME,
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32(cr, Sun4mVMEState),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static void sun4m_vme_class_init(ObjectClass *oc, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(oc);
+
+    device_class_set_legacy_reset(dc, sun4m_vme_reset);
+    dc->vmsd = &vmstate_sun4m_vme;
+}
+
+static const TypeInfo sun4m_vme_info = {
+    .name          = TYPE_SUN4M_VME,
+    .parent        = TYPE_SYS_BUS_DEVICE,
+    .instance_size = sizeof(Sun4mVMEState),
+    .instance_init = sun4m_vme_init,
+    .class_init    = sun4m_vme_class_init,
+};
+
 /* SS-5 TCX AFX register */
 static void afx_init(hwaddr addr)
 {
@@ -1465,11 +1559,11 @@ static void sun4m_hw_init(MachineState *machine)
         /*
          * The SPARCserver 600MP's VMEbus interface registers (control,
          * AFSR, AFAR), which SunOS 4.1.2 sets up through the MMU bypass
-         * before its banner. No VMEbus model: reads 0, writes ignored, and
-         * the VMEbus spaces themselves stay empty, so the kernel's probes
-         * for VME devices find none.
+         * before its banner. No VMEbus model: the control register keeps
+         * its enable bits (TYPE_SUN4M_VME), the VMEbus spaces themselves
+         * stay empty, so the kernel's probes for VME devices find none.
          */
-        create_unimplemented_device("sun-vme", hwdef->vme_base, 0x1000);
+        sysbus_create_simple(TYPE_SUN4M_VME, hwdef->vme_base, NULL);
     }
 
     if (hwdef->bpp_base) {
@@ -2093,6 +2187,7 @@ static void sun4m_register_types(void)
 {
     type_register_static(&idreg_info);
     type_register_static(&afx_info);
+    type_register_static(&sun4m_vme_info);
     type_register_static(&prom_info);
     type_register_static(&ram_info);
 }
