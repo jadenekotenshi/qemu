@@ -1401,8 +1401,11 @@ void esp_reg_write(ESPState *s, uint32_t saddr, uint64_t val)
         break;
     case ESP_WBUSID ... ESP_WSYNO:
         break;
+    case ESP_CFG2:
+        s->rregs[saddr] = val & s->cfg2_mask;
+        break;
     case ESP_CFG1:
-    case ESP_CFG2: case ESP_CFG3:
+    case ESP_CFG3:
     case ESP_RES3: case ESP_RES4:
         s->rregs[saddr] = val;
         break;
@@ -1706,6 +1709,7 @@ static void sysbus_esp_realize(DeviceState *dev, Error **errp)
     sysbus_init_irq(sbd, &s->drq_irq);
     assert(sysbus->it_shift != -1);
     s->irq_latency_ns = (int64_t)sysbus->irq_latency_us * SCALE_US;
+    s->cfg2_mask = sysbus->cfg2_mask;
 
     s->chip_id = TCHI_FAS100A;
     memory_region_init_io(&sysbus->iomem, OBJECT(sysbus), &sysbus_esp_mem_ops,
@@ -1738,6 +1742,11 @@ static void sysbus_esp_init(Object *obj)
 static const Property sysbus_esp_properties[] = {
     /* How long after an event its interrupt comes, 0 = at once */
     DEFINE_PROP_UINT32("irq-latency-us", SysBusESPState, irq_latency_us, 0),
+    /*
+     * The bits configuration register 2 keeps. The SS-600MP's ESP doesn't
+     * keep bit 5 (0xdf), which its boot PROM checks; the others keep all.
+     */
+    DEFINE_PROP_UINT8("cfg2-mask", SysBusESPState, cfg2_mask, 0xff),
 };
 
 static const VMStateDescription vmstate_sysbus_esp_scsi = {
@@ -1778,6 +1787,7 @@ static void esp_init(Object *obj)
 
     fifo8_create(&s->fifo, ESP_FIFO_SZ);
     fifo8_create(&s->cmdfifo, ESP_CMDFIFO_SZ);
+    s->cfg2_mask = 0xff;
     s->irq_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, esp_irq_timer_cb, s);
 }
 

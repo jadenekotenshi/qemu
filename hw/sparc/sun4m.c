@@ -125,6 +125,7 @@ struct sun4m_hwdef {
     bool timer_read_ahead;      /* a counter read moves on (slavio_timer) */
     bool sbus_bus_errors;       /* buserr-trap, SBus write errors (M-to-S) */
     bool esp_dma_esc;           /* the SCSI DMA is the ESC gate array */
+    uint8_t esp_cfg2_mask;      /* if set: the bits the ESP's config 2 keeps */
 };
 
 struct Sun4mMachineClass {
@@ -338,7 +339,8 @@ static void *sparc32_dma_init(hwaddr dma_base,
                               hwaddr esp_base, qemu_irq espdma_irq,
                               hwaddr le_base, qemu_irq ledma_irq,
                               hwaddr lebuffer_base, uint32_t le_rap_mask,
-                              bool le_am7990, bool esp_dma_esc, MACAddr *mac)
+                              bool le_am7990, bool esp_dma_esc,
+                              uint8_t esp_cfg2_mask, MACAddr *mac)
 {
     DeviceState *dma;
     ESPDMADeviceState *espdma;
@@ -378,6 +380,9 @@ static void *sparc32_dma_init(hwaddr dma_base,
     }
     if (esp_dma_esc) {
         qdev_prop_set_bit(DEVICE(espdma), "esc", true);
+    }
+    if (esp_cfg2_mask) {
+        qdev_prop_set_uint8(DEVICE(esp), "cfg2-mask", esp_cfg2_mask);
     }
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dma), &error_fatal);
     if (lebuffer_base) {
@@ -1364,7 +1369,8 @@ static void sun4m_hw_init(MachineState *machine)
                      hwdef->esp_base, slavio_irq[18],
                      hwdef->le_base, slavio_irq[16],
                      hwdef->lebuffer_base, hwdef->le_rap_mask,
-                     hwdef->le_am7990, hwdef->esp_dma_esc, &hostid);
+                     hwdef->le_am7990, hwdef->esp_dma_esc,
+                     hwdef->esp_cfg2_mask, &hostid);
 
     /* SBus level 5 is shared by the framebuffer and the audio chip */
     sbus5_orgate = qdev_new(TYPE_OR_IRQ);
@@ -2053,6 +2059,15 @@ static void ss600mp_class_init(ObjectClass *oc, const void *data)
          * and set the slave size error bit.
          */
         .esp_dma_esc = true,
+        /*
+         * Its ESP doesn't keep bit 5 of configuration register 2: the
+         * boot PROM writes a walking one and all ones to it and wants each
+         * back without that bit. SunOS's esp driver tells the chips apart
+         * by bits 3-0 of that register and by configuration register 3,
+         * so it sees the same chip as before. The other machines keep all
+         * eight bits.
+         */
+        .esp_cfg2_mask = 0xdf,
         .max_mem = 0xf00000000ULL,
     };
 
