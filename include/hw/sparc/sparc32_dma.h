@@ -35,6 +35,11 @@ struct ESPDMADeviceState {
     DMADeviceState parent_obj;
 
     SysBusESPState esp;
+    /*
+     * With the ESC: the ESP's registers as the board maps them, behind
+     * the ESC, which takes only byte accesses there (sysbus MMIO 1).
+     */
+    MemoryRegion esc_esp;
 };
 
 #define TYPE_SPARC32_LEDMA_DEVICE "sparc32-ledma"

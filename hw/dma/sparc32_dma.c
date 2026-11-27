@@ -417,6 +417,55 @@ static void sparc32_espdma_device_init(Object *obj)
     object_initialize_child(obj, "esp", &es->esp, TYPE_SYSBUS_ESP);
 }
 
+/*
+ * The ESP's registers behind the ESC: a byte access goes to the ESP, any
+ * other size is answered with an error acknowledge and sets the slave
+ * size error bit, as for the ESC's own registers.
+ */
+static MemTxResult esc_esp_read(void *opaque, hwaddr addr, uint64_t *data,
+                                unsigned size, MemTxAttrs attrs)
+{
+    ESPDMADeviceState *es = opaque;
+    DMADeviceState *s = SPARC32_DMA_DEVICE(es);
+
+    if (size != 1) {
+        s->dmaregs[0] |= DMA_SLAVE_ERR;
+        trace_sparc32_dma_esc_esp_size_error(addr, size);
+        return MEMTX_ERROR;
+    }
+    *data = esp_reg_read(&es->esp.esp, addr >> es->esp.it_shift);
+    return MEMTX_OK;
+}
+
+static MemTxResult esc_esp_write(void *opaque, hwaddr addr, uint64_t data,
+                                 unsigned size, MemTxAttrs attrs)
+{
+    ESPDMADeviceState *es = opaque;
+    DMADeviceState *s = SPARC32_DMA_DEVICE(es);
+
+    if (size != 1) {
+        s->dmaregs[0] |= DMA_SLAVE_ERR;
+        trace_sparc32_dma_esc_esp_size_error(addr, size);
+        return MEMTX_ERROR;
+    }
+    esp_reg_write(&es->esp.esp, addr >> es->esp.it_shift, data);
+    return MEMTX_OK;
+}
+
+static const MemoryRegionOps esc_esp_ops = {
+    .read_with_attrs = esc_esp_read,
+    .write_with_attrs = esc_esp_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid = {
+        .min_access_size = 1,
+        .max_access_size = 8,
+    },
+    .impl = {
+        .min_access_size = 1,
+        .max_access_size = 8,
+    },
+};
+
 static void sparc32_espdma_device_realize(DeviceState *dev, Error **errp)
 {
     DMADeviceState *s = SPARC32_DMA_DEVICE(dev);
@@ -434,6 +483,12 @@ static void sparc32_espdma_device_realize(DeviceState *dev, Error **errp)
     sysbus->it_shift = 2;
     esp->dma_enabled = 1;
     sysbus_realize(SYS_BUS_DEVICE(sysbus), &error_fatal);
+
+    if (s->esc) {
+        memory_region_init_io(&es->esc_esp, OBJECT(s), &esc_esp_ops, es,
+                              "esc-esp", ESP_REGS << sysbus->it_shift);
+        sysbus_init_mmio(SYS_BUS_DEVICE(dev), &es->esc_esp);
+    }
 }
 
 static void sparc32_espdma_device_class_init(ObjectClass *klass,
