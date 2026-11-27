@@ -3,8 +3,9 @@
  *
  * SunOS 4.1.2's kernel sets up the 600MP's VMEbus interface at physical
  * 0xf.df01_0000 (control, AFSR, AFAR) through the MMU bypass ASI before
- * its banner; the machine has them as an unimplemented device (reads 0,
- * writes ignored).
+ * its banner. The control register keeps its four enable bits (31-28),
+ * which the boot PROM writes and reads back; its implementation number,
+ * the fault registers and the rest of the page read 0.
  *
  * The 600MP's lance works in a 128 KB buffer memory of its own below its
  * registers (the "lebuffer" node, SBus slot f offset 0x40000), not through
@@ -21,6 +22,7 @@
 #include "libqtest.h"
 
 #define VME_REGS        0xfdf010000ULL
+#define VME_CR_MASK     0xf0000000      /* I/O cache, slave, loopback, reset */
 #define LEBUFFER        0xef0040000ULL
 #define LEBUFFER_SIZE   0x20000
 #define LE_RDP          0xef0060000ULL
@@ -71,12 +73,27 @@ static void test_vme_regs(void)
     QTestState *qts = qtest_init("-machine SS-600MP -m 64");
     g_autofree char *mtree = qtest_hmp(qts, "info mtree");
 
+    uint32_t bit;
+
     g_assert_true(has_region(mtree, "0000000fdf010000-0000000fdf010fff "
-                             "(prio -1000, i/o): sun-vme"));
-    qtest_writel(qts, VME_REGS, 0x40000000);
+                             "(prio 0, i/o): sun-vme"));
     g_assert_cmphex(qtest_readl(qts, VME_REGS), ==, 0);
+    /* as the PROM does it: a walking one, then all ones */
+    for (bit = 1; bit; bit <<= 1) {
+        qtest_writel(qts, VME_REGS, bit);
+        g_assert_cmphex(qtest_readl(qts, VME_REGS), ==, bit & VME_CR_MASK);
+    }
+    qtest_writel(qts, VME_REGS, 0xffffffff);
+    g_assert_cmphex(qtest_readl(qts, VME_REGS), ==, VME_CR_MASK);
     g_assert_cmphex(qtest_readl(qts, VME_REGS + 4), ==, 0);
     g_assert_cmphex(qtest_readl(qts, VME_REGS + 8), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, VME_REGS + 0x10), ==, 0);
+    /* what SunOS 4.1.2 writes, the slave enable bit */
+    qtest_writel(qts, VME_REGS, 0x40000000);
+    g_assert_cmphex(qtest_readl(qts, VME_REGS), ==, 0x40000000);
+    qtest_qmp_assert_success(qts, "{ 'execute': 'system_reset' }");
+    qtest_qmp_eventwait(qts, "RESET");
+    g_assert_cmphex(qtest_readl(qts, VME_REGS), ==, 0);
     qtest_quit(qts);
 }
 
