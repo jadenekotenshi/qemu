@@ -25,6 +25,7 @@
 #include "qemu/osdep.h"
 #include "qemu/units.h"
 #include "qemu/cutils.h"
+#include "qemu/log.h"
 #include "qapi/error.h"
 #include "qemu/datadir.h"
 #include "target/sparc/cpu.h"
@@ -127,6 +128,7 @@ struct sun4m_hwdef {
     bool sbus_bus_errors;       /* buserr-trap, SBus write errors (M-to-S) */
     bool esp_dma_esc;           /* the SCSI DMA is the ESC gate array */
     uint8_t esp_cfg2_mask;      /* if set: the bits the ESP's config 2 keeps */
+    bool mbus_mxcc;             /* an MXCC's registers in its MBus space */
 };
 
 struct Sun4mMachineClass {
@@ -1215,6 +1217,100 @@ static const MemoryRegionOps dbri_prom_ops = {
     },
 };
 
+/*
+ * A SuperSPARC module with an MXCC answers in its MBus module space too:
+ * module ID n has the 16 MB at 0xf.f000_0000 + (n << 24), and the MXCC's
+ * registers, which its CPU reaches through ASI 2 at 0x01c0_0000, are at
+ * offset 0x00c0_0000 there. SunOS's sun4m mmu.h has the control register
+ * at ASI 2 0x01c0_0a04 (MXCC_CNTL) and the error register at 0x01c0_0e00
+ * (MXCC_ERROR). The SS-600MP's boot PROM reads and writes the control
+ * register of the module it runs on at 0xf.f8c0_0a04 through the MMU
+ * bypass ASI. This is the state ASI 2 reaches: the control, error,
+ * module reset and port address registers; the rest reads 0.
+ */
+#define MXCC_MBUS_BASE      0xff0000000ULL
+#define MXCC_MBUS_OFFSET    0x00c00000
+#define MXCC_MBUS_SIZE      0x1000
+
+static uint64_t *mxcc_mbus_reg(CPUSPARCState *env, hwaddr addr)
+{
+    switch (addr & ~7) {
+    case 0xa00:     /* control */
+        return &env->mxccregs[3];
+    case 0xc00:     /* module reset */
+        return &env->mxccregs[5];
+    case 0xe00:     /* error */
+        return &env->mxccregs[6];
+    case 0xf00:     /* MBus port address */
+        return &env->mxccregs[7];
+    default:
+        return NULL;
+    }
+}
+
+static uint64_t mxcc_mbus_read(void *opaque, hwaddr addr, unsigned size)
+{
+    CPUSPARCState *env = &SPARC_CPU(opaque)->env;
+    uint64_t *reg = mxcc_mbus_reg(env, addr);
+    uint64_t val = 0;
+
+    if (!reg) {
+        qemu_log_mask(LOG_UNIMP, "mxcc-mbus: read of unimplemented "
+                      "register 0x%" HWADDR_PRIx "\n", addr);
+    } else if (size == 8) {
+        val = *reg;
+    } else {
+        val = extract64(*reg, (addr & 4) ? 0 : 32, 32);
+    }
+    trace_sun4m_mxcc_mbus_read(addr, size, val);
+    return val;
+}
+
+static void mxcc_mbus_write(void *opaque, hwaddr addr, uint64_t val,
+                            unsigned size)
+{
+    CPUSPARCState *env = &SPARC_CPU(opaque)->env;
+    uint64_t *reg = mxcc_mbus_reg(env, addr);
+    uint64_t mask = size == 8 ? ~0ULL :
+                    (addr & 4) ? 0xffffffffULL : 0xffffffff00000000ULL;
+
+    trace_sun4m_mxcc_mbus_write(addr, size, val);
+    if (size == 4 && !(addr & 4)) {
+        val <<= 32;
+    }
+    if (!reg || reg == &env->mxccregs[5]) {
+        qemu_log_mask(LOG_UNIMP, "mxcc-mbus: write of unimplemented "
+                      "register 0x%" HWADDR_PRIx "\n", addr);
+    } else if (reg == &env->mxccregs[6]) {
+        /* writing a 1 clears an error bit, as through ASI 2 */
+        *reg &= ~(val & mask);
+    } else {
+        *reg = (*reg & ~mask) | (val & mask);
+    }
+}
+
+static const MemoryRegionOps mxcc_mbus_ops = {
+    .read = mxcc_mbus_read,
+    .write = mxcc_mbus_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid = {
+        .min_access_size = 4,
+        .max_access_size = 8,
+    },
+};
+
+static void mxcc_mbus_init(SPARCCPU *cpu)
+{
+    CPUSPARCState *env = &cpu->env;
+    MemoryRegion *mr = g_new(MemoryRegion, 1);
+    unsigned int mid = (env->mxccregs[7] >> 24) & 0xf;
+
+    memory_region_init_io(mr, OBJECT(cpu), &mxcc_mbus_ops, cpu, "mxcc-mbus",
+                          MXCC_MBUS_SIZE);
+    memory_region_add_subregion(get_system_memory(), MXCC_MBUS_BASE +
+                                ((hwaddr)mid << 24) + MXCC_MBUS_OFFSET, mr);
+}
+
 static void dummy_fdc_tc(void *opaque, int irq, int level)
 {
 }
@@ -1314,6 +1410,9 @@ static void sun4m_hw_init(MachineState *machine)
         /* That loop wakes a CPU when another queues work for it */
         SPARC_CPU(cpus[i])->env.solaris_idle_mp = sun4m_solaris_smp_idle &&
                                                   smp_cpus > 1;
+        if (hwdef->mbus_mxcc && SPARC_CPU(cpus[i])->env.def.mxcc_version) {
+            mxcc_mbus_init(SPARC_CPU(cpus[i]));
+        }
     }
 
     /* Create and map RAM frontend */
@@ -2084,6 +2183,12 @@ static void ss600mp_class_init(ObjectClass *oc, const void *data)
          * eight bits.
          */
         .esp_cfg2_mask = 0xdf,
+        /*
+         * Its boot PROM reads and writes the MXCC control register of the
+         * module it runs on through the module's MBus space. The other
+         * machines' boot PROMs and OSes use ASI 2 only.
+         */
+        .mbus_mxcc = true,
         .max_mem = 0xf00000000ULL,
     };
 

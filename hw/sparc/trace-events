@@ -3,6 +3,8 @@
 # sun4m.c
 sun4m_cpu_set_irq_raise(int level) "Raise CPU IRQ %d"
 sun4m_cpu_set_irq_lower(int level) "Lower CPU IRQ %d"
+sun4m_mxcc_mbus_read(uint64_t addr, unsigned size, uint64_t val) "MXCC reg[0x%"PRIx64"] size %u read 0x%"PRIx64
+sun4m_mxcc_mbus_write(uint64_t addr, unsigned size, uint64_t val) "MXCC reg[0x%"PRIx64"] size %u write 0x%"PRIx64
 
 
 # sun4m_iommu.c
