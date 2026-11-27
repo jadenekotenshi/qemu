@@ -45,6 +45,13 @@
  * size error bit, as for its own registers. The SS-10 maps the ESP
  * directly.
  *
+ * The boot PROM's ESP DMA read test puts the ESP in chip test mode with
+ * target mode forced and gives it Send Data with DMA, with the IOMMU
+ * turned off: the ESC reads the bytes from physical memory, counts its
+ * byte count down to zero and sets its transfer count zero bit; the ESP
+ * puts the first byte on the bus and keeps the rest in its FIFO. The
+ * SS-10's ESP takes the command as illegal.
+ *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
@@ -77,6 +84,22 @@
 #define ESP_CFG2        0xb
 #define ESP_CFG3        0xc
 #define ESP_CFG2_MASK   0xdf
+#define ESP_TCLO        0x0
+#define ESP_TCMID       0x1
+#define ESP_FIFO        0x2
+#define ESP_CMD         0x3
+#define ESP_STAT        0x4
+#define ESP_FLAGS       0x7
+#define ESP_TEST        0xa
+#define ESP_CFG1_CHTEST 0x08
+#define ESP_TEST_TARGET 0x01
+#define ESP_SNDDATA_DMA 0xa2
+#define ESP_STAT_TC     0x10
+#define ESP_STAT_INT    0x80
+#define ESC_RESET       0x00000080
+#define ESC_ENDVMA      0x00000200
+#define ESC_TCZERO      0x00001000
+#define IOMMU_CTRL      0xfe0000000ULL
 /* the system interrupt pending register of the slavio interrupt controller */
 #define INTCTL_PENDING  0xff1410000ULL
 #define IRQ_LE          (1u << 16)
@@ -510,6 +533,106 @@ static void test_esp_size_error(void)
     qtest_quit(qts);
 }
 
+static void esp_writeb(QTestState *qts, uint64_t base, int reg, uint8_t val)
+{
+    qtest_writeb(qts, base + reg * 4, val);
+}
+
+static uint8_t esp_readb(QTestState *qts, uint64_t base, int reg)
+{
+    return qtest_readb(qts, base + reg * 4);
+}
+
+static void test_esp_dma_read(void)
+{
+    QTestState *qts = qtest_init("-machine SS-600MP -m 64");
+    const uint32_t mem = 0x1003;        /* the PROM uses odd addresses too */
+    uint32_t n, i;
+
+    for (n = 1; n <= 16; n++) {
+        /* as the PROM does it: bytes 1, 2, ... in physical memory */
+        for (i = 0; i < 32; i++) {
+            qtest_writeb(qts, mem + i, i + 1);
+        }
+        qtest_writel(qts, IOMMU_CTRL, 0);
+        qtest_writel(qts, DMA_CSR, ESC_RESET);
+        qtest_writel(qts, DMA_CSR, 0);
+        esp_writeb(qts, ESP_REGS, ESP_CMD, 0);
+        esp_writeb(qts, ESP_REGS, ESP_CFG1, ESP_CFG1_CHTEST);
+        esp_writeb(qts, ESP_REGS, ESP_TEST, ESP_TEST_TARGET);
+        esp_writeb(qts, ESP_REGS, ESP_TCLO, n);
+        esp_writeb(qts, ESP_REGS, ESP_TCMID, 0);
+        qtest_writel(qts, DMA_COUNT, n);
+        qtest_writel(qts, DMA_ADDR, mem);
+        g_assert_cmphex(qtest_readl(qts, DMA_CSR), ==, ESC_ID);
+        esp_writeb(qts, ESP_REGS, ESP_CMD, ESP_SNDDATA_DMA);
+        qtest_writel(qts, DMA_CSR, ESC_ENDVMA);
+
+        /* the ESC's count ran out; the ESP's too, with no interrupt */
+        g_assert_cmphex(qtest_readl(qts, DMA_CSR), ==,
+                        ESC_ID | ESC_TCZERO | ESC_ENDVMA);
+        g_assert_cmphex(qtest_readl(qts, DMA_COUNT), ==, 0);
+        g_assert_cmphex(qtest_readl(qts, DMA_ADDR), ==, mem + n);
+        g_assert_cmphex(esp_readb(qts, ESP_REGS, ESP_STAT) &
+                        (ESP_STAT_TC | ESP_STAT_INT), ==, ESP_STAT_TC);
+        /* the first byte is on the bus, the FIFO has the others */
+        g_assert_cmpuint(esp_readb(qts, ESP_REGS, ESP_FLAGS) & 0x1f, ==, n - 1);
+        for (i = 2; i <= n; i++) {
+            g_assert_cmphex(esp_readb(qts, ESP_REGS, ESP_FIFO), ==, i);
+        }
+        /* a write of the count clears the bit */
+        qtest_writel(qts, DMA_COUNT, 1);
+        g_assert_cmphex(qtest_readl(qts, DMA_CSR), ==, ESC_ID | ESC_ENDVMA);
+    }
+    /* so does a reset; and the FIFO is empty again */
+    qtest_writel(qts, DMA_COUNT, 0);
+    qtest_writel(qts, DMA_CSR, ESC_ENDVMA);
+    esp_writeb(qts, ESP_REGS, ESP_CFG1, ESP_CFG1_CHTEST);
+    esp_writeb(qts, ESP_REGS, ESP_TEST, ESP_TEST_TARGET);
+    esp_writeb(qts, ESP_REGS, ESP_TCLO, 4);
+    qtest_writel(qts, DMA_COUNT, 4);
+    qtest_writel(qts, DMA_ADDR, mem);
+    esp_writeb(qts, ESP_REGS, ESP_CMD, ESP_SNDDATA_DMA);
+    g_assert_cmphex(qtest_readl(qts, DMA_CSR) & ESC_TCZERO, ==, ESC_TCZERO);
+    qtest_writel(qts, DMA_CSR, ESC_RESET);
+    g_assert_cmphex(qtest_readl(qts, DMA_CSR) & ESC_TCZERO, ==, 0);
+    g_assert_cmpuint(esp_readb(qts, ESP_REGS, ESP_FLAGS) & 0x1f, ==, 0);
+    /* without chip test mode the command is illegal, as before */
+    qtest_writel(qts, DMA_CSR, 0);
+    esp_writeb(qts, ESP_REGS, ESP_TEST, ESP_TEST_TARGET);
+    esp_writeb(qts, ESP_REGS, ESP_TCLO, 4);
+    qtest_writel(qts, DMA_COUNT, 4);
+    qtest_writel(qts, DMA_CSR, ESC_ENDVMA);
+    esp_writeb(qts, ESP_REGS, ESP_CMD, ESP_SNDDATA_DMA);
+    g_assert_cmphex(esp_readb(qts, ESP_REGS, ESP_STAT) & ESP_STAT_INT, ==,
+                    ESP_STAT_INT);
+    g_assert_cmpuint(qtest_readl(qts, DMA_COUNT), ==, 4);
+    g_assert_cmpuint(esp_readb(qts, ESP_REGS, ESP_FLAGS) & 0x1f, ==, 0);
+    qtest_quit(qts);
+
+    /* the SS-10's ESP takes it as an illegal command and moves nothing */
+    qts = qtest_init("-machine SS-10 -m 64");
+    for (i = 0; i < 32; i++) {
+        qtest_writeb(qts, mem + i, i + 1);
+    }
+    qtest_writel(qts, SS10_DMA_CSR, ESC_RESET);
+    qtest_writel(qts, SS10_DMA_CSR, 0);
+    esp_writeb(qts, SS10_ESP_REGS, ESP_CFG1, ESP_CFG1_CHTEST);
+    esp_writeb(qts, SS10_ESP_REGS, ESP_TEST, ESP_TEST_TARGET);
+    esp_writeb(qts, SS10_ESP_REGS, ESP_TCLO, 4);
+    qtest_writel(qts, SS10_DMA_COUNT, 4);
+    qtest_writel(qts, SS10_DMA_ADDR, mem);
+    esp_writeb(qts, SS10_ESP_REGS, ESP_CMD, ESP_SNDDATA_DMA);
+    qtest_writel(qts, SS10_DMA_CSR, ESC_ENDVMA);
+    g_assert_cmphex(esp_readb(qts, SS10_ESP_REGS, ESP_STAT) & ESP_STAT_INT, ==,
+                    ESP_STAT_INT);
+    g_assert_cmpuint(esp_readb(qts, SS10_ESP_REGS, ESP_FLAGS) & 0x1f, ==, 0);
+    g_assert_cmphex(qtest_readl(qts, SS10_DMA_CSR) & ESC_TCZERO, ==, 0);
+    g_assert_cmphex(qtest_readl(qts, SS10_DMA_COUNT), ==, 4);
+    g_assert_cmphex(qtest_readl(qts, SS10_DMA_ADDR), ==, mem);
+    qtest_quit(qts);
+}
+
 static void test_ss10_unchanged(void)
 {
     QTestState *qts = qtest_init("-machine SS-10 -m 64");
@@ -537,6 +660,7 @@ int main(int argc, char **argv)
     qtest_add_func("sun4m-ss600mp/dma-size-error", test_dma_size_error);
     qtest_add_func("sun4m-ss600mp/esp-cfg2", test_esp_cfg2);
     qtest_add_func("sun4m-ss600mp/esp-size-error", test_esp_size_error);
+    qtest_add_func("sun4m-ss600mp/esp-dma-read", test_esp_dma_read);
     qtest_add_func("sun4m-ss600mp/ss10-unchanged", test_ss10_unchanged);
 
     return g_test_run();
