@@ -40,6 +40,11 @@
  * configuration register 3, which read back as before. The SS-10's ESP
  * keeps all eight bits.
  *
+ * The ESP's registers are behind the ESC, which takes only byte accesses
+ * there: a halfword, word or doubleword fails and sets the ESC's slave
+ * size error bit, as for its own registers. The SS-10 maps the ESP
+ * directly.
+ *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
@@ -463,6 +468,48 @@ static void test_esp_cfg2(void)
     qtest_quit(qts);
 }
 
+static void test_esp_size_error(void)
+{
+    QTestState *qts = qtest_init("-machine SS-600MP -m 64");
+    g_autofree char *mtree = qtest_hmp(qts, "info mtree");
+
+    g_assert_true(has_region(mtree,
+                  "0000000ef0080000-0000000ef008003f (prio 0, i/o): esc-esp"));
+    g_assert_null(strstr(mtree, "esp-regs"));
+    /* bytes go to the ESP and leave the ESC alone */
+    qtest_writeb(qts, ESP_REGS + ESP_CFG1 * 4, 0x47);
+    g_assert_cmphex(qtest_readb(qts, ESP_REGS + ESP_CFG1 * 4), ==, 0x47);
+    g_assert_cmphex(qtest_readl(qts, DMA_CSR), ==, ESC_ID);
+    /* as the PROM does it: halfword, word, doubleword loads */
+    qtest_readw(qts, ESP_REGS + ESP_CFG1 * 4);
+    g_assert_cmphex(qtest_readl(qts, DMA_CSR), ==, ESC_ID | DMA_SLAVE_ERR);
+    g_assert_cmphex(qtest_readl(qts, DMA_CSR), ==, ESC_ID);
+    qtest_readl(qts, ESP_REGS + ESP_CFG2 * 4);
+    g_assert_cmphex(qtest_readl(qts, DMA_CSR), ==, ESC_ID | DMA_SLAVE_ERR);
+    qtest_readq(qts, ESP_REGS + ESP_CFG3 * 4);
+    g_assert_cmphex(qtest_readl(qts, DMA_CSR), ==, ESC_ID | DMA_SLAVE_ERR);
+    /* and stores, which go nowhere */
+    qtest_writel(qts, ESP_REGS + ESP_CFG1 * 4, 0x12);
+    g_assert_cmphex(qtest_readl(qts, DMA_CSR), ==, ESC_ID | DMA_SLAVE_ERR);
+    qtest_writew(qts, ESP_REGS + ESP_CFG1 * 4, 0x12);
+    qtest_writeq(qts, ESP_REGS + ESP_CFG1 * 4, 0x12);
+    g_assert_cmphex(qtest_readb(qts, ESP_REGS + ESP_CFG1 * 4), ==, 0x47);
+    g_assert_cmphex(qtest_readl(qts, DMA_CSR), ==, ESC_ID | DMA_SLAVE_ERR);
+    g_assert_cmphex(qtest_readl(qts, DMA_CSR), ==, ESC_ID);
+    qtest_quit(qts);
+
+    /* the SS-10 maps the ESP itself, and its DMA2 sets no such bit */
+    qts = qtest_init("-machine SS-10 -m 64");
+    g_free(mtree);
+    mtree = qtest_hmp(qts, "info mtree");
+    g_assert_nonnull(strstr(mtree, "esp-regs"));
+    g_assert_null(strstr(mtree, "esc-esp"));
+    qtest_writel(qts, SS10_ESP_REGS + ESP_CFG1 * 4, 0x12);
+    g_assert_cmphex(qtest_readb(qts, SS10_ESP_REGS + ESP_CFG1 * 4), ==, 0x12);
+    g_assert_cmphex(qtest_readl(qts, SS10_DMA_CSR) & DMA_SLAVE_ERR, ==, 0);
+    qtest_quit(qts);
+}
+
 static void test_ss10_unchanged(void)
 {
     QTestState *qts = qtest_init("-machine SS-10 -m 64");
@@ -489,6 +536,7 @@ int main(int argc, char **argv)
     qtest_add_func("sun4m-ss600mp/dma-count", test_dma_count);
     qtest_add_func("sun4m-ss600mp/dma-size-error", test_dma_size_error);
     qtest_add_func("sun4m-ss600mp/esp-cfg2", test_esp_cfg2);
+    qtest_add_func("sun4m-ss600mp/esp-size-error", test_esp_size_error);
     qtest_add_func("sun4m-ss600mp/ss10-unchanged", test_ss10_unchanged);
 
     return g_test_run();
