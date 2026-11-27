@@ -478,7 +478,7 @@ static inline void pcnet_rmd_store(PCNetState *s, struct pcnet_RMD *rmd,
     struct pcnet_RMD rmd;                       \
     RMDLOAD(&rmd,(ADDR));                       \
     (RES) |= (GET_FIELD(rmd.buf_length, RMDL, ONES) != 15) \
-          || (GET_FIELD(rmd.msg_length, RMDM, ZEROS) != 0); \
+          || (!s->am7990 && GET_FIELD(rmd.msg_length, RMDM, ZEROS) != 0); \
 } while (0)
 
 #define CHECK_TMD(ADDR,RES) do {                \
@@ -1121,6 +1121,12 @@ ssize_t pcnet_receive(NetClientState *nc, const uint8_t *buf, size_t size_)
             struct pcnet_RMD rmd;
             int pktcount = 0;
 
+            if (s->am7990 && s->looptest &&
+                s->xmit_pos > 0 && s->xmit_pos < size) {
+                /* the frame as sent, without the net layer's padding */
+                size = s->xmit_pos;
+            }
+
             if (!s->looptest) {
                 if (size > 4092) {
 #ifdef PCNET_DEBUG_RMD
@@ -1220,6 +1226,10 @@ ssize_t pcnet_receive(NetClientState *nc, const uint8_t *buf, size_t size_)
             RMDLOAD(&rmd, PHYSADDR(s,crda));
             if (remaining == 0) {
                 SET_FIELD(&rmd.msg_length, RMDM, MCNT, size);
+                if (s->am7990) {
+                    /* the reserved bits, written as zeros */
+                    SET_FIELD(&rmd.msg_length, RMDM, ZEROS, 0);
+                }
                 SET_FIELD(&rmd.status, RMDS, ENP, 1);
                 SET_FIELD(&rmd.status, RMDS, PAM, !CSR_PROM(s) && is_padr);
                 SET_FIELD(&rmd.status, RMDS, LFAM, !CSR_PROM(s) && is_ladr);

@@ -118,6 +118,7 @@ struct sun4m_hwdef {
     uint32_t iommu_sbcfg_mask;  /* if set: the bits the slot registers keep */
     uint32_t iommu_tlb_data_mask; /* if set: the bits its TLB data keeps */
     uint32_t le_rap_mask;       /* if set: the bits the lance's RAP keeps */
+    bool le_am7990;             /* the lance receives as the Am7990 */
     uint16_t machine_id;
     uint8_t nvram_machine_id;
     bool timer_read_ahead;      /* a counter read moves on (slavio_timer) */
@@ -336,7 +337,7 @@ static void *sparc32_dma_init(hwaddr dma_base,
                               hwaddr esp_base, qemu_irq espdma_irq,
                               hwaddr le_base, qemu_irq ledma_irq,
                               hwaddr lebuffer_base, uint32_t le_rap_mask,
-                              bool esp_dma_esc, MACAddr *mac)
+                              bool le_am7990, bool esp_dma_esc, MACAddr *mac)
 {
     DeviceState *dma;
     ESPDMADeviceState *espdma;
@@ -370,6 +371,9 @@ static void *sparc32_dma_init(hwaddr dma_base,
     }
     if (le_rap_mask) {
         qdev_prop_set_uint32(DEVICE(lance), "rap-mask", le_rap_mask);
+    }
+    if (le_am7990) {
+        qdev_prop_set_bit(DEVICE(lance), "am7990", true);
     }
     if (esp_dma_esc) {
         qdev_prop_set_bit(DEVICE(espdma), "esc", true);
@@ -1281,7 +1285,7 @@ static void sun4m_hw_init(MachineState *machine)
                      hwdef->esp_base, slavio_irq[18],
                      hwdef->le_base, slavio_irq[16],
                      hwdef->lebuffer_base, hwdef->le_rap_mask,
-                     hwdef->esp_dma_esc, &hostid);
+                     hwdef->le_am7990, hwdef->esp_dma_esc, &hostid);
 
     /* SBus level 5 is shared by the framebuffer and the audio chip */
     sbus5_orgate = qdev_new(TYPE_OR_IRQ);
@@ -1948,6 +1952,16 @@ static void ss600mp_class_init(ObjectClass *oc, const void *data)
          * (the drivers select only CSR0-CSR3 either way).
          */
         .le_rap_mask = 0x3,
+        /*
+         * Its boot PROM's lance loopback test leaves garbage in the
+         * receive descriptor's message count word and gives a 40-byte
+         * buffer for a 32-byte frame: the lance receives as the Am7990,
+         * which ignores that word and doesn't pad a loopback frame. The
+         * other machines keep QEMU's receive path: with it the SS-5 and
+         * SS-20 PROMs' loopback test fails, so with a blank NVRAM their
+         * default network boot gives up and they reach "ok".
+         */
+        .le_am7990 = true,
         /*
          * Its on-board SCSI DMA is the ESC gate array (device ID 4, as
          * SunOS's esp driver knows it), not the DMA2: the boot PROM

@@ -154,6 +154,14 @@ static const Property lance_properties[] = {
      * bits 6-0, the default here.
      */
     DEFINE_PROP_UINT32("rap-mask", SysBusPCNetState, rap_mask, 0x7f),
+    /*
+     * Receive as the Am7990: take a receive descriptor whatever the
+     * reserved bits of its message count word hold, and a loopback frame
+     * at the length it was sent. Off by default: with it the SS-5 and
+     * SS-20 boot PROMs' loopback test passes and their default boot with
+     * a blank NVRAM waits for a RARP reply instead of reaching "ok".
+     */
+    DEFINE_PROP_BOOL("am7990", SysBusPCNetState, state.am7990, false),
 };
 
 static void lance_class_init(ObjectClass *klass, const void *data)
