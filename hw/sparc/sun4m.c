@@ -24,6 +24,7 @@
 
 #include "qemu/osdep.h"
 #include "qemu/units.h"
+#include "qemu/cutils.h"
 #include "qapi/error.h"
 #include "qemu/datadir.h"
 #include "target/sparc/cpu.h"
@@ -688,6 +689,12 @@ struct AFXState {
  * walking one and all ones to it and wants these bits back. There is no
  * VMEbus or I/O cache behind them; the fault registers read 0 and the
  * rest of the page is ignored, as before.
+ *
+ * The I/O cache's tags and data, 64 KB below the registers (SunOS's
+ * sun4m iocache.h): 1024 lines of 32 bytes, a tag per line at its line
+ * offset in the first 32 KB (bits 31-20: the address tag and the line's
+ * valid and writable bits), the data in the next 32 KB. The boot PROM
+ * writes and reads back both; they are storage, no cache acts on them.
  */
 #define TYPE_SUN4M_VME "sun4m-vme"
 OBJECT_DECLARE_SIMPLE_TYPE(Sun4mVMEState, SUN4M_VME)
@@ -696,11 +703,20 @@ OBJECT_DECLARE_SIMPLE_TYPE(Sun4mVMEState, SUN4M_VME)
 #define VME_CR          0x0
 #define VME_CR_MASK     0xf0000000
 
+#define VME_IOC_SIZE        0x10000     /* MMIO region 1, the tags and data */
+#define VME_IOC_LINES       0x400
+#define VME_IOC_LINE_SHIFT  5
+#define VME_IOC_DATA        0x8000
+#define VME_IOC_TAG_MASK    0xfff00000
+
 struct Sun4mVMEState {
     SysBusDevice parent_obj;
 
     MemoryRegion iomem;
+    MemoryRegion ioc;
     uint32_t cr;
+    uint32_t ioc_tags[VME_IOC_LINES];
+    uint32_t ioc_data[VME_IOC_DATA / 4];
 };
 
 static uint64_t sun4m_vme_read(void *opaque, hwaddr addr, unsigned size)
@@ -734,6 +750,42 @@ static const MemoryRegionOps sun4m_vme_ops = {
     },
 };
 
+static uint64_t sun4m_vme_ioc_read(void *opaque, hwaddr addr, unsigned size)
+{
+    Sun4mVMEState *s = opaque;
+
+    if (addr >= VME_IOC_DATA) {
+        return s->ioc_data[(addr - VME_IOC_DATA) >> 2];
+    }
+    return s->ioc_tags[addr >> VME_IOC_LINE_SHIFT];
+}
+
+static void sun4m_vme_ioc_write(void *opaque, hwaddr addr, uint64_t val,
+                                unsigned size)
+{
+    Sun4mVMEState *s = opaque;
+
+    if (addr >= VME_IOC_DATA) {
+        s->ioc_data[(addr - VME_IOC_DATA) >> 2] = val;
+    } else {
+        s->ioc_tags[addr >> VME_IOC_LINE_SHIFT] = val & VME_IOC_TAG_MASK;
+    }
+}
+
+static const MemoryRegionOps sun4m_vme_ioc_ops = {
+    .read = sun4m_vme_ioc_read,
+    .write = sun4m_vme_ioc_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid = {
+        .min_access_size = 1,
+        .max_access_size = 8,
+    },
+    .impl = {
+        .min_access_size = 4,
+        .max_access_size = 4,
+    },
+};
+
 static void sun4m_vme_reset(DeviceState *d)
 {
     SUN4M_VME(d)->cr = 0;
@@ -746,7 +798,30 @@ static void sun4m_vme_init(Object *obj)
     memory_region_init_io(&s->iomem, obj, &sun4m_vme_ops, s, "sun-vme",
                           VME_REGS_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->iomem);
+    memory_region_init_io(&s->ioc, obj, &sun4m_vme_ioc_ops, s, "sun-vme-ioc",
+                          VME_IOC_SIZE);
+    sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->ioc);
 }
+
+static bool sun4m_vme_ioc_needed(void *opaque)
+{
+    Sun4mVMEState *s = opaque;
+
+    return !buffer_is_zero(s->ioc_tags, sizeof(s->ioc_tags)) ||
+           !buffer_is_zero(s->ioc_data, sizeof(s->ioc_data));
+}
+
+static const VMStateDescription vmstate_sun4m_vme_ioc = {
+    .name = TYPE_SUN4M_VME "/ioc",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = sun4m_vme_ioc_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32_ARRAY(ioc_tags, Sun4mVMEState, VME_IOC_LINES),
+        VMSTATE_UINT32_ARRAY(ioc_data, Sun4mVMEState, VME_IOC_DATA / 4),
+        VMSTATE_END_OF_LIST()
+    }
+};
 
 static const VMStateDescription vmstate_sun4m_vme = {
     .name = TYPE_SUN4M_VME,
@@ -755,6 +830,10 @@ static const VMStateDescription vmstate_sun4m_vme = {
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32(cr, Sun4mVMEState),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_sun4m_vme_ioc,
+        NULL
     }
 };
 
@@ -1604,8 +1683,12 @@ static void sun4m_hw_init(MachineState *machine)
          * before its banner. No VMEbus model: the control register keeps
          * its enable bits (TYPE_SUN4M_VME), the VMEbus spaces themselves
          * stay empty, so the kernel's probes for VME devices find none.
+         * The I/O cache's tags and data are 64 KB below the registers.
          */
-        sysbus_create_simple(TYPE_SUN4M_VME, hwdef->vme_base, NULL);
+        SysBusDevice *vme = SYS_BUS_DEVICE(
+            sysbus_create_simple(TYPE_SUN4M_VME, hwdef->vme_base, NULL));
+
+        sysbus_mmio_map(vme, 1, hwdef->vme_base - VME_IOC_SIZE);
     }
 
     if (hwdef->bpp_base) {
