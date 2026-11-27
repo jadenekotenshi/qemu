@@ -19,6 +19,11 @@
  * the Am7990, whose boot PROM writes a walking one to it; the SS-10 keeps
  * the PCnet core's bits 6-0.
  *
+ * In internal loopback the lance hands a frame back at the length it sent
+ * it (no padding to 60 bytes), and takes a receive descriptor whatever
+ * the reserved bits of its message count word hold, as the boot PROM's
+ * loopback test wants.
+ *
  * The 600MP's on-board SCSI DMA is the ESC gate array: device ID 4 in
  * bits 31-28 of its control register, a write keeps bits 0x00042b90, the
  * byte count register keeps 24 bits, an address write sets no
@@ -212,6 +217,91 @@ static void test_lance_rap(void)
     qtest_quit(qts);
 }
 
+/*
+ * As the boot PROM tests it (progress 0xc4): the lance in internal
+ * loopback sends a 32-byte frame into a 40-byte receive buffer. The
+ * receive descriptor's message count word holds what the PROM's memory
+ * test left there; the Am7990 doesn't look at it, and writes the length
+ * of the frame as sent plus its FCS, 36, without padding it.
+ */
+#define LB_INIT     0x0000      /* lance address 0x40000 */
+#define LB_RMD      0x0020
+#define LB_TMD      0x0030
+#define LB_TXBUF    0x0100
+#define LB_RXBUF    0x0200
+#define LB_LEN      32
+#define LB_RXLEN    40
+#define MODE_LOOP   0x0004
+#define MODE_INTL   0x0040
+#define RMD1_OWN    0x8000
+#define RMD1_ERR    0x4000
+#define RMD1_STP    0x0200
+#define RMD1_ENP    0x0100
+#define CSR0_ERR    0x8000
+#define CSR0_MISS   0x1000
+#define CSR0_RINT   0x0400
+
+static void test_lance_loopback(void)
+{
+    QTestState *qts = qtest_init("-machine SS-600MP -m 64");
+    int i;
+
+    for (i = 0; i < 0x400; i += 4) {
+        qtest_writel(qts, LEBUFFER + i, 0xa5a5a5a5);
+    }
+    /* mode, station address, filter, one descriptor each */
+    qtest_writew(qts, LEBUFFER + LB_INIT, MODE_INTL | MODE_LOOP);
+    qtest_writew(qts, LEBUFFER + LB_INIT + 2, 0x0200);
+    for (i = 4; i < 16; i += 2) {
+        qtest_writew(qts, LEBUFFER + LB_INIT + i, 0);
+    }
+    qtest_writew(qts, LEBUFFER + LB_INIT + 16, LB_RMD);
+    qtest_writew(qts, LEBUFFER + LB_INIT + 18, 0x0004);
+    qtest_writew(qts, LEBUFFER + LB_INIT + 20, LB_TMD);
+    qtest_writew(qts, LEBUFFER + LB_INIT + 22, 0x0004);
+    /* the receive descriptor; its fourth word is left as it was */
+    qtest_writew(qts, LEBUFFER + LB_RMD, LB_RXBUF);
+    qtest_writew(qts, LEBUFFER + LB_RMD + 2, RMD1_OWN | 0x0004);
+    qtest_writew(qts, LEBUFFER + LB_RMD + 4, 0xf000 | (-LB_RXLEN & 0x0fff));
+    /* the transmit descriptor and a broadcast frame */
+    qtest_writew(qts, LEBUFFER + LB_TMD, LB_TXBUF);
+    qtest_writew(qts, LEBUFFER + LB_TMD + 2,
+                 TMD1_OWN | TMD1_STP | TMD1_ENP | 0x0004);
+    qtest_writew(qts, LEBUFFER + LB_TMD + 4, 0xf000 | (-LB_LEN & 0x0fff));
+    qtest_writew(qts, LEBUFFER + LB_TMD + 6, 0);
+    for (i = 0; i < LB_LEN; i++) {
+        qtest_writeb(qts, LEBUFFER + LB_TXBUF + i, i < 6 ? 0xff : i);
+    }
+
+    csr_write(qts, 0, 0x0004);
+    csr_write(qts, 1, 0x0000);
+    csr_write(qts, 2, 0x0004);
+    csr_write(qts, 3, 0x0001);
+    csr_write(qts, 0, CSR0_INIT);
+    g_assert_cmphex(csr_read(qts, 0) & CSR0_IDON, ==, CSR0_IDON);
+    csr_write(qts, 0, CSR0_STRT);
+    for (i = 0; i < 100 && (qtest_readw(qts, LEBUFFER + LB_RMD + 2) & RMD1_OWN);
+         i++) {
+        qtest_clock_step(qts, 1000000);
+    }
+
+    /* handed back without an error, the frame and its FCS, 36 bytes */
+    g_assert_cmphex(qtest_readw(qts, LEBUFFER + LB_TMD + 2) & TMD1_OWN, ==, 0);
+    g_assert_cmphex(csr_read(qts, 0) & (CSR0_ERR | CSR0_MISS | CSR0_RINT),
+                    ==, CSR0_RINT);
+    g_assert_cmphex(qtest_readw(qts, LEBUFFER + LB_RMD + 2), ==,
+                    RMD1_STP | RMD1_ENP | 0x0004);
+    g_assert_cmphex(qtest_readw(qts, LEBUFFER + LB_RMD + 6), ==, LB_LEN + 4);
+    for (i = 0; i < LB_LEN; i++) {
+        g_assert_cmphex(qtest_readb(qts, LEBUFFER + LB_RXBUF + i), ==,
+                        i < 6 ? 0xff : i);
+    }
+    /* nothing written past the buffer */
+    g_assert_cmphex(qtest_readl(qts, LEBUFFER + LB_RXBUF + LB_RXLEN), ==,
+                    0xa5a5a5a5);
+    qtest_quit(qts);
+}
+
 static void test_dma_csr(void)
 {
     QTestState *qts = qtest_init("-machine SS-600MP -m 64");
@@ -309,6 +399,7 @@ int main(int argc, char **argv)
     qtest_add_func("sun4m-ss600mp/lebuffer-memory", test_lebuffer_memory);
     qtest_add_func("sun4m-ss600mp/lance-in-lebuffer", test_lance_in_lebuffer);
     qtest_add_func("sun4m-ss600mp/lance-rap", test_lance_rap);
+    qtest_add_func("sun4m-ss600mp/lance-loopback", test_lance_loopback);
     qtest_add_func("sun4m-ss600mp/dma-csr", test_dma_csr);
     qtest_add_func("sun4m-ss600mp/dma-count", test_dma_count);
     qtest_add_func("sun4m-ss600mp/dma-size-error", test_dma_size_error);

@@ -18,6 +18,11 @@
  * mapped at 0xff400000 by default, and an IOMMU error with the register
  * set to 0. Nothing runs on the CPU.
  *
+ * With its am7990 property (set on the SS-600MP) the lance hands a short
+ * loopback frame back at the length it sent it, and takes a receive
+ * descriptor whatever the reserved bits of its message count word hold,
+ * as the Am7990 does; without it the SS-5 and SS-20 keep the old result.
+ *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
@@ -161,6 +166,108 @@ static void test_lance_dvma(const void *opaque)
     qtest_quit(qts);
 }
 
+/*
+ * The lance in internal loopback, through the DMA and the IOMMU, with a
+ * receive descriptor whose message count word holds 0xa5a5 and a 40-byte
+ * buffer for a 32-byte frame. With the am7990 property (the SS-600MP's)
+ * the frame comes back as 36 bytes, the frame and its FCS, not padded to
+ * 60; without it (the SS-5's and SS-20's) the lance still takes no such
+ * descriptor and misses the frame, as before.
+ */
+#define LB_RMD      0x020
+#define LB_TMD      0x030
+#define LB_TXBUF    0x100
+#define LB_RXBUF    0x200
+#define LB_LEN      32
+#define LB_RXLEN    40
+#define LB_HADR     ((INITBLK_DVMA >> 16) & 0xff)
+#define LB_MODE     0x0044      /* internal loopback */
+#define DESC_OWN    0x8000
+#define DESC_STP    0x0200
+#define DESC_ENP    0x0100
+#define CSR0_STRT   0x0002
+#define CSR0_ERR    0x8000
+#define CSR0_MISS   0x1000
+#define CSR0_RINT   0x0400
+
+static QTestState *lance_loopback(const LedmaCase *c, bool am7990)
+{
+    QTestState *qts = qtest_initf("-M %s -m 64 -nodefaults%s", c->machine,
+                                  am7990 ? " -global lance.am7990=on" : "");
+    uint32_t idx = (INITBLK_DVMA - DVMA_START_64M) >> 12;
+    uint64_t pa = INITBLK_PA;
+    int i;
+
+    qtest_writel(qts, IOMMU_BASE(c), IOPT_PA >> 4);
+    qtest_writel(qts, IOMMU_CTRL(c), IOMMU_CTRL_64M_ENAB);
+    qtest_writel(qts, IOPT_PA + idx * 4,
+                 (INITBLK_PA >> 4) | IOPTE_WRITE | IOPTE_VALID);
+
+    for (i = 0; i < 0x400; i += 4) {
+        qtest_writel(qts, pa + i, 0xa5a5a5a5);
+    }
+    qtest_writew(qts, pa, LB_MODE);
+    for (i = 2; i < 16; i += 2) {
+        qtest_writew(qts, pa + i, 0);
+    }
+    qtest_writew(qts, pa + 16, (INITBLK_DVMA & 0xffff) + LB_RMD);
+    qtest_writew(qts, pa + 18, LB_HADR);
+    qtest_writew(qts, pa + 20, (INITBLK_DVMA & 0xffff) + LB_TMD);
+    qtest_writew(qts, pa + 22, LB_HADR);
+    qtest_writew(qts, pa + LB_RMD, (INITBLK_DVMA & 0xffff) + LB_RXBUF);
+    qtest_writew(qts, pa + LB_RMD + 2, DESC_OWN | LB_HADR);
+    qtest_writew(qts, pa + LB_RMD + 4, 0xf000 | (-LB_RXLEN & 0x0fff));
+    qtest_writew(qts, pa + LB_TMD, (INITBLK_DVMA & 0xffff) + LB_TXBUF);
+    qtest_writew(qts, pa + LB_TMD + 2,
+                 DESC_OWN | DESC_STP | DESC_ENP | LB_HADR);
+    qtest_writew(qts, pa + LB_TMD + 4, 0xf000 | (-LB_LEN & 0x0fff));
+    qtest_writew(qts, pa + LB_TMD + 6, 0);
+    for (i = 0; i < LB_LEN; i++) {
+        qtest_writeb(qts, pa + LB_TXBUF + i, i < 6 ? 0xff : i);
+    }
+
+    le_csr_write(qts, c, 1, INITBLK_DVMA & 0xffff);
+    le_csr_write(qts, c, 2, LB_HADR);
+    le_csr_write(qts, c, 0, CSR0_INIT);
+    g_assert_cmphex(le_csr_read(qts, c, 0) & CSR0_IDON, ==, CSR0_IDON);
+    le_csr_write(qts, c, 0, CSR0_STRT);
+    for (i = 0; i < 100 && (qtest_readw(qts, pa + LB_RMD + 2) & DESC_OWN);
+         i++) {
+        qtest_clock_step(qts, 1000000);
+    }
+    g_assert_cmphex(qtest_readl(qts, IOMMU_AFSR(c)) & IOMMU_AFSR_ERR, ==, 0);
+    g_assert_cmphex(qtest_readw(qts, pa + LB_TMD + 2) & DESC_OWN, ==, 0);
+    return qts;
+}
+
+static void test_lance_loopback(const void *opaque)
+{
+    const LedmaCase *c = opaque;
+    QTestState *qts = lance_loopback(c, true);
+    uint64_t pa = INITBLK_PA;
+    int i;
+
+    g_assert_cmphex(le_csr_read(qts, c, 0) & (CSR0_ERR | CSR0_MISS | CSR0_RINT),
+                    ==, CSR0_RINT);
+    g_assert_cmphex(qtest_readw(qts, pa + LB_RMD + 2), ==,
+                    DESC_STP | DESC_ENP | LB_HADR);
+    g_assert_cmphex(qtest_readw(qts, pa + LB_RMD + 6), ==, LB_LEN + 4);
+    for (i = 0; i < LB_LEN; i++) {
+        g_assert_cmphex(qtest_readb(qts, pa + LB_RXBUF + i), ==,
+                        i < 6 ? 0xff : i);
+    }
+    g_assert_cmphex(qtest_readl(qts, pa + LB_RXBUF + LB_RXLEN), ==,
+                    0xa5a5a5a5);
+    qtest_quit(qts);
+
+    /* the default: the descriptor stays with the lance, the frame missed */
+    qts = lance_loopback(c, false);
+    g_assert_cmphex(le_csr_read(qts, c, 0) & (CSR0_ERR | CSR0_MISS | CSR0_RINT),
+                    ==, CSR0_ERR | CSR0_MISS);
+    g_assert_cmphex(qtest_readw(qts, pa + LB_RMD + 2), ==, DESC_OWN | LB_HADR);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -175,6 +282,10 @@ int main(int argc, char **argv)
                         test_lance_dvma);
     qtest_add_data_func("/sun4m/ledma/lance-dvma/ss20", &ss20,
                         test_lance_dvma);
+    qtest_add_data_func("/sun4m/ledma/lance-loopback/ss5", &ss5,
+                        test_lance_loopback);
+    qtest_add_data_func("/sun4m/ledma/lance-loopback/ss20", &ss20,
+                        test_lance_loopback);
 
     return g_test_run();
 }
