@@ -6,6 +6,8 @@
  * its banner. The control register keeps its four enable bits (31-28),
  * which the boot PROM writes and reads back; its implementation number,
  * the fault registers and the rest of the page read 0.
+ * The I/O cache's tags (bits 31-20 of one per 32-byte line) and data,
+ * 64 KB below, keep what the PROM writes.
  *
  * The 600MP's lance works in a 128 KB buffer memory of its own below its
  * registers (the "lebuffer" node, SBus slot f offset 0x40000), not through
@@ -39,6 +41,9 @@
 
 #define VME_REGS        0xfdf010000ULL
 #define VME_CR_MASK     0xf0000000      /* I/O cache, slave, loopback, reset */
+#define IOC_TAGS        0xfdf000000ULL  /* a tag per 32-byte line */
+#define IOC_DATA        0xfdf008000ULL
+#define IOC_TAG_MASK    0xfff00000
 #define LEBUFFER        0xef0040000ULL
 #define LEBUFFER_SIZE   0x20000
 #define LE_RDP          0xef0060000ULL
@@ -120,6 +125,39 @@ static void test_vme_regs(void)
     g_assert_cmphex(qtest_readl(qts, VME_REGS), ==, 0x40000000);
     qtest_qmp_assert_success(qts, "{ 'execute': 'system_reset' }");
     qtest_qmp_eventwait(qts, "RESET");
+    g_assert_cmphex(qtest_readl(qts, VME_REGS), ==, 0);
+    qtest_quit(qts);
+}
+
+static void test_vme_ioc(void)
+{
+    QTestState *qts = qtest_init("-machine SS-600MP -m 64");
+    g_autofree char *mtree = qtest_hmp(qts, "info mtree");
+    uint32_t bit;
+
+    g_assert_true(has_region(mtree, "0000000fdf000000-0000000fdf00ffff "
+                             "(prio 0, i/o): sun-vme-ioc"));
+    /* as the PROM does it: a walking one through a tag and a data word */
+    for (bit = 1; bit; bit <<= 1) {
+        qtest_writel(qts, IOC_TAGS, bit);
+        g_assert_cmphex(qtest_readl(qts, IOC_TAGS), ==, bit & IOC_TAG_MASK);
+        qtest_writel(qts, IOC_DATA, bit);
+        g_assert_cmphex(qtest_readl(qts, IOC_DATA), ==, bit);
+    }
+    /* a tag per 32-byte line, a data word per word */
+    qtest_writel(qts, IOC_TAGS, 0xa5a5a5a5);
+    qtest_writel(qts, IOC_TAGS + 0x20, 0x5a5a5a5a);
+    qtest_writel(qts, IOC_TAGS + 0x7fe0, 0xffffffff);
+    g_assert_cmphex(qtest_readl(qts, IOC_TAGS), ==, 0xa5a00000);
+    g_assert_cmphex(qtest_readl(qts, IOC_TAGS + 4), ==, 0xa5a00000);
+    g_assert_cmphex(qtest_readl(qts, IOC_TAGS + 0x20), ==, 0x5a500000);
+    g_assert_cmphex(qtest_readl(qts, IOC_TAGS + 0x7fe0), ==, IOC_TAG_MASK);
+    qtest_writel(qts, IOC_DATA + 4, 0x5a5a5a5a);
+    qtest_writel(qts, IOC_DATA + 0x7ffc, 0x12345678);
+    g_assert_cmphex(qtest_readl(qts, IOC_DATA), ==, 0x80000000);
+    g_assert_cmphex(qtest_readl(qts, IOC_DATA + 4), ==, 0x5a5a5a5a);
+    g_assert_cmphex(qtest_readl(qts, IOC_DATA + 0x7ffc), ==, 0x12345678);
+    /* the VMEbus control register is still its own */
     g_assert_cmphex(qtest_readl(qts, VME_REGS), ==, 0);
     qtest_quit(qts);
 }
@@ -396,6 +434,7 @@ int main(int argc, char **argv)
     g_test_init(&argc, &argv, NULL);
 
     qtest_add_func("sun4m-ss600mp/vme-regs", test_vme_regs);
+    qtest_add_func("sun4m-ss600mp/vme-ioc", test_vme_ioc);
     qtest_add_func("sun4m-ss600mp/lebuffer-memory", test_lebuffer_memory);
     qtest_add_func("sun4m-ss600mp/lance-in-lebuffer", test_lance_in_lebuffer);
     qtest_add_func("sun4m-ss600mp/lance-rap", test_lance_rap);
