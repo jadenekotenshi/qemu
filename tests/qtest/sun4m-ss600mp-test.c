@@ -68,6 +68,14 @@
  * SunOS 4.1.2's audio driver writes its eight byte registers: they read 0
  * and ignore writes. The SS-10 has nothing there.
  *
+ * With Sun's boot PROM (any firmware but OpenBIOS) a blank NVRAM gets the
+ * PROM's configuration area: its checksum (the XOR of bytes 0x20-0x17ff
+ * and 0xd2) right, diag-switch? and auto-boot? false, skip-vme-loopback?
+ * true and the PROM's defaults, so it stops at "ok" instead of setting its
+ * defaults with diag-switch? true and booting from the network. OpenBIOS,
+ * the SS-20 with a Sun PROM and an NVRAM image that isn't blank keep
+ * what they had.
+ *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
@@ -134,6 +142,11 @@
 /* the system interrupt pending register of the slavio interrupt controller */
 #define INTCTL_PENDING  0xff1410000ULL
 #define IRQ_LE          (1u << 16)
+#define NVRAM           0xff1200000ULL
+#define CHRP_SYSTEM     0x70            /* OpenBIOS's first partition */
+#define CFG_START       0x20            /* the PROM's checksummed bytes */
+#define CFG_END         0x1800
+#define CFG_SEED        0xd2
 
 #define CSR0_INIT       0x0001
 #define CSR0_STRT       0x0002
@@ -792,6 +805,71 @@ static void test_audio_regs(void)
     qtest_quit(qts);
 }
 
+/* a firmware image that isn't OpenBIOS (nothing runs under qtest) */
+static char *fake_prom(void)
+{
+    char *path;
+    int fd = g_file_open_tmp("sun-prom-XXXXXX.bin", &path, NULL);
+    uint8_t zeros[256] = { 0 };
+
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(write(fd, zeros, sizeof(zeros)), ==, sizeof(zeros));
+    close(fd);
+    return path;
+}
+
+static void test_prom_nvram(void)
+{
+    g_autofree char *prom = fake_prom();
+    g_autofree char *image = NULL;
+    uint8_t cfg[CFG_END], sum = CFG_SEED, fill[8192];
+    QTestState *qts;
+    int i, fd;
+
+    qts = qtest_initf("-machine SS-600MP -m 64 -bios %s", prom);
+    qtest_memread(qts, NVRAM, cfg, sizeof(cfg));
+    for (i = CFG_START; i < CFG_END; i++) {
+        sum ^= cfg[i];
+    }
+    g_assert_cmphex(cfg[0], ==, sum);
+    g_assert_cmphex(cfg[1], ==, 0x00);          /* diag-switch? false */
+    g_assert_cmphex(cfg[4], ==, 0xff);          /* skip-vme-loopback? */
+    g_assert_cmphex(cfg[0x5a8], ==, 0x00);      /* auto-boot? false */
+    g_assert_cmpmem(&cfg[0x5a9], 7, "\x05" "f0123", 7); /* sbus-probe-list */
+    g_assert_cmphex(cfg[0x5b3], ==, 7);         /* scsi-initiator-id */
+    g_assert_cmpmem(&cfg[0x5bc], 14, "\x0c" "9600,8,n,1,-", 14); /* ttya */
+    g_assert_cmpmem(&cfg[0x78b], 8, "\x06" "screen", 8); /* output-device */
+    /* the IDPROM as before: format 1, the 600MP's machine type */
+    g_assert_cmphex(qtest_readb(qts, NVRAM + 0x1fd8), ==, 0x01);
+    g_assert_cmphex(qtest_readb(qts, NVRAM + 0x1fd9), ==, 0x71);
+    qtest_quit(qts);
+
+    /* OpenBIOS on the SS-600MP, and the SS-20 with a Sun PROM: OpenBIOS's */
+    qts = qtest_init("-machine SS-600MP -m 64");
+    g_assert_cmphex(qtest_readb(qts, NVRAM), ==, CHRP_SYSTEM);
+    qtest_quit(qts);
+    qts = qtest_initf("-machine SS-20 -m 64 -bios %s", prom);
+    g_assert_cmphex(qtest_readb(qts, NVRAM), ==, CHRP_SYSTEM);
+    qtest_quit(qts);
+
+    /* an image the PROM has written is left alone, the IDPROM aside */
+    fd = g_file_open_tmp("sun4m-nvram-XXXXXX.img", &image, NULL);
+    g_assert_cmpint(fd, >=, 0);
+    memset(fill, 0x5a, sizeof(fill));
+    g_assert_cmpint(write(fd, fill, sizeof(fill)), ==, sizeof(fill));
+    close(fd);
+    qts = qtest_initf("-machine SS-600MP -m 64 -bios %s "
+                      "-drive if=none,id=nvram0,format=raw,file=%s "
+                      "-global sysbus-m48t08.drive=nvram0", prom, image);
+    g_assert_cmphex(qtest_readb(qts, NVRAM), ==, 0x5a);
+    g_assert_cmphex(qtest_readb(qts, NVRAM + 0x5a8), ==, 0x5a);
+    g_assert_cmphex(qtest_readb(qts, NVRAM + 0x1fd9), ==, 0x71);
+    qtest_quit(qts);
+
+    unlink(image);
+    unlink(prom);
+}
+
 static void test_ss10_unchanged(void)
 {
     QTestState *qts = qtest_init("-machine SS-10 -m 64");
@@ -823,6 +901,7 @@ int main(int argc, char **argv)
     qtest_add_func("sun4m-ss600mp/mxcc-mbus", test_mxcc_mbus);
     qtest_add_func("sun4m-ss600mp/esp-cdb-lun", test_esp_cdb_lun);
     qtest_add_func("sun4m-ss600mp/audio-regs", test_audio_regs);
+    qtest_add_func("sun4m-ss600mp/prom-nvram", test_prom_nvram);
     qtest_add_func("sun4m-ss600mp/ss10-unchanged", test_ss10_unchanged);
 
     return g_test_run();
