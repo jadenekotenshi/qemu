@@ -131,6 +131,7 @@ struct sun4m_hwdef {
     uint8_t esp_cfg2_mask;      /* if set: the bits the ESP's config 2 keeps */
     bool esp_cdb_lun;           /* no IDENTIFY: the ESP's LUN from the CDB */
     bool mbus_mxcc;             /* an MXCC's registers in its MBus space */
+    bool prom_config;           /* Sun's PROM: its configuration area */
 };
 
 struct Sun4mMachineClass {
@@ -169,11 +170,91 @@ static void fw_cfg_boot_set(void *opaque, const char *boot_device,
     fw_cfg_modify_i16(opaque, FW_CFG_BOOT_DEVICE, boot_device[0]);
 }
 
+/*
+ * The configuration area Sun's SPARCserver 600MP boot PROM (ROM Rev. 2.14)
+ * keeps in the first 6 KB of the M48T08, worked out in the lab from the
+ * bytes its "setenv" changes. Bytes 1-4 are flags its power-on self test
+ * reads (diag-switch?, mfg-switch?, skip-vme-loopback?), outside the
+ * checksum. Byte 0 is the checksum: the XOR of bytes 0x20-0x17ff and 0xd2.
+ * A boolean is 0xff (true) or 0, a number a byte, a string a length byte,
+ * the characters and a NUL. Anything not set here is 0: false, empty or
+ * none. Above 0x1800 the PROM keeps scratch data of its self test.
+ */
+#define SS600MP_CFG_CKSUM       0x000
+#define SS600MP_CFG_DIAG        0x001   /* diag-switch? */
+#define SS600MP_CFG_SKIP_VME    0x004   /* skip-vme-loopback? */
+#define SS600MP_CFG_START       0x020   /* the checksummed bytes */
+#define SS600MP_CFG_END         0x1800
+#define SS600MP_CFG_SEED        0xd2
+#define SS600MP_CFG_BOOT_DEV    0x29f   /* boot-device */
+#define SS600MP_CFG_DIAG_DEV    0x423   /* diag-device */
+#define SS600MP_CFG_AUTO_BOOT   0x5a8   /* auto-boot? */
+#define SS600MP_CFG_SBUS_PROBE  0x5a9   /* sbus-probe-list */
+#define SS600MP_CFG_SCSI_ID     0x5b3   /* scsi-initiator-id */
+#define SS600MP_CFG_SELFTEST    0x5b7   /* selftest-#megs */
+#define SS600MP_CFG_ROWS        0x5b8   /* screen-#rows */
+#define SS600MP_CFG_COLUMNS     0x5b9   /* screen-#columns */
+#define SS600MP_CFG_TTYA_MODE   0x5bc   /* ttya-mode */
+#define SS600MP_CFG_TTYB_MODE   0x5ce   /* ttyb-mode */
+#define SS600MP_CFG_TTYA_CD     0x5e0   /* ttya-ignore-cd */
+#define SS600MP_CFG_TTYB_CD     0x5e2   /* ttyb-ignore-cd */
+#define SS600MP_CFG_INPUT       0x769   /* input-device */
+#define SS600MP_CFG_OUTPUT      0x78b   /* output-device */
+
+static void ss600mp_cfg_string(uint8_t *image, unsigned int offset,
+                               const char *value)
+{
+    size_t len = strlen(value);
+
+    image[offset] = len;
+    memcpy(&image[offset + 1], value, len);
+    image[offset + 1 + len] = '\0';
+}
+
+/*
+ * The PROM's own defaults, with three exceptions. With a configuration
+ * that fails its checksum (OpenBIOS's layout, which QEMU writes otherwise)
+ * the PROM sets its defaults and diag-switch? true, then boots from the
+ * network and retries forever. Here diag-switch? and auto-boot? are false,
+ * so it stops at "ok". skip-vme-loopback? is true: QEMU has no VMEbus, and
+ * the self test's VME loopback test, which runs once the configuration is
+ * valid, loops on its failure without a word.
+ */
+static void ss600mp_prom_config(uint8_t *image)
+{
+    uint8_t sum = SS600MP_CFG_SEED;
+    unsigned int i;
+
+    memset(image, 0, SS600MP_CFG_END);
+    image[SS600MP_CFG_DIAG] = 0x00;
+    image[SS600MP_CFG_SKIP_VME] = 0xff;
+    ss600mp_cfg_string(image, SS600MP_CFG_BOOT_DEV, "ipi disk net");
+    ss600mp_cfg_string(image, SS600MP_CFG_DIAG_DEV, "net");
+    image[SS600MP_CFG_AUTO_BOOT] = 0x00;
+    ss600mp_cfg_string(image, SS600MP_CFG_SBUS_PROBE, "f0123");
+    image[SS600MP_CFG_SCSI_ID] = 7;
+    image[SS600MP_CFG_SELFTEST] = 1;
+    image[SS600MP_CFG_ROWS] = 34;
+    image[SS600MP_CFG_COLUMNS] = 80;
+    ss600mp_cfg_string(image, SS600MP_CFG_TTYA_MODE, "9600,8,n,1,-");
+    ss600mp_cfg_string(image, SS600MP_CFG_TTYB_MODE, "9600,8,n,1,-");
+    image[SS600MP_CFG_TTYA_CD] = 0xff;
+    image[SS600MP_CFG_TTYB_CD] = 0xff;
+    ss600mp_cfg_string(image, SS600MP_CFG_INPUT, "keyboard");
+    ss600mp_cfg_string(image, SS600MP_CFG_OUTPUT, "screen");
+
+    for (i = SS600MP_CFG_START; i < SS600MP_CFG_END; i++) {
+        sum ^= image[i];
+    }
+    image[SS600MP_CFG_CKSUM] = sum;
+}
+
 static void nvram_init(Nvram *nvram, uint8_t *macaddr,
                        const char *cmdline, const char *boot_devices,
                        ram_addr_t RAM_size, uint32_t kernel_size,
                        int width, int height, int depth,
-                       int nvram_machine_id, const char *arch)
+                       int nvram_machine_id, const char *arch,
+                       bool prom_config)
 {
     unsigned int i, start;
     int sysp_end;
@@ -186,20 +267,31 @@ static void nvram_init(Nvram *nvram, uint8_t *macaddr,
      * or OpenBIOS's variables. Leave it, and write only the IDPROM, the
      * machine's identity, which comes from the command line (machine type,
      * MAC address) on every start. With -prom-env the OpenBIOS partitions
-     * are written on every start too, as without an image.
+     * are written on every start too, as without an image (not for the
+     * SS-600MP's own PROM, whose configuration is never OpenBIOS's).
      */
     start = 0;
-    if (m48t59_nvram_restored(nvram) && nb_prom_envs == 0) {
+    if (m48t59_nvram_restored(nvram) && (nb_prom_envs == 0 || prom_config)) {
         start = 0x1fd8;
     }
 
     memset(image, '\0', sizeof(image));
 
-    /* OpenBIOS nvram variables partition */
-    sysp_end = chrp_nvram_create_system_partition(image, 0, 0x1fd0, "system");
+    if (prom_config) {
+        if (nb_prom_envs > 0) {
+            warn_report("-prom-env is for OpenBIOS: the SS-600MP boot PROM "
+                        "keeps its own configuration in the NVRAM");
+        }
+        ss600mp_prom_config(image);
+    } else {
+        /* OpenBIOS nvram variables partition */
+        sysp_end = chrp_nvram_create_system_partition(image, 0, 0x1fd0,
+                                                      "system");
 
-    /* Free space partition */
-    chrp_nvram_create_free_partition(&image[sysp_end], 0x1fd0 - sysp_end);
+        /* Free space partition */
+        chrp_nvram_create_free_partition(&image[sysp_end],
+                                         0x1fd0 - sysp_end);
+    }
 
     Sun_init_header((struct Sun_nvram *)&image[0x1fd8], macaddr,
                     nvram_machine_id);
@@ -1825,10 +1917,21 @@ static void sun4m_hw_init(MachineState *machine)
                                     machine->initrd_filename,
                                     machine->ram_size, &initrd_size);
 
-    nvram_init(nvram, hostid.a, machine->kernel_cmdline,
-               machine->boot_config.order, machine->ram_size, kernel_size,
-               graphic_width, graphic_height, graphic_depth,
-               hwdef->nvram_machine_id, "Sun4m");
+    {
+        g_autofree char *prom = g_path_get_basename(machine->firmware ?:
+                                                    PROM_FILENAME);
+
+        /*
+         * Sun's own PROM on the SS-600MP gets a configuration area it
+         * accepts; OpenBIOS, and the Sun PROMs of the other machines, get
+         * OpenBIOS's partitions as before.
+         */
+        nvram_init(nvram, hostid.a, machine->kernel_cmdline,
+                   machine->boot_config.order, machine->ram_size, kernel_size,
+                   graphic_width, graphic_height, graphic_depth,
+                   hwdef->nvram_machine_id, "Sun4m",
+                   hwdef->prom_config && !g_str_has_prefix(prom, "openbios"));
+    }
 
     if (hwdef->ecc_base) {
         uint32_t ecc_version = hwdef->ecc_version;
@@ -2129,6 +2232,13 @@ static void ss600mp_class_init(ObjectClass *oc, const void *data)
          * model of the chip. OpenBIOS makes no such node.
          */
         .amd_audio_base = 0xff1500000ULL,
+        /*
+         * Its boot PROM finds OpenBIOS's NVRAM layout invalid, sets
+         * diag-switch? and boots from the network forever: with that PROM
+         * (any firmware but OpenBIOS) a blank NVRAM gets the PROM's own
+         * configuration area instead.
+         */
+        .prom_config = true,
         .nvram_machine_id = 0x71,
         .machine_id = ss600mp_id,
         /*
