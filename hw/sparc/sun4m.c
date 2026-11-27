@@ -128,6 +128,7 @@ struct sun4m_hwdef {
     bool sbus_bus_errors;       /* buserr-trap, SBus write errors (M-to-S) */
     bool esp_dma_esc;           /* the SCSI DMA is the ESC gate array */
     uint8_t esp_cfg2_mask;      /* if set: the bits the ESP's config 2 keeps */
+    bool esp_cdb_lun;           /* no IDENTIFY: the ESP's LUN from the CDB */
     bool mbus_mxcc;             /* an MXCC's registers in its MBus space */
 };
 
@@ -346,7 +347,8 @@ static void *sparc32_dma_init(hwaddr dma_base,
                               hwaddr le_base, qemu_irq ledma_irq,
                               hwaddr lebuffer_base, uint32_t le_rap_mask,
                               bool le_am7990, bool esp_dma_esc,
-                              uint8_t esp_cfg2_mask, MACAddr *mac)
+                              uint8_t esp_cfg2_mask, bool esp_cdb_lun,
+                              MACAddr *mac)
 {
     DeviceState *dma;
     ESPDMADeviceState *espdma;
@@ -389,6 +391,9 @@ static void *sparc32_dma_init(hwaddr dma_base,
     }
     if (esp_cfg2_mask) {
         qdev_prop_set_uint8(DEVICE(esp), "cfg2-mask", esp_cfg2_mask);
+    }
+    if (esp_cdb_lun) {
+        qdev_prop_set_bit(DEVICE(esp), "cdb-lun", true);
     }
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dma), &error_fatal);
     if (lebuffer_base) {
@@ -1478,7 +1483,7 @@ static void sun4m_hw_init(MachineState *machine)
                      hwdef->le_base, slavio_irq[16],
                      hwdef->lebuffer_base, hwdef->le_rap_mask,
                      hwdef->le_am7990, hwdef->esp_dma_esc,
-                     hwdef->esp_cfg2_mask, &hostid);
+                     hwdef->esp_cfg2_mask, hwdef->esp_cdb_lun, &hostid);
 
     /* SBus level 5 is shared by the framebuffer and the audio chip */
     sbus5_orgate = qdev_new(TYPE_OR_IRQ);
@@ -2183,6 +2188,13 @@ static void ss600mp_class_init(ObjectClass *oc, const void *data)
          * eight bits.
          */
         .esp_cfg2_mask = 0xdf,
+        /*
+         * Its boot PROM's probe-scsi selects each target without ATN, so
+         * without an IDENTIFY message, and asks each LUN with an INQUIRY
+         * that has the LUN in its CDB. The other machines keep the LUN
+         * of the last IDENTIFY, as before.
+         */
+        .esp_cdb_lun = true,
         /*
          * Its boot PROM reads and writes the MXCC control register of the
          * module it runs on through the module's MBus space. The other

@@ -351,6 +351,18 @@ static void do_command_phase(ESPState *s)
     }
     fifo8_pop_buf(&s->cmdfifo, buf, cmdlen);
 
+    if (s->lun_from_cdb && cmdlen > 1) {
+        /*
+         * Selected without ATN, so without an IDENTIFY message: the
+         * target takes the LUN from bits 7-5 of the CDB's second byte, as
+         * SCSI-1 and CCS devices do. The LUN of the last IDENTIFY used to
+         * stay, so every LUN reached LUN 0.
+         */
+        s->lun = buf[1] >> 5;
+        trace_esp_cdb_lun(s->lun);
+    }
+    s->lun_from_cdb = false;
+
     current_lun = scsi_device_find(&s->bus, 0, s->current_dev->id, s->lun);
     if (!current_lun) {
         /* No such drive */
@@ -441,6 +453,7 @@ static void handle_s_without_atn(ESPState *s)
 
     esp_set_phase(s, STAT_CD);
     s->cmdfifo_cdb_offset = 0;
+    s->lun_from_cdb = s->cdb_lun;
 
     if (s->dma) {
         esp_do_dma(s);
@@ -1761,6 +1774,7 @@ static void sysbus_esp_realize(DeviceState *dev, Error **errp)
     s->irq_latency_ns = (int64_t)sysbus->irq_latency_us * SCALE_US;
     s->cfg2_mask = sysbus->cfg2_mask;
     s->target_test = sysbus->target_test;
+    s->cdb_lun = sysbus->cdb_lun;
 
     s->chip_id = TCHI_FAS100A;
     memory_region_init_io(&sysbus->iomem, OBJECT(sysbus), &sysbus_esp_mem_ops,
@@ -1804,6 +1818,12 @@ static const Property sysbus_esp_properties[] = {
      * those commands are illegal as before.
      */
     DEFINE_PROP_BOOL("target-test", SysBusESPState, target_test, false),
+    /*
+     * Select without ATN sends no IDENTIFY message, and the target takes
+     * the LUN from the CDB, as the SS-600MP's boot PROM expects when it
+     * probes each LUN; off, the LUN of the last IDENTIFY stays.
+     */
+    DEFINE_PROP_BOOL("cdb-lun", SysBusESPState, cdb_lun, false),
 };
 
 static const VMStateDescription vmstate_sysbus_esp_scsi = {

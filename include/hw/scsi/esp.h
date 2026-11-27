@@ -38,6 +38,8 @@ struct ESPState {
     uint8_t chip_id;
     uint8_t cfg2_mask;      /* the bits configuration register 2 keeps */
     bool target_test;       /* target data commands in chip test mode */
+    bool cdb_lun;           /* no IDENTIFY: the LUN from the CDB */
+    bool lun_from_cdb;      /* this selection had no IDENTIFY */
     bool tchi_written;
     int32_t ti_size;
     uint32_t status;
@@ -96,6 +98,7 @@ struct SysBusESPState {
     uint32_t irq_latency_us;
     uint8_t cfg2_mask;
     bool target_test;
+    bool cdb_lun;
     ESPState esp;
 };
 
