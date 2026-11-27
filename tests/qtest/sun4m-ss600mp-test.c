@@ -52,6 +52,22 @@
  * puts the first byte on the bus and keeps the rest in its FIFO. The
  * SS-10's ESP takes the command as illegal.
  *
+ * A SuperSPARC module with an MXCC answers in its MBus module space, 16 MB
+ * at 0xf.f000_0000 + (module ID << 24): the boot PROM reads and writes
+ * the MXCC control register of the module it runs on at 0xf.f8c0_0a04.
+ * Each module has its own; a module without an MXCC and the SS-10 have
+ * none there.
+ *
+ * The boot PROM's probe-scsi selects each target without ATN, so without
+ * an IDENTIFY message, and asks each LUN with an INQUIRY that has the LUN
+ * in its CDB: the target answers for that LUN, so a disk with only LUN 0
+ * answers "no such LUN" for the others. The SS-10's ESP keeps the LUN of
+ * the last IDENTIFY, as before.
+ *
+ * The boot PROM has an audio node (an AMD 79C30) at obio 0x500000, and
+ * SunOS 4.1.2's audio driver writes its eight byte registers: they read 0
+ * and ignore writes. The SS-10 has nothing there.
+ *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
@@ -99,6 +115,21 @@
 #define ESC_RESET       0x00000080
 #define ESC_ENDVMA      0x00000200
 #define ESC_TCZERO      0x00001000
+#define ESP_WBUSID      0x4
+#define ESP_RINTR       0x5
+#define ESP_FLUSH       0x01
+#define ESP_SELNATN     0x41
+#define ESP_TI          0x10
+#define ESP_ICCS        0x11
+#define ESP_MSGACC      0x12
+#define ESP_STAT_PHASE  0x07
+#define ESP_STAT_DI     0x01
+#define INQ_NO_LUN      0x7f            /* peripheral qualifier 3, type 0x1f */
+/* module ID n's MBus space, and the MXCC's registers in it */
+#define MXCC_MBUS(mid)  (0xff0000000ULL + ((uint64_t)(mid) << 24) + 0xc00000)
+#define MXCC_CNTL       0xa04
+#define MXCC_PORT       0xf04
+#define MXCC_CE         0x04            /* E$ enable */
 #define IOMMU_CTRL      0xfe0000000ULL
 /* the system interrupt pending register of the slavio interrupt controller */
 #define INTCTL_PENDING  0xff1410000ULL
@@ -633,6 +664,134 @@ static void test_esp_dma_read(void)
     qtest_quit(qts);
 }
 
+static void test_mxcc_mbus(void)
+{
+    QTestState *qts = qtest_init("-machine SS-600MP -m 64 -smp 2");
+    g_autofree char *mtree = qtest_hmp(qts, "info mtree");
+    uint32_t cntl8, cntl9;
+
+    g_assert_true(has_region(mtree, "0000000ff8c00000-0000000ff8c00fff "
+                             "(prio 0, i/o): mxcc-mbus"));
+    g_assert_true(has_region(mtree, "0000000ff9c00000-0000000ff9c00fff "
+                             "(prio 0, i/o): mxcc-mbus"));
+    /* each module's port address register has its module ID */
+    g_assert_cmphex(qtest_readl(qts, MXCC_MBUS(8) + MXCC_PORT) >> 24 & 0xf,
+                    ==, 8);
+    g_assert_cmphex(qtest_readl(qts, MXCC_MBUS(9) + MXCC_PORT) >> 24 & 0xf,
+                    ==, 9);
+    /* as the PROM does it: read the control register, set E$ enable */
+    cntl8 = qtest_readl(qts, MXCC_MBUS(8) + MXCC_CNTL);
+    cntl9 = qtest_readl(qts, MXCC_MBUS(9) + MXCC_CNTL);
+    qtest_writel(qts, MXCC_MBUS(8) + MXCC_CNTL, cntl8 | MXCC_CE);
+    g_assert_cmphex(qtest_readl(qts, MXCC_MBUS(8) + MXCC_CNTL), ==,
+                    cntl8 | MXCC_CE);
+    /* the low word of the doubleword at 0xa00, as through ASI 2 */
+    g_assert_cmphex(qtest_readq(qts, MXCC_MBUS(8) + MXCC_CNTL - 4) &
+                    0xffffffff, ==, cntl8 | MXCC_CE);
+    /* module 9 has its own */
+    g_assert_cmphex(qtest_readl(qts, MXCC_MBUS(9) + MXCC_CNTL), ==, cntl9);
+    qtest_quit(qts);
+
+    /* a SuperSPARC without an MXCC answers nothing there */
+    qts = qtest_init("-machine SS-600MP -m 64 -cpu TI-SuperSparc-50");
+    g_free(mtree);
+    mtree = qtest_hmp(qts, "info mtree");
+    g_assert_null(strstr(mtree, "mxcc-mbus"));
+    qtest_quit(qts);
+
+    /* nor does the SS-10's */
+    qts = qtest_init("-machine SS-10 -m 64");
+    g_free(mtree);
+    mtree = qtest_hmp(qts, "info mtree");
+    g_assert_null(strstr(mtree, "mxcc-mbus"));
+    qtest_quit(qts);
+}
+
+/*
+ * As probe-scsi asks: select the target without ATN, so without an
+ * IDENTIFY message, with an INQUIRY for that LUN in the FIFO, by
+ * programmed I/O; return the first byte of the answer
+ */
+static uint8_t inquiry_without_atn(QTestState *qts, uint64_t base,
+                                   int target, int lun)
+{
+    const uint8_t cdb[6] = { 0x12, lun << 5, 0, 0, 5, 0 };
+    uint8_t type;
+    int i;
+
+    esp_writeb(qts, base, ESP_CMD, ESP_FLUSH);
+    for (i = 0; i < ARRAY_SIZE(cdb); i++) {
+        esp_writeb(qts, base, ESP_FIFO, cdb[i]);
+    }
+    esp_writeb(qts, base, ESP_WBUSID, target);
+    esp_writeb(qts, base, ESP_CMD, ESP_SELNATN);
+    g_assert_cmphex(esp_readb(qts, base, ESP_STAT) & ESP_STAT_PHASE, ==,
+                    ESP_STAT_DI);
+    esp_readb(qts, base, ESP_RINTR);
+    /* a byte at a time without DMA */
+    esp_writeb(qts, base, ESP_CMD, ESP_TI);
+    esp_readb(qts, base, ESP_RINTR);
+    g_assert_cmpuint(esp_readb(qts, base, ESP_FLAGS) & 0x1f, ==, 1);
+    type = esp_readb(qts, base, ESP_FIFO);
+    for (i = 1; i < 5; i++) {
+        g_assert_cmphex(esp_readb(qts, base, ESP_STAT) & ESP_STAT_PHASE, ==,
+                        ESP_STAT_DI);
+        esp_writeb(qts, base, ESP_CMD, ESP_TI);
+        esp_readb(qts, base, ESP_RINTR);
+        esp_readb(qts, base, ESP_FIFO);
+    }
+    /* status and COMMAND COMPLETE, then bus free */
+    esp_writeb(qts, base, ESP_CMD, ESP_ICCS);
+    esp_readb(qts, base, ESP_RINTR);
+    g_assert_cmphex(esp_readb(qts, base, ESP_FIFO), ==, 0);    /* GOOD */
+    g_assert_cmphex(esp_readb(qts, base, ESP_FIFO), ==, 0);
+    esp_writeb(qts, base, ESP_CMD, ESP_MSGACC);
+    esp_readb(qts, base, ESP_RINTR);
+    return type;
+}
+
+static void test_esp_cdb_lun(void)
+{
+    const char *disk = "-nodefaults -m 64 "
+                       "-drive if=scsi,unit=3,format=raw,file=null-co://";
+    QTestState *qts = qtest_initf("-machine SS-600MP %s", disk);
+    int lun;
+
+    /* LUN 0 is the disk (direct access), LUNs 1-7 aren't there */
+    g_assert_cmphex(inquiry_without_atn(qts, ESP_REGS, 3, 0), ==, 0);
+    for (lun = 1; lun < 8; lun++) {
+        g_assert_cmphex(inquiry_without_atn(qts, ESP_REGS, 3, lun), ==,
+                        INQ_NO_LUN);
+    }
+    g_assert_cmphex(inquiry_without_atn(qts, ESP_REGS, 3, 0), ==, 0);
+    qtest_quit(qts);
+
+    /* the SS-10's ESP keeps LUN 0, the LUN of no IDENTIFY, as before */
+    qts = qtest_initf("-machine SS-10 %s", disk);
+    g_assert_cmphex(inquiry_without_atn(qts, SS10_ESP_REGS, 3, 1), ==, 0);
+    qtest_quit(qts);
+}
+
+static void test_audio_regs(void)
+{
+    QTestState *qts = qtest_init("-machine SS-600MP -m 64");
+    g_autofree char *mtree = qtest_hmp(qts, "info mtree");
+
+    g_assert_true(has_region(mtree, "0000000ff1500000-0000000ff1500007 "
+                             "(prio -1000, i/o): sun-audio"));
+    /* the driver's first writes: an indirect register and its data */
+    qtest_writeb(qts, 0xff1500000ULL, 0x21);
+    qtest_writeb(qts, 0xff1500001ULL, 0x05);
+    g_assert_cmphex(qtest_readb(qts, 0xff1500000ULL), ==, 0);
+    qtest_quit(qts);
+
+    qts = qtest_init("-machine SS-10 -m 64");
+    g_free(mtree);
+    mtree = qtest_hmp(qts, "info mtree");
+    g_assert_null(strstr(mtree, "sun-audio"));
+    qtest_quit(qts);
+}
+
 static void test_ss10_unchanged(void)
 {
     QTestState *qts = qtest_init("-machine SS-10 -m 64");
@@ -661,6 +820,9 @@ int main(int argc, char **argv)
     qtest_add_func("sun4m-ss600mp/esp-cfg2", test_esp_cfg2);
     qtest_add_func("sun4m-ss600mp/esp-size-error", test_esp_size_error);
     qtest_add_func("sun4m-ss600mp/esp-dma-read", test_esp_dma_read);
+    qtest_add_func("sun4m-ss600mp/mxcc-mbus", test_mxcc_mbus);
+    qtest_add_func("sun4m-ss600mp/esp-cdb-lun", test_esp_cdb_lun);
+    qtest_add_func("sun4m-ss600mp/audio-regs", test_audio_regs);
     qtest_add_func("sun4m-ss600mp/ss10-unchanged", test_ss10_unchanged);
 
     return g_test_run();
