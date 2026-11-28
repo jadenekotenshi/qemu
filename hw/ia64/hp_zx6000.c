@@ -2994,7 +2994,7 @@ static void hp_zx6000_machine_class_init(ObjectClass *oc, const void *data)
                                   hp_zx6000_set_nvram);
     object_class_property_set_description(
         oc, "nvram",
-        "Set the HP zx-family NVRAM mode: auto, none, or a file path");
+        "NVRAM file path; auto or none keeps NVRAM in memory only");
 }
 
 static const TypeInfo hp_zx6000_machine_type = {

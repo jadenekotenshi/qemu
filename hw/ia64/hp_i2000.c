@@ -1670,7 +1670,7 @@ static void hp_i2000_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_str(oc, "nvram", hp_i2000_get_nvram,
                                   hp_i2000_set_nvram);
     object_class_property_set_description(
-        oc, "nvram", "Set the i2000 NVRAM mode: auto, none, or a file path");
+        oc, "nvram", "NVRAM file path; auto or none keeps NVRAM in memory only");
 }
 
 static const TypeInfo hp_i2000_machine_type = {

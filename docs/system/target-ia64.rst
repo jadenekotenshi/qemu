@@ -410,10 +410,10 @@ Virtual PC options
 EFI variable storage
 --------------------
 
-All machine models default to ``nvram=auto``.  This uses a file named
-``nvram`` beside the selected firmware.  Use ``nvram=PATH`` to select a file
-or ``nvram=none`` to disable persistence.  A separate file should be used for
-each virtual machine.
+EFI variables, such as the boot options an installed system adds, are saved
+only with ``nvram=PATH``.  Without it (the default, ``nvram=auto``) or with
+``nvram=none`` they are kept in memory and lost when QEMU exits.  Use a
+separate file for each virtual machine.
 
 New backing files are 512 KiB.  Existing 64 KiB files remain 64 KiB when
 updated.  The HP models expose a 512 KiB variable store, while the virtual PC

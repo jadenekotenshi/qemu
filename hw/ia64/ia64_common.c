@@ -363,25 +363,18 @@ bool ia64_machine_load_firmware(MachineState *machine, IA64MachineFirmware *fw,
     return true;
 }
 
+/*
+ * NVRAM is saved only to a file the user names. "auto" (the default) keeps
+ * it in memory: a file beside the firmware would be shared by every VM that
+ * uses the same QEMU, and the firmware folder may not be writable.
+ */
 char *ia64_machine_resolve_nvram_path(MachineState *machine,
                                       const char *nvram_path)
 {
-    g_autofree char *firmware_path = NULL;
-    g_autofree char *directory = NULL;
-
     if (nvram_path && g_strcmp0(nvram_path, "auto") != 0) {
         return g_strdup(nvram_path);
     }
-    if (!machine->firmware || g_str_equal(machine->firmware, "none")) {
-        return NULL;
-    }
-
-    firmware_path = qemu_find_file(QEMU_FILE_TYPE_BIOS, machine->firmware);
-    if (!firmware_path) {
-        firmware_path = g_strdup(machine->firmware);
-    }
-    directory = g_path_get_dirname(firmware_path);
-    return g_build_filename(directory, "nvram", NULL);
+    return NULL;
 }
 
 static void ia64_machine_firmware_done(Notifier *notifier, void *data)

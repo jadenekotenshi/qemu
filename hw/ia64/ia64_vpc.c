@@ -3709,7 +3709,7 @@ static void ia64_vpc_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_str(oc, "nvram", ia64_vpc_get_nvram,
                                   ia64_vpc_set_nvram);
     object_class_property_set_description(
-        oc, "nvram", "Set the IA-64 EFI NVRAM file path, 'auto', or 'none'");
+        oc, "nvram", "NVRAM file path; auto or none keeps NVRAM in memory only");
     object_class_property_add_str(oc, "alat", ia64_vpc_get_alat,
                                   ia64_vpc_set_alat);
     object_class_property_set_description(

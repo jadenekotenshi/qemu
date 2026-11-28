@@ -232,11 +232,20 @@ static QTestState *ia64_vpc_start(const char *extra_args)
                        extra_args ?: "");
 }
 
-/* These tests intentionally verify the default persistent-NVRAM handoff. */
+/* These tests verify the handoff of a VM with persistent NVRAM. */
 static QTestState *ia64_vpc_handoff_start(const char *machine,
                                           const char *extra_args)
 {
-    return qtest_initf("-machine %s -m 256M -S %s", machine, extra_args ?: "");
+    /*
+     * NVRAM persists only with a file.  The VM stays stopped (-S), so the
+     * missing file is never created.
+     */
+    g_autofree char *nvram = g_strdup_printf("%s/qtest-ia64-vpc-%d.nvram",
+                                             g_get_tmp_dir(), getpid());
+
+    g_assert_false(g_file_test(nvram, G_FILE_TEST_EXISTS));
+    return qtest_initf("-machine %s,nvram=%s -m 256M -S %s", machine, nvram,
+                       extra_args ?: "");
 }
 
 static QTestState *ia64_vpc_nvram_start(const char *quoted_path)
