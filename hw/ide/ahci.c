@@ -1647,6 +1647,7 @@ void ahci_realize(AHCIState *s, DeviceState *qdev, AddressSpace *as)
 
         ide_bus_init(&ad->port, sizeof(ad->port), qdev, i, 1);
         ide_bus_init_output_irq(&ad->port, irqs[i]);
+        ad->port.strict_ata = s->strict_ata;
 
         ad->hba = s;
         ad->port_no = i;

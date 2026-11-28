@@ -83,6 +83,11 @@ typedef struct lsi_request {
     uint32_t pending;
     int out;
     bool orphan;
+    /* lsi53c895a with task-attributes=on only */
+    uint8_t task_attr;      /* SIMPLE, HEAD OF QUEUE or ORDERED message */
+    uint64_t sequence;      /* order in which the commands came */
+    bool done;              /* completed, the status waits for a reselection */
+    uint8_t status;
     QTAILQ_ENTRY(lsi_request) next;
 } lsi_request;
 
@@ -100,6 +105,7 @@ enum {
     LSI_MSG_ACTION_DISCONNECT = 1,
     LSI_MSG_ACTION_DOUT = 2,
     LSI_MSG_ACTION_DIN = 3,
+    LSI_MSG_ACTION_STATUS = 4,
 };
 
 #endif

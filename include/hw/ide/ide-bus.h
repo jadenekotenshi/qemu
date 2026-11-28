@@ -17,6 +17,14 @@ struct IDEBus {
     IDEDMA *dma;
     uint8_t unit;
     uint8_t cmd;
+    /*
+     * strict-ata: nIEN gates a pending INTRQ, SRST and reset clear it,
+     * ATAPI DMA commands end with a BSY phase and the BMDMA keeps DMAING
+     * until the PRD table ends.  The controller sets it, after
+     * ide_bus_init().  Off: QEMU's older model.
+     */
+    bool strict_ata;
+    bool irq_pending;       /* INTRQ asserted, nIEN aside (strict-ata) */
     qemu_irq irq; /* bus output */
 
     int error_status;

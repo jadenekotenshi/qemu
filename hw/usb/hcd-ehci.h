@@ -254,6 +254,8 @@ struct EHCIState {
     MemoryRegion mem_opreg;
     MemoryRegion mem_ports;
     int companion_count;
+    uint8_t companion_devfn[EHCI_PORTS];
+    uint8_t port_companion[EHCI_PORTS];
     bool companion_enable;
     uint16_t capsbase;
     uint16_t opregbase;
@@ -268,6 +270,13 @@ struct EHCIState {
      */
     bool migrate_fetch_addr_64bit;
     bool caps_64bit_addr;
+    /*
+     * companion-routing: port routing as EHCI 1.0 gives it.  Only a CF
+     * change routes all ports, POWNER writes and disconnects keep the
+     * owner while CF is 0, HCSPPORTROUTE and PRR follow the companions'
+     * PCI functions, and PED is set only for a device at high speed.
+     */
+    bool companion_routing;
     uint32_t ctrldssegment_default;
 
     /*
@@ -336,7 +345,9 @@ struct EHCIState {
     DEFINE_PROP_BOOL("caps-64bit-addr", _state, \
                      ehci.caps_64bit_addr, false), \
     DEFINE_PROP_UINT32("ctrldssegment-default", _state, \
-                       ehci.ctrldssegment_default, 0)
+                       ehci.ctrldssegment_default, 0), \
+    DEFINE_PROP_BOOL("companion-routing", _state, \
+                     ehci.companion_routing, false)
 
 extern const VMStateDescription vmstate_ehci;
 
@@ -355,6 +366,8 @@ struct EHCIPCIState {
     /*< public >*/
 
     EHCIState ehci;
+    uint8_t interrupt_pin;
+    uint8_t num_ports;
 };
 
 

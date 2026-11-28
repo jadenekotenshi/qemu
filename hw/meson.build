@@ -4,6 +4,7 @@ subdir('arm')
 subdir('avr')
 subdir('hppa')
 subdir('hexagon')
+subdir('ia64')
 subdir('xenpv') # i386 uses it
 subdir('i386')
 subdir('loongarch')

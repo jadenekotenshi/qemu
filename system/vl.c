@@ -56,6 +56,7 @@
 #include "qemu/async-teardown.h"
 #include "qemu/exit-with-parent.h"
 #include "hw/usb/usb.h"
+#include "hw/input/ps2.h"
 #include "hw/isa/isa.h"
 #include "hw/scsi/scsi.h"
 #include "hw/sd/sd.h"
@@ -196,6 +197,7 @@ static const char *vga_model = NULL;
 static DisplayOptions dpy;
 static int num_serial_hds;
 static Chardev **serial_hds;
+static Chardev *debug_port_hd;
 static const char *log_mask;
 static const char *log_file;
 static bool list_data_dirs;
@@ -203,6 +205,8 @@ static const char *qtest_chrdev;
 static const char *qtest_log;
 
 static int has_defaults = 1;
+bool force_ps2_input;
+bool use_usb_mouse_instead_of_tablet;
 static int default_audio = 1;
 static int default_serial = 1;
 static int default_parallel = 1;
@@ -237,6 +241,7 @@ static const struct {
     { .driver = "qxl-vga",              .flag = &default_vga       },
     { .driver = "virtio-vga",           .flag = &default_vga       },
     { .driver = "ati-vga",              .flag = &default_vga       },
+    { .driver = "nvidia-quadro2",       .flag = &default_vga       },
     { .driver = "vhost-user-vga",       .flag = &default_vga       },
     { .driver = "virtio-vga-gl",        .flag = &default_vga       },
     { .driver = "virtio-vga-rutabaga",  .flag = &default_vga       },
@@ -668,9 +673,17 @@ static int cleanup_add_fd(void *opaque, QemuOpts *opts, Error **errp)
 
 static int drive_init_func(void *opaque, QemuOpts *opts, Error **errp)
 {
-    BlockInterfaceType *block_default_type = opaque;
+    MachineClass *machine_class = opaque;
+    BlockInterfaceType block_default_type =
+        machine_class->block_default_type;
 
-    return drive_new(opts, *block_default_type, errp) == NULL;
+    if (!qemu_opt_get(opts, "if") &&
+        machine_class->block_default_cdrom_type != IF_DEFAULT &&
+        g_strcmp0(qemu_opt_get(opts, "media"), "cdrom") == 0) {
+        block_default_type = machine_class->block_default_cdrom_type;
+    }
+
+    return drive_new(opts, block_default_type, errp) == NULL;
 }
 
 static int drive_enable_snapshot(void *opaque, QemuOpts *opts, Error **errp)
@@ -704,6 +717,11 @@ static void default_drive(int enable, int snapshot, BlockInterfaceType type,
 static void configure_blockdev(BlockdevOptionsQueue *bdo_queue,
                                MachineClass *machine_class, int snapshot)
 {
+    BlockInterfaceType default_cdrom_type =
+        machine_class->block_default_cdrom_type == IF_DEFAULT ?
+        machine_class->block_default_type :
+        machine_class->block_default_cdrom_type;
+
     /*
      * If the currently selected machine wishes to override the
      * units-per-bus property of its default HBA interface type, do so
@@ -730,12 +748,12 @@ static void configure_blockdev(BlockdevOptionsQueue *bdo_queue,
                           NULL, NULL);
     }
     if (qemu_opts_foreach(qemu_find_opts("drive"), drive_init_func,
-                          &machine_class->block_default_type, &error_fatal)) {
+                          machine_class, &error_fatal)) {
         /* We printed help */
         exit(0);
     }
 
-    default_drive(default_cdrom, snapshot, machine_class->block_default_type, 2,
+    default_drive(default_cdrom, snapshot, default_cdrom_type, 2,
                   CDROM_OPTS);
     default_drive(default_floppy, snapshot, IF_FLOPPY, 0, FD_OPTS);
     default_drive(auto_create_sdcard, snapshot, IF_SD, 0, SD_OPTS);
@@ -975,6 +993,16 @@ static const VGAInterfaceInfo vga_interfaces[VGA_TYPE_MAX] = {
         .opt_name = "cirrus",
         .name = "Cirrus VGA",
         .class_names = { "cirrus-vga", "isa-cirrus-vga" },
+    },
+    [VGA_ATI] = {
+        .opt_name = "ati",
+        .name = "ATI VGA",
+        .class_names = { "ati-vga" },
+    },
+    [VGA_NVIDIA_QUADRO2] = {
+        .opt_name = "quadro2",
+        .name = "NVIDIA Quadro2 Pro",
+        .class_names = { "nvidia-quadro2" },
     },
     [VGA_VMWARE] = {
         .opt_name = "vmware",
@@ -1295,6 +1323,7 @@ struct device_config {
         DEV_SERIAL,    /* -serial        */
         DEV_PARALLEL,  /* -parallel      */
         DEV_DEBUGCON,  /* -debugcon */
+        DEV_DEBUG_PORT,/* -debug-port    */
         DEV_GDB,       /* -gdb, -s */
         DEV_SCLP,      /* s390 sclp */
     } type;
@@ -1500,6 +1529,70 @@ Chardev *serial_hd(int i)
     return NULL;
 }
 
+Chardev *debug_port_get_chardev(void)
+{
+    return debug_port_hd;
+}
+
+static bool debug_port_has_tcp_delay_option(const char *devname)
+{
+    const char *opt = strchr(devname, ',');
+
+    while (opt) {
+        opt++;
+        if ((!strncmp(opt, "delay", 5) &&
+             (opt[5] == '\0' || opt[5] == ',' || opt[5] == '=')) ||
+            (!strncmp(opt, "nodelay", 7) &&
+             (opt[7] == '\0' || opt[7] == ',' || opt[7] == '='))) {
+            return true;
+        }
+        opt = strchr(opt, ',');
+    }
+
+    return false;
+}
+
+static bool debug_port_has_tcp_family_option(const char *devname)
+{
+    const char *opt = strchr(devname, ',');
+
+    while (opt) {
+        opt++;
+        if ((!strncmp(opt, "ipv4", 4) &&
+             (opt[4] == '\0' || opt[4] == ',' || opt[4] == '=')) ||
+            (!strncmp(opt, "ipv6", 4) &&
+             (opt[4] == '\0' || opt[4] == ',' || opt[4] == '='))) {
+            return true;
+        }
+        opt = strchr(opt, ',');
+    }
+
+    return false;
+}
+
+static char *debug_port_normalize_chardev(const char *devname)
+{
+    const char *p = devname;
+    GString *normalized;
+
+    /* Preserve muxed monitor syntax, but inspect the underlying backend. */
+    (void)strstart(p, "mon:", &p);
+
+    if (!strstart(p, "tcp:", NULL)) {
+        return g_strdup(devname);
+    }
+
+    normalized = g_string_new(devname);
+    if (!debug_port_has_tcp_delay_option(devname)) {
+        g_string_append(normalized, ",nodelay=on");
+    }
+    if (!debug_port_has_tcp_family_option(devname)) {
+        g_string_append(normalized, ",ipv4=on,ipv6=off");
+    }
+
+    return g_string_free(normalized, false);
+}
+
 static bool parallel_parse(const char *devname, Error **errp)
 {
     static int index = 0;
@@ -1519,6 +1612,35 @@ static bool parallel_parse(const char *devname, Error **errp)
         return false;
     }
     index++;
+    return true;
+}
+
+static bool debug_port_parse(const char *devname, Error **errp)
+{
+    static bool parsed;
+    char *debug_port_devname;
+
+    if (parsed) {
+        error_setg(errp, "only one -debug-port option is supported");
+        return false;
+    }
+    parsed = true;
+
+    if (strcmp(devname, "none") == 0) {
+        debug_port_hd = NULL;
+        return true;
+    }
+
+    debug_port_devname = debug_port_normalize_chardev(devname);
+    debug_port_hd = qemu_chr_new_mux_mon("debugport0", debug_port_devname,
+                                         NULL);
+    g_free(debug_port_devname);
+    if (!debug_port_hd) {
+        error_setg(errp, "could not connect debug port device"
+                   " to character backend '%s'", devname);
+        return false;
+    }
+
     return true;
 }
 
@@ -2156,6 +2278,7 @@ static void qemu_create_late_backends(void)
     foreach_device_config_or_exit(DEV_SERIAL, serial_parse);
     foreach_device_config_or_exit(DEV_PARALLEL, parallel_parse);
     foreach_device_config_or_exit(DEV_DEBUGCON, debugcon_parse);
+    foreach_device_config_or_exit(DEV_DEBUG_PORT, debug_port_parse);
 
     /* now chardevs have been created we may have semihosting to connect */
     qemu_semihosting_chardev_init();
@@ -2764,6 +2887,21 @@ static void qemu_init_displays(void)
     }
 }
 
+static int qemu_find_ps2_input(Object *obj, void *opaque)
+{
+    unsigned *devices = opaque;
+
+    if (object_dynamic_cast(obj, TYPE_PS2_KBD_DEVICE) &&
+        DEVICE(obj)->realized) {
+        *devices |= 1;
+    }
+    if (object_dynamic_cast(obj, TYPE_PS2_MOUSE_DEVICE) &&
+        DEVICE(obj)->realized) {
+        *devices |= 2;
+    }
+    return *devices == 3;
+}
+
 static void qemu_init_board(void)
 {
     MachineClass *machine_class = MACHINE_GET_CLASS(current_machine);
@@ -2822,6 +2960,20 @@ static void qemu_create_cli_devices(void)
 static bool qemu_machine_creation_done(Error **errp)
 {
     MachineState *machine = MACHINE(qdev_get_machine());
+
+    if (force_ps2_input) {
+        unsigned devices = 0;
+
+        /* Include PS/2 controllers added with -device in the check. */
+        object_child_foreach_recursive(OBJECT(machine),
+                                       qemu_find_ps2_input, &devices);
+        if (devices != 3) {
+            error_setg(errp,
+                       "-force-ps2-input requires an enabled PS/2 controller "
+                       "with a keyboard and mouse");
+            return false;
+        }
+    }
 
     /* Did we create any drives that we failed to create a device for? */
     drive_check_orphaned();
@@ -3442,6 +3594,16 @@ void qemu_init(int argc, char **argv)
             case QEMU_OPTION_debugcon:
                 add_device_config(DEV_DEBUGCON, optarg);
                 break;
+            case QEMU_OPTION_debug_port:
+                add_device_config(DEV_DEBUG_PORT, optarg);
+                if (strcmp(optarg, "stdio") == 0 ||
+                    strcmp(optarg, "mon:stdio") == 0) {
+                    default_serial = 0;
+                    default_monitor = 0;
+                } else if (strncmp(optarg, "mon:", 4) == 0) {
+                    default_monitor = 0;
+                }
+                break;
             case QEMU_OPTION_loadvm:
                 loadvm = optarg;
                 break;
@@ -3525,6 +3687,12 @@ void qemu_init(int argc, char **argv)
                 break;
             case QEMU_OPTION_usb:
                 qdict_put_str(machine_opts_dict, "usb", "on");
+                break;
+            case QEMU_OPTION_force_ps2_input:
+                force_ps2_input = true;
+                break;
+            case QEMU_OPTION_use_usb_mouse_instead_of_tablet:
+                use_usb_mouse_instead_of_tablet = true;
                 break;
             case QEMU_OPTION_usbdevice:
                 qdict_put_str(machine_opts_dict, "usb", "on");

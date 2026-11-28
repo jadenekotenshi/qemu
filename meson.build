@@ -3754,6 +3754,7 @@ if have_system or have_user
     'target/arm/tcg',
     'target/hexagon',
     'target/hppa',
+    'target/ia64',
     'target/i386',
     'target/i386/kvm',
     'target/i386/whpx',
@@ -4743,6 +4744,16 @@ endif
 subdir('scripts')
 subdir('tools')
 subdir('pc-bios')
+# The IA-64 firmware is shipped in pc-bios. It is built here only when an
+# IA-64 cross compiler is found; machines/ia64/build-firmware.sh builds it
+# with Docker.
+have_ia64_firmware_build = false
+if 'ia64-softmmu' in target_dirs and \
+   (find_program('ia64-linux-gnu-gcc', required: false).found() or \
+    find_program('ia64-linux-gcc', required: false).found())
+  subdir('roms/ia64-firmware')
+  have_ia64_firmware_build = true
+endif
 subdir('docs')
 subdir('pyvenv')
 # Tests are disabled on emscripten because they rely on host features that aren't

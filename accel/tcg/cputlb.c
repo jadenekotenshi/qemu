@@ -345,9 +345,9 @@ static void flush_all_helper(CPUState *src, run_on_cpu_func fn,
     }
 }
 
-static void tlb_flush_by_mmuidx_async_work(CPUState *cpu, run_on_cpu_data data)
+static void tlb_flush_by_mmuidx_work(CPUState *cpu, MMUIdxMap asked,
+                                     bool flush_jmp_cache)
 {
-    MMUIdxMap asked = data.host_int;
     MMUIdxMap all_dirty, work, to_clean;
     int64_t now = get_clock_realtime();
 
@@ -367,7 +367,9 @@ static void tlb_flush_by_mmuidx_async_work(CPUState *cpu, run_on_cpu_data data)
 
     qemu_spin_unlock(&cpu->neg.tlb.c.lock);
 
-    tcg_flush_jmp_cache(cpu);
+    if (flush_jmp_cache) {
+        tcg_flush_jmp_cache(cpu);
+    }
 
     if (to_clean == ALL_MMUIDX_BITS) {
         qatomic_set(&cpu->neg.tlb.c.full_flush_count,
@@ -383,11 +385,23 @@ static void tlb_flush_by_mmuidx_async_work(CPUState *cpu, run_on_cpu_data data)
     }
 }
 
+static void tlb_flush_by_mmuidx_async_work(CPUState *cpu, run_on_cpu_data data)
+{
+    tlb_flush_by_mmuidx_work(cpu, data.host_int, true);
+}
+
 void tlb_flush_by_mmuidx(CPUState *cpu, MMUIdxMap idxmap)
 {
     assert_cpu_is_self_or_stopped(cpu);
 
-    tlb_flush_by_mmuidx_async_work(cpu, RUN_ON_CPU_HOST_INT(idxmap));
+    tlb_flush_by_mmuidx_work(cpu, idxmap, true);
+}
+
+void tlb_flush_by_mmuidx_no_jmp_cache(CPUState *cpu, MMUIdxMap idxmap)
+{
+    assert_cpu_is_self_or_stopped(cpu);
+
+    tlb_flush_by_mmuidx_work(cpu, idxmap, false);
 }
 
 void tlb_flush(CPUState *cpu)
@@ -682,6 +696,7 @@ typedef struct {
     vaddr len;
     MMUIdxMap idxmap;
     unsigned bits;
+    bool flush_jmp_cache;
 } TLBFlushRangeData;
 
 static void tlb_flush_range_by_mmuidx_async_0(CPUState *cpu,
@@ -700,6 +715,14 @@ static void tlb_flush_range_by_mmuidx_async_0(CPUState *cpu,
         }
     }
     qemu_spin_unlock(&cpu->neg.tlb.c.lock);
+
+    /*
+     * A data-only invalidation (see tlb_flush_range_by_mmuidx_no_jmp_cache)
+     * cannot make an already translated TB stale.
+     */
+    if (!d.flush_jmp_cache) {
+        return;
+    }
 
     /*
      * If the length is larger than the jump cache size, then it will take
@@ -756,7 +779,34 @@ void tlb_flush_range_by_mmuidx(CPUState *cpu, vaddr addr,
     d.len = len;
     d.idxmap = idxmap;
     d.bits = bits;
+    d.flush_jmp_cache = true;
 
+    tlb_flush_range_by_mmuidx_async_0(cpu, d);
+}
+
+void tlb_flush_range_by_mmuidx_no_jmp_cache(CPUState *cpu, vaddr addr,
+                                            vaddr len, MMUIdxMap idxmap,
+                                            unsigned bits)
+{
+    TLBFlushRangeData d = {
+        .addr = addr & TARGET_PAGE_MASK,
+        .len = len,
+        .idxmap = idxmap,
+        .bits = bits,
+        .flush_jmp_cache = false,
+    };
+
+    assert_cpu_is_self_or_stopped(cpu);
+    g_assert(bits <= target_long_bits());
+
+    if (len == 0) {
+        return;
+    }
+    /* If no page bits are significant, this devolves to a full flush. */
+    if (bits < TARGET_PAGE_BITS) {
+        tlb_flush_by_mmuidx_work(cpu, idxmap, false);
+        return;
+    }
     tlb_flush_range_by_mmuidx_async_0(cpu, d);
 }
 
@@ -794,6 +844,7 @@ void tlb_flush_range_by_mmuidx_all_cpus_synced(CPUState *src_cpu,
     d.len = len;
     d.idxmap = idxmap;
     d.bits = bits;
+    d.flush_jmp_cache = true;
 
     /* Allocate a separate data block for each destination cpu.  */
     CPU_FOREACH(dst_cpu) {
@@ -1124,7 +1175,8 @@ void tlb_set_page_full(CPUState *cpu, int mmu_idx,
     /* Now calculate the new entry */
     tn.addend = addend - addr_page;
 
-    tlb_set_compare(full, &tn, addr_page, read_flags,
+    /* TLB_FORCE_ST_LD applies to data loads, not instruction fetches. */
+    tlb_set_compare(full, &tn, addr_page, read_flags & ~TLB_FORCE_ST_LD,
                     MMU_INST_FETCH, prot & PAGE_EXEC);
 
     if (wp_flags & BP_MEM_READ) {
@@ -1139,7 +1191,8 @@ void tlb_set_page_full(CPUState *cpu, int mmu_idx,
     if (wp_flags & BP_MEM_WRITE) {
         write_flags |= TLB_WATCHPOINT;
     }
-    tlb_set_compare(full, &tn, addr_page, write_flags,
+    /* Stores keep the default guest ordering and need no slow path. */
+    tlb_set_compare(full, &tn, addr_page, write_flags & ~TLB_FORCE_ST_LD,
                     MMU_DATA_STORE, prot & PAGE_WRITE);
 
     copy_tlb_helper_locked(te, &tn);
@@ -1361,6 +1414,13 @@ static int probe_access_internal(CPUState *cpu, vaddr addr,
 
     *pfull = full = &cpu->neg.tlb.d[mmu_idx].fulltlb[index];
     flags |= full->slow_flags[access_type];
+
+    if (unlikely(flags & TLB_FORCE_ST_LD)) {
+        /* Complete prior stores before the caller dereferences the pointer. */
+        smp_mb();
+        flags &= ~TLB_FORCE_ST_LD;
+    }
+
     if (check_mem_cbs && cpu_plugin_mem_cbs_enabled(cpu)) {
         flags |= TLB_FORCE_SLOW;
     }
@@ -1487,6 +1547,37 @@ void *tlb_vaddr_to_host(CPUArchState *env, vaddr addr,
 
     /* No combination of flags are expected by the caller. */
     return flags ? NULL : host;
+}
+
+bool tlb_lookup_full_no_fill(CPUArchState *env, vaddr addr,
+                             MMUAccessType access_type, int mmu_idx,
+                             CPUTLBEntryFull **pfull, bool *from_victim)
+{
+    CPUState *cpu = env_cpu(env);
+    uintptr_t index = tlb_index(cpu, mmu_idx, addr);
+    CPUTLBEntry *entry = tlb_entry(cpu, mmu_idx, addr);
+    uint64_t tlb_addr;
+
+    assert_cpu_is_self_or_stopped(cpu);
+    *from_victim = false;
+    tlb_addr = tlb_read_idx(entry, access_type);
+    if (unlikely(!tlb_hit(tlb_addr, addr))) {
+        /*
+         * Match the next slow-path memory access: a clean entry for this
+         * page in the victim TLB would be promoted and reused before a
+         * target TLB fill.  Promote it now so that the caller validates the
+         * translation that the subsequent access will actually consume.
+         */
+        if (!victim_tlb_hit(cpu, mmu_idx, index, access_type,
+                            addr & TARGET_PAGE_MASK)) {
+            *pfull = NULL;
+            return false;
+        }
+        *from_victim = true;
+    }
+
+    *pfull = &cpu->neg.tlb.d[mmu_idx].fulltlb[index];
+    return true;
 }
 
 /*
@@ -1753,6 +1844,15 @@ static bool mmu_lookup(CPUState *cpu, vaddr addr, MemOpIdx oi,
         tcg_debug_assert((flags & TLB_BSWAP) == 0);
     }
 
+    if (unlikely(flags & TLB_FORCE_ST_LD)) {
+        /* Complete prior stores before the load helper accesses memory. */
+        smp_mb();
+        l->page[0].flags &= ~TLB_FORCE_ST_LD;
+        if (crosspage) {
+            l->page[1].flags &= ~TLB_FORCE_ST_LD;
+        }
+    }
+
     return crosspage;
 }
 
@@ -1833,6 +1933,12 @@ static void *atomic_mmu_lookup(CPUState *cpu, vaddr addr, MemOpIdx oi,
     tlb_addr &= TLB_FLAGS_MASK & ~TLB_FORCE_SLOW;
     tlb_addr |= full->slow_flags[MMU_DATA_STORE];
     tlb_addr |= full->slow_flags[MMU_DATA_LOAD];
+
+    if (unlikely(tlb_addr & TLB_FORCE_ST_LD)) {
+        /* Complete prior stores before the atomic helper accesses memory. */
+        smp_mb();
+        tlb_addr &= ~TLB_FORCE_ST_LD;
+    }
 
     /* Notice an IO access or a needs-MMU-lookup access */
     if (unlikely(tlb_addr & (TLB_MMIO | TLB_DISCARD_WRITE))) {
