@@ -56,7 +56,8 @@ struct ElroyState {
     uint32_t iosapic_reg_select;
     uint64_t iosapic_reg[0x20];
 
-    uint32_t ilr;
+    uint32_t ilr;           /* inputs sent to the CPU, not yet ended */
+    uint32_t irq_level;     /* inputs asserted now */
 
     MemoryRegion this_mem;
 
