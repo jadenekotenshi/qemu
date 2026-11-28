@@ -45,7 +45,14 @@ struct OHCIState {
     const char *name;
 
     QEMUTimer *eof_timer;
+    QEMUTimer *resume_timer;
     int64_t sof_time;
+    int64_t resume_deadline[OHCI_MAX_PORTS];
+    int64_t resume_remaining[OHCI_MAX_PORTS];
+    uint16_t resume_pending;
+    int64_t suspend_deadline;
+    int64_t suspend_remaining;
+    bool wakeup_pending;
 
     /* OHCI state */
     /* Control partition */
@@ -114,10 +121,11 @@ extern const VMStateDescription vmstate_ohci_state;
 
 void usb_ohci_init(OHCIState *ohci, DeviceState *dev, uint32_t num_ports,
                    dma_addr_t localmem_base, char *masterbus,
-                   uint32_t firstport, AddressSpace *as,
+                   uint32_t firstport, uint32_t portstride, AddressSpace *as,
                    void (*ohci_die_fn)(OHCIState *), Error **errp);
 void ohci_bus_stop(OHCIState *ohci);
 void ohci_stop_endpoints(OHCIState *ohci);
+void ohci_timers_cleanup(OHCIState *ohci);
 void ohci_hard_reset(OHCIState *ohci);
 void ohci_sysbus_die(struct OHCIState *ohci);
 

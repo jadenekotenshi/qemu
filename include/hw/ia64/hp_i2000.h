@@ -1,0 +1,28 @@
+/*
+ * HP i2000 workstation
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+#ifndef HW_IA64_HP_I2000_H
+#define HW_IA64_HP_I2000_H
+
+#include "hw/core/boards.h"
+#include "hw/ia64/ia64_i2000_profile_abi.h"
+
+#define TYPE_HP_I2000_MACHINE MACHINE_TYPE_NAME("hp-i2000")
+OBJECT_DECLARE_SIMPLE_TYPE(HPI2000MachineState, HP_I2000_MACHINE)
+
+#define HP_I2000_PCI_ROOT_COUNT 4U
+#define HP_I2000_MIN_RAM_SIZE   UINT64_C(0x80000000)
+#define HP_I2000_MAX_RAM_SIZE   UINT64_C(0x400000000)
+#define HP_I2000_LOW_RAM_LIMIT  UINT64_C(0x80000000)
+#define HP_I2000_HIGH_RAM_BASE  UINT64_C(0x100000000)
+#define HP_I2000_DESCRIPTOR_GPA UINT64_C(0x00300000)
+#define HP_I2000_LEGACY_IO_BASE UINT64_C(0x00000ffffc000000)
+#define HP_I2000_PIB_BASE       UINT64_C(0xfee00000)
+#define HP_I2000_PIB_INTA_PA    (HP_I2000_PIB_BASE + UINT64_C(0x001e0000))
+#define HP_I2000_CF8_PA         UINT64_C(0x00000ffffc33ecf8)
+#define HP_I2000_CFC_PA         UINT64_C(0x00000ffffc33fcfc)
+
+#endif /* HW_IA64_HP_I2000_H */

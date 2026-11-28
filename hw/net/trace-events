@@ -443,6 +443,13 @@ i82596_receive_iov(size_t size, int iovcnt) "RX IOV: %zu bytes in %d vectors"
 i82596_ca_init(uint32_t scb, uint8_t mode, uint32_t base) "CA: Init - SCB=0x%08x mode=%d base=0x%08x"
 i82596_ioport_write(uint32_t addr, uint32_t val) "IO write addr=0x%08x val=0x%08x"
 
+# eepro100.c
+eepro100_io_read(uint32_t addr, unsigned size, uint64_t value) "addr=0x%02x size=%u value=0x%" PRIx64
+eepro100_io_write(uint32_t addr, unsigned size, uint64_t value) "addr=0x%02x size=%u value=0x%" PRIx64
+eepro100_receive(uint32_t rfd_addr, uint16_t command, uint32_t rbd_addr, uint16_t rfd_size, size_t size, uint16_t status, uint8_t config18) "RFD @0x%08x command=0x%04x RBD=0x%08x capacity=%u size=%zu status=0x%04x config18=0x%02x"
+eepro100_cu_cb_dma(int64_t vtime_ns, uint32_t cb_addr, uint16_t cb_status, uint16_t cb_command, uint32_t cb_link, uint16_t completion_status, uint32_t read_result, uint32_t write_result, uint16_t readback, uint32_t readback_result) "vtime=%" PRId64 " CB @0x%08x: status=0x%04x command=0x%04x link=0x%08x completion=0x%04x DMA read=0x%x write=0x%x readback=0x%04x readback-read=0x%x"
+eepro100_scb_intmask(int64_t vtime_ns, uint8_t value, uint8_t scb_status, uint8_t causes, bool intx_before, bool intx_after) "vtime=%" PRId64 " value=0x%02x SCB status=0x%02x causes=0x%02x INTx %d->%d"
+
 # imx_fec.c
 imx_phy_read_num(int phy, int configured) "read request from unconfigured phy %d (configured %d)"
 imx_phy_write_num(int phy, int configured) "write request to unconfigured phy %d (configured %d)"
@@ -528,3 +535,11 @@ xen_netdev_rx(int dev, int idx, int status, int flags) "vif%u idx %d status %d f
 ethlite_pkt_lost(uint32_t rx_ctrl) "rx_ctrl:0x%" PRIx32
 ethlite_pkt_size_too_big(uint64_t size) "size:0x%" PRIx64
 ethlite_pkt_tx_size_too_big(uint64_t size) "size:0x%" PRIx64
+
+# bcm5704.c
+bcm57xx_mmio_read(uint64_t addr, uint32_t value, unsigned size) "addr=0x%08" PRIx64 " value=0x%08" PRIx32 " size=%u"
+bcm57xx_mmio_write(uint64_t addr, uint64_t value, unsigned size) "addr=0x%08" PRIx64 " value=0x%08" PRIx64 " size=%u"
+bcm57xx_config_read(uint32_t addr, uint32_t value, unsigned size) "addr=0x%02" PRIx32 " value=0x%08" PRIx32 " size=%u"
+bcm57xx_config_write(uint32_t addr, uint32_t value, unsigned size) "addr=0x%02" PRIx32 " value=0x%08" PRIx32 " size=%u"
+bcm57xx_tx_descriptor(unsigned ring, uint32_t flags, uint32_t vlan_mss, uint64_t addr) "ring=%u flags=0x%08" PRIx32 " vlan_mss=0x%08" PRIx32 " dma=0x%016" PRIx64
+bcm57xx_tso(unsigned len, unsigned mss, unsigned header) "len=%u mss=%u header=%u"

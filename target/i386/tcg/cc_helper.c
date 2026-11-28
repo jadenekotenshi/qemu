@@ -19,6 +19,9 @@
 
 #include "qemu/osdep.h"
 #include "cpu.h"
+#ifdef TARGET_IA64
+#include "target/ia64/ia32/cc-helper-adapter.h"
+#endif
 #include "exec/helper-proto.h"
 #include "helper-tcg.h"
 
@@ -276,8 +279,10 @@ psz_b:
 psz_w:
     shift += 16;
 psz_l:
-#ifdef TARGET_X86_64
+#if TARGET_LONG_BITS == 64
     shift += 32;
+#endif
+#ifdef TARGET_X86_64
 psz_q:
 #endif
 

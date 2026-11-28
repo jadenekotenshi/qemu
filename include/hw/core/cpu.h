@@ -267,6 +267,10 @@ struct CPUTLBEntryFull {
             uint8_t shareability;
             bool guarded;
         } arm;
+        struct {
+            uint8_t speculation;
+            uint8_t memory_attribute;
+        } ia64;
     } extra;
 };
 
@@ -294,6 +298,14 @@ typedef struct CPUTLBDesc {
     CPUTLBEntry vtable[CPU_VTLB_SIZE];
     CPUTLBEntryFull vfulltlb[CPU_VTLB_SIZE];
     CPUTLBEntryFull *fulltlb;
+    /* Sustained two-page conflict tracking for normal RAM accesses. */
+    uintptr_t victim_tlb_pingpong_index;
+    vaddr victim_tlb_pingpong_last_page;
+    vaddr victim_tlb_pingpong_peer_page;
+    uint16_t victim_tlb_pingpong_hits;
+    uint8_t victim_tlb_pingpong_last_access;
+    uint8_t victim_tlb_pingpong_vindex;
+    bool victim_tlb_pingpong_pinned;
 } CPUTLBDesc;
 
 /*
@@ -308,6 +320,14 @@ typedef struct CPUTLBCommon {
      * Protected by tlb_c.lock.
      */
     MMUIdxMap dirty;
+    /*
+     * MMU modes that may have supplied an instruction translation for the
+     * per-CPU TB jump cache.  Kept separate because an architecturally
+     * data-only flush may empty the unified softmmu table while retaining
+     * valid translated-code hints.
+     * Protected by tlb_c.lock.
+     */
+    MMUIdxMap jmp_cache_dirty;
     /*
      * Statistics.  These are not lock protected, but are read and
      * written atomically.  This allows the monitor to print a snapshot
