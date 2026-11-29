@@ -225,6 +225,30 @@ console and the plain `vgabios-ati.bin`.
 - After the boot loader starts, the firmware's own messages ("Unimplemented PDC_PAT_...") go
   to the serial port only, so they do not write over the HP-UX console.
 
+## Idle loop
+
+HP-UX never halts a CPU: its idle loop (`idle()`) polls with interrupts on, so an idle
+guest kept a host core at 100%. As for the 32-bit kernels (see
+[../hpux1100/README.md](../hpux1100/README.md)), the translator finds the loop by its
+instructions and halts the vCPU after 32 rounds without an interrupt, until the next one
+(`helper_hpux64_idle()` in `target/hppa/hpux_idle.c`). It knows three kernels: 11.11
+(December 2006 MCOE and the December 2009 patches), 11.23 (June 2008 MCOE and QPK 1012,
+the kit's) and 11.31 (May 2020 DC-OE, the kit's). Another kernel keeps spinning. `-trace hppa_hpux_match` says "idle loop found at pc=0x17bee0" (11.11),
+"0x12e22c" (11.23) or "0x839960" (11.31). `-M C3700,hpux-idle=off` turns it off.
+
+One CPU, at the CDE login, measured side by side (same build, `hpux-idle` on and off,
+on a busy host):
+
+| | 11.11 | 11.23 | 11.31 |
+|---|---|---|---|
+| idle, `hpux-idle=off` | 102% of a core | 102% | 102% |
+| idle | 4% | 5% | 6% |
+| 1000 runs of `/usr/bin/true`, off / on | 6.9 / 6.2 s | 6.2 / 5.3 s | 8.6 / 8.5 s |
+| `dd` of 8000 8 KB blocks from the raw disk, off / on | 1.2-1.6 / 1.3-1.4 s | 1.5-1.6 / 1.5-1.6 s | 2.2-2.6 / 1.7-1.9 s |
+
+With several CPUs, a thread that one CPU queues for another one that halts waits for that
+CPU's next clock tick (10 ms): there is no wake-up ("bell") for these kernels yet.
+
 ## Not working yet
 
 - HP-UX 11.31: PDC_PAT_IO 13 and PDC_PAT_COMPLEX 0 and 13 are not there.
@@ -232,4 +256,7 @@ console and the plain `vgabios-ati.bin`.
 - With the graphics console, the firmware's boot menu reads only the serial port (no USB
   keyboard in the 64-bit firmware).
 - Crash dumps through IODC: ENTRY_IO on the Elroy returns BAD_OPTION.
-- Only one CPU is tested.
+- Only one CPU is tested. With more, all of them come up, but about 5 minutes after boot
+  the EMS monitor `lpmc_em` runs its floating-point self-test, which fails under LEMU
+  (PA-8x00 CPUs trap "unimplemented" for some operands, such as denormals and NaNs, where
+  QEMU computes a result), and EMS takes CPUs 1 to 3 off line.
