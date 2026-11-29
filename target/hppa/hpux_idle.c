@@ -1,5 +1,6 @@
 /*
- * HP-UX 9.05, 10.20, 11.00 and 11.11 on PA-RISC 1.1: halt idle vCPUs
+ * HP-UX 9.05, 10.20, 11.00 and 11.11 on PA-RISC 1.1, and the 64-bit 11.11,
+ * 11.23 and 11.31 on PA-RISC 2.0: halt idle vCPUs
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -11,7 +12,8 @@
  * gives it work, which HP-UX does without an interrupt. The kernel of 9.05
  * has one CPU and its idle loop is simple, see helper_hpux9_idle(); 11.00
  * and 11.11 work like 10.20, see helper_hpux1100_idle() and
- * helper_hpux11_idle(). The rest of this comment is about 10.20.
+ * helper_hpux11_idle(). The 64-bit kernels have one simple helper for all,
+ * helper_hpux64_idle(). The rest of this comment is about 10.20.
  *
  * The translator finds the loop by its instructions (gen_hpux_idle() in
  * translate.c; the B2352B kernel of 9 June 1996 is the only one known) and
@@ -600,6 +602,37 @@ void HELPER(hpux1100_idle)(CPUHPPAState *env)
 {
     hpux_idle_halt(env, hpux1100_idle_nothing_to_do,
                    env->gr[7] - HPUX1100_RUNQ, env->gr[4]);
+}
+
+/*
+ * The idle loops of the 64-bit kernels of HP-UX 11.11, 11.23 and 11.31 (see
+ * hpux64_idle_1111 and the others in translate.c) run with interrupts on,
+ * and the translator calls this once in each round. On one CPU nothing but
+ * an interrupt gives such a loop work: a handler queues the thread. So the
+ * vCPU halts after HPUX_IDLE_SPIN_ROUNDS rounds without an interrupt, until
+ * the next one. The loops of 11.23 and 11.31 also look at the interval
+ * timer, to do some work after a while: they do it when the vCPU wakes, at
+ * the next clock tick at the latest. With several CPUs, a thread that one
+ * CPU queues for another that halts here waits up to a clock tick (10 ms):
+ * there is no bell for these kernels yet.
+ */
+static bool hpux64_idle_nothing_to_do(CPUHPPAState *env)
+{
+    CPUState *cs = env_cpu(env);
+
+    return !icount_enabled() && (env->psw & PSW_I) &&
+           !(qatomic_read(&env->cr[CR_EIRR]) & env->cr[CR_EIEM]) &&
+           !cpu_test_interrupt(cs, CPU_INTERRUPT_NMI);
+}
+
+/*
+ * The idle loop of a 64-bit kernel is at the top of a round. Halt the vCPU
+ * until the next interrupt, if there is nothing to do. It waits for no
+ * processor structure: 1 is none, as in helper_hpux9_idle().
+ */
+void HELPER(hpux64_idle)(CPUHPPAState *env)
+{
+    hpux_idle_halt(env, hpux64_idle_nothing_to_do, 1, -1);
 }
 
 /* Wake the vCPU @cs, if it waits for work and nobody has woken it yet */

@@ -188,6 +188,7 @@ static MemTxResult elroy_chip_read_with_attrs(void *opaque, hwaddr addr,
     return ret;
 }
 
+static void elroy_send_irq(ElroyState *s, int irq, bool level_only);
 
 static MemTxResult elroy_chip_write_with_attrs(void *opaque, hwaddr addr,
                                               uint64_t val, unsigned size,
@@ -223,6 +224,10 @@ static MemTxResult elroy_chip_write_with_attrs(void *opaque, hwaddr addr,
         trace_iosapic_reg_write(s->iosapic_reg_select, size, val);
         if (s->iosapic_reg_select < ARRAY_SIZE(s->iosapic_reg)) {
             s->iosapic_reg[s->iosapic_reg_select] = val;
+            /* unmasking an asserted level input sends it */
+            if (s->iosapic_reg_select >= 0x10) {
+                elroy_send_irq(s, (s->iosapic_reg_select - 0x10) / 2, true);
+            }
         } else {
             goto check_hf;
         }
@@ -232,7 +237,9 @@ static MemTxResult elroy_chip_write_with_attrs(void *opaque, hwaddr addr,
         val &= 63;
         for (i = 0; i < ELROY_IRQS; i++) {
             if ((s->iosapic_reg[0x10 + 2 * i] & 63) == val) {
-                s->ilr &= ~(1ull << i);
+                s->ilr &= ~(1u << i);
+                /* a level input still asserted at the EOI is sent again */
+                elroy_send_irq(s, i, true);
             }
         }
         break;
@@ -449,28 +456,47 @@ static const PCIIOMMUOps elroy_pcihost_iommu_ops = {
 
 #define CPU_IRQ_OFFSET            2
 
+/*
+ * Send input irq to its CPU if it is asserted, not masked and not already
+ * sent and waiting for its EOI.  level_only: only for a level-triggered
+ * input; used at the EOI and at an unmask, where a real I/O SAPIC sends a
+ * level input that is still asserted.  Without this the HP-UX 11.31
+ * (2020 update) kernel lost tulip interrupts and the LAN stopped receiving.
+ */
+static void elroy_send_irq(ElroyState *s, int irq, bool level_only)
+{
+    uint32_t bit = 1u << irq;
+    uint64_t val, hpa;
+
+    if (irq < 0 || irq >= ELROY_IRQS) {
+        return;
+    }
+    val = s->iosapic_reg[0x10 + 2 * irq];
+    hpa = s->iosapic_reg[0x11 + 2 * irq];
+    if (!(s->irq_level & bit) || (s->ilr & bit) ||
+        (val & IOSAPIC_IRDT_DISABLE) || !hpa) {
+        return;
+    }
+    if (level_only && !(val & IOSAPIC_IRDT_LEVEL_TRIG)) {
+        return;
+    }
+    s->ilr |= bit;
+    /* low bits of val: the EIR bit to set in the CPU */
+    stl_be_phys(&address_space_memory, F_EXTEND(UNSWIZZLE_HPA(hpa)), val & 63);
+}
+
 static void elroy_set_irq(void *opaque, int irq, int level)
 {
     ElroyState *s = opaque;
-    uint32_t bit;
-    uint32_t old_ilr = s->ilr;
-    hwaddr cpu_hpa;
-    uint32_t val;
+    uint32_t bit = 1u << irq;
 
-    val     = s->iosapic_reg[0x10 + 2 * irq];
-    cpu_hpa = s->iosapic_reg[0x11 + 2 * irq];
-    /* low nibble of val has value to write into CPU irq reg */
-    bit     = 1u << (val & (ELROY_IRQS - 1));
-    cpu_hpa = UNSWIZZLE_HPA(cpu_hpa);
-
-    if (level && (!(val & IOSAPIC_IRDT_DISABLE)) && cpu_hpa) {
-        uint32_t ena = bit & ~old_ilr;
-        s->ilr = old_ilr | bit;
-        if (ena != 0) {
-            stl_be_phys(&address_space_memory, F_EXTEND(cpu_hpa), val & 63);
-        }
+    if (level) {
+        s->irq_level |= bit;
+        elroy_send_irq(s, irq, false);
     } else {
-        s->ilr = old_ilr & ~bit;
+        s->irq_level &= ~bit;
+        /* a new rising edge sends it again, also without an EOI */
+        s->ilr &= ~bit;
     }
 }
 
@@ -547,10 +573,32 @@ static void elroy_pcihost_realize(DeviceState *dev, Error **errp)
     qdev_init_gpio_in(dev, elroy_set_irq, ELROY_IRQS);
 }
 
+static bool elroy_irq_level_needed(void *opaque)
+{
+    ElroyState *s = opaque;
+
+    return s->irq_level != 0;
+}
+
+static const VMStateDescription vmstate_elroy_irq_level = {
+    .name = "Elroy/irq_level",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = elroy_irq_level_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32(irq_level, ElroyState),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static const VMStateDescription vmstate_elroy = {
     .name = "Elroy",
     .version_id = 1,
     .minimum_version_id = 1,
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_elroy_irq_level,
+        NULL
+    },
     .fields = (const VMStateField[]) {
         VMSTATE_UINT64(hpa, ElroyState),
         VMSTATE_UINT32(pci_bus_num, ElroyState),

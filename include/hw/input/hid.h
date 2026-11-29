@@ -43,6 +43,12 @@ struct HIDState {
     int32_t protocol;
     uint8_t idle;
     bool idle_pending;
+    /*
+     * Keyboard: one poll skips queued key events that give the same
+     * report as the last one, so each report has a change.  Off: one
+     * key event for each poll.
+     */
+    bool coalesce_reports;
     QEMUTimer *idle_timer;
     HIDEventFunc event;
     QemuInputHandlerState *s;

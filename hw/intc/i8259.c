@@ -442,7 +442,8 @@ static void i8259_realize(DeviceState *dev, Error **errp)
     k->parent_realize(dev, errp);
 }
 
-qemu_irq *i8259_init(ISABus *bus, qemu_irq parent_irq_in)
+qemu_irq *i8259_init_pair(ISABus *bus, qemu_irq parent_irq_in,
+                          I8259PICState **pic)
 {
     qemu_irq *irq_set;
     DeviceState *dev;
@@ -459,9 +460,16 @@ qemu_irq *i8259_init(ISABus *bus, qemu_irq parent_irq_in)
         irq_set[i] = qdev_get_gpio_in(dev, i);
     }
 
-    isa_pic = I8259_PIC(dev);
+    if (pic) {
+        *pic = I8259_PIC(dev);
+    }
 
     return irq_set;
+}
+
+qemu_irq *i8259_init(ISABus *bus, qemu_irq parent_irq_in)
+{
+    return i8259_init_pair(bus, parent_irq_in, &isa_pic);
 }
 
 /*

@@ -25,6 +25,7 @@
 
 #include "qemu/osdep.h"
 #include "hw/core/irq.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/pci/pci.h"
 #include "migration/vmstate.h"
 #include "system/dma.h"
@@ -288,8 +289,12 @@ static int bmdma_rw_buf(const IDEDMA *dma, bool is_write)
         if (bm->cur_prd_len == 0) {
             /* end of table (with a fail safe of one page) */
             if (bm->cur_prd_last ||
-                (bm->cur_addr - bm->addr) >= BMDMA_PAGE_SIZE)
+                (bm->cur_addr - bm->addr) >= BMDMA_PAGE_SIZE) {
+                if (bm->bus->strict_ata) {
+                    bm->status &= ~BM_STATUS_DMAING;
+                }
                 return 0;
+            }
             pci_dma_read(pci_dev, bm->cur_addr, &prd, 8);
             bm->cur_addr += 8;
             prd.addr = le32_to_cpu(prd.addr);
@@ -314,15 +319,24 @@ static int bmdma_rw_buf(const IDEDMA *dma, bool is_write)
             bm->cur_prd_addr += l;
             bm->cur_prd_len -= l;
             s->io_buffer_index += l;
+            if (bm->bus->strict_ata &&
+                bm->cur_prd_last && bm->cur_prd_len == 0) {
+                /* strict-ata: the PRD table has ended */
+                bm->status &= ~BM_STATUS_DMAING;
+            }
         }
     }
     return 1;
 }
 
-static void bmdma_set_inactive(const IDEDMA *dma, bool more)
+static void bmdma_set_inactive(const IDEDMA *dma, IDEState *s, bool more)
 {
     BMDMAState *bm = DO_UPCAST(BMDMAState, dma, dma);
 
+    /* ATAPI completion does not imply that the PRD table was exhausted. */
+    if (bm->bus->strict_ata && s && s->drive_kind == IDE_CD && s->atapi_dma) {
+        more = (bm->status & BM_STATUS_DMAING) != 0;
+    }
     bm->dma_cb = NULL;
     if (more) {
         bm->status |= BM_STATUS_DMAING;
@@ -342,7 +356,7 @@ static void bmdma_cancel(BMDMAState *bm)
 {
     if (bm->status & BM_STATUS_DMAING) {
         /* cancel DMA request */
-        bmdma_set_inactive(&bm->dma, false);
+        bmdma_set_inactive(&bm->dma, NULL, false);
     }
 }
 
@@ -391,8 +405,9 @@ void bmdma_cmd_writeb(BMDMAState *bm, uint32_t val)
             if (!(bm->status & BM_STATUS_DMAING)) {
                 bm->status |= BM_STATUS_DMAING;
                 /* start dma transfer if possible */
-                if (bm->dma_cb)
+                if (bm->dma_cb) {
                     bm->dma_cb(bmdma_active_if(bm), 0);
+                }
             }
         }
     }
@@ -603,12 +618,23 @@ void bmdma_init(IDEBus *bus, BMDMAState *bm, PCIIDEState *d)
         return;
     }
 
+    bus->strict_ata = d->strict_ata;
     bm->dma.ops = &bmdma_ops;
     bus->dma = &bm->dma;
     bm->irq = bus->irq;
     bus->irq = qemu_allocate_irq(bmdma_irq, bm, 0);
     bm->bus = bus;
     bm->pci_dev = d;
+}
+
+static const Property pci_ide_properties[] = {
+    /* see IDEBus.strict_ata */
+    DEFINE_PROP_BOOL("strict-ata", PCIIDEState, strict_ata, false),
+};
+
+static void pci_ide_class_init(ObjectClass *klass, const void *data)
+{
+    device_class_set_props(DEVICE_CLASS(klass), pci_ide_properties);
 }
 
 static void pci_ide_init(Object *obj)
@@ -624,6 +650,7 @@ static const TypeInfo pci_ide_type_info = {
     .parent = TYPE_PCI_DEVICE,
     .instance_size = sizeof(PCIIDEState),
     .instance_init = pci_ide_init,
+    .class_init = pci_ide_class_init,
     .abstract = true,
     .interfaces = (const InterfaceInfo[]) {
         { INTERFACE_CONVENTIONAL_PCI_DEVICE },

@@ -253,6 +253,9 @@ QEMU_ARG_NONNULL
 void tcg_gen_dup_i32_vec(unsigned vece, TCGv_vec, TCGv_i32);
 QEMU_ARG_NONNULL
 void tcg_gen_dup_i64_vec(unsigned vece, TCGv_vec, TCGv_i64);
+/* Returns false and emits no code if the V64 bit transfer is unsupported. */
+QEMU_ARG_NONNULL
+bool tcg_gen_mov_vec_i64(TCGv_i64, TCGv_vec);
 QEMU_ARG_NONNULL
 void tcg_gen_dup_mem_vec(unsigned vece, TCGv_vec, TCGv_ptr, tcg_target_long);
 QEMU_ARG_NONNULL

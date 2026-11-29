@@ -106,7 +106,7 @@ struct IDEState {
     int packet_transfer_size;
     int elementary_transfer_size;
     int32_t io_buffer_index;
-    int lba;
+    int64_t lba;
     int cd_sector_size;
     /* READ CD served from the raw sectors of a CD image with tracks */
     bool cd_raw;
@@ -119,6 +119,7 @@ struct IDEState {
     int cd_raw_buf_sectors;
     int64_t cd_last_lba;       /* last sector read, for READ SUB-CHANNEL */
     int atapi_dma; /* true if dma is requested for the packet cmd */
+    QEMUTimer *atapi_complete_timer;
     BlockAcctCookie acct;
     BlockAIOCB *pio_aiocb;
     QEMUIOVector qiov;

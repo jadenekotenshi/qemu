@@ -75,6 +75,10 @@ struct PS2KbdState {
     int ledstate;
     bool need_high_bit;
     unsigned int modifiers; /* bitmask of MOD_* constants above */
+    /* set3-key-types: per-key type and state, scancode set 3 */
+    bool set3_key_types;
+    uint8_t key_type[256];  /* KBD_KEY_BREAK | KBD_KEY_TYPEMATIC */
+    bool key_down[256];
 };
 
 #define TYPE_PS2_KBD_DEVICE "ps2-kbd"

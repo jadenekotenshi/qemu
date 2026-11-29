@@ -20,6 +20,9 @@
 
 #include "qemu/osdep.h"
 #include "cpu.h"
+#ifdef TARGET_IA64
+#include "target/ia64/ia32/seg-helper-adapter.h"
+#endif
 #include "qemu/log.h"
 #include "exec/helper-proto.h"
 #include "accel/tcg/cpu-ldst.h"
@@ -27,6 +30,14 @@
 #include "exec/log.h"
 #include "helper-tcg.h"
 #include "seg_helper.h"
+
+#ifndef X86_IA32_GATE_INTERCEPT
+#define X86_IA32_GATE_INTERCEPT(env, selector, e1, e2, ident, next_eip, ra) \
+    ((void)0)
+#endif
+#ifndef X86_IA32_SYSTEM_DESCRIPTOR_CHECK
+#define X86_IA32_SYSTEM_DESCRIPTOR_CHECK(env, dt, selector, ra) ((void)0)
+#endif
 #include "access.h"
 #include "tcg-cpu.h"
 #include "qemu/plugin.h"
@@ -160,6 +171,7 @@ static inline int load_segment_ra(CPUX86State *env, uint32_t *e1_ptr,
     } else {
         dt = &env->gdt;
     }
+    X86_IA32_SYSTEM_DESCRIPTOR_CHECK(env, dt, selector, retaddr);
     index = selector & ~7;
     if ((index + 7) > dt->limit) {
         return -1;
@@ -1434,6 +1446,7 @@ void HELPER(load_seg)(CPUX86State *env, int seg_reg, int selector)
         } else {
             dt = &env->gdt;
         }
+        X86_IA32_SYSTEM_DESCRIPTOR_CHECK(env, dt, selector, GETPC());
         index = selector & ~7;
         if ((index + 7) > dt->limit) {
             raise_exception_err_ra(env, EXCP0D_GPF, selector & 0xfffc, GETPC());
@@ -1544,6 +1557,12 @@ void HELPER(ljmp_protected)(CPUX86State *env, int new_cs, target_ulong new_eip,
         rpl = new_cs & 3;
         cpl = env->hflags & HF_CPL_MASK;
         type = (e2 >> DESC_TYPE_SHIFT) & 0xf;
+
+        if (type == 1 || type == 4 || type == 5 || type == 9 ||
+            type == 12) {
+            X86_IA32_GATE_INTERCEPT(env, new_cs, e1, e2, 1,
+                                    next_eip, GETPC());
+        }
 
 #ifdef TARGET_X86_64
         if (env->efer & MSR_EFER_LMA) {
@@ -1731,7 +1750,11 @@ void HELPER(lcall_protected)(CPUX86State *env, int new_cs, target_ulong new_eip,
 #endif
         {
             sa.sp = env->regs[R_ESP];
-            sa.sp_mask = get_sp_mask(env->segs[R_SS].flags);
+            if (env->hflags & HF_CS64_MASK) {
+                sa.sp_mask = -1;
+            } else {
+                sa.sp_mask = get_sp_mask(env->segs[R_SS].flags);
+            }
             sa.ss_base = env->segs[R_SS].base;
             if (shift) {
                 pushl(&sa, env->segs[R_CS].selector);
@@ -1756,6 +1779,12 @@ void HELPER(lcall_protected)(CPUX86State *env, int new_cs, target_ulong new_eip,
         type = (e2 >> DESC_TYPE_SHIFT) & 0x1f;
         dpl = (e2 >> DESC_DPL_SHIFT) & 3;
         rpl = new_cs & 3;
+
+        if (type == 1 || type == 4 || type == 5 || type == 9 ||
+            type == 12) {
+            X86_IA32_GATE_INTERCEPT(env, new_cs, e1, e2, 0,
+                                    next_eip, GETPC());
+        }
 
 #ifdef TARGET_X86_64
         if (env->efer & MSR_EFER_LMA) {
@@ -1921,7 +1950,12 @@ void HELPER(lcall_protected)(CPUX86State *env, int new_cs, target_ulong new_eip,
             /* to same privilege */
             sa.mmu_index = x86_mmu_index_pl(env, cpl);
             sa.sp = env->regs[R_ESP];
-            sa.sp_mask = get_sp_mask(env->segs[R_SS].flags);
+#ifdef TARGET_X86_64
+            if (shift == 2) {
+                sa.sp_mask = -1;
+            } else
+#endif
+                sa.sp_mask = get_sp_mask(env->segs[R_SS].flags);
             sa.ss_base = env->segs[R_SS].base;
             /* push_size = (4 << shift); */
             new_stack = 0;
@@ -2056,7 +2090,7 @@ static inline void helper_ret_protected(CPUX86State *env, int shift,
     sa.mmu_index = x86_mmu_index_pl(env, cpl);
 
 #ifdef TARGET_X86_64
-    if (shift == 2) {
+    if (shift == 2 || (env->hflags & HF_CS64_MASK)) {
         sa.sp_mask = -1;
     } else
 #endif

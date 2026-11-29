@@ -243,7 +243,7 @@ static void usb_ohci_realize_pci(PCIDevice *dev, Error **errp)
     ohci->state.irq = qemu_allocate_irq(pc87560_usb_irq_relay, ohci, 0);
 
     usb_ohci_init(&ohci->state, DEVICE(dev), ohci->num_ports, 0,
-                  ohci->masterbus, ohci->firstport,
+                  ohci->masterbus, ohci->firstport, 1,
                   pci_get_address_space(dev), ohci_pci_die, &err);
     if (err) {
         error_propagate(errp, err);
@@ -277,7 +277,7 @@ static void usb_ohci_exit(PCIDevice *dev)
         usb_bus_release(&s->bus);
     }
 
-    timer_free(s->eof_timer);
+    ohci_timers_cleanup(s);
 }
 
 static void usb_ohci_reset_pci(DeviceState *d)

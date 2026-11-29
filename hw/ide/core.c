@@ -84,6 +84,12 @@ static const char *IDE_DMA_CMD_str(enum ide_dma_cmd enval)
 static void ide_dummy_transfer_stop(IDEState *s);
 static void ide_transfer_halt(IDEState *s);
 
+static void ide_bus_clear_irq(IDEBus *bus)
+{
+    bus->irq_pending = false;
+    qemu_irq_lower(bus->irq);
+}
+
 const MemoryRegionPortio ide_portio_list[] = {
     { 0, 8, 1, .read = ide_ioport_read, .write = ide_ioport_write },
     { 0, 1, 2, .read = ide_data_readw, .write = ide_data_writew },
@@ -297,6 +303,9 @@ static void ide_atapi_identify(IDEState *s)
     put_le16(p + 53, 3); /* words 64-70, 54-58 valid */
     put_le16(p + 63, 0x103); /* DMA modes XXX: may be incorrect */
 #endif
+    if (s->bus->strict_ata) {
+        p[49] |= cpu_to_le16(1 << 11); /* IORDY supported */
+    }
     put_le16(p + 64, 3); /* pio3-4 supported */
     put_le16(p + 65, 0xb4); /* minimum DMA multiword tx cycle time */
     put_le16(p + 66, 0xb4); /* recommended DMA multiword tx cycle time */
@@ -617,7 +626,9 @@ void ide_transfer_start(IDEState *s, uint8_t *buf, int size,
 
 static void ide_cmd_done(IDEState *s)
 {
-    if (s->bus->dma->ops->cmd_done) {
+    /* ATAPI DMA cleanup may precede its delayed command completion. */
+    if (s->bus->dma->ops->cmd_done &&
+        !timer_pending(s->atapi_complete_timer)) {
         s->bus->dma->ops->cmd_done(s->bus->dma);
     }
 }
@@ -935,7 +946,7 @@ void ide_set_inactive(IDEState *s, bool more)
     s->bus->dma->aiocb = NULL;
     ide_clear_retry(s);
     if (s->bus->dma->ops->set_inactive) {
-        s->bus->dma->ops->set_inactive(s->bus->dma, more);
+        s->bus->dma->ops->set_inactive(s->bus->dma, s, more);
     }
     ide_cmd_done(s);
 }
@@ -1438,7 +1449,7 @@ void ide_ioport_write(void *opaque, uint32_t addr, uint32_t val)
     default:
     case ATA_IOPORT_WR_COMMAND:
         ide_clear_hob(bus);
-        qemu_irq_lower(bus->irq);
+        ide_bus_clear_irq(bus);
         ide_bus_exec_cmd(bus, val);
         break;
     }
@@ -1447,6 +1458,8 @@ void ide_ioport_write(void *opaque, uint32_t addr, uint32_t val)
 static void ide_reset(IDEState *s, IDEResetKind kind)
 {
     trace_ide_reset(s);
+
+    timer_del(s->atapi_complete_timer);
 
     if (s->pio_aiocb) {
         blk_aio_cancel(s->pio_aiocb);
@@ -2412,7 +2425,7 @@ uint32_t ide_ioport_read(void *opaque, uint32_t addr)
         } else {
             ret = s->status;
         }
-        qemu_irq_lower(bus->irq);
+        ide_bus_clear_irq(bus);
         break;
     }
 
@@ -2479,6 +2492,9 @@ void ide_ctrl_write(void *opaque, uint32_t addr, uint32_t val)
     /* Device0 and Device1 each have their own control register,
      * but QEMU models it as just one register in the controller. */
     if (!(bus->cmd & IDE_CTRL_RESET) && (val & IDE_CTRL_RESET)) {
+        if (bus->strict_ata) {
+            ide_bus_clear_irq(bus);
+        }
         for (i = 0; i < 2; i++) {
             s = &bus->ifs[i];
             s->status |= BUSY_STAT;
@@ -2487,6 +2503,11 @@ void ide_ctrl_write(void *opaque, uint32_t addr, uint32_t val)
                                          ide_bus_perform_srst, bus);
     }
 
+    if (bus->strict_ata && ((bus->cmd ^ val) & IDE_CTRL_DISABLE_IRQ)) {
+        /* nIEN gates INTRQ without acknowledging the pending interrupt. */
+        qemu_set_irq(bus->irq,
+                     bus->irq_pending && !(val & IDE_CTRL_DISABLE_IRQ));
+    }
     bus->cmd = val;
 }
 
@@ -2667,6 +2688,9 @@ void ide_bus_reset(IDEBus *bus, IDEResetKind kind)
     ide_reset(&bus->ifs[0], kind);
     ide_reset(&bus->ifs[1], kind);
     ide_clear_hob(bus);
+    if (bus->strict_ata) {
+        ide_bus_clear_irq(bus);
+    }
 
     /* reset dma provider too */
     if (bus->dma->ops->reset) {
@@ -2808,6 +2832,8 @@ static void ide_init1(IDEBus *bus, int unit)
 
     s->sector_write_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
                                            ide_sector_write_timer_cb, s);
+    s->atapi_complete_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
+                                         ide_atapi_cmd_complete_timer, s);
 }
 
 static int ide_nop_int(const IDEDMA *dma, bool is_write)
@@ -2930,6 +2956,7 @@ void ide_bus_init_output_irq(IDEBus *bus, qemu_irq irq_out)
 
 void ide_bus_set_irq(IDEBus *bus)
 {
+    bus->irq_pending = true;
     if (!(bus->cmd & IDE_CTRL_DISABLE_IRQ)) {
         qemu_irq_raise(bus->irq);
     }
@@ -2937,6 +2964,7 @@ void ide_bus_set_irq(IDEBus *bus)
 
 void ide_exit(IDEState *s)
 {
+    timer_free(s->atapi_complete_timer);
     timer_free(s->sector_write_timer);
     qemu_vfree(s->smart_selftest_data);
     qemu_vfree(s->io_buffer);
@@ -3207,6 +3235,24 @@ static const VMStateDescription vmstate_ide_error_status = {
     }
 };
 
+static bool ide_irq_pending_needed(void *opaque)
+{
+    IDEBus *bus = opaque;
+
+    return bus->strict_ata;
+}
+
+static const VMStateDescription vmstate_ide_irq_pending = {
+    .name = "ide_bus/irq_pending",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = ide_irq_pending_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BOOL(irq_pending, IDEBus),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 const VMStateDescription vmstate_ide_bus = {
     .name = "ide_bus",
     .version_id = 1,
@@ -3218,6 +3264,7 @@ const VMStateDescription vmstate_ide_bus = {
     },
     .subsections = (const VMStateDescription * const []) {
         &vmstate_ide_error_status,
+        &vmstate_ide_irq_pending,
         NULL
     }
 };

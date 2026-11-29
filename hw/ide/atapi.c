@@ -26,6 +26,7 @@
 
 #include "qemu/osdep.h"
 #include "qemu/cutils.h"
+#include "qemu/timer.h"
 #include "hw/scsi/scsi.h"
 #include "system/block-backend.h"
 #include "scsi/constants.h"
@@ -34,6 +35,9 @@
 
 #define ATAPI_SECTOR_BITS (2 + BDRV_SECTOR_BITS)
 #define ATAPI_SECTOR_SIZE (1 << ATAPI_SECTOR_BITS)
+
+/* Modeled processing delay, not an ATA/ATAPI timing requirement. */
+#define ATAPI_DMA_COMPLETE_DELAY_NS (NANOSECONDS_PER_SECOND / 1000)
 
 static void ide_atapi_cmd_read_dma_cb(void *opaque, int ret);
 
@@ -48,7 +52,7 @@ static void padstr8(uint8_t *buf, int buf_size, const char *src)
     }
 }
 
-static void lba_to_msf(uint8_t *buf, int lba)
+static void lba_to_msf(uint8_t *buf, int64_t lba)
 {
     lba += 150;
     buf[0] = (lba / 75) / 60;
@@ -72,7 +76,7 @@ static inline int media_is_cd(IDEState *s)
     return (media_present(s) && s->nb_sectors <= CD_MAX_SECTORS);
 }
 
-void cd_data_to_raw(uint8_t *buf, int lba)
+void cd_data_to_raw(uint8_t *buf, int64_t lba)
 {
     /* sync bytes */
     buf[0] = 0x00;
@@ -246,13 +250,39 @@ static int cd_read_sector(IDEState *s)
     return 0;
 }
 
+void ide_atapi_cmd_complete_timer(void *opaque)
+{
+    IDEState *s = opaque;
+
+    s->status &= ~BUSY_STAT;
+    ide_transfer_stop(s);
+    ide_bus_set_irq(s->bus);
+}
+
+static void ide_atapi_cmd_complete(IDEState *s)
+{
+    if (s->atapi_dma && s->bus->strict_ata) {
+        /*
+         * Expose the BSY phase of PACKET DMA (ATA/ATAPI-6, 9.8, DPD2).
+         * Complete errors and non-data commands even if the host never
+         * starts bus-master DMA.
+         */
+        s->status |= BUSY_STAT;
+        timer_mod(s->atapi_complete_timer,
+                  qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                  ATAPI_DMA_COMPLETE_DELAY_NS);
+    } else {
+        ide_transfer_stop(s);
+        ide_bus_set_irq(s->bus);
+    }
+}
+
 void ide_atapi_cmd_ok(IDEState *s)
 {
     s->error = 0;
     s->status = READY_STAT | SEEK_STAT;
     s->nsector = (s->nsector & ~7) | ATAPI_INT_REASON_IO | ATAPI_INT_REASON_CD;
-    ide_transfer_stop(s);
-    ide_bus_set_irq(s->bus);
+    ide_atapi_cmd_complete(s);
 }
 
 void ide_atapi_cmd_error(IDEState *s, int sense_key, int asc)
@@ -264,8 +294,7 @@ void ide_atapi_cmd_error(IDEState *s, int sense_key, int asc)
     s->sense_key = sense_key;
     s->asc = asc;
     s->ua_reported = sense_key == UNIT_ATTENTION;
-    ide_transfer_stop(s);
-    ide_bus_set_irq(s->bus);
+    ide_atapi_cmd_complete(s);
 }
 
 void ide_atapi_io_error(IDEState *s, int ret)
@@ -384,10 +413,10 @@ static void ide_atapi_cmd_reply(IDEState *s, int size, int max_size)
 }
 
 /* start a CD-ROM read command */
-static void ide_atapi_cmd_read_pio(IDEState *s, int lba, int nb_sectors,
-                                   int sector_size)
+static void ide_atapi_cmd_read_pio(IDEState *s, uint32_t lba,
+                                   int nb_sectors, int sector_size)
 {
-    assert(0 <= lba && lba < (s->nb_sectors >> 2));
+    assert(lba < (s->nb_sectors >> 2));
 
     s->lba = lba;
     s->packet_transfer_size = nb_sectors * sector_size;
@@ -405,7 +434,11 @@ static void ide_atapi_cmd_check_status(IDEState *s)
     s->error = MC_ERR | (UNIT_ATTENTION << 4);
     s->status = ERR_STAT;
     s->nsector = 0;
-    ide_bus_set_irq(s->bus);
+    if (s->bus->strict_ata) {
+        ide_atapi_cmd_complete(s);
+    } else {
+        ide_bus_set_irq(s->bus);
+    }
 }
 /* ATAPI DMA support */
 
@@ -497,10 +530,10 @@ eot:
 
 /* start a CD-ROM read command with DMA */
 /* XXX: test if DMA is available */
-static void ide_atapi_cmd_read_dma(IDEState *s, int lba, int nb_sectors,
-                                   int sector_size)
+static void ide_atapi_cmd_read_dma(IDEState *s, uint32_t lba,
+                                   int nb_sectors, int sector_size)
 {
-    assert(0 <= lba && lba < (s->nb_sectors >> 2));
+    assert(lba < (s->nb_sectors >> 2));
 
     s->lba = lba;
     s->packet_transfer_size = nb_sectors * sector_size;
@@ -515,7 +548,7 @@ static void ide_atapi_cmd_read_dma(IDEState *s, int lba, int nb_sectors,
     ide_start_dma(s, ide_atapi_cmd_read_dma_cb);
 }
 
-static void ide_atapi_cmd_read(IDEState *s, int lba, int nb_sectors,
+static void ide_atapi_cmd_read(IDEState *s, uint32_t lba, int nb_sectors,
                                int sector_size)
 {
     trace_ide_atapi_cmd_read(s, s->atapi_dma ? "dma" : "pio",
@@ -889,10 +922,13 @@ static void cmd_get_configuration(IDEState *s, uint8_t *buf)
 {
     uint32_t len;
     uint8_t index = 0;
+    uint8_t request_type = buf[1] & 3;
+    uint16_t starting_feature = lduw_be_p(buf + 2);
     int max_len;
 
-    /* only feature 0 is supported */
-    if (buf[2] != 0 || buf[3] != 0) {
+    /* Without strict-ata, only feature 0 is supported. */
+    if (s->bus->strict_ata ? request_type == 3 :
+                             starting_feature != 0) {
         ide_atapi_cmd_error(s, ILLEGAL_REQUEST,
                             ASC_INV_FIELD_IN_CMD_PACKET);
         return;
@@ -913,7 +949,12 @@ static void cmd_get_configuration(IDEState *s, uint8_t *buf)
         max_len = BDRV_SECTOR_SIZE;
     }
 
-    memset(buf, 0, max_len);
+    if (s->bus->strict_ata) {
+        /* A query for an unsupported feature still returns the header. */
+        memset(buf, 0, 20);
+    } else {
+        memset(buf, 0, max_len);
+    }
     /*
      * the number of sectors from the media tells us which profile
      * to use as current.  0 means there is no media
@@ -924,10 +965,14 @@ static void cmd_get_configuration(IDEState *s, uint8_t *buf)
         stw_be_p(buf + 6, MMC_PROFILE_CD_ROM);
     }
 
-    buf[10] = 0x02 | 0x01; /* persistent and current */
-    len = 12; /* headers: 8 + 4 */
-    len += ide_atapi_set_profile(buf, &index, MMC_PROFILE_DVD_ROM);
-    len += ide_atapi_set_profile(buf, &index, MMC_PROFILE_CD_ROM);
+    len = 8;
+    if (starting_feature == 0) {
+        /* Feature 0 (Profile List) is persistent and always current. */
+        buf[10] = 0x02 | 0x01;
+        len += 4;
+        len += ide_atapi_set_profile(buf, &index, MMC_PROFILE_DVD_ROM);
+        len += ide_atapi_set_profile(buf, &index, MMC_PROFILE_CD_ROM);
+    }
     stl_be_p(buf, len - 4); /* data length */
 
     ide_atapi_cmd_reply(s, len, max_len);
@@ -1071,7 +1116,7 @@ static void cmd_read(IDEState *s, uint8_t* buf)
     }
 
     lba = ldl_be_p(buf + 2);
-    if (lba >= total_sectors || lba + nb_sectors - 1 >= total_sectors) {
+    if (lba >= total_sectors || nb_sectors > total_sectors - lba) {
         ide_atapi_cmd_error(s, ILLEGAL_REQUEST, ASC_LOGICAL_BLOCK_OOR);
         return;
     }
@@ -1150,7 +1195,7 @@ static void cmd_read_cd(IDEState *s, uint8_t* buf)
     }
 
     lba = ldl_be_p(buf + 2);
-    if (lba >= total_sectors || lba + nb_sectors - 1 >= total_sectors) {
+    if (lba >= total_sectors || nb_sectors > total_sectors - lba) {
         ide_atapi_cmd_error(s, ILLEGAL_REQUEST, ASC_LOGICAL_BLOCK_OOR);
         return;
     }

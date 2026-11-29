@@ -46,6 +46,7 @@ typedef struct AHCIState {
     uint32_t ports;
     qemu_irq irq;
     AddressSpace *as;
+    bool strict_ata;        /* given to every port bus, see IDEBus.strict_ata */
 } AHCIState;
 
 

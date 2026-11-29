@@ -29,8 +29,8 @@ void qemu_init_subsystems(void);
 extern int autostart;
 
 typedef enum {
-    VGA_NONE, VGA_STD, VGA_CIRRUS, VGA_VMWARE, VGA_XENFB, VGA_QXL,
-    VGA_TCX, VGA_CG3, VGA_DEVICE, VGA_VIRTIO,
+    VGA_NONE, VGA_STD, VGA_CIRRUS, VGA_ATI, VGA_VMWARE, VGA_XENFB, VGA_QXL,
+    VGA_TCX, VGA_CG3, VGA_DEVICE, VGA_VIRTIO, VGA_NVIDIA_QUADRO2,
     VGA_TYPE_MAX,
 } VGAInterfaceType;
 
@@ -74,6 +74,9 @@ extern unsigned int nb_prom_envs;
 /* Return the Chardev for serial port i, or NULL if none */
 Chardev *serial_hd(int i);
 
+/* Return the Chardev for the ACPI debug port, or NULL if none */
+Chardev *debug_port_get_chardev(void);
+
 /* parallel ports */
 
 #define MAX_PARALLEL_PORTS 3
@@ -104,6 +107,8 @@ void qemu_register_boot_set(QEMUBootSetHandler *func, void *opaque);
 void qemu_boot_set(const char *boot_order, Error **errp);
 
 bool defaults_enabled(void);
+extern bool force_ps2_input;
+extern bool use_usb_mouse_instead_of_tablet;
 
 void qemu_init(int argc, char **argv);
 int qemu_main_loop(void);

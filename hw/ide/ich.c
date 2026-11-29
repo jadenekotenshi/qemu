@@ -68,6 +68,7 @@
 #include "hw/isa/isa.h"
 #include "system/dma.h"
 #include "hw/ide/pci.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/ide/ahci-pci.h"
 #include "ahci-internal.h"
 
@@ -176,6 +177,11 @@ static void pci_ich9_uninit(PCIDevice *dev)
     ahci_uninit(&d->ahci);
 }
 
+static const Property ich_ahci_properties[] = {
+    /* see IDEBus.strict_ata */
+    DEFINE_PROP_BOOL("strict-ata", AHCIPCIState, ahci.strict_ata, false),
+};
+
 static void ich_ahci_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
@@ -188,6 +194,7 @@ static void ich_ahci_class_init(ObjectClass *klass, const void *data)
     k->revision = 0x02;
     k->class_id = PCI_CLASS_STORAGE_SATA;
     dc->vmsd = &vmstate_ich9_ahci;
+    device_class_set_props(dc, ich_ahci_properties);
     device_class_set_legacy_reset(dc, pci_ich9_reset);
     set_bit(DEVICE_CATEGORY_STORAGE, dc->categories);
 }
@@ -198,6 +205,7 @@ static const TypeInfo ich_ahci_info = {
     .instance_size = sizeof(AHCIPCIState),
     .instance_init = pci_ich9_ahci_init,
     .class_init    = ich_ahci_class_init,
+    .secure        = true,
     .interfaces = (const InterfaceInfo[]) {
         { INTERFACE_CONVENTIONAL_PCI_DEVICE },
         { },

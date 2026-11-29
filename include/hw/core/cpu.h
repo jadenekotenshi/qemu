@@ -277,6 +277,10 @@ struct CPUTLBEntryFull {
             uint8_t shareability;
             bool guarded;
         } arm;
+        struct {
+            uint8_t speculation;
+            uint8_t memory_attribute;
+        } ia64;
     } extra;
 };
 
