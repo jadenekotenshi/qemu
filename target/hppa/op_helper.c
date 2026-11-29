@@ -87,7 +87,7 @@ static void atomic_store_mask64(CPUHPPAState *env, target_ulong addr,
 
     old = *haddr;
     while (1) {
-        new = be32_to_cpu((cpu_to_be32(old) & ~mask) | (val & mask));
+        new = be64_to_cpu((cpu_to_be64(old) & ~mask) | (val & mask));
         cmp = qatomic_cmpxchg(haddr, old, new);
         if (cmp == old) {
             return;
