@@ -1,7 +1,7 @@
 OpenVMS 8.4 for Integrity (Itanium) on QEMU's HP rx2660 (one Itanium 2 CPU, 4 GB, LSI SAS disk, Broadcom BCM5704 network, serial console)
 
 Run ./run.sh (macOS 26+ arm64, Linux x86_64/aarch64 with glibc 2.34+) or run.cmd (Windows 10+ x64).
-The terminal is the VMS console (OPA0). VMS boots by itself in about 2 minutes. Press Enter, then log in as SYSTEM, password ITANIUMVMS84.
+The terminal is the VMS console (OPA0). VMS boots by itself in about 1 minute. Press Enter, then log in as SYSTEM, password ITANIUMVMS84.
 Installed: HP OpenVMS I64 V8.4 with TCP/IP Services V5.7, DECwindows Motif V1.7, SSL, Kerberos, CDSA, Availability Manager and WBEM.
 No licences (PAKs) are loaded. So VMS allows logins on the console only, and the layered products do not run. Load your own PAKs (@SYS$UPDATE:VMSLICENSE), then reboot.
 The VMS clock is set to 2013.

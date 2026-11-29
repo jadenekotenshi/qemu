@@ -1,7 +1,7 @@
 AIX 5L Version 5.1 for Itanium (IA-64) on QEMU's HP i2000 workstation (one Itanium CPU, 2 GB, QLogic ISP12160 SCSI disk, ATAPI CD-ROM, serial console)
 
 Run ./run.sh (macOS 26+ arm64, Linux x86_64/aarch64 with glibc 2.34+ and X11/XWayland) or run.cmd (Windows 10+ x64).
-The terminal is the system console. AIX boots by itself in about 2 minutes. Log in as root, no password, at "Console login:".
+The terminal is the system console. AIX boots by itself in about 2 minutes. Log in as root, no password, at "Console login:". The QEMU window shows only the firmware text and the AIX boot codes.
 Installed: AIX 5L Version 5.1 for IA-64 (5.1.0.0, 2001), from the 4 install CDs.
 Ctrl-A c switches to the QEMU monitor and back. Ctrl-A x stops QEMU at once.
 No network: AIX 5.1 for IA-64 has no driver for the i2000's Intel 82559 network chip.

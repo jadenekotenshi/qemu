@@ -14,10 +14,13 @@ set -e
 [ $# -eq 4 ] || { echo "usage: $0 hpux1131|vms84|w2k3|aix51 VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 os=$1 vm=$2 bin=$3 out=$4
+# LEMU's own EFI firmware, built from roms/ia64-firmware (no HP or Intel code);
+# itanium2-vpc also loads the ROMs of its ATI VGA and its e1000
+fw=ia64-firmware.bin
 case $os in
 hpux1131) name=hpux11v3rx2660-lemu ;;
 vms84) name=vms84rx2660-lemu ;;
-w2k3) name=w2k3ia64-lemu ;;
+w2k3) name=w2k3ia64-lemu fw="ia64-firmware.bin vgabios-ati.bin efi-e1000.rom" ;;
 aix51) name=aix51i2000-lemu ;;
 *) echo "unknown OS: $os" >&2; exit 1 ;;
 esac
@@ -38,9 +41,10 @@ find "$here/../../../pc-bios/keymaps" -type f ! -name meson.build \
 for p in macos-arm64 linux-x86_64 linux-aarch64 windows-x86_64; do
     cp -a "$bin/$p" "$r/bin/"
 done
-# LEMU's own EFI firmware, built from roms/ia64-firmware (no HP or Intel code)
-cp "$here/../../../pc-bios/ia64-firmware.bin" "$r/bin/share/qemu/"
-cp "$here/../../../pc-bios/ia64-firmware.bin" "$r/bin/windows-x86_64/share/"
+for f in $fw; do
+    cp "$here/../../../pc-bios/$f" "$r/bin/share/qemu/"
+    cp "$here/../../../pc-bios/$f" "$r/bin/windows-x86_64/share/"
+done
 chmod 644 "$r/$os.qcow2" "$r/nvram.bin"
 
 COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --uid 0 --gid 0 \
