@@ -11,6 +11,7 @@ EFI firmware come from github.com/syunnPC/qemu-system-ia64.
 | AIX 5.1 | `hp-i2000,firmware-base=auto` | `aix51` |
 
 Each folder has a `run.sh` for a ready-to-run disk next to it.
+`release/mkrelease.sh` packs a folder into a kit: see `../release/README.md`.
 
 - Give each VM its own NVRAM file: `-M hp-rx2660,nvram=nvram.bin`. Without
   `nvram=`, the boot options an installed system adds are lost when QEMU

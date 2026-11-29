@@ -1,6 +1,6 @@
 # One build for all kits
 
-These scripts build QEMU once for all the kits: the nine binaries the
+These scripts build QEMU once for all the kits: the ten binaries the
 kits use, for macOS, Linux and Windows. Each machine's own `release/`
 folder then packs its kits from that one build. Without them, each of
 the five release folders builds its own QEMU, so a full set of kits
@@ -19,6 +19,7 @@ compiles the same code 15 times, with slightly different features.
 | qemu-system-sparc | sunos414 | `../sun4m/release/mkrelease.sh` |
 | qemu-system-m68k | aux311q800 | `../q800/release/mkrelease.sh` |
 | qemu-system-m68k | ns08computer, ns09computer, ns10computer, ns10acomputer, ns20cube, ns21color, ns22computer, ns30station, ns31turbo, ns32cube, ns33station, ns33turbocolor, os40cubeturbo, os42color | `../next/release/mkrelease.sh` |
+| qemu-system-ia64 | hpux11v3rx2660, vms84rx2660, w2k3ia64, aix51i2000 | `../ia64/release/mkrelease.sh` |
 
 Run them on an Apple Silicon Mac with Homebrew and Docker. The Linux and
 Windows builds run in Docker.
@@ -44,8 +45,8 @@ commit.
   `OUT/*.log`.
 - Each binary has every feature that any of the five machine builds had,
   and the RDP server (`-rdp`, see `ui/rdp/README.md`).
-  qemu-system-hppa, qemu-system-i386, qemu-system-sparc and
-  qemu-system-m68k get the same set.
+  qemu-system-hppa, qemu-system-i386, qemu-system-sparc,
+  qemu-system-m68k and qemu-system-ia64 get the same set.
 - `build-mac.sh` prints the oldest macOS the binaries run on
   (`needs macOS ...`). The kit READMEs must say the same.
 
@@ -93,7 +94,7 @@ what each binary has in `OUT/macos-*.features` and
     sh stage.sh OUT STAGE
 
 `stage.sh` makes `STAGE` new. `STAGE/i386`, `STAGE/ppc`, `STAGE/ppc64`, `STAGE/alpha`,
-`STAGE/hppa`, `STAGE/sparc` and `STAGE/m68k` each hold only their own binary. `STAGE/mips` has the
+`STAGE/hppa`, `STAGE/sparc`, `STAGE/m68k` and `STAGE/ia64` each hold only their own binary. `STAGE/mips` has the
 folder names that `rm200/release/pack.sh` wants. Give the pack scripts
 these folders in place of their own build, for example:
 
@@ -120,6 +121,7 @@ these folders in place of their own build, for example:
     sh ../sun4m/release/mkrelease.sh sunos414 VMDIR STAGE/sparc sunos414-lemu.tar.lz
     sh ../q800/release/mkrelease.sh aux311 VMDIR STAGE/m68k aux311q800-lemu.tar.lz
     sh ../next/release/mkrelease.sh ns33station VMDIR STAGE/m68k ns33station-lemu.tar.lz
+    sh ../ia64/release/mkrelease.sh hpux1131 VMDIR STAGE/ia64 hpux11v3rx2660-lemu.tar.lz
 
 - `VMDIR`, `SRCDIR` and `KITDIR` hold the guest files: disk, NVRAM and
   firmware. See each machine's notes.
