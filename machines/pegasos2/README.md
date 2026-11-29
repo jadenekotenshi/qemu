@@ -72,7 +72,7 @@ is the serial port. It runs no VGA BIOS, so the Radeon has `romfile=`.
 | CPU | MPC7457 (G4) | |
 | North bridge | Marvell MV64361 | |
 | South bridge | VIA VT8231: IDE, USB, PS/2, serial | `ide.device` |
-| Graphics | `ati-vga,model=rv280,vgamem_mb=64` (Radeon 9250, 1002:5960, an R200, 64 MB) in the AGP slot, PCI unit 0 of the MV64361 | Radeon, through the CP's PIO path; TinyGL `r200.library` |
+| Graphics | `radeon,model=rv280,vgamem_mb=64` (Radeon 9250, 1002:5960, an R200, 64 MB) in the AGP slot, PCI unit 0 of the MV64361 | Radeon, through the CP's PIO path; TinyGL `r200.library` |
 | Ethernet | `via-rhine` (VT6102) at 0d, on board, the default NIC | `via_rhinepci.device` (`eth1`) |
 | Gigabit Ethernet | port 1 of the MV64361 (`mv643xx-eth`), PHY at SMI address 9; gets a `-nic` with `model=mv643xx_eth` | `mv6436x_eth.device` (`eth0`) |
 | Sound | `via-ac97` of the VT8231 | `pegasos.audio` (AHI) |
@@ -140,7 +140,7 @@ the guests set those for it. Linux takes the port on IRQ 9 too
 - The Final Edition driver uploads 32 bit textures through a swap surface
   with an upper bound of 0xffffffff, and flips `SURFACE_CNTL` between the
   16 and 32 bit swaps and none for each bitmap it draws, many times for
-  each window. `ati-vga` reorders the video memory to follow, but the
+  each window. `radeon` reorders the video memory to follow, but the
   screen only into the swap of its pixels' width: following the 32 bit
   screen into no swap turned its red and blue around for a moment now and
   then (see `hw/display/ati.c`).

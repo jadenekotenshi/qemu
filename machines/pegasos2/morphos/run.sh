@@ -23,7 +23,7 @@ exec "$q" \
  -name "MorphOS 3.21 G4 PEGASOS2" \
  -M pegasos2 -m 1024 \
  -kernel boot.img \
- -vga none -device ati-vga,model=rv280,vgamem_mb=64,romfile=,bus=pci.0 \
+ -vga none -device radeon,model=rv280,vgamem_mb=64,romfile=,bus=pci.0 \
  -drive file=morphos.qcow2,if=ide,index=0,format=qcow2 \
  -drive if=ide,index=2,media=cdrom,id=cd0 \
  -nic user,model=via-rhine \

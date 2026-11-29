@@ -22,7 +22,7 @@ built from source. Graphics (Radeon 7000), network (3Com 3C920) and sound
 | File | Option | What it is |
 |---|---|---|
 | `fw/u-boot-amigaone.bin` | `-bios` | U-Boot for the AmigaOne, 512 KB, from `pc-bios/` (see [firmware](#firmware)) |
-| `fw/vgabios-ati.bin` | `ati-vga,romfile=` | QEMU's SeaVGABIOS for the Radeon, which U-Boot runs in its x86 emulator |
+| `fw/vgabios-ati.bin` | `radeon,romfile=` | QEMU's SeaVGABIOS for the Radeon, which U-Boot runs in its x86 emulator |
 | `aos40.qcow2` | `ide-hd`, primary master | The disk, 8 GB, with an RDB: the second level booter `slb_v2` 1.16 and one SFS partition, DH0 `System` |
 
 ## Machine
@@ -32,7 +32,7 @@ built from source. Graphics (Radeon 7000), network (3Com 3C920) and sound
 | CPU | MPC7457 (G4) | |
 | North bridge | Articia S | |
 | South bridge | VIA 82C686B: IDE, USB, PS/2, serial | `a1ide.device`, `uhci.usbhcd` |
-| Graphics | `ati-vga,model=rv100,vgamem_mb=64` (Radeon 7000, 64 MB), 2D, CP and 3D | `ATIRadeon.chip`, `W3D_Radeon.library` |
+| Graphics | `radeon,model=rv100,vgamem_mb=64` (Radeon 7000, 64 MB), 2D, CP and 3D | `ATIRadeon.chip`, `W3D_Radeon.library` |
 | Ethernet | `3c905c` in slot 6, the on-board 3C920 | `eth3com.device` |
 | Sound | `via-ac97` of the 686B | `via-ac97.audio` (AHI) |
 

@@ -44,6 +44,7 @@ endif
 
 qtests_pci = \
   (config_all_devices.has_key('CONFIG_VGA') ? ['display-vga-test'] : []) +                  \
+  (config_all_devices.has_key('CONFIG_ATI_VGA') ? ['radeon-3d-test', 'radeon-cursor-test', 'radeon-test'] : []) + \
   (config_all_devices.has_key('CONFIG_IVSHMEM_DEVICE') ? ['ivshmem-test'] : [])
 
 qtests_cxl = \

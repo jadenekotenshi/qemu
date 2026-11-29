@@ -873,7 +873,7 @@ static void pegasos2_init(Object *obj)
 
 /* the Radeons of the Pegasos II are AGP cards */
 static GlobalProperty pegasos2_compat[] = {
-    { "ati-vga", "agp", "on" },
+    { "radeon", "agp", "on" },
 };
 
 static void pegasos2_machine_class_init(ObjectClass *oc, const void *data)

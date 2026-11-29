@@ -23,7 +23,7 @@ work.
 | File | Option | What it is |
 |---|---|---|
 | `fw/u-boot-sam440ep.bin` | `-bios` | U-Boot for the Sam440ep, 512 KB, from `pc-bios/` (see [firmware](#firmware)) |
-| `fw/vgabios-ati.bin` | `ati-vga.romfile=` | QEMU's SeaVGABIOS for the Radeon, which U-Boot runs in its x86 emulator |
+| `fw/vgabios-ati.bin` | `radeon.romfile=` | QEMU's SeaVGABIOS for the Radeon, which U-Boot runs in its x86 emulator |
 | `aos41.qcow2` | `if=ide`, port 0 of the SiI3114 | The disk, 8 GB, with an RDB and one FFS partition (`DOS\07`, 512 byte blocks), DH0 `System` |
 
 ## Machine
@@ -33,7 +33,7 @@ work.
 | CPU | PowerPC 440EP | |
 | SATA | SiI3114 behind the PCI-PCI bridge | `sii3114ide.device` |
 | USB | `isp1561-ohci`, with a USB keyboard and mouse | `ohci.usbhcd` |
-| Graphics | `ati-vga,model=rv250` at 0c (1002:4c66, the Mobility M9, 64 MB), 2D, CP and R200 3D | `ATIRadeon.chip`, `W3D_R200.library` |
+| Graphics | `radeon,model=rv250` at 0c (1002:4c66, the Mobility M9, 64 MB), 2D, CP and R200 3D | `ATIRadeon.chip`, `W3D_R200.library` |
 | Ethernet | the two on-chip EMACs (`ppc4xx-emac`) through the MAL and the ZMII bridge, PHYs at 24 and 25 | `ppc440ep_eth.device` |
 | Ethernet, optional | `3c905c` in PCI slot 07 (`-nic ...,model=3c905c`) | `eth3com.device` |
 | Sound | `cs4281` at 0e, with an ALC655 codec | `cs4281.audio` (AHI) |
@@ -91,7 +91,7 @@ the boot EEPROM and saves the environment when they are not set.
 - Sound: choose the CS4281 HiFi 16 bit stereo mode for unit 0 in
   Prefs/AHI.
 - The Radeon driver writes its CP packets to the CSQ PIO aperture in the
-  chip's byte order, so `ati-vga` does not byte-swap that aperture even
+  chip's byte order, so `radeon` does not byte-swap that aperture even
   when the register aperture is big-endian.
 - On the M9, AmigaOS draws the AmiDock, the pop-up menus and the
   compositing of windows with the R200 3D engine: two textures, the
