@@ -287,6 +287,8 @@ struct MachineClass {
     bool (*get_kernel_irqchip_default) (const MachineState *machine);
 
     BlockInterfaceType block_default_type;
+    /* IF_DEFAULT means to use block_default_type for CD-ROM media too. */
+    BlockInterfaceType block_default_cdrom_type;
     int units_per_default_bus;
     int max_cpus;
     int min_cpus;
@@ -415,6 +417,7 @@ struct MachineState {
     bool mem_merge;
     bool usb;
     bool usb_disabled;
+    bool usb1;
     char *firmware;
     bool iommu;
     bool suppress_vmdesc;

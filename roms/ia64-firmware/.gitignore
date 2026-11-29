@@ -1,0 +1,11 @@
+*.o
+*.elf
+*.bin
+*.d
+*.map
+*.sections
+*.pei
+*.generated.lds
+*.fixups
+ia64-firmware.commit
+ia64-firmware.commit.tmp

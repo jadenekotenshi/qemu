@@ -17,6 +17,16 @@ extern I8259PICState *isa_pic;
  * return an (allocated) array of 16 input IRQs.
  */
 qemu_irq *i8259_init(ISABus *bus, qemu_irq parent_irq_in);
+
+/*
+ * i8259_init_pair()
+ *
+ * As i8259_init(), but leave the isa_pic global alone, for a board with
+ * more than one PIC pair.  If @pic is not NULL, return the pair through it,
+ * for pic_read_irq() and pic_get_output().
+ */
+qemu_irq *i8259_init_pair(ISABus *bus, qemu_irq parent_irq_in,
+                          I8259PICState **pic);
 qemu_irq *kvm_i8259_init(ISABus *bus);
 int pic_get_output(I8259PICState *s);
 int pic_read_irq(I8259PICState *s);

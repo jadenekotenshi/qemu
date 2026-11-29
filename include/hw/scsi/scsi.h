@@ -51,6 +51,8 @@ struct SCSIRequest {
     bool              io_canceled;
     bool              retry;
     bool              dma_started;
+    /* Queued by an HBA, but waiting for its task-ordering scheduler. */
+    bool              hba_deferred;
     BlockAIOCB        *aiocb;
     QEMUSGList        *sg;
 
@@ -234,6 +236,8 @@ SCSIRequest *scsi_req_alloc(const SCSIReqOps *reqops, SCSIDevice *d,
 SCSIRequest *scsi_req_new(SCSIDevice *d, uint32_t tag, uint32_t lun,
                           uint8_t *buf, size_t buf_len, void *hba_private);
 int32_t scsi_req_enqueue(SCSIRequest *req);
+void scsi_req_enqueue_deferred(SCSIRequest *req);
+void scsi_req_start_deferred(SCSIRequest *req);
 SCSIRequest *scsi_req_ref(SCSIRequest *req);
 void scsi_req_unref(SCSIRequest *req);
 void scsi_req_unref_detach_hba(SCSIRequest *req);
@@ -279,9 +283,10 @@ bool scsi_generic_pr_state_cleanup(SCSIDevice *s, Error **errp);
 #define SCSI_DISK_QUIRK_MODE_PAGE_VENDOR_SPECIFIC_APPLE    2
 #define SCSI_DISK_QUIRK_MODE_PAGE_TRUNCATED                3
 #define SCSI_DISK_QUIRK_MODE_PAGE_SET_BLOCK_SIZE           4
-#define SCSI_DISK_QUIRK_MODE_SELECT_IGNORE                 5
-#define SCSI_DISK_QUIRK_MODE_PAGE_FORMAT_DEVICE            6
-#define SCSI_DISK_QUIRK_MODE_PAGE_RW_ERROR_VMS             7
-#define SCSI_DISK_QUIRK_MODE_SENSE_ROM_WP                  8
+#define SCSI_DISK_QUIRK_MODE_PAGE_NO_FLEXIBLE_DISK         5
+#define SCSI_DISK_QUIRK_MODE_SELECT_IGNORE                 6
+#define SCSI_DISK_QUIRK_MODE_PAGE_FORMAT_DEVICE            7
+#define SCSI_DISK_QUIRK_MODE_PAGE_RW_ERROR_VMS             8
+#define SCSI_DISK_QUIRK_MODE_SENSE_ROM_WP                  9
 
 #endif

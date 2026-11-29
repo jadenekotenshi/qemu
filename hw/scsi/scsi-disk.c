@@ -1230,6 +1230,15 @@ static int mode_sense_page(SCSIDiskState *s, int page, uint8_t **p_outbuf,
     }
 
     /*
+     * The flexible disk page is only implemented by floppy drives.  Some
+     * guests (HP-UX 9 ioscan) take a disk that returns it for a floppy.
+     */
+    if (page == MODE_PAGE_FLEXIBLE_DISK_GEOMETRY &&
+        (s->quirks & (1 << SCSI_DISK_QUIRK_MODE_PAGE_NO_FLEXIBLE_DISK))) {
+        return -1;
+    }
+
+    /*
      * If Changeable Values are requested, a mask denoting those mode parameters
      * that are changeable shall be returned. As we currently don't support
      * parameter changes via MODE_SELECT all bits are returned set to zero.
@@ -2285,11 +2294,16 @@ static int32_t scsi_disk_emulate_command(SCSIRequest *req, uint8_t *buf)
         outbuf[7] = 0;
         break;
     case REQUEST_SENSE:
-        /* Just return "NO SENSE".  */
-        buflen = scsi_convert_sense(NULL, 0, outbuf, r->buflen,
-                                    (req->cmd.buf[1] & 1) == 0);
+        /* Sense may have arrived while this request waited in an HBA queue. */
+        buflen = scsi_device_get_sense(req->dev, outbuf, r->buflen,
+                                      (req->cmd.buf[1] & 1) == 0);
         if (buflen < 0) {
             goto illegal_request;
+        }
+        if (req->dev->sense_is_ua) {
+            scsi_device_unit_attention_reported(req->dev);
+            req->dev->sense_len = 0;
+            req->dev->sense_is_ua = false;
         }
         break;
     case MECHANISM_STATUS:
@@ -3688,6 +3702,8 @@ static const Property scsi_hd_properties[] = {
                     SCSI_DISK_QUIRK_MODE_PAGE_FORMAT_DEVICE, 0),
     DEFINE_PROP_BIT("quirk_mode_page_rw_error_vms", SCSIDiskState, quirks,
                     SCSI_DISK_QUIRK_MODE_PAGE_RW_ERROR_VMS, 0),
+    DEFINE_PROP_BIT("quirk_mode_page_no_flexible_disk", SCSIDiskState,
+                    quirks, SCSI_DISK_QUIRK_MODE_PAGE_NO_FLEXIBLE_DISK, 0),
     DEFINE_BLOCK_CHS_PROPERTIES(SCSIDiskState, qdev.conf),
 };
 
@@ -3773,6 +3789,7 @@ static const TypeInfo scsi_hd_info = {
     .name          = "scsi-hd",
     .parent        = TYPE_SCSI_DISK_BASE,
     .class_init    = scsi_hd_class_initfn,
+    .secure        = true,
 };
 
 static const Property scsi_cd_properties[] = {
@@ -3801,6 +3818,8 @@ static const Property scsi_cd_properties[] = {
                     SCSI_DISK_QUIRK_MODE_PAGE_RW_ERROR_VMS, 0),
     DEFINE_PROP_BIT("quirk_mode_sense_rom_wp", SCSIDiskState, quirks,
                     SCSI_DISK_QUIRK_MODE_SENSE_ROM_WP, 0),
+    DEFINE_PROP_BIT("quirk_mode_page_no_flexible_disk", SCSIDiskState,
+                    quirks, SCSI_DISK_QUIRK_MODE_PAGE_NO_FLEXIBLE_DISK, 0),
 };
 
 static void scsi_cd_class_initfn(ObjectClass *klass, const void *data)
@@ -3822,6 +3841,7 @@ static const TypeInfo scsi_cd_info = {
     .name          = "scsi-cd",
     .parent        = TYPE_SCSI_DISK_BASE,
     .class_init    = scsi_cd_class_initfn,
+    .secure        = true,
 };
 
 #ifdef __linux__
@@ -3864,6 +3884,7 @@ static const TypeInfo scsi_block_info = {
     .name          = "scsi-block",
     .parent        = TYPE_SCSI_DISK_BASE,
     .class_init    = scsi_block_class_initfn,
+    .secure        = true,
 };
 #endif
 

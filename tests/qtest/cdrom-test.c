@@ -18,6 +18,22 @@
 
 static char isoimage[] = "cdrom-boot-iso-XXXXXX";
 
+static const char *ia64_nvram_option(const char *machine)
+{
+    if (!g_str_equal(qtest_get_arch(), "ia64")) {
+        return "";
+    }
+    if (g_str_equal(machine, "ia64-vpc") ||
+        g_str_equal(machine, "itanium-vpc") ||
+        g_str_equal(machine, "itanium2-vpc") ||
+        g_str_equal(machine, "hp-i2000") ||
+        g_str_equal(machine, "hp-rx2660") ||
+        g_str_equal(machine, "hp-zx6000")) {
+        return ",nvram=none";
+    }
+    return "";
+}
+
 static int exec_xorrisofs(const char **args)
 {
     gchar *out_err = NULL;
@@ -97,13 +113,15 @@ cleanup:
  */
 static void test_cdrom_param(gconstpointer data)
 {
+    const char *machine = data;
     QTestState *qts;
     QDict *response;
     QList *ret;
     QListEntry *entry;
     bool found = false;
 
-    qts = qtest_initf("-M %s -cdrom %s", (const char *)data, isoimage);
+    qts = qtest_initf("-M %s%s -cdrom %s", machine,
+                      ia64_nvram_option(machine), isoimage);
     response = qtest_qmp(qts, "{'execute': 'query-block'}");
     g_assert(response && qdict_haskey(response, "return"));
     ret = qdict_get_qlist(response, "return");

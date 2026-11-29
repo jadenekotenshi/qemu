@@ -99,9 +99,9 @@ A disk installed without the card needs three changes. Make them once, with the 
   buffer, as on the B160L. The expansion ROM holds the STI ROM. The ROM also shows at the
   start of BAR 0: the STI region list puts region 0 (the ROM) there, and HP-UX finds the
   card's display by that address.
-- **Power button in snapshots** (`target/hppa/machine.c`). The firmware's soft power word
-  (`env.power_btn`) was not saved. loadvm resets the machine first, and 0 there means
-  "button pressed", so HP-UX powered off after each loadvm.
+- **Power button in snapshots.** The firmware's soft power word was not saved while it
+  was in the CPU I/O region, so HP-UX powered off after each loadvm. QEMU moved it back
+  into firmware memory (9eb788b8ce), which snapshots keep, so LEMU's fix went away.
 - Debug aid: the trace event `hppa_tlb_ar_fault` shows access-rights faults.
 
 ## Firmware
@@ -191,6 +191,64 @@ gvid driver takes a Radeon 7500. Add the card (the console stays on the serial p
   the Local line in `/etc/dt/config/Xservers`. It does not put it back. Before the next
   boot with the card: `cp /usr/dt/config/Xservers /etc/dt/config/Xservers`.
 
+### Graphics console on 11.31
+
+With the card ROM `hppa-sti-radeon.rom` and `opt/console=graphics`, the Radeon is the system
+console: the firmware text, the HP-UX boot and rc messages and the console login are on the
+screen, with the USB keyboard. CDE starts as before, and the console text comes back when X
+stops.
+The 11.31 kit (`machines/hppa/hpux11v3/run.sh`) starts this way; `CONSOLE=serial` gives the serial
+console and the plain `vgabios-ati.bin`.
+
+```
+  -device ati-vga,model=rv200,x-linear-aper-size=0x4000000,guest_hwcursor=true,romfile=hppa-sti-radeon.rom \
+  -fw_cfg opt/console,string=graphics -serial mon:stdio
+```
+
+- The ROM is QEMU's x86 VGA BIOS (`vgabios-ati.bin`), then an STI image for the card
+  (SeaBIOS-hppa `stirom.c`, `STI_RADEON`: 1280x1024, 8 bits). X POSTs the card with the x86
+  BIOS (`gvid_him_cons`). `make parisc-qemu-install` in `roms/seabios-hppa` builds it. The
+  64-bit firmware has the same STI image in it, for its own console.
+- gvid takes a card with an STI ROM only if bit 0x04 of `ext_bus_support` (byte 0x37 of the
+  STI header) is set. Else graph3 gets the card, and graph3 does not know the Radeon.
+- Without an STI ROM, gvid gives the console the kernel's own VGA STI image. Its CRC check
+  fails, and HP-UX panics ("CRC check of STI rom failed").
+- STI fonts: `next_font` is an offset from the first font. With an offset from the current
+  font, HP-UX panicked in `sti_get_fontdata`.
+- On a card with an STI ROM, gvid does not load a HIM for X (EACCES), unless the kernel
+  variable `gvid_him_override` is set. X then stops with "Failed to load gvid_him_cons". The
+  rc script [gvidhim](gvidhim) sets it before dtlogin starts. Install it as
+  `/sbin/init.d/gvidhim` (mode 555, owner bin:bin) and link it as `/sbin/rc3.d/S980gvidhim`.
+  It writes the running kernel only:
+  `echo 'gvid_him_override/W 1' | adb -w /stand/vmunix /dev/kmem`. On a card without an STI
+  ROM the variable has no effect.
+- After the boot loader starts, the firmware's own messages ("Unimplemented PDC_PAT_...") go
+  to the serial port only, so they do not write over the HP-UX console.
+
+## Idle loop
+
+HP-UX never halts a CPU: its idle loop (`idle()`) polls with interrupts on, so an idle
+guest kept a host core at 100%. As for the 32-bit kernels (see
+[../hpux1100/README.md](../hpux1100/README.md)), the translator finds the loop by its
+instructions and halts the vCPU after 32 rounds without an interrupt, until the next one
+(`helper_hpux64_idle()` in `target/hppa/hpux_idle.c`). It knows three kernels: 11.11
+(December 2006 MCOE and the December 2009 patches), 11.23 (June 2008 MCOE and QPK 1012,
+the kit's) and 11.31 (May 2020 DC-OE, the kit's). Another kernel keeps spinning. `-trace hppa_hpux_match` says "idle loop found at pc=0x17bee0" (11.11),
+"0x12e22c" (11.23) or "0x839960" (11.31). `-M C3700,hpux-idle=off` turns it off.
+
+One CPU, at the CDE login, measured side by side (same build, `hpux-idle` on and off,
+on a busy host):
+
+| | 11.11 | 11.23 | 11.31 |
+|---|---|---|---|
+| idle, `hpux-idle=off` | 102% of a core | 102% | 102% |
+| idle | 4% | 5% | 6% |
+| 1000 runs of `/usr/bin/true`, off / on | 6.9 / 6.2 s | 6.2 / 5.3 s | 8.6 / 8.5 s |
+| `dd` of 8000 8 KB blocks from the raw disk, off / on | 1.2-1.6 / 1.3-1.4 s | 1.5-1.6 / 1.5-1.6 s | 2.2-2.6 / 1.7-1.9 s |
+
+With several CPUs, a thread that one CPU queues for another one that halts waits for that
+CPU's next clock tick (10 ms): there is no wake-up ("bell") for these kernels yet.
+
 ## Not working yet
 
 - HP-UX 11.31: PDC_PAT_IO 13 and PDC_PAT_COMPLEX 0 and 13 are not there.
@@ -198,4 +256,7 @@ gvid driver takes a Radeon 7500. Add the card (the console stays on the serial p
 - With the graphics console, the firmware's boot menu reads only the serial port (no USB
   keyboard in the 64-bit firmware).
 - Crash dumps through IODC: ENTRY_IO on the Elroy returns BAD_OPTION.
-- Only one CPU is tested.
+- Only one CPU is tested. With more, all of them come up, but about 5 minutes after boot
+  the EMS monitor `lpmc_em` runs its floating-point self-test, which fails under LEMU
+  (PA-8x00 CPUs trap "unimplemented" for some operands, such as denormals and NaNs, where
+  QEMU computes a result), and EMS takes CPUs 1 to 3 off line.

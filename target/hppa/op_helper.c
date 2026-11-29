@@ -87,7 +87,7 @@ static void atomic_store_mask64(CPUHPPAState *env, target_ulong addr,
 
     old = *haddr;
     while (1) {
-        new = be32_to_cpu((cpu_to_be32(old) & ~mask) | (val & mask));
+        new = be64_to_cpu((cpu_to_be64(old) & ~mask) | (val & mask));
         cmp = qatomic_cmpxchg(haddr, old, new);
         if (cmp == old) {
             return;
@@ -334,16 +334,28 @@ target_ulong HELPER(probe)(CPUHPPAState *env, target_ulong addr,
     }
 
     mmu_idx = PRIV_P_TO_MMU_IDX(level, env->psw & PSW_P);
-    excp = hppa_get_physical_address(env, addr, mmu_idx, 0, 0, &phys, &prot);
-    if (excp >= 0) {
+    /*
+     * PROBE checks the access rights and, with PSW P set, the protection
+     * ids.  HP-UX 11.31 libunwind U_is_readable() probes shared memory in
+     * quadrant 3; a page whose access id is not in the PID registers must
+     * give 0, else the load after the probe takes a protection id fault.
+     */
+    excp = hppa_get_physical_address(env, addr, mmu_idx, want, 0,
+                                     &phys, &prot);
+    switch (excp) {
+    case -1:
+        return 1;
+    case EXCP_DTLB_MISS:
         cpu_restore_state(env_cpu(env), GETPC());
         hppa_set_ior_and_isr(env, addr, MMU_IDX_MMU_DISABLED(mmu_idx));
-        if (excp == EXCP_DTLB_MISS) {
-            excp = EXCP_NA_DTLB_MISS;
-        }
-        HELPER(excp)(env, excp);
+        HELPER(excp)(env, EXCP_NA_DTLB_MISS);
+    case EXCP_DMAR:
+    case EXCP_DMPI:
+        return 0;
+    default:
+        /* the T, D and B bits do not change the result of PROBE */
+        return 1;
     }
-    return (want & prot) != 0;
 #endif
 }
 

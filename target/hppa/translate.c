@@ -5084,9 +5084,67 @@ static const HpuxInsnWord hpux1100_idle_loop[] = {
 };
 
 /*
+ * The idle loops of the 64-bit HP-UX kernels on PA-RISC 2.0, at the top of a
+ * round: idle() of 11.11 (December 2006 MCOE with the Support Plus patches of
+ * December 2009), 11.23 (June 2008 MCOE with Support Pack 1012) and 11.31
+ * (May 2020 DC-OE). Each round of these passes here once, see
+ * helper_hpux64_idle(). The words are the round's first ones and some of its
+ * tests, as offsets from the first one. Nothing is masked.
+ */
+static const HpuxInsnWord hpux64_idle_1111[] = {
+    { 0x000, 0x8005200a },      /* cmpb,=,n r5,r0,...         top */
+    { -0x014, 0x2b7edfff },     /* addil L%-3800,dp,r1 */
+    { -0x010, 0x73d03ce1 },     /* std   r16,-190(sp) */
+    { -0x00c, 0x342c0000 },     /* ldo   0(r1),r12 */
+    { -0x008, 0x34cd64d0 },     /* ldo   3268(r6),r13         idle state */
+    { 0x004, 0x498f09e0 },      /* ldw   4f0(r12),r15 */
+    { 0x008, 0x89e02c02 },      /* cmpb,<>,n r0,r15,... */
+    { 0x00c, 0x49b70000 },      /* ldw   0(r13),r23 */
+    { 0x010, 0x92e03002 },      /* cmpiclr,<> 1,r23,r0 */
+    { 0x014, 0xe8000cea },      /* b,l,n ...,r0               a full round */
+    { 0x018, 0xe8000c32 },      /* b,l,n ...,r0               a short one */
+};
+
+/*
+ * A round of 11.23 starts at -0x10, but it gets there in the middle of a TB
+ * (after the delay slot of a branch that is not taken): the hook is at the
+ * first insn after the test of r9, where every round starts a TB.
+ */
+static const HpuxInsnWord hpux64_idle_1123[] = {
+    { 0x000, 0x34153fff },      /* ldi   -1,r21               hook */
+    { -0x010, 0x48741a20 },     /* ldw   d10(r3),r20          top */
+    { -0x00c, 0x487a1a30 },     /* ldw   d18(r3),r26 */
+    { -0x008, 0x0b540a17 },     /* add,l r20,r26,r23 */
+    { -0x004, 0x81205a0a },     /* cmpb,<,n r0,r9,... */
+    { 0x004, 0x6bd53b19 },      /* stw   r21,-274(sp) */
+    { 0x008, 0x50773090 },      /* ldd   1848(r3),r23 */
+    { 0x014, 0x486131c0 },      /* ldw   18e0(r3),r1 */
+    { 0x020, 0x48f80a48 },      /* ldw   524(r7),r24 */
+    { 0x120, 0x34c60002 },      /* ldo   1(r6),r6             rounds */
+    { 0x178, 0x80187ce5 },      /* cmpb,<= r24,r0,top */
+    { 0x17c, 0x340d3fff },      /* ldi   -1,r13 */
+};
+
+static const HpuxInsnWord hpux64_idle_1131[] = {
+    { 0x000, 0x50740050 },      /* ldd   28(r3),r20           top */
+    { 0x004, 0x9e802286 },      /* cmpb,*=,n r0,r20,... */
+    { 0x008, 0x48751270 },      /* ldw   938(r3),r21 */
+    { 0x00c, 0xc7d542de },      /* bb,<,n r21,1e,... */
+    { 0x010, 0x48760068 },      /* ldw   34(r3),r22 */
+    { 0x014, 0x8ec22316 },      /* cmpib,<>,n 1,r22,... */
+    { 0x0c8, 0x35ef0002 },      /* ldo   1(r15),r15           rounds */
+    { 0x0e0, 0x020008b7 },      /* mfctl itmr,r23 */
+    { 0x0e4, 0x80802578 },      /* cmpb,= r0,r4,... */
+    { 0x100, 0x9ee29df7 },      /* cmpb,*<<,n rp,r23,top */
+    { 0x104, 0x37dd3fa1 },      /* ldo   -30(sp),ret1 */
+    { 0x108, 0x34070002 },      /* ldi   1,r7 */
+};
+
+/*
  * At the first insn of a TB: if it starts the idle loop's check of the run
  * queue, let the helper for HP-UX @version (9: 9.05, 10: 10.20, 1100: 11.00,
- * 11: 11.11) halt the vCPU before the loop runs it. When the vCPU wakes up,
+ * 11: 11.11, 64: the 64-bit 11.11, 11.23 and 11.31) halt the vCPU before the
+ * loop runs it. When the vCPU wakes up,
  * the insn queue says to run it again. For 9.05, @runq is where the four run
  * queue counts start in mpproc_info.
  */
@@ -5124,6 +5182,9 @@ static void gen_hpux_idle(DisasContext *ctx, CPUHPPAState *env,
         break;
     case 1100:
         gen_helper_hpux1100_idle(tcg_env);
+        break;
+    case 64:
+        gen_helper_hpux64_idle(tcg_env);
         break;
     default:
         g_assert_not_reached();
@@ -5523,6 +5584,15 @@ static void hppa_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
             } else if (insn == hpux1100_idle_loop[0].insn) {
                 gen_hpux_idle(ctx, env, hpux1100_idle_loop,
                               ARRAY_SIZE(hpux1100_idle_loop), 1100, 0);
+            } else if (insn == hpux64_idle_1111[0].insn) {
+                gen_hpux_idle(ctx, env, hpux64_idle_1111,
+                              ARRAY_SIZE(hpux64_idle_1111), 64, 0);
+            } else if (insn == hpux64_idle_1123[0].insn) {
+                gen_hpux_idle(ctx, env, hpux64_idle_1123,
+                              ARRAY_SIZE(hpux64_idle_1123), 64, 0);
+            } else if (insn == hpux64_idle_1131[0].insn) {
+                gen_hpux_idle(ctx, env, hpux64_idle_1131,
+                              ARRAY_SIZE(hpux64_idle_1131), 64, 0);
             }
         }
         if (ctx->hpux_x11_pace && ctx->base.num_insns == 1) {

@@ -21,9 +21,16 @@
 #include "qemu/log.h"
 #include "accel/tcg/cpu-loop.h"
 #include "cpu.h"
+#ifdef TARGET_IA64
+#include "target/ia64/ia32/misc-helper-adapter.h"
+#endif
 #include "exec/helper-proto.h"
 #include "exec/cputlb.h"
 #include "helper-tcg.h"
+
+#ifndef X86_CPU_ARCH_ENV
+#define X86_CPU_ARCH_ENV(env) (env)
+#endif
 
 /*
  * NOTE: the translator must set DisasContext.cc_op to CC_OP_EFLAGS
@@ -91,7 +98,7 @@ G_NORETURN void HELPER(rdpmc)(CPUX86State *env)
 
 G_NORETURN void HELPER(pause)(CPUX86State *env)
 {
-    CPUState *cs = env_cpu(env);
+    CPUState *cs = env_cpu(X86_CPU_ARCH_ENV(env));
 
     /* Do gen_eob() tasks before going back to the main loop.  */
     do_end_instruction(env);
@@ -116,7 +123,7 @@ uint64_t HELPER(rdpkru)(CPUX86State *env, uint32_t ecx)
 
 void HELPER(wrpkru)(CPUX86State *env, uint32_t ecx, uint64_t val)
 {
-    CPUState *cs = env_cpu(env);
+    CPUState *cs = env_cpu(X86_CPU_ARCH_ENV(env));
 
     if ((env->cr[4] & CR4_PKE_MASK) == 0) {
         raise_exception_err_ra(env, EXCP06_ILLOP, 0, GETPC());

@@ -1,223 +1,288 @@
 /*
- * Cirrus Logic CS4281 CrystalClear PCI audio
+ * Cirrus Logic CS4281 PCI audio controller
  *
- * Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
+ * Models selected PCI and BA0/BA1 registers, primary AC '97 playback and
+ * capture on all four DMA channels, and a subset of a CS4297A codec.  Legacy
+ * audio interfaces, FM synthesis, game port, MIDI data, a secondary codec,
+ * and non-PCM serial slots are not implemented.
+ * Technical references are listed in
+ * docs/devel/device-emulation-provenance.rst.
  *
- * This work is licensed under the GNU GPL license version 2 or later.
- */
-
-/*
- * The PCI side follows the CS4281 data sheet (DS308PP4): the device ID, the
- * 4 KB register window in BAR 0, the 64 KB FIFO memory in BAR 1, the power
- * management capability and the Cirrus registers at E0h to FFh, which BAR 0
- * also shows at 3E0h to 3FFh.
- *
- * The registers in BAR 0 follow the Linux driver. Four bus master DMA
- * engines move samples between guest memory and the AC'97 link. Here a
- * playback engine feeds a QEMU output voice and a capture engine reads an
- * input voice, in the engine's own sample format, at the rate of the
- * sample rate converter or of the codec. The FIFOs, the FM synthesizer,
- * MIDI and the joystick keep their registers but do nothing.
- *
- * The AC'97 codec behind the link is a Realtek ALC655 by default.
+ * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
 #include "qemu/osdep.h"
-#include "qemu/log.h"
-#include "qemu/module.h"
-#include "qapi/error.h"
-#include "hw/pci/pci_device.h"
-#include "hw/core/qdev-properties.h"
+
+#include "hw/audio/cs4281.h"
+#include "hw/audio/model.h"
 #include "migration/vmstate.h"
 #include "qemu/audio.h"
+#include "qemu/log.h"
+#include "qemu/main-loop.h"
+#include "qemu/module.h"
 #include "qom/object.h"
-#include "ac97.h"
 #include "trace.h"
 
-#define TYPE_CS4281 "cs4281"
-OBJECT_DECLARE_SIMPLE_TYPE(CS4281State, CS4281)
+#include "ac97.h"
 
-#define CS4281_CHANNELS     4
-#define CS4281_BA0_SIZE     0x1000
-#define CS4281_BA1_SIZE     0x10000
+#define CS4281_REG_WORDS (CS4281_BA0_SIZE / sizeof(uint32_t))
+#define CS4281_CODEC_REGS 64
+#define CS4281_DMA_CHANNELS 4
 
-/* BAR 0 registers */
-#define BA0_HISR            0x000
-#define BA0_HICR            0x008
-#define BA0_HIMR            0x00c
-#define BA0_IIER            0x010
-#define BA0_HDSR0           0x0f0
-#define BA0_DCA0            0x110
-#define BA0_DMR0            0x150
-#define BA0_FCR0            0x180
-#define BA0_FPDR0           0x190
-#define BA0_FCHS            0x20c
-#define BA0_FSIC0           0x210
-#define BA0_PMCS            0x344
-#define BA0_CFG             0x3e0   /* config space E0h-FFh */
-#define BA0_CLKCR1          0x400
-#define BA0_FRR             0x410
-#define BA0_SERC1           0x428
-#define BA0_SERC2           0x42c
-#define BA0_ACCTL           0x460
-#define BA0_ACSTS           0x464
-#define BA0_ACOSV           0x468
-#define BA0_ACCAD           0x46c
-#define BA0_ACCDA           0x470
-#define BA0_ACISV           0x474
-#define BA0_ACSAD           0x478
-#define BA0_ACSDA           0x47c
-#define BA0_MIDSR           0x494
-#define BA0_MIDRP           0x49c
-#define BA0_ACSTS2          0x4e4
-#define BA0_ACISV2          0x4f4
-#define BA0_ACSDA2          0x4fc
-#define BA0_SSPM            0x740
-#define BA0_DACSR           0x744
-#define BA0_ADCSR           0x748
+#define BA0_HISR       0x0000
+#define BA0_HICR       0x0008
+#define BA0_HIMR       0x000c
+#define BA0_HDSR0      0x00f0
+#define BA0_DCA0       0x0110
+#define BA0_DCC0       0x0114
+#define BA0_DBA0       0x0118
+#define BA0_DBC0       0x011c
+#define BA0_DMR0       0x0150
+#define BA0_DCR0       0x0154
+#define BA0_FCR0       0x0180
+#define BA0_FSIC0      0x0210
+#define BA0_EPPMC      0x03e4
+#define BA0_CWPR       0x03e0
+#define BA0_GPIOR      0x03e8
+#define BA0_SPMC       0x03ec
+#define BA0_CFLR       0x03f0
+#define BA0_IISR       0x03f4
+#define BA0_SSVID      0x03fc
+#define BA0_CLKCR1     0x0400
+#define BA0_SERMC      0x0420
+#define BA0_SERC1      0x0428
+#define BA0_SERC2      0x042c
+#define BA0_ACCTL      0x0460
+#define BA0_ACSTS      0x0464
+#define BA0_ACOSV      0x0468
+#define BA0_ACCAD      0x046c
+#define BA0_ACCDA      0x0470
+#define BA0_ACISV      0x0474
+#define BA0_ACSAD      0x0478
+#define BA0_ACSDA      0x047c
+#define BA0_MIDCR      0x0490
+#define BA0_MIDSR      0x0494
+#define BA0_ACSTS2     0x04e4
+#define BA0_ACISV2     0x04f4
+#define BA0_ACSAD2     0x04f8
+#define BA0_ACSDA2     0x04fc
+#define BA0_FMSR       0x0730
+#define BA0_SSPM       0x0740
+#define BA0_DACSR      0x0744
+#define BA0_ADCSR      0x0748
+#define BA0_SRCSA      0x075c
+#define BA0_PPLVC      0x0760
+#define BA0_PPRVC      0x0764
 
-#define HISR_INTENA         BIT(31)
-#define HISR_DMAI           BIT(18)
-#define HISR_DMA(c)         BIT(8 + (c))
+#define HISR_INTENA    BIT(31)
+#define HISR_MIDI      BIT(22)
+#define HISR_DMAI      BIT(18)
+#define HISR_DMA(c)    BIT(8 + (c))
+#define HISR_DMA_MASK  (HISR_DMA(0) | HISR_DMA(1) | \
+                        HISR_DMA(2) | HISR_DMA(3))
 
-#define HICR_CHGM           BIT(1)
-#define HICR_IEV            BIT(0)
+#define HICR_CHGM      BIT(1)
+#define HICR_IEV       BIT(0)
 
-#define HDSR_DHTC           BIT(17)
-#define HDSR_DTC            BIT(16)
-#define HDSR_DRUN           BIT(15)
+#define HDSR_DHTC      BIT(17)
+#define HDSR_DTC       BIT(16)
+#define HDSR_DRUN      BIT(15)
+#define HDSR_RQ        BIT(7)
 
-#define DMR_DMA             BIT(29)
-#define DMR_POLL            BIT(28)
-#define DMR_SIZE20          BIT(20)
-#define DMR_USIGN           BIT(19)
-#define DMR_BEND            BIT(18)
-#define DMR_MONO            BIT(17)
-#define DMR_SIZE8           BIT(16)
-#define DMR_AUTO            BIT(4)
-#define DMR_TR_MASK         (3 << 2)
-#define DMR_TR_WRITE        (1 << 2)    /* to memory: capture */
-#define DMR_TR_READ         (2 << 2)    /* from memory: playback */
+#define DMR_DMA        BIT(29)
+#define DMR_CBC        BIT(24)
+#define DMR_SIZE20     BIT(20)
+#define DMR_USIGN      BIT(19)
+#define DMR_BEND       BIT(18)
+#define DMR_MONO       BIT(17)
+#define DMR_SIZE8      BIT(16)
+#define DMR_DEC        BIT(5)
+#define DMR_AUTO       BIT(4)
+#define DMR_TR_MASK    (3U << 2)
+#define DMR_TR_WRITE   (1U << 2)
+#define DMR_TR_READ    (2U << 2)
 
-#define DCR_HTCIE           BIT(17)
-#define DCR_TCIE            BIT(16)
-#define DCR_MSK             BIT(0)
+#define DCR_HTCIE      BIT(17)
+#define DCR_TCIE       BIT(16)
+#define DCR_MSK        BIT(0)
 
-#define CLKCR1_CLKON        BIT(25)
-#define CLKCR1_DLLRDY       BIT(24)
-#define CLKCR1_SWCE         BIT(5)
-#define CLKCR1_DLLP         BIT(4)
+#define FCR_FEN        BIT(31)
+#define FCR_LS(v)      (((v) >> 16) & 0x1f)
+#define FCR_RS(v)      (((v) >> 24) & 0x1f)
+#define SLOT_PCM_OUT_L 0
+#define SLOT_PCM_OUT_R 1
+#define SLOT_PCM_IN_L  10
+#define SLOT_PCM_IN_R  11
+#define SLOT_DISABLED 31
 
-#define SERC_AC97_EN        0x3
+#define EPPMC_FPDN     BIT(14)
+#define SPMC_RSTN      BIT(0)
 
-#define ACCTL_TC            BIT(6)
-#define ACCTL_CRW           BIT(4)
-#define ACCTL_DCV           BIT(3)
+#define CLKCR1_CLKON   BIT(25)
+#define CLKCR1_DLLRDY  BIT(24)
+#define CLKCR1_SWCE    BIT(5)
+#define CLKCR1_DLLP    BIT(4)
 
-#define ACSTS_VSTS          BIT(1)
-#define ACSTS_CRDY          BIT(0)
+#define SERMC_PTC_MASK (7U << 1)
+#define SERMC_PTC_AC97 BIT(1)
+#define SERMC_MSPE     BIT(0)
+#define SERMC_RO_MASK  (SERMC_PTC_MASK | SERMC_MSPE)
+#define SERMC_DEFAULT  0x00010003U
 
-#define MIDSR_TBE           BIT(14)
-#define MIDSR_RBE           BIT(7)
+#define ACCTL_TC       BIT(6)
+#define ACCTL_CRW      BIT(4)
+#define ACCTL_DCV      BIT(3)
+#define ACCTL_VFRM     BIT(2)
+#define ACCTL_ESYN     BIT(1)
+#define ACSTS_VSTS     BIT(1)
+#define ACSTS_CRDY     BIT(0)
+#define ACISV_SLOTS_3_4 (BIT(0) | BIT(1))
 
-#define SSPM_PSRCEN         BIT(4)
-#define SSPM_CSRCEN         BIT(5)
+#define SSPM_MIXEN     BIT(6)
+#define SSPM_CSRCEN    BIT(5)
+#define SSPM_PSRCEN    BIT(4)
+#define SSPM_ACLEN     BIT(2)
 
-/* config space */
-#define CFG_PM              0x40
-#define CFG_CWPR            0xe0
-#define CFG_CFLR            0xf0
-#define CFG_SSID            0xfc
-#define CWPR_UNLOCK         0x4281
-#define CFLR_AC97           0x00000001
+#define MIDCR_MRST     BIT(5)
+#define MIDSR_RBE      BIT(7)
 
-typedef struct CS4281DMA {
-    CS4281State *s;
-    int index;
-    uint32_t dba, dbc, dca, dcc;
-    uint32_t dmr, dcr, hdsr;
-    uint32_t done;          /* frames moved since the last reload */
-    uint32_t rate;
-    uint32_t mode;          /* DMR bits the voice was opened with */
-    SWVoiceOut *out;
-    SWVoiceIn *in;
-} CS4281DMA;
+#define CS4281_PM_CAP  0x40
+#define CS4281_CFG_CWPR  0xe0
+#define CS4281_CFG_GPIOR 0xe8
+#define CS4281_CFG_SPMC  0xec
+#define CS4281_CFG_CFLR  0xf0
+#define CS4281_CFG_IISR  0xf4
+#define CS4281_CFG_SSVID 0xfc
+
+typedef struct CS4281DMAState {
+    uint32_t hdsr;
+    bool half_fired;
+} CS4281DMAState;
 
 struct CS4281State {
-    PCIDevice dev;
+    PCIDevice parent_obj;
 
     MemoryRegion ba0;
     MemoryRegion ba1;
-
-    uint32_t regs[CS4281_BA0_SIZE / 4];
-    uint8_t fifo[CS4281_BA1_SIZE];
-    bool intena;
-    CS4281DMA dma[CS4281_CHANNELS];
-    uint16_t codec_regs[64];
-
-    uint32_t codec_id;
     AudioBackend *audio_be;
+    SWVoiceOut *voice_out;
+    SWVoiceIn *voice_in;
+
+    uint32_t regs[CS4281_REG_WORDS];
+    uint8_t fifo[CS4281_BA1_SIZE];
+    uint16_t codec_regs[CS4281_CODEC_REGS];
+    CS4281DMAState dma[CS4281_DMA_CHANNELS];
+    uint32_t hisr_pending;
+    bool irq_enabled;
+
+    struct audsettings out_settings;
+    struct audsettings in_settings;
+    bool out_settings_valid;
+    bool in_settings_valid;
+    /* Active channels follow the DMA direction and codec FIFO slot routing. */
+    unsigned playback_channel;
+    unsigned capture_channel;
+    QEMUBH *streams_bh;
 };
 
-#define REG(s, o)        ((s)->regs[(o) >> 2])
-#define CODEC_REG(s, o)  ((s)->codec_regs[((o) & 0x7f) >> 1])
-#define CODEC_VOL(vol, mask)  ((255 * ((vol) & (mask))) / (mask))
+#define CS_REG(s, reg) ((s)->regs[(reg) >> 2])
+#define CODEC_REG(s, reg) ((s)->codec_regs[((reg) & 0x7e) >> 1])
 
-static void cs4281_open_voice(CS4281State *s, int c);
+static void cs4281_update_streams(CS4281State *s, bool force);
 
-/* interrupts */
-
-static uint32_t cs4281_hisr(CS4281State *s)
+static void cs4281_update_clock(CS4281State *s)
 {
-    uint32_t v = 0;
-    int c;
+    uint32_t clkcr1 = CS_REG(s, BA0_CLKCR1);
+    bool clock_on = (CS_REG(s, BA0_SPMC) & SPMC_RSTN) &&
+                    !(CS_REG(s, BA0_EPPMC) & EPPMC_FPDN);
 
-    for (c = 0; c < CS4281_CHANNELS; c++) {
-        if (s->dma[c].hdsr & (HDSR_DTC | HDSR_DHTC)) {
-            v |= HISR_DMA(c) | HISR_DMAI;
+    clkcr1 &= ~(CLKCR1_CLKON | CLKCR1_DLLRDY);
+    if (clock_on) {
+        clkcr1 |= CLKCR1_CLKON;
+        if (clkcr1 & CLKCR1_DLLP) {
+            clkcr1 |= CLKCR1_DLLRDY;
         }
     }
-    return v;
+    CS_REG(s, BA0_CLKCR1) = clkcr1;
+}
+
+static bool cs4281_core_clock_enabled(CS4281State *s)
+{
+    uint32_t clkcr1 = CS_REG(s, BA0_CLKCR1);
+
+    return (clkcr1 & (CLKCR1_DLLRDY | CLKCR1_SWCE)) ==
+           (CLKCR1_DLLRDY | CLKCR1_SWCE);
+}
+
+static bool cs4281_codec_ready(CS4281State *s)
+{
+    uint32_t sermc = CS_REG(s, BA0_SERMC);
+
+    return (CS_REG(s, BA0_SPMC) & SPMC_RSTN) &&
+           !(CS_REG(s, BA0_EPPMC) & EPPMC_FPDN) &&
+           (CS_REG(s, BA0_SSPM) & SSPM_ACLEN) &&
+           (sermc & SERMC_MSPE) &&
+           (sermc & SERMC_PTC_MASK) == SERMC_PTC_AC97 &&
+           cs4281_core_clock_enabled(s) &&
+           (CS_REG(s, BA0_ACCTL) & ACCTL_ESYN);
 }
 
 static void cs4281_update_irq(CS4281State *s)
 {
-    uint32_t pending = cs4281_hisr(s) & ~REG(s, BA0_HIMR) & ~HISR_INTENA;
+    uint32_t active = s->hisr_pending & ~CS_REG(s, BA0_HIMR);
 
-    pci_set_irq(&s->dev, s->intena && pending);
+    pci_set_irq(&s->parent_obj, s->irq_enabled && active);
 }
 
-/* the AC'97 codec */
+static void cs4281_update_link(CS4281State *s)
+{
+    uint32_t status = CS_REG(s, BA0_ACSTS) & ACSTS_VSTS;
+    bool ready = cs4281_codec_ready(s);
 
-static void codec_volume_set_out(CS4281State *s)
+    if (ready) {
+        status |= ACSTS_CRDY;
+    }
+    CS_REG(s, BA0_ACSTS) = status;
+    CS_REG(s, BA0_ACISV) = ready &&
+        (CS_REG(s, BA0_ACCTL) & ACCTL_VFRM) ? ACISV_SLOTS_3_4 : 0;
+    CS_REG(s, BA0_ACSTS2) = 0;
+    CS_REG(s, BA0_ACISV2) = 0;
+}
+
+static uint8_t cs4281_volume(uint16_t value, unsigned shift,
+                             unsigned mask)
+{
+    unsigned attenuation = (value >> shift) & mask;
+
+    return 255 - (attenuation * 255 / mask);
+}
+
+static void cs4281_codec_update_volume(CS4281State *s)
 {
     uint16_t master = CODEC_REG(s, AC97_Master_Volume_Mute);
     uint16_t pcm = CODEC_REG(s, AC97_PCM_Out_Volume_Mute);
-    int lvol, rvol, mute, c;
+    bool mute = (master | pcm) & BIT(15);
+    unsigned left, right;
 
-    lvol = 255 - CODEC_VOL(master >> 8, 0x1f);
-    lvol *= 255 - CODEC_VOL(pcm >> 8, 0x1f);
-    lvol /= 255;
-    rvol = 255 - CODEC_VOL(master, 0x1f);
-    rvol *= 255 - CODEC_VOL(pcm, 0x1f);
-    rvol /= 255;
-    mute = (master | pcm) >> MUTE_SHIFT;
-
-    for (c = 0; c < CS4281_CHANNELS; c++) {
-        if (s->dma[c].out) {
-            audio_be_set_volume_out_lr(s->audio_be, s->dma[c].out, mute,
-                                       lvol, rvol);
-        }
+    if (!s->voice_out) {
+        return;
     }
+    left = cs4281_volume(master, 8, 0x3f) *
+           cs4281_volume(pcm, 8, 0x1f) / 255;
+    right = cs4281_volume(master, 0, 0x3f) *
+            cs4281_volume(pcm, 0, 0x1f) / 255;
+    audio_be_set_volume_out_lr(s->audio_be, s->voice_out,
+                               mute, left, right);
 }
 
-static void codec_reset(CS4281State *s)
+static void cs4281_codec_reset(CS4281State *s)
 {
     memset(s->codec_regs, 0, sizeof(s->codec_regs));
-    CODEC_REG(s, AC97_Reset) = 0x0690;
+    CODEC_REG(s, AC97_Reset) = 0x1990;
     CODEC_REG(s, AC97_Master_Volume_Mute) = 0x8000;
     CODEC_REG(s, AC97_Headphone_Volume_Mute) = 0x8000;
     CODEC_REG(s, AC97_Master_Volume_Mono_Mute) = 0x8000;
+    CODEC_REG(s, AC97_PC_BEEP_Volume_Mute) = 0x0000;
     CODEC_REG(s, AC97_Phone_Volume_Mute) = 0x8008;
     CODEC_REG(s, AC97_Mic_Volume_Mute) = 0x8008;
     CODEC_REG(s, AC97_Line_In_Volume_Mute) = 0x8808;
@@ -225,678 +290,806 @@ static void codec_reset(CS4281State *s)
     CODEC_REG(s, AC97_Video_Volume_Mute) = 0x8808;
     CODEC_REG(s, AC97_Aux_Volume_Mute) = 0x8808;
     CODEC_REG(s, AC97_PCM_Out_Volume_Mute) = 0x8808;
+    CODEC_REG(s, AC97_Record_Select) = 0x0000;
     CODEC_REG(s, AC97_Record_Gain_Mute) = 0x8000;
     CODEC_REG(s, AC97_Powerdown_Ctrl_Stat) = 0x000f;
-    CODEC_REG(s, AC97_Extended_Audio_ID) = 0x0001;     /* VRA */
+    CODEC_REG(s, AC97_Extended_Audio_ID) = 0x0200;
     CODEC_REG(s, AC97_PCM_Front_DAC_Rate) = 48000;
     CODEC_REG(s, AC97_PCM_LR_ADC_Rate) = 48000;
-    CODEC_REG(s, AC97_Vendor_ID1) = s->codec_id >> 16;
-    CODEC_REG(s, AC97_Vendor_ID2) = s->codec_id & 0xffff;
+    CODEC_REG(s, 0x5e) = 0x0080;
+    CODEC_REG(s, 0x60) = 0x0023;
+    CODEC_REG(s, AC97_Vendor_ID1) = 0x4352;
+    CODEC_REG(s, AC97_Vendor_ID2) = 0x5911;
+    cs4281_codec_update_volume(s);
 }
 
-static void cs4281_reopen_voices(CS4281State *s)
+static uint16_t cs4281_codec_read(CS4281State *s, uint8_t reg)
 {
-    int c;
-
-    for (c = 0; c < CS4281_CHANNELS; c++) {
-        if (s->dma[c].out || s->dma[c].in) {
-            cs4281_open_voice(s, c);
-        }
-    }
+    return CODEC_REG(s, reg);
 }
 
-static void codec_write(CS4281State *s, uint8_t addr, uint16_t val)
+static void cs4281_codec_write(CS4281State *s, uint8_t reg, uint16_t value)
 {
-    trace_cs4281_codec_write(addr, val);
-    switch (addr) {
+    reg &= 0x7e;
+    switch (reg) {
     case AC97_Reset:
-        codec_reset(s);
-        codec_volume_set_out(s);
+        cs4281_codec_reset(s);
         return;
     case AC97_Master_Volume_Mute:
+    case AC97_Headphone_Volume_Mute:
+        value &= 0xbf3f;
+        break;
+    case AC97_Master_Volume_Mono_Mute:
+        value &= 0x803f;
+        break;
+    case AC97_PC_BEEP_Volume_Mute:
+        value &= 0x801e;
+        break;
+    case AC97_Phone_Volume_Mute:
+        value &= 0x801f;
+        break;
+    case AC97_Mic_Volume_Mute:
+        value &= 0x805f;
+        break;
+    case AC97_Line_In_Volume_Mute:
+    case AC97_CD_Volume_Mute:
+    case AC97_Video_Volume_Mute:
+    case AC97_Aux_Volume_Mute:
     case AC97_PCM_Out_Volume_Mute:
-        if (addr == AC97_Master_Volume_Mute) {
-            if (val & BIT(13)) {
-                val |= 0x1f00;
-            }
-            if (val & BIT(5)) {
-                val |= 0x1f;
-            }
-        }
-        CODEC_REG(s, addr) = val & 0x9f1f;
-        codec_volume_set_out(s);
-        return;
-    case AC97_Extended_Audio_Ctrl_Stat:
-        CODEC_REG(s, addr) = val & EACS_VRA;
-        if (!(val & EACS_VRA)) {
-            CODEC_REG(s, AC97_PCM_Front_DAC_Rate) = 48000;
-            CODEC_REG(s, AC97_PCM_LR_ADC_Rate) = 48000;
-        }
-        cs4281_reopen_voices(s);
-        return;
+        value &= 0x9f1f;
+        break;
+    case AC97_Record_Select:
+        value &= 0x0707;
+        break;
+    case AC97_Record_Gain_Mute:
+    case AC97_Record_Gain_Mic_Mute:
+        value &= 0x8f0f;
+        break;
+    case AC97_Powerdown_Ctrl_Stat:
+        value = (value & 0xff00) | 0x000f;
+        break;
+    case AC97_Extended_Audio_ID:
     case AC97_PCM_Front_DAC_Rate:
     case AC97_PCM_LR_ADC_Rate:
-        if (CODEC_REG(s, AC97_Extended_Audio_Ctrl_Stat) & EACS_VRA) {
-            CODEC_REG(s, addr) = MAX(MIN(val, 48000), 8000);
-            cs4281_reopen_voices(s);
-        }
-        return;
-    case AC97_Powerdown_Ctrl_Stat:
-        CODEC_REG(s, addr) = (val & 0xff00) | 0x000f;
-        return;
-    case AC97_Extended_Audio_ID:
     case AC97_Vendor_ID1:
     case AC97_Vendor_ID2:
         return;
     default:
-        /* the mixer: kept for the driver, not applied to the sound */
-        CODEC_REG(s, addr) = val;
+        break;
+    }
+    CODEC_REG(s, reg) = value;
+    if (reg == AC97_Master_Volume_Mute ||
+        reg == AC97_PCM_Out_Volume_Mute) {
+        cs4281_codec_update_volume(s);
     }
 }
 
-static void cs4281_codec_command(CS4281State *s, uint32_t acctl)
+static void cs4281_ac97_command(CS4281State *s)
 {
-    uint8_t addr = REG(s, BA0_ACCAD) & 0x7e;
+    uint32_t acctl = CS_REG(s, BA0_ACCTL);
+    uint8_t reg;
 
-    if (acctl & ACCTL_TC) {
-        /* there is no secondary codec */
-        if (acctl & ACCTL_CRW) {
-            REG(s, BA0_ACSDA2) = 0xffff;
-        }
+    if (!(acctl & ACCTL_DCV) || !cs4281_codec_ready(s) ||
+        !(acctl & ACCTL_VFRM)) {
         return;
     }
+
+    /* A command to an absent secondary codec still leaves the command FIFO. */
+    if (acctl & ACCTL_TC) {
+        CS_REG(s, BA0_ACCTL) &= ~ACCTL_DCV;
+        return;
+    }
+
+    reg = CS_REG(s, BA0_ACCAD) & 0x7e;
     if (acctl & ACCTL_CRW) {
-        REG(s, BA0_ACSAD) = addr;
-        REG(s, BA0_ACSDA) = CODEC_REG(s, addr);
-        REG(s, BA0_ACSTS) |= ACSTS_VSTS;
-        trace_cs4281_codec_read(addr, CODEC_REG(s, addr));
+        CS_REG(s, BA0_ACSAD) = reg;
+        CS_REG(s, BA0_ACSDA) = cs4281_codec_read(s, reg);
+        CS_REG(s, BA0_ACSTS) |= ACSTS_VSTS;
     } else {
-        codec_write(s, addr, REG(s, BA0_ACCDA) & 0xffff);
+        cs4281_codec_write(s, reg, CS_REG(s, BA0_ACCDA));
     }
+    CS_REG(s, BA0_ACCTL) &= ~ACCTL_DCV;
 }
 
-/* DMA engines */
-
-static bool cs4281_dma_running(CS4281DMA *d)
+static unsigned cs4281_dma_channel(hwaddr addr, hwaddr base,
+                                   unsigned stride)
 {
-    return (d->dmr & DMR_DMA) && !(d->dcr & DCR_MSK) &&
-           ((d->dmr & DMR_TR_MASK) == DMR_TR_READ ||
-            (d->dmr & DMR_TR_MASK) == DMR_TR_WRITE);
+    return (addr - base) / stride;
 }
 
-static int cs4281_frame_bytes(uint32_t dmr)
+static bool cs4281_dma_running(CS4281State *s, unsigned channel)
 {
-    int size = (dmr & DMR_SIZE8) ? 1 : (dmr & DMR_SIZE20) ? 4 : 2;
+    uint32_t dmr = CS_REG(s, BA0_DMR0 + channel * 8);
+    uint32_t dcr = CS_REG(s, BA0_DCR0 + channel * 8);
+    uint32_t fcr = CS_REG(s, BA0_FCR0 + channel * 4);
 
-    return (dmr & DMR_MONO) ? size : size * 2;
+    return (dmr & DMR_DMA) && !(dcr & DCR_MSK) && (fcr & FCR_FEN);
 }
 
-static uint32_t cs4281_src_rate(uint32_t code)
+static unsigned cs4281_rate(uint32_t value)
 {
-    static const uint32_t fixed[] = { 48000, 44100, 22050, 16000, 11025,
-                                      8000 };
-
-    code &= 0xff;
-    if (code < ARRAY_SIZE(fixed)) {
-        return fixed[code];
-    }
-    return 1536000 / code;
-}
-
-static uint32_t cs4281_rate(CS4281State *s, bool capture)
-{
-    if (capture) {
-        if (REG(s, BA0_SSPM) & SSPM_CSRCEN) {
-            return cs4281_src_rate(REG(s, BA0_ADCSR));
-        }
-        return CODEC_REG(s, AC97_PCM_LR_ADC_Rate);
-    }
-    if (REG(s, BA0_SSPM) & SSPM_PSRCEN) {
-        return cs4281_src_rate(REG(s, BA0_DACSR));
-    }
-    return CODEC_REG(s, AC97_PCM_Front_DAC_Rate);
-}
-
-/* frames moved: one count step is one frame */
-static void cs4281_dma_advance(CS4281State *s, int c, uint32_t frames)
-{
-    CS4281DMA *d = &s->dma[c];
-    uint32_t total = d->dbc + 1;
-    uint32_t half = total / 2;
-    uint32_t before = d->done;
-
-    d->done += frames;
-    d->dca += frames * cs4281_frame_bytes(d->dmr);
-    d->dcc = d->dbc - d->done;
-
-    if (before < half && d->done >= half && d->done < total &&
-        (d->dcr & DCR_HTCIE)) {
-        d->hdsr |= HDSR_DHTC;
-    }
-    if (d->done >= total) {
-        if (d->dcr & DCR_TCIE) {
-            d->hdsr |= HDSR_DTC;
-        }
-        d->done = 0;
-        d->dca = d->dba;
-        d->dcc = d->dbc;
-        if (!(d->dmr & DMR_AUTO)) {
-            d->dmr &= ~DMR_DMA;
-            cs4281_open_voice(s, c);
-        }
-    }
-    trace_cs4281_dma_advance(c, frames, d->dca, d->dcc, d->hdsr);
-    cs4281_update_irq(s);
-}
-
-static void cs4281_out_cb(void *opaque, int free)
-{
-    CS4281DMA *d = opaque;
-    CS4281State *s = d->s;
-    QEMU_UNINITIALIZED uint8_t buf[4096];
-    int c = d->index, fb;
-
-    fb = cs4281_frame_bytes(d->dmr);
-
-    while (cs4281_dma_running(d) && free >= fb) {
-        uint32_t frames = MIN(free, (int)sizeof(buf)) / fb;
-        uint32_t left = d->dbc + 1 - d->done;
-        size_t done;
-
-        frames = MIN(frames, left);
-        pci_dma_read(&s->dev, d->dca, buf, frames * fb);
-        done = audio_be_write(s->audio_be, d->out, buf, frames * fb);
-        frames = done / fb;
-        if (!frames) {
-            break;
-        }
-        free -= frames * fb;
-        cs4281_dma_advance(s, c, frames);
-    }
-}
-
-static void cs4281_in_cb(void *opaque, int avail)
-{
-    CS4281DMA *d = opaque;
-    CS4281State *s = d->s;
-    QEMU_UNINITIALIZED uint8_t buf[4096];
-    int c = d->index, fb;
-
-    fb = cs4281_frame_bytes(d->dmr);
-
-    while (cs4281_dma_running(d) && avail >= fb) {
-        uint32_t frames = MIN(avail, (int)sizeof(buf)) / fb;
-        uint32_t left = d->dbc + 1 - d->done;
-        size_t got;
-
-        frames = MIN(frames, left);
-        got = audio_be_read(s->audio_be, d->in, buf, frames * fb);
-        frames = got / fb;
-        if (!frames) {
-            break;
-        }
-        pci_dma_write(&s->dev, d->dca, buf, frames * fb);
-        avail -= frames * fb;
-        cs4281_dma_advance(s, c, frames);
-    }
-}
-
-/* open, close, start or stop the voice of an engine to match its registers */
-static void cs4281_open_voice(CS4281State *s, int c)
-{
-    CS4281DMA *d = &s->dma[c];
-    bool run = cs4281_dma_running(d);
-    bool capture = (d->dmr & DMR_TR_MASK) == DMR_TR_WRITE;
-    uint32_t fmt = d->dmr & (DMR_SIZE20 | DMR_USIGN | DMR_BEND | DMR_MONO |
-                             DMR_SIZE8 | DMR_TR_MASK);
-    uint32_t rate = cs4281_rate(s, capture);
-    struct audsettings as;
-    static const char *const names[CS4281_CHANNELS][2] = {
-        { "cs4281.out0", "cs4281.in0" }, { "cs4281.out1", "cs4281.in1" },
-        { "cs4281.out2", "cs4281.in2" }, { "cs4281.out3", "cs4281.in3" },
+    static const unsigned fixed[] = {
+        48000, 44100, 22050, 16000, 11025, 8000,
     };
 
-    if (!run) {
-        if (d->out) {
-            audio_be_set_active_out(s->audio_be, d->out, false);
+    if (value < ARRAY_SIZE(fixed)) {
+        return fixed[value];
+    }
+    return MAX(4000U, MIN(48000U, 1536000U / value));
+}
+
+static struct audsettings cs4281_dma_settings(CS4281State *s,
+                                               unsigned channel)
+{
+    uint32_t dmr = CS_REG(s, BA0_DMR0 + channel * 8);
+    uint32_t fcr = CS_REG(s, BA0_FCR0 + channel * 4);
+    bool capture = (dmr & DMR_TR_MASK) == DMR_TR_WRITE;
+    uint32_t srcsa = CS_REG(s, BA0_SRCSA) >> (capture ? 16 : 0);
+    bool src = (srcsa & 0x1f) == FCR_LS(fcr) &&
+               ((dmr & DMR_MONO) || ((srcsa >> 8) & 0x1f) == FCR_RS(fcr));
+    AudioFormat format;
+
+    if (dmr & DMR_SIZE8) {
+        format = dmr & DMR_USIGN ? AUDIO_FORMAT_U8 : AUDIO_FORMAT_S8;
+    } else if (dmr & DMR_SIZE20) {
+        format = dmr & DMR_USIGN ? AUDIO_FORMAT_U32 : AUDIO_FORMAT_S32;
+    } else {
+        format = dmr & DMR_USIGN ? AUDIO_FORMAT_U16 : AUDIO_FORMAT_S16;
+    }
+
+    return (struct audsettings) {
+        .freq = src ? cs4281_rate(CS_REG(s, capture ? BA0_ADCSR : BA0_DACSR)) :
+                      48000,
+        .nchannels = dmr & DMR_MONO ? 1 : 2,
+        .fmt = format,
+        .big_endian = dmr & DMR_BEND,
+    };
+}
+
+static bool cs4281_settings_equal(const struct audsettings *a,
+                                  const struct audsettings *b)
+{
+    return a->freq == b->freq && a->nchannels == b->nchannels &&
+           a->fmt == b->fmt && a->big_endian == b->big_endian;
+}
+
+static void cs4281_playback_callback(void *opaque, int free);
+static void cs4281_capture_callback(void *opaque, int avail);
+
+static void cs4281_open_voice(CS4281State *s, unsigned channel, bool capture,
+                              bool force)
+{
+    struct audsettings settings = cs4281_dma_settings(s, channel);
+
+    if (!capture) {
+        if (force || !s->out_settings_valid ||
+            !cs4281_settings_equal(&settings, &s->out_settings)) {
+            s->voice_out = audio_be_open_out(s->audio_be, s->voice_out,
+                                             "cs4281.playback", s,
+                                             cs4281_playback_callback,
+                                             &settings);
+            s->out_settings = settings;
+            s->out_settings_valid = true;
+            cs4281_codec_update_volume(s);
         }
-        if (d->in) {
-            audio_be_set_active_in(s->audio_be, d->in, false);
+    } else {
+        if (force || !s->in_settings_valid ||
+            !cs4281_settings_equal(&settings, &s->in_settings)) {
+            s->voice_in = audio_be_open_in(s->audio_be, s->voice_in,
+                                           "cs4281.capture", s,
+                                           cs4281_capture_callback,
+                                           &settings);
+            s->in_settings = settings;
+            s->in_settings_valid = true;
+        }
+    }
+}
+
+static bool cs4281_stream_active(CS4281State *s, unsigned channel)
+{
+    uint32_t dmr;
+    uint32_t fcr;
+    bool routed;
+
+    if (channel >= CS4281_DMA_CHANNELS) {
+        return false;
+    }
+    dmr = CS_REG(s, BA0_DMR0 + channel * 8);
+    fcr = CS_REG(s, BA0_FCR0 + channel * 4);
+    switch (dmr & DMR_TR_MASK) {
+    case DMR_TR_READ:
+        routed = FCR_LS(fcr) == SLOT_PCM_OUT_L &&
+                 (FCR_RS(fcr) == SLOT_PCM_OUT_R ||
+                  ((dmr & DMR_MONO) && FCR_RS(fcr) == SLOT_DISABLED));
+        break;
+    case DMR_TR_WRITE:
+        routed = FCR_LS(fcr) == SLOT_PCM_IN_L &&
+                 (FCR_RS(fcr) == SLOT_PCM_IN_R ||
+                  ((dmr & DMR_MONO) && FCR_RS(fcr) == SLOT_DISABLED));
+        break;
+    default:
+        return false;
+    }
+
+    return routed && cs4281_codec_ready(s) &&
+           (CS_REG(s, BA0_ACCTL) & ACCTL_VFRM) &&
+           cs4281_dma_running(s, channel);
+}
+
+static void cs4281_update_streams(CS4281State *s, bool force)
+{
+    unsigned channel;
+
+    s->playback_channel = CS4281_DMA_CHANNELS;
+    s->capture_channel = CS4281_DMA_CHANNELS;
+    for (channel = 0; channel < CS4281_DMA_CHANNELS; channel++) {
+        bool capture;
+        unsigned *selected;
+
+        if (!cs4281_stream_active(s, channel)) {
+            continue;
+        }
+        capture = (CS_REG(s, BA0_DMR0 + channel * 8) & DMR_TR_MASK) ==
+                  DMR_TR_WRITE;
+        selected = capture ? &s->capture_channel : &s->playback_channel;
+        if (*selected == CS4281_DMA_CHANNELS) {
+            *selected = channel;
+            cs4281_open_voice(s, channel, capture, force);
+        }
+    }
+    if (s->voice_out) {
+        audio_be_set_active_out(s->audio_be, s->voice_out,
+                                s->playback_channel < CS4281_DMA_CHANNELS);
+    }
+    if (s->voice_in) {
+        audio_be_set_active_in(s->audio_be, s->voice_in,
+                               s->capture_channel < CS4281_DMA_CHANNELS);
+    }
+}
+
+static void cs4281_update_streams_bh(void *opaque)
+{
+    CS4281State *s = opaque;
+
+    cs4281_update_streams(s, false);
+}
+
+static void cs4281_dma_event(CS4281State *s, unsigned channel,
+                             uint32_t status)
+{
+    uint32_t dcr = CS_REG(s, BA0_DCR0 + channel * 8);
+
+    s->dma[channel].hdsr |= status;
+    if ((status == HDSR_DHTC && (dcr & DCR_HTCIE)) ||
+        (status == HDSR_DTC && (dcr & DCR_TCIE))) {
+        s->hisr_pending |= HISR_DMAI | HISR_DMA(channel);
+        cs4281_update_irq(s);
+    }
+}
+
+static unsigned cs4281_frame_bytes(CS4281State *s, unsigned channel)
+{
+    struct audsettings settings = cs4281_dma_settings(s, channel);
+
+    return settings.nchannels * audio_format_bits(settings.fmt) / 8;
+}
+
+static void cs4281_dma_advance(CS4281State *s, unsigned channel,
+                               unsigned frames, unsigned frame_bytes)
+{
+    uint32_t dmr_reg = BA0_DMR0 + channel * 8;
+    uint32_t dca_reg = BA0_DCA0 + channel * 0x10;
+    uint32_t dcc_reg = BA0_DCC0 + channel * 0x10;
+    uint32_t dba_reg = BA0_DBA0 + channel * 0x10;
+    uint32_t dbc_reg = BA0_DBC0 + channel * 0x10;
+    uint32_t dmr = CS_REG(s, dmr_reg);
+    uint32_t old_count = CS_REG(s, dcc_reg);
+    uint32_t base_count = CS_REG(s, dbc_reg);
+    uint32_t half_count = base_count / 2;
+    uint32_t bytes = frames * frame_bytes;
+
+    if (dmr & DMR_DEC) {
+        CS_REG(s, dca_reg) -= bytes;
+    } else {
+        CS_REG(s, dca_reg) += bytes;
+    }
+
+    if (frames > old_count) {
+        cs4281_dma_event(s, channel, HDSR_DTC);
+        if (dmr & DMR_AUTO) {
+            CS_REG(s, dca_reg) = CS_REG(s, dba_reg);
+            CS_REG(s, dcc_reg) = base_count;
+            s->dma[channel].half_fired = false;
+        } else {
+            CS_REG(s, dcc_reg) = 0;
+            CS_REG(s, dmr_reg) &= ~DMR_DMA;
         }
         return;
     }
 
-    if (fmt != d->mode || rate != d->rate || (!capture && !d->out) ||
-        (capture && !d->in)) {
-        bool sign = !(d->dmr & DMR_USIGN);
-
-        as.freq = rate;
-        as.nchannels = (d->dmr & DMR_MONO) ? 1 : 2;
-        if (d->dmr & DMR_SIZE8) {
-            as.fmt = sign ? AUDIO_FORMAT_S8 : AUDIO_FORMAT_U8;
-        } else if (d->dmr & DMR_SIZE20) {
-            as.fmt = sign ? AUDIO_FORMAT_S32 : AUDIO_FORMAT_U32;
-        } else {
-            as.fmt = sign ? AUDIO_FORMAT_S16 : AUDIO_FORMAT_U16;
-        }
-        as.big_endian = !!(d->dmr & DMR_BEND);
-        trace_cs4281_voice(c, capture ? "in" : "out", rate, as.nchannels,
-                           as.fmt, as.big_endian);
-
-        if (capture) {
-            if (d->out) {
-                audio_be_close_out(s->audio_be, d->out);
-                d->out = NULL;
-            }
-            d->in = audio_be_open_in(s->audio_be, d->in, names[c][1], d,
-                                     cs4281_in_cb, &as);
-        } else {
-            if (d->in) {
-                audio_be_close_in(s->audio_be, d->in);
-                d->in = NULL;
-            }
-            d->out = audio_be_open_out(s->audio_be, d->out, names[c][0], d,
-                                       cs4281_out_cb, &as);
-            codec_volume_set_out(s);
-        }
-        d->mode = fmt;
-        d->rate = rate;
-    }
-
-    if (capture && d->in) {
-        audio_be_set_active_in(s->audio_be, d->in, true);
-    } else if (!capture && d->out) {
-        audio_be_set_active_out(s->audio_be, d->out, true);
+    CS_REG(s, dcc_reg) = old_count - frames;
+    if (!s->dma[channel].half_fired && old_count > half_count &&
+        CS_REG(s, dcc_reg) <= half_count) {
+        s->dma[channel].half_fired = true;
+        cs4281_dma_event(s, channel, HDSR_DHTC);
     }
 }
 
-/* BAR 0 */
-
-static uint32_t cs4281_cfg_read(CS4281State *s, uint32_t off)
+static size_t cs4281_dma_limit(CS4281State *s, unsigned channel,
+                               size_t bytes, unsigned frame_bytes)
 {
-    return pci_get_long(s->dev.config + CFG_CWPR + (off & 0x1c));
+    uint32_t count = CS_REG(s, BA0_DCC0 + channel * 0x10);
+    uint32_t base_count = CS_REG(s, BA0_DBC0 + channel * 0x10);
+    size_t frames = bytes / frame_bytes;
+
+    frames = MIN(frames, (size_t)count + 1);
+    if (!s->dma[channel].half_fired && count > base_count / 2) {
+        frames = MIN(frames, (size_t)(count - base_count / 2));
+    }
+    return frames * frame_bytes;
 }
 
-static void cs4281_cfg_write(CS4281State *s, uint32_t off, uint32_t val)
+static void cs4281_dma_error(CS4281State *s, unsigned channel)
 {
-    uint8_t *c = s->dev.config;
+    qemu_log_mask(LOG_GUEST_ERROR,
+                  "cs4281: channel %u PCI DMA transaction failed\n", channel);
+    CS_REG(s, BA0_DCR0 + channel * 8) |= DCR_MSK;
+    qemu_bh_schedule(s->streams_bh);
+}
 
-    off = CFG_CWPR + (off & 0x1c);
-    if (off == CFG_CWPR) {
-        val &= 0xffff;
+static void cs4281_playback_callback(void *opaque, int free)
+{
+    CS4281State *s = opaque;
+    unsigned channel = s->playback_channel;
+    uint8_t buffer[4096];
+    unsigned frame_bytes;
+
+    if (!cs4281_stream_active(s, channel)) {
+        return;
     }
-    pci_set_long(c + off, val);
-    if (off == CFG_SSID) {
-        pci_set_long(c + PCI_SUBSYSTEM_VENDOR_ID, val);
+    frame_bytes = cs4281_frame_bytes(s, channel);
+    while (free >= frame_bytes && cs4281_stream_active(s, channel)) {
+        uint32_t dmr = CS_REG(s, BA0_DMR0 + channel * 8);
+        uint32_t address = CS_REG(s, BA0_DCA0 + channel * 0x10);
+        size_t amount = MIN((size_t)free, sizeof(buffer));
+        size_t copied;
+
+        amount = cs4281_dma_limit(s, channel, amount, frame_bytes);
+        if (dmr & DMR_DEC) {
+            amount = MIN(amount, (size_t)frame_bytes);
+        }
+        if (!amount) {
+            break;
+        }
+        if (pci_dma_read(&s->parent_obj, address, buffer, amount) != MEMTX_OK) {
+            cs4281_dma_error(s, channel);
+            break;
+        }
+        copied = audio_be_write(s->audio_be, s->voice_out, buffer, amount);
+        copied -= copied % frame_bytes;
+        if (!copied) {
+            break;
+        }
+        cs4281_dma_advance(s, channel, copied / frame_bytes, frame_bytes);
+        free -= copied;
     }
+    /* Defer voice reconfiguration until after the audio callback returns. */
+    qemu_bh_schedule(s->streams_bh);
+}
+
+static void cs4281_capture_callback(void *opaque, int avail)
+{
+    CS4281State *s = opaque;
+    unsigned channel = s->capture_channel;
+    uint8_t buffer[4096];
+    unsigned frame_bytes;
+
+    if (!cs4281_stream_active(s, channel)) {
+        return;
+    }
+    frame_bytes = cs4281_frame_bytes(s, channel);
+    while (avail >= frame_bytes && cs4281_stream_active(s, channel)) {
+        uint32_t dmr = CS_REG(s, BA0_DMR0 + channel * 8);
+        uint32_t address = CS_REG(s, BA0_DCA0 + channel * 0x10);
+        size_t amount = MIN((size_t)avail, sizeof(buffer));
+        size_t acquired;
+
+        amount = cs4281_dma_limit(s, channel, amount, frame_bytes);
+        if (dmr & DMR_DEC) {
+            amount = MIN(amount, (size_t)frame_bytes);
+        }
+        if (!amount) {
+            break;
+        }
+        acquired = audio_be_read(s->audio_be, s->voice_in, buffer, amount);
+        acquired -= acquired % frame_bytes;
+        if (!acquired) {
+            break;
+        }
+        if (pci_dma_write(&s->parent_obj, address, buffer, acquired) !=
+            MEMTX_OK) {
+            cs4281_dma_error(s, channel);
+            break;
+        }
+        cs4281_dma_advance(s, channel, acquired / frame_bytes, frame_bytes);
+        avail -= acquired;
+    }
+    qemu_bh_schedule(s->streams_bh);
+}
+
+static uint32_t cs4281_hdsr_read(CS4281State *s, unsigned channel)
+{
+    uint32_t value = s->dma[channel].hdsr;
+
+    if (cs4281_dma_running(s, channel)) {
+        value |= HDSR_DRUN | HDSR_RQ;
+    }
+    s->dma[channel].hdsr &= ~(HDSR_DHTC | HDSR_DTC);
+    s->hisr_pending &= ~HISR_DMA(channel);
+    if (!(s->hisr_pending & HISR_DMA_MASK)) {
+        s->hisr_pending &= ~HISR_DMAI;
+    }
+    cs4281_update_irq(s);
+    return value;
 }
 
 static uint64_t cs4281_ba0_read(void *opaque, hwaddr addr, unsigned size)
 {
     CS4281State *s = opaque;
-    uint32_t val;
-    int c;
+    uint32_t value;
 
-    addr &= CS4281_BA0_SIZE - 4;
-
-    switch (addr) {
-    case BA0_HISR:
-        val = cs4281_hisr(s) | (s->intena ? HISR_INTENA : 0);
-        /* reading a pending interrupt holds it off until the next EOI */
-        if (val & ~REG(s, BA0_HIMR) & ~HISR_INTENA) {
-            s->intena = false;
-            cs4281_update_irq(s);
-        }
-        break;
-    case BA0_HDSR0 ... BA0_HDSR0 + 0xc:
-        c = (addr - BA0_HDSR0) >> 2;
-        val = s->dma[c].hdsr;
-        if (cs4281_dma_running(&s->dma[c])) {
-            val |= HDSR_DRUN;
-        }
-        s->dma[c].hdsr &= ~(HDSR_DTC | HDSR_DHTC);
-        cs4281_update_irq(s);
-        break;
-    case BA0_DCA0 ... BA0_DCA0 + 0x3f:
-        c = (addr - BA0_DCA0) >> 4;
-        switch (addr & 0xc) {
-        case 0x0:
-            val = s->dma[c].dca;
+    if (addr >= CS4281_BA0_SIZE) {
+        value = UINT32_MAX;
+    } else if (addr >= BA0_HDSR0 && addr < BA0_HDSR0 + 4 * 4) {
+        value = cs4281_hdsr_read(s,
+            cs4281_dma_channel(addr, BA0_HDSR0, 4));
+    } else {
+        switch (addr) {
+        case BA0_HISR:
+            value = s->hisr_pending |
+                    (s->irq_enabled ? HISR_INTENA : 0);
             break;
-        case 0x4:
-            val = s->dma[c].dcc;
+        case BA0_ACSDA:
+            value = CS_REG(s, BA0_ACSDA);
+            CS_REG(s, BA0_ACSTS) &= ~ACSTS_VSTS;
             break;
-        case 0x8:
-            val = s->dma[c].dba;
+        case BA0_ACSDA2:
+        case BA0_FMSR:
+            value = 0;
+            break;
+        case BA0_MIDSR:
+            value = MIDSR_RBE;
             break;
         default:
-            val = s->dma[c].dbc;
+            value = CS_REG(s, addr);
             break;
         }
-        break;
-    case BA0_DMR0 ... BA0_DMR0 + 0x1f:
-        c = (addr - BA0_DMR0) >> 3;
-        val = (addr & 4) ? s->dma[c].dcr : s->dma[c].dmr;
-        break;
-    case BA0_FCHS:
-        /* every FIFO empty */
-        val = 0x10101010;
-        break;
-    case BA0_CFG ... BA0_CFG + 0x1f:
-        val = cs4281_cfg_read(s, addr);
-        break;
-    case BA0_CLKCR1:
-        val = REG(s, addr);
-        if (val & CLKCR1_DLLP) {
-            val |= CLKCR1_DLLRDY;
-        }
-        if (val & CLKCR1_SWCE) {
-            val |= CLKCR1_CLKON;
-        }
-        break;
-    case BA0_ACSTS:
-        val = REG(s, addr) | ACSTS_CRDY;
-        break;
-    case BA0_ACISV:
-        /* the codec sends PCM left and right */
-        val = 0x3;
-        break;
-    case BA0_ACSDA:
-        val = REG(s, addr);
-        REG(s, BA0_ACSTS) &= ~ACSTS_VSTS;
-        break;
-    case BA0_ACSTS2:
-    case BA0_ACISV2:
-        val = 0;
-        break;
-    case BA0_MIDSR:
-        val = MIDSR_TBE | MIDSR_RBE;
-        break;
-    default:
-        val = REG(s, addr);
-        break;
     }
-
-    trace_cs4281_read(addr, val);
-    return val;
+    trace_cs4281_reg_access(0, false, addr, value, size);
+    return value;
 }
 
-static void cs4281_ba0_write(void *opaque, hwaddr addr, uint64_t val,
+static void cs4281_sync_vendor_config(CS4281State *s)
+{
+    PCIDevice *pdev = &s->parent_obj;
+
+    pci_set_long(pdev->config + CS4281_CFG_CWPR, CS_REG(s, BA0_CWPR));
+    pci_set_long(pdev->config + CS4281_CFG_GPIOR, CS_REG(s, BA0_GPIOR));
+    pci_set_long(pdev->config + CS4281_CFG_SPMC, CS_REG(s, BA0_SPMC));
+    pci_set_long(pdev->config + CS4281_CFG_CFLR, CS_REG(s, BA0_CFLR));
+    pci_set_long(pdev->config + CS4281_CFG_IISR, CS_REG(s, BA0_IISR));
+    pci_set_long(pdev->config + CS4281_CFG_SSVID, CS_REG(s, BA0_SSVID));
+}
+
+static bool cs4281_vendor_unlocked(CS4281State *s)
+{
+    return (CS_REG(s, BA0_CWPR) & 0xffff) == 0x4281;
+}
+
+static void cs4281_vendor_write(CS4281State *s, hwaddr addr, uint32_t value)
+{
+    if (addr != BA0_CWPR && !cs4281_vendor_unlocked(s)) {
+        return;
+    }
+    CS_REG(s, addr) = value;
+    if (addr == BA0_SSVID) {
+        pci_set_long(s->parent_obj.config + PCI_SUBSYSTEM_VENDOR_ID, value);
+    }
+    cs4281_sync_vendor_config(s);
+}
+
+static void cs4281_ba0_write(void *opaque, hwaddr addr, uint64_t value,
                              unsigned size)
 {
     CS4281State *s = opaque;
-    int c;
+    uint32_t old;
+    unsigned channel;
 
-    addr &= CS4281_BA0_SIZE - 4;
-    trace_cs4281_write(addr, val);
+    if (addr >= CS4281_BA0_SIZE) {
+        return;
+    }
+    value = (uint32_t)value;
+    trace_cs4281_reg_access(0, true, addr, value, size);
+
+    if (addr >= BA0_DCA0 && addr < BA0_DCA0 + 4 * 0x10) {
+        channel = cs4281_dma_channel(addr, BA0_DCA0, 0x10);
+        switch ((addr - BA0_DCA0) & 0xf) {
+        case 0x8:
+            CS_REG(s, addr) = value;
+            if (!cs4281_dma_running(s, channel)) {
+                CS_REG(s, BA0_DCA0 + channel * 0x10) = value;
+            }
+            return;
+        case 0xc:
+            CS_REG(s, addr) = value;
+            if (!cs4281_dma_running(s, channel)) {
+                CS_REG(s, BA0_DCC0 + channel * 0x10) = value;
+                s->dma[channel].half_fired = false;
+            }
+            return;
+        default:
+            return;
+        }
+    }
+
+    if (addr >= BA0_DMR0 && addr < BA0_DMR0 + 4 * 8) {
+        channel = cs4281_dma_channel(addr, BA0_DMR0, 8);
+        if (((addr - BA0_DMR0) & 7) == 0) {
+            old = CS_REG(s, addr);
+            CS_REG(s, addr) = value;
+            if (!(old & DMR_DMA) && (value & DMR_DMA)) {
+                CS_REG(s, BA0_DCA0 + channel * 0x10) =
+                    CS_REG(s, BA0_DBA0 + channel * 0x10);
+                CS_REG(s, BA0_DCC0 + channel * 0x10) =
+                    CS_REG(s, BA0_DBC0 + channel * 0x10);
+                s->dma[channel].half_fired = false;
+            }
+        } else {
+            CS_REG(s, addr) = value & (DCR_HTCIE | DCR_TCIE | DCR_MSK);
+        }
+        cs4281_update_streams(s, false);
+        return;
+    }
+
+    if (addr >= BA0_FCR0 && addr < BA0_FCR0 + 4 * 4) {
+        CS_REG(s, addr) = value;
+        cs4281_update_streams(s, false);
+        return;
+    }
+    if (addr >= BA0_FSIC0 && addr < BA0_FSIC0 + 4 * 4) {
+        CS_REG(s, addr) = value;
+        return;
+    }
 
     switch (addr) {
     case BA0_HISR:
-    case BA0_HDSR0 ... BA0_HDSR0 + 0xc:
-    case BA0_FCHS:
+        return;
+    case BA0_HICR:
+        if (value & HICR_CHGM) {
+            s->irq_enabled = value & HICR_IEV;
+        }
+        CS_REG(s, BA0_HICR) = value & (HICR_CHGM | HICR_IEV);
+        cs4281_update_irq(s);
+        return;
+    case BA0_HIMR:
+        CS_REG(s, BA0_HIMR) = value & ~HISR_INTENA;
+        cs4281_update_irq(s);
+        return;
+    case BA0_CWPR:
+    case BA0_GPIOR:
+    case BA0_SPMC:
+    case BA0_CFLR:
+    case BA0_IISR:
+    case BA0_SSVID:
+        old = CS_REG(s, addr);
+        cs4281_vendor_write(s, addr, value);
+        if (addr == BA0_SPMC) {
+            if ((old & SPMC_RSTN) && !(CS_REG(s, addr) & SPMC_RSTN)) {
+                cs4281_codec_reset(s);
+            }
+            cs4281_update_clock(s);
+            cs4281_update_link(s);
+            cs4281_update_streams(s, false);
+        }
+        return;
+    case BA0_CLKCR1:
+        CS_REG(s, addr) = value & ~(CLKCR1_CLKON | CLKCR1_DLLRDY);
+        cs4281_update_clock(s);
+        cs4281_update_link(s);
+        cs4281_update_streams(s, false);
+        return;
+    case BA0_SERMC:
+        CS_REG(s, addr) = (value & ~SERMC_RO_MASK) |
+                          (CS_REG(s, addr) & SERMC_RO_MASK);
+        cs4281_update_link(s);
+        cs4281_update_streams(s, false);
+        return;
+    case BA0_SSPM:
+    case BA0_EPPMC:
+        CS_REG(s, addr) = value;
+        if (addr == BA0_EPPMC) {
+            cs4281_update_clock(s);
+        }
+        cs4281_update_link(s);
+        cs4281_update_streams(s, false);
+        return;
+    case BA0_ACCTL:
+        CS_REG(s, addr) = value &
+            (ACCTL_TC | ACCTL_CRW | ACCTL_DCV | ACCTL_VFRM | ACCTL_ESYN);
+        cs4281_update_link(s);
+        cs4281_ac97_command(s);
+        cs4281_update_streams(s, false);
+        return;
     case BA0_ACSTS:
     case BA0_ACISV:
     case BA0_ACSAD:
     case BA0_ACSDA:
     case BA0_ACSTS2:
     case BA0_ACISV2:
+    case BA0_ACSAD2:
     case BA0_ACSDA2:
-    case BA0_SERC1:
-    case BA0_SERC2:
-    case BA0_MIDRP:
-        /* read only */
         return;
-    case BA0_HICR:
-        if (val & HICR_CHGM) {
-            s->intena = val & HICR_IEV;
-        }
+    case BA0_MIDCR:
+        CS_REG(s, addr) = value & ~MIDCR_MRST;
+        s->hisr_pending &= ~HISR_MIDI;
         cs4281_update_irq(s);
         return;
-    case BA0_HIMR:
-        REG(s, addr) = val;
-        cs4281_update_irq(s);
-        return;
-    case BA0_DCA0 ... BA0_DCA0 + 0x3f:
-        c = (addr - BA0_DCA0) >> 4;
-        switch (addr & 0xc) {
-        case 0x8:
-            s->dma[c].dba = val;
-            s->dma[c].dca = val;
-            s->dma[c].done = 0;
-            break;
-        case 0xc:
-            s->dma[c].dbc = val;
-            s->dma[c].dcc = val;
-            s->dma[c].done = 0;
-            break;
-        default:
-            /* the current registers are read only */
-            break;
-        }
-        return;
-    case BA0_DMR0 ... BA0_DMR0 + 0x1f: {
-        CS4281DMA *d;
-
-        c = (addr - BA0_DMR0) >> 3;
-        d = &s->dma[c];
-        if (addr & 4) {
-            /* the mask bit pauses and resumes where the engine was */
-            d->dcr = val & (DCR_HTCIE | DCR_TCIE | DCR_MSK);
-        } else {
-            if (!(d->dmr & DMR_DMA) && (val & DMR_DMA)) {
-                /* enabling the engine starts it at the base */
-                d->dca = d->dba;
-                d->dcc = d->dbc;
-                d->done = 0;
-            }
-            d->dmr = val;
-        }
-        cs4281_open_voice(s, c);
-        return;
-    }
-    case BA0_CFG ... BA0_CFG + 0x1f:
-        cs4281_cfg_write(s, addr, val);
-        return;
-    case BA0_ACCTL:
-        REG(s, addr) = val & ~ACCTL_DCV;
-        if (val & ACCTL_DCV) {
-            cs4281_codec_command(s, val);
-        }
-        return;
-    case BA0_SSPM:
     case BA0_DACSR:
     case BA0_ADCSR:
-        REG(s, addr) = val;
-        cs4281_reopen_voices(s);
+    case BA0_SRCSA:
+        CS_REG(s, addr) = value;
+        cs4281_update_streams(s, false);
         return;
     default:
-        REG(s, addr) = val;
+        CS_REG(s, addr) = value;
         return;
     }
+}
+
+static uint64_t cs4281_ba1_read(void *opaque, hwaddr addr, unsigned size)
+{
+    CS4281State *s = opaque;
+    uint32_t value = ldl_le_p(&s->fifo[addr]);
+
+    trace_cs4281_reg_access(1, false, addr, value, size);
+    return value;
+}
+
+static void cs4281_ba1_write(void *opaque, hwaddr addr, uint64_t value,
+                             unsigned size)
+{
+    CS4281State *s = opaque;
+
+    trace_cs4281_reg_access(1, true, addr, value, size);
+    stl_le_p(&s->fifo[addr], value);
 }
 
 static const MemoryRegionOps cs4281_ba0_ops = {
     .read = cs4281_ba0_read,
     .write = cs4281_ba0_write,
-    .endianness = DEVICE_LITTLE_ENDIAN,
     .valid = {
-        .min_access_size = 1,
+        .min_access_size = 4,
         .max_access_size = 4,
+        .unaligned = false,
     },
     .impl = {
         .min_access_size = 4,
         .max_access_size = 4,
     },
+    .endianness = DEVICE_LITTLE_ENDIAN,
 };
-
-/* BAR 1: the FIFO memory, plain storage here */
-
-static uint64_t cs4281_ba1_read(void *opaque, hwaddr addr, unsigned size)
-{
-    CS4281State *s = opaque;
-
-    return ldl_le_p(s->fifo + (addr & (CS4281_BA1_SIZE - 4)));
-}
-
-static void cs4281_ba1_write(void *opaque, hwaddr addr, uint64_t val,
-                             unsigned size)
-{
-    CS4281State *s = opaque;
-
-    stl_le_p(s->fifo + (addr & (CS4281_BA1_SIZE - 4)), val);
-}
 
 static const MemoryRegionOps cs4281_ba1_ops = {
     .read = cs4281_ba1_read,
     .write = cs4281_ba1_write,
-    .endianness = DEVICE_LITTLE_ENDIAN,
     .valid = {
-        .min_access_size = 1,
+        .min_access_size = 4,
         .max_access_size = 4,
+        .unaligned = false,
     },
     .impl = {
         .min_access_size = 4,
         .max_access_size = 4,
     },
+    .endianness = DEVICE_LITTLE_ENDIAN,
 };
 
-/* config space: E4h to FFh are writable only after CWPR is 4281h */
-
-static void cs4281_config_write(PCIDevice *dev, uint32_t addr, uint32_t val,
-                                int len)
+static void cs4281_config_write(PCIDevice *pdev, uint32_t address,
+                                uint32_t value, int length)
 {
-    uint8_t *c = dev->config;
-    int i;
+    CS4281State *s = CS4281(pdev);
+    uint8_t saved[0x20];
+    bool unlocked = cs4281_vendor_unlocked(s);
+    uint32_t old_spmc = CS_REG(s, BA0_SPMC);
 
-    if (addr + len <= CFG_CWPR) {
-        pci_default_write_config(dev, addr, val, len);
-        return;
-    }
-    for (i = 0; i < len; i++) {
-        uint32_t a = addr + i;
-        uint8_t b = val >> (8 * i);
+    trace_cs4281_config_write(address, value, length);
+    memcpy(saved, pdev->config + CS4281_CFG_CWPR, sizeof(saved));
+    pci_default_write_config(pdev, address, value, length);
 
-        if (a < CFG_CWPR) {
-            pci_default_write_config(dev, a, b, 1);
-        } else if (a < CFG_CWPR + 2) {
-            c[a] = b;
-        } else if (a >= CFG_CWPR + 4 &&
-                   pci_get_word(c + CFG_CWPR) == CWPR_UNLOCK) {
-            c[a] = b;
-            if (a >= CFG_SSID) {
-                c[PCI_SUBSYSTEM_VENDOR_ID + (a - CFG_SSID)] = b;
-            }
+    if (ranges_overlap(address, length, CS4281_CFG_CWPR, sizeof(saved))) {
+        if (!unlocked && !ranges_overlap(address, length,
+                                         CS4281_CFG_CWPR, 4)) {
+            memcpy(pdev->config + CS4281_CFG_CWPR, saved, sizeof(saved));
         }
+        CS_REG(s, BA0_CWPR) = pci_get_long(pdev->config + CS4281_CFG_CWPR);
+        if (cs4281_vendor_unlocked(s)) {
+            CS_REG(s, BA0_GPIOR) =
+                pci_get_long(pdev->config + CS4281_CFG_GPIOR);
+            CS_REG(s, BA0_SPMC) =
+                pci_get_long(pdev->config + CS4281_CFG_SPMC);
+            CS_REG(s, BA0_CFLR) =
+                pci_get_long(pdev->config + CS4281_CFG_CFLR);
+            CS_REG(s, BA0_IISR) =
+                pci_get_long(pdev->config + CS4281_CFG_IISR);
+            CS_REG(s, BA0_SSVID) =
+                pci_get_long(pdev->config + CS4281_CFG_SSVID);
+            pci_set_long(pdev->config + PCI_SUBSYSTEM_VENDOR_ID,
+                         CS_REG(s, BA0_SSVID));
+        }
+        if ((old_spmc & SPMC_RSTN) &&
+            !(CS_REG(s, BA0_SPMC) & SPMC_RSTN)) {
+            cs4281_codec_reset(s);
+        }
+        cs4281_update_clock(s);
+        cs4281_update_link(s);
+        cs4281_update_streams(s, false);
     }
 }
 
 static void cs4281_reset(DeviceState *dev)
 {
     CS4281State *s = CS4281(dev);
-    int c;
+    unsigned channel;
 
-    for (c = 0; c < CS4281_CHANNELS; c++) {
-        CS4281DMA *d = &s->dma[c];
-
-        if (d->out) {
-            audio_be_set_active_out(s->audio_be, d->out, false);
-        }
-        if (d->in) {
-            audio_be_set_active_in(s->audio_be, d->in, false);
-        }
-        d->dba = d->dbc = d->dca = d->dcc = 0;
-        d->dmr = d->hdsr = d->done = 0;
-        d->dcr = DCR_MSK;
-    }
+    qemu_bh_cancel(s->streams_bh);
     memset(s->regs, 0, sizeof(s->regs));
-    REG(s, BA0_SERC1) = SERC_AC97_EN;
-    REG(s, BA0_SERC2) = SERC_AC97_EN;
-    REG(s, BA0_HIMR) = 0x7fffffff;
-    pci_set_long(s->dev.config + CFG_CFLR, CFLR_AC97);
-    pci_set_word(s->dev.config + CFG_CWPR, 0);
-    s->intena = false;
-    codec_reset(s);
-    pci_set_irq(&s->dev, 0);
-}
+    memset(s->fifo, 0, sizeof(s->fifo));
+    memset(s->dma, 0, sizeof(s->dma));
+    s->hisr_pending = 0;
+    s->irq_enabled = false;
 
-static void cs4281_realize(PCIDevice *dev, Error **errp)
-{
-    CS4281State *s = CS4281(dev);
-    uint8_t *c = dev->config;
-    int i;
-
-    for (i = 0; i < CS4281_CHANNELS; i++) {
-        s->dma[i].s = s;
-        s->dma[i].index = i;
+    CS_REG(s, BA0_HIMR) = 0x7fffffff;
+    CS_REG(s, BA0_CFLR) = 1;
+    CS_REG(s, BA0_SERMC) = SERMC_DEFAULT;
+    CS_REG(s, BA0_SERC1) = 3;
+    CS_REG(s, BA0_SERC2) = 3;
+    CS_REG(s, BA0_DACSR) = 0;
+    CS_REG(s, BA0_ADCSR) = 0;
+    CS_REG(s, BA0_SSVID) =
+        pci_get_long(s->parent_obj.config + PCI_SUBSYSTEM_VENDOR_ID);
+    for (channel = 0; channel < CS4281_DMA_CHANNELS; channel++) {
+        CS_REG(s, BA0_DCR0 + channel * 8) = DCR_MSK;
     }
-
-    if (!audio_be_check(&s->audio_be, errp)) {
-        return;
-    }
-
-    pci_set_word(c + PCI_STATUS, PCI_STATUS_DEVSEL_MEDIUM |
-                 PCI_STATUS_CAP_LIST);
-    c[PCI_INTERRUPT_PIN] = 1;
-    c[PCI_MIN_GNT] = 0x04;
-    c[PCI_MAX_LAT] = 0x18;
-
-    /* power management: D1, D2, PME# from D0 to D3hot, version 1 */
-    c[PCI_CAPABILITY_LIST] = CFG_PM;
-    c[CFG_PM] = PCI_CAP_ID_PM;
-    c[CFG_PM + 1] = 0;
-    pci_set_word(c + CFG_PM + PCI_PM_PMC, 0x7e21);
-    pci_set_word(dev->wmask + CFG_PM + PCI_PM_CTRL,
-                 PCI_PM_CTRL_STATE_MASK | PCI_PM_CTRL_PME_ENABLE);
-    pci_set_word(dev->w1cmask + CFG_PM + PCI_PM_CTRL, PCI_PM_CTRL_PME_STATUS);
-
-    memory_region_init_io(&s->ba0, OBJECT(s), &cs4281_ba0_ops, s,
-                          "cs4281.ba0", CS4281_BA0_SIZE);
-    memory_region_init_io(&s->ba1, OBJECT(s), &cs4281_ba1_ops, s,
-                          "cs4281.ba1", CS4281_BA1_SIZE);
-    pci_register_bar(dev, 0, PCI_BASE_ADDRESS_SPACE_MEMORY, &s->ba0);
-    pci_register_bar(dev, 1, PCI_BASE_ADDRESS_SPACE_MEMORY, &s->ba1);
-}
-
-static void cs4281_exit(PCIDevice *dev)
-{
-    CS4281State *s = CS4281(dev);
-    int c;
-
-    for (c = 0; c < CS4281_CHANNELS; c++) {
-        audio_be_close_out(s->audio_be, s->dma[c].out);
-        audio_be_close_in(s->audio_be, s->dma[c].in);
-    }
+    cs4281_codec_reset(s);
+    cs4281_sync_vendor_config(s);
+    cs4281_update_clock(s);
+    cs4281_update_link(s);
+    cs4281_update_streams(s, false);
+    pci_irq_deassert(&s->parent_obj);
 }
 
 static int cs4281_post_load(void *opaque, int version_id)
 {
     CS4281State *s = opaque;
-    int c;
 
-    for (c = 0; c < CS4281_CHANNELS; c++) {
-        s->dma[c].mode = ~0u;
-        cs4281_open_voice(s, c);
-    }
-    codec_volume_set_out(s);
+    qemu_bh_cancel(s->streams_bh);
+    cs4281_sync_vendor_config(s);
+    cs4281_update_clock(s);
+    cs4281_update_link(s);
+    cs4281_update_streams(s, true);
     cs4281_update_irq(s);
     return 0;
 }
 
 static const VMStateDescription vmstate_cs4281_dma = {
-    .name = "cs4281-dma",
+    .name = "cs4281/dma",
     .version_id = 1,
     .minimum_version_id = 1,
     .fields = (const VMStateField[]) {
-        VMSTATE_UINT32(dba, CS4281DMA),
-        VMSTATE_UINT32(dbc, CS4281DMA),
-        VMSTATE_UINT32(dca, CS4281DMA),
-        VMSTATE_UINT32(dcc, CS4281DMA),
-        VMSTATE_UINT32(dmr, CS4281DMA),
-        VMSTATE_UINT32(dcr, CS4281DMA),
-        VMSTATE_UINT32(hdsr, CS4281DMA),
-        VMSTATE_UINT32(done, CS4281DMA),
+        VMSTATE_UINT32(hdsr, CS4281DMAState),
+        VMSTATE_BOOL(half_fired, CS4281DMAState),
         VMSTATE_END_OF_LIST()
-    }
+    },
 };
 
 static const VMStateDescription vmstate_cs4281 = {
@@ -905,47 +1098,108 @@ static const VMStateDescription vmstate_cs4281 = {
     .minimum_version_id = 1,
     .post_load = cs4281_post_load,
     .fields = (const VMStateField[]) {
-        VMSTATE_PCI_DEVICE(dev, CS4281State),
-        VMSTATE_UINT32_ARRAY(regs, CS4281State, CS4281_BA0_SIZE / 4),
-        VMSTATE_UINT8_ARRAY(fifo, CS4281State, CS4281_BA1_SIZE),
-        VMSTATE_BOOL(intena, CS4281State),
-        VMSTATE_STRUCT_ARRAY(dma, CS4281State, CS4281_CHANNELS, 1,
-                             vmstate_cs4281_dma, CS4281DMA),
-        VMSTATE_UINT16_ARRAY(codec_regs, CS4281State, 64),
+        VMSTATE_PCI_DEVICE(parent_obj, CS4281State),
+        VMSTATE_UINT32_ARRAY(regs, CS4281State, CS4281_REG_WORDS),
+        VMSTATE_BUFFER(fifo, CS4281State),
+        VMSTATE_UINT16_ARRAY(codec_regs, CS4281State, CS4281_CODEC_REGS),
+        VMSTATE_STRUCT_ARRAY(dma, CS4281State, CS4281_DMA_CHANNELS, 1,
+                             vmstate_cs4281_dma, CS4281DMAState),
+        VMSTATE_UINT32(hisr_pending, CS4281State),
+        VMSTATE_BOOL(irq_enabled, CS4281State),
         VMSTATE_END_OF_LIST()
-    }
+    },
 };
+
+static void cs4281_realize(PCIDevice *pdev, Error **errp)
+{
+    CS4281State *s = CS4281(pdev);
+    int pm_cap;
+
+    if (!audio_be_check(&s->audio_be, errp)) {
+        return;
+    }
+
+    pci_set_word(pdev->config + PCI_STATUS,
+                 PCI_STATUS_CAP_LIST | PCI_STATUS_DEVSEL_MEDIUM);
+    pdev->config[PCI_INTERRUPT_PIN] = 1;
+    pdev->config[PCI_MIN_GNT] = 0x04;
+    pdev->config[PCI_MAX_LAT] = 0x18;
+    pci_set_word(pdev->wmask + PCI_COMMAND,
+                 PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER |
+                 PCI_COMMAND_PARITY);
+    pdev->wmask[PCI_CACHE_LINE_SIZE] = 0;
+    pdev->wmask[PCI_LATENCY_TIMER] = 0xf8;
+
+    pm_cap = pci_pm_init(pdev, CS4281_PM_CAP, errp);
+    if (pm_cap < 0) {
+        return;
+    }
+    pci_set_word(pdev->config + pm_cap + PCI_PM_PMC, 0x7e21);
+    pci_set_word(pdev->wmask + pm_cap + PCI_PM_CTRL,
+                 PCI_PM_CTRL_STATE_MASK | PCI_PM_CTRL_PME_ENABLE);
+    pci_set_word(pdev->w1cmask + pm_cap + PCI_PM_CTRL,
+                 PCI_PM_CTRL_PME_STATUS);
+
+    memset(pdev->wmask + CS4281_CFG_CWPR, 0, 0x20);
+    pci_set_long(pdev->wmask + CS4281_CFG_CWPR, UINT32_MAX);
+    pci_set_long(pdev->wmask + CS4281_CFG_GPIOR, UINT32_MAX);
+    pci_set_long(pdev->wmask + CS4281_CFG_SPMC, UINT32_MAX);
+    pci_set_long(pdev->wmask + CS4281_CFG_CFLR, UINT32_MAX);
+    pci_set_long(pdev->wmask + CS4281_CFG_IISR, UINT32_MAX);
+    pci_set_long(pdev->wmask + CS4281_CFG_SSVID, UINT32_MAX);
+    memory_region_init_io(&s->ba0, OBJECT(s), &cs4281_ba0_ops, s,
+                          "cs4281.ba0", CS4281_BA0_SIZE);
+    memory_region_init_io(&s->ba1, OBJECT(s), &cs4281_ba1_ops, s,
+                          "cs4281.ba1", CS4281_BA1_SIZE);
+    pci_register_bar(pdev, 0, PCI_BASE_ADDRESS_SPACE_MEMORY, &s->ba0);
+    pci_register_bar(pdev, 1, PCI_BASE_ADDRESS_SPACE_MEMORY, &s->ba1);
+
+    pdev->config_write = cs4281_config_write;
+    s->streams_bh = qemu_bh_new_guarded(cs4281_update_streams_bh, s,
+                                       &DEVICE(s)->mem_reentrancy_guard);
+    cs4281_reset(DEVICE(s));
+}
+
+static void cs4281_exit(PCIDevice *pdev)
+{
+    CS4281State *s = CS4281(pdev);
+
+    qemu_bh_cancel(s->streams_bh);
+    qemu_bh_delete(s->streams_bh);
+    s->streams_bh = NULL;
+    audio_be_close_out(s->audio_be, s->voice_out);
+    audio_be_close_in(s->audio_be, s->voice_in);
+}
 
 static const Property cs4281_properties[] = {
     DEFINE_AUDIO_PROPERTIES(CS4281State, audio_be),
-    /* Realtek ALC655 */
-    DEFINE_PROP_UINT32("codec-id", CS4281State, codec_id, 0x414c4760),
 };
 
 static void cs4281_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
-    PCIDeviceClass *k = PCI_DEVICE_CLASS(klass);
+    PCIDeviceClass *pc = PCI_DEVICE_CLASS(klass);
 
-    k->realize = cs4281_realize;
-    k->exit = cs4281_exit;
-    k->config_write = cs4281_config_write;
-    k->vendor_id = PCI_VENDOR_ID_CIRRUS;
-    k->device_id = 0x6005;
-    k->revision = 0x01;
-    k->class_id = PCI_CLASS_MULTIMEDIA_AUDIO;
-    set_bit(DEVICE_CATEGORY_SOUND, dc->categories);
-    dc->desc = "Cirrus Logic CS4281 CrystalClear PCI audio";
+    pc->realize = cs4281_realize;
+    pc->exit = cs4281_exit;
+    pc->vendor_id = 0x1013;
+    pc->device_id = 0x6005;
+    pc->revision = 0x01;
+    pc->class_id = PCI_CLASS_MULTIMEDIA_AUDIO;
+    pc->subsystem_vendor_id = 0x8086;
+    pc->subsystem_id = 0x4253;
+    dc->desc = "Cirrus Logic Crystal CS4281 PCI Audio";
     dc->vmsd = &vmstate_cs4281;
-    device_class_set_legacy_reset(dc, cs4281_reset);
     device_class_set_props(dc, cs4281_properties);
+    device_class_set_legacy_reset(dc, cs4281_reset);
+    set_bit(DEVICE_CATEGORY_SOUND, dc->categories);
 }
 
 static const TypeInfo cs4281_info = {
-    .name          = TYPE_CS4281,
-    .parent        = TYPE_PCI_DEVICE,
+    .name = TYPE_CS4281,
+    .parent = TYPE_PCI_DEVICE,
     .instance_size = sizeof(CS4281State),
-    .class_init    = cs4281_class_init,
+    .class_init = cs4281_class_init,
     .interfaces = (const InterfaceInfo[]) {
         { INTERFACE_CONVENTIONAL_PCI_DEVICE },
         { },
@@ -955,6 +1209,7 @@ static const TypeInfo cs4281_info = {
 static void cs4281_register_types(void)
 {
     type_register_static(&cs4281_info);
+    audio_register_model("cs4281", "Cirrus Logic CS4281", TYPE_CS4281);
 }
 
 type_init(cs4281_register_types)
