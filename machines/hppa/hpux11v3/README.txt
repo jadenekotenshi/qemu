@@ -1,4 +1,4 @@
-HP-UX 11i v3 (B.11.31) on QEMU's HP A400 with a zx1 style bus adapter (one PA-8700 CPU, 2 GB, ATI Radeon 7500 PCI graphics, SCSI disk, Tulip network, USB keyboard and mouse)
+HP-UX 11i v3 (B.11.31) on QEMU's HP A400 with a zx1 style bus adapter (one PA-8700 CPU, 4 GB, ATI Radeon 7500 PCI graphics, SCSI disk, Tulip network, USB keyboard and mouse)
 
 Run ./run.sh (macOS 26+ arm64, Linux x86_64/aarch64 with glibc 2.34+ and X11/XWayland) or run.cmd (Windows 10+ x64).
 Log in as root, no password, at the CDE login in the QEMU window (1280x1024, about 4 min after the start), or telnet localhost 11131.

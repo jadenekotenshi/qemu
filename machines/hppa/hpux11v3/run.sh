@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 # HP-UX 11i v3 (B.11.31) on an HP A400 (PA-8700) with a zx1 style system bus adapter
-# (pluto=on): one CPU, 2 GB RAM, an ATI Radeon 7500 PCI graphics card for CDE.
+# (pluto=on): one CPU, 4 GB RAM, an ATI Radeon 7500 PCI graphics card for CDE.
 cd "$(dirname "$0")" || exit 1
 case "$(uname -s)-$(uname -m)" in
 Darwin-arm64) q=bin/macos-arm64/qemu-system-hppa ;;
@@ -27,7 +27,7 @@ if [ "$CONSOLE" = serial ]; then
 fi
 exec "$q" \
 	-name "HP-UX 11i v3 PA-RISC A400" \
-	-M A400,pluto=on -smp 1 -m 2048 \
+	-M A400,pluto=on -smp 1 -m 4096 \
 	-accel tcg,thread=multi,tb-size=512 \
 	-boot c -boot menu=off \
 	-drive if=scsi,bus=0,index=6,file=hpux11v3.qcow2,format=qcow2 \

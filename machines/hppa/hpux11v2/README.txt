@@ -1,4 +1,4 @@
-HP-UX 11i v2 (B.11.23, 64-bit) on QEMU's HP C3700 (one PA-8700 CPU, 2 GB, HP VISUALIZE-EG PCI graphics, SCSI disk, Tulip network)
+HP-UX 11i v2 (B.11.23, 64-bit) on QEMU's HP C3700 (one PA-8700 CPU, 4 GB, HP VISUALIZE-EG PCI graphics, SCSI disk, Tulip network)
 
 Run ./run.sh (macOS 26+ arm64, Linux x86_64/aarch64 with glibc 2.34+ and X11/XWayland) or run.cmd (Windows 10+ x64).
 Log in as root, no password, at the CDE login in the QEMU window (1280x1024, about 2 min after the start), on the console in the terminal, or telnet localhost 11223.
