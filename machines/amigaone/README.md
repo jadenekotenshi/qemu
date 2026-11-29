@@ -52,6 +52,11 @@ the submodule, then the patch), and write the patch again from it with
 What the board does:
 
 - `boot1=cdrom`, `boot2=ide`: a bootable CD wins over the disk.
+- A CD without the Amiga boot loader (any disc that is not an AmigaOS
+  CD) in the drive at power on makes U-Boot crash with a program check
+  at address 0 after it lists the IDE devices, and restart over and over,
+  before the VGA console comes up. This is a known bug of the firmware:
+  start with the drive empty and insert such CDs once AmigaOS runs.
 - `boota_timeout=5`: the second level booter boots its first entry after
   5 seconds. Without it, `slb_v2` waits for a key.
 - The console is the VGA card with the PS/2 keyboard (`stdout=vga`,

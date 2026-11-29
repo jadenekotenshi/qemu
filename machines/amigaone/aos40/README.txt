@@ -7,6 +7,7 @@ Click in the QEMU window to grab the mouse; Ctrl-Alt-G (Ctrl-Option-G on a Mac) 
 Extra QEMU options are passed through, e.g. ./run.sh -display vnc=127.0.0.1:1.
 The terminal holds the QEMU monitor. quit there stops QEMU at once.
 CD-ROM: in the monitor, change cd0 file.iso. U-Boot tries the CD before the disk, so a bootable AmigaOS CD in the drive boots instead of the disk; eject cd0 to boot from the disk again.
+Start with the CD-ROM drive empty or with an AmigaOS CD in it: a CD without the Amiga boot loader (such as a disc of games) makes U-Boot crash and restart over and over before the screen comes up. Insert other CDs once the Workbench is up.
 Network is QEMU user mode NAT. The interface eth0 (eth3com.device) gets its address by DHCP; ping 10.0.2.2 reaches the host side.
 Sound: AHI with via-ac97.audio, unit 0 set to VIA-AC97:HiFi 16 bit stereo. Prefs/AHI plays a test sound. Recording works too, e.g. copy AUDIO:B/16/C/2/F/22050/S/2 RAM:rec.raw records 2 seconds.
 The installer does not copy the AC97 driver: on a new install, copy Contrib/AHI/VIA-AC97/via-ac97.audio from the CD to DEVS:AHI/ and Contrib/AHI/VIA-AC97/VIA-AC97 to DEVS:AudioModes/, then choose the mode in Prefs/AHI.
