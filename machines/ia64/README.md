@@ -20,6 +20,9 @@ Each folder has a `run.sh` for a ready-to-run disk next to it.
 - HP-UX with CDE: `firmware-console=serial` keeps the console on the serial
   port and leaves the ES1000 to X. X needs a USB mouse, not the tablet:
   `-use-usb-mouse-instead-of-tablet`, and the `UsbBootMouse` kernel module.
+- HP-UX idle CPU: `kctune idle_cpu_hint_enable=1` in the guest. The idle
+  loop then calls PAL_HALT_LIGHT, and QEMU halts the vCPU until the next
+  interrupt. An idle guest uses about 6% of a host core instead of 100%.
 - AIX 5.1 with CDE: `-vga ati` (Rage 128 Pro) and `usb=off`. AIX has no
   driver for the i2000's USB, so keys and mouse must go to PS/2.
 - Windows Server 2003 runs only on `itanium2-vpc`: it has no driver for the
