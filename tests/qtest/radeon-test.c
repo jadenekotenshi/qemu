@@ -9,7 +9,7 @@
 #include "qemu/osdep.h"
 #include "libqtest.h"
 #include "libqos/pci.h"
-#include "libqos/pci-pc.h"
+#include "pci-boot.h"
 
 #define CLOCK_CNTL_INDEX    0x0008
 #define CLOCK_CNTL_DATA     0x000c
@@ -27,6 +27,7 @@
 #define SW_INT_FIRE         0x04000000
 
 typedef struct {
+    QOSState *qs;
     QTestState *qts;
     QPCIBus *bus;
     QPCIDevice *dev;
@@ -35,9 +36,10 @@ typedef struct {
 
 static void start(Ctx *t, const char *model)
 {
-    t->qts = qtest_initf("-vga none -device radeon,model=%s,addr=04.0",
-                         model);
-    t->bus = qpci_new_pc(t->qts, NULL);
+    t->qs = pci_boot("-vga none -device radeon,model=%s,addr=04.0",
+                     model);
+    t->qts = t->qs->qts;
+    t->bus = t->qs->pcibus;
     t->dev = qpci_device_find(t->bus, QPCI_DEVFN(4, 0));
     g_assert(t->dev);
     qpci_device_enable(t->dev);
@@ -47,8 +49,7 @@ static void start(Ctx *t, const char *model)
 static void stop(Ctx *t)
 {
     g_free(t->dev);
-    qpci_free_pc(t->bus);
-    qtest_quit(t->qts);
+    qtest_shutdown(t->qs);
 }
 
 static void reg(Ctx *t, uint32_t r, uint32_t v)

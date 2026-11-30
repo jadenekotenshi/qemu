@@ -9,7 +9,7 @@
 #include "qemu/osdep.h"
 #include "libqtest.h"
 #include "libqos/pci.h"
-#include "libqos/pci-pc.h"
+#include "pci-boot.h"
 
 #define CRTC_GEN_CNTL       0x0050
 #define CRTC_EXT_CNTL       0x0054
@@ -37,6 +37,7 @@
 #define BG                  0x00204060  /* the screen under it */
 
 typedef struct {
+    QOSState *qs;
     QTestState *qts;
     QPCIBus *bus;
     QPCIDevice *dev;
@@ -50,9 +51,10 @@ static void reg(Ctx *t, uint32_t r, uint32_t v)
 
 static void start(Ctx *t)
 {
-    t->qts = qtest_init("-vga none -device radeon,model=rv100,addr=04.0,"
-                        "guest_hwcursor=true");
-    t->bus = qpci_new_pc(t->qts, NULL);
+    t->qs = pci_boot("-vga none -device radeon,model=rv100,addr=04.0,"
+                     "guest_hwcursor=true");
+    t->qts = t->qs->qts;
+    t->bus = t->qs->pcibus;
     t->dev = qpci_device_find(t->bus, QPCI_DEVFN(4, 0));
     g_assert(t->dev);
     qpci_device_enable(t->dev);
@@ -78,8 +80,7 @@ static void start(Ctx *t)
 static void stop(Ctx *t)
 {
     g_free(t->dev);
-    qpci_free_pc(t->bus);
-    qtest_quit(t->qts);
+    qtest_shutdown(t->qs);
 }
 
 /* the cursor's first line; the rest is clear */

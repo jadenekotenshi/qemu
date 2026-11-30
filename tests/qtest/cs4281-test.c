@@ -10,7 +10,7 @@
 #include "qemu/osdep.h"
 #include "libqtest.h"
 #include "libqos/pci.h"
-#include "libqos/pci-pc.h"
+#include "pci-boot.h"
 #include "hw/pci/pci_regs.h"
 
 #define BA0_SPMC        0x03ec
@@ -28,9 +28,8 @@
  */
 static void test_clock_without_cwpr(void)
 {
-    QTestState *qts = qtest_init("-device cs4281,addr=04.0");
-    QPCIBus *bus = qpci_new_pc(qts, NULL);
-    QPCIDevice *dev = qpci_device_find(bus, QPCI_DEVFN(4, 0));
+    QOSState *qs = pci_boot("-device cs4281,addr=04.0");
+    QPCIDevice *dev = qpci_device_find(qs->pcibus, QPCI_DEVFN(4, 0));
     QPCIBar ba0;
 
     g_assert(dev);
@@ -47,8 +46,7 @@ static void test_clock_without_cwpr(void)
                     CLKCR1_DLLRDY | CLKCR1_CLKON | CLKCR1_DLLP | CLKCR1_SWCE);
 
     g_free(dev);
-    qpci_free_pc(bus);
-    qtest_quit(qts);
+    qtest_shutdown(qs);
 }
 
 int main(int argc, char **argv)

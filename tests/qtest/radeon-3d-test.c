@@ -12,7 +12,7 @@
 #include "qemu/bswap.h"
 #include "libqtest.h"
 #include "libqos/pci.h"
-#include "libqos/pci-pc.h"
+#include "pci-boot.h"
 
 /*
  * The test sets the 3D state through MMIO and sends the draw packets to the
@@ -87,6 +87,7 @@
 #define BLACK               0xff000000
 
 typedef struct {
+    QOSState *qs;
     QTestState *qts;
     QPCIBus *bus;
     QPCIDevice *dev;
@@ -123,9 +124,10 @@ static uint32_t pixel(Ctx *t, int x, int y)
 
 static void start_model(Ctx *t, const char *model)
 {
-    t->qts = qtest_initf("-vga none -device radeon,model=%s,addr=04.0",
-                         model);
-    t->bus = qpci_new_pc(t->qts, NULL);
+    t->qs = pci_boot("-vga none -device radeon,model=%s,addr=04.0",
+                     model);
+    t->qts = t->qs->qts;
+    t->bus = t->qs->pcibus;
     t->dev = qpci_device_find(t->bus, QPCI_DEVFN(4, 0));
     g_assert(t->dev);
     qpci_device_enable(t->dev);
@@ -155,8 +157,7 @@ static void start(Ctx *t)
 static void stop(Ctx *t)
 {
     g_free(t->dev);
-    qpci_free_pc(t->bus);
-    qtest_quit(t->qts);
+    qtest_shutdown(t->qs);
 }
 
 /* a rectangle from x0, y0 to x1, y1 at depth z, in one colour */
