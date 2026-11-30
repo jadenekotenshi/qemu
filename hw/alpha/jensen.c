@@ -292,10 +292,16 @@ static void jensen_isp_write(void *opaque, hwaddr addr,
                           "Jensen: chained DMA transfers unsupported\n");
         }
         return;
-    /*
-     * The extended mode registers at 0x40b and 0x4d6 are ignored: the
-     * common DMA model has them only when its ext-mode property is on.
-     */
+    case 0x40b:
+    case 0x4d6:
+        /*
+         * Extended mode: the common DMA model takes these ports only when
+         * its ext-mode property is on, which the Jensen leaves off. A
+         * write here programs the channel again and ends its chaining.
+         */
+        channel = (value & 3) + (addr == 0x4d6 ? 4 : 0);
+        s->dma_chain &= ~(1 << channel);
+        return;
     }
     if (addr >= 0x401 && addr <= 0x407 && (addr & 1)) {
         s->dma_count_high[(addr - 0x401) / 2] = value;
