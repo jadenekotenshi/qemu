@@ -2,6 +2,7 @@
  * IDE device functions
  *
  * Copyright (c) 2009 Gerd Hoffmann <kraxel@redhat.com>
+ * Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -197,6 +198,12 @@ static const Property ide_hd_properties[] = {
     DEFINE_PROP_BIOS_CHS_TRANS("bios-chs-trans",
                 IDEDrive, dev.chs_trans, BIOS_ATA_TRANSLATION_AUTO),
     DEFINE_PROP_UINT16("rotation_rate", IDEDrive, dev.rotation_rate, 0),
+    /*
+     * Off, the disk is one from before Ultra DMA, as in mid-1990s machines:
+     * it has no UDMA modes, and multiword DMA mode 2 is selected after
+     * reset instead of UDMA mode 5.
+     */
+    DEFINE_PROP_BOOL("udma", IDEDrive, dev.udma, true),
 };
 
 static void ide_hd_class_init(ObjectClass *klass, const void *data)
@@ -220,6 +227,10 @@ static const TypeInfo ide_hd_info = {
 
 static const Property ide_cd_properties[] = {
     DEFINE_IDE_DEV_PROPERTIES(),
+    /* "0:3402:160186": the block where each data track starts */
+    DEFINE_PROP_STRING("tracks", IDEDrive, dev.tracks),
+    /* Off, a drive from before Ultra DMA, as for ide-hd */
+    DEFINE_PROP_BOOL("udma", IDEDrive, dev.udma, true),
 };
 
 static void ide_cd_class_init(ObjectClass *klass, const void *data)
