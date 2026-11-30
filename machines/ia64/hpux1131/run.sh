@@ -17,6 +17,9 @@ esac
 #   Ctrl-A c = QEMU monitor (again = back), Ctrl-A x = quit.
 # -use-usb-mouse-instead-of-tablet: the HP-UX X server takes a USB mouse,
 #   not a tablet.
+# guest_hwcursor=true: QEMU draws the mouse pointer into the screen, so it
+#   does not jump. -global alone turns the card off, so -vga ati comes too.
+#   Click in the window to use the mouse, Ctrl-Alt-G lets it go.
 # An idle HP-UX halts the CPU (kctune idle_cpu_hint_enable=1), so QEMU uses
 #   little host CPU.
 # lan0 has the fixed address 10.0.2.15 (gateway 10.0.2.2, DNS 10.0.2.3) on
@@ -24,6 +27,7 @@ esac
 exec "$q" \
  -name "HP-UX 11.31 IA64 RX2660" \
  -M hp-rx2660,nvram=nvram.bin -m 4G \
+ -vga ati -global ati-vga.guest_hwcursor=true \
  -use-usb-mouse-instead-of-tablet -serial mon:stdio \
  -drive file=hpux1131.qcow2,format=qcow2 \
  -drive media=cdrom,readonly=on \

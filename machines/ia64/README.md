@@ -20,6 +20,8 @@ Each folder has a `run.sh` for a ready-to-run disk next to it.
 - HP-UX with CDE: the console is on the ES1000 (the kernel's ITE) until X
   starts. X needs a USB mouse, not the tablet:
   `-use-usb-mouse-instead-of-tablet`, and the `UsbBootMouse` kernel module.
+  Add `-vga ati -global ati-vga.guest_hwcursor=true`: QEMU then draws the
+  pointer, and it does not jump. The `-global` alone turns the card off.
   For a login on the serial port too, add to `/etc/inittab`:
   `ser0:234:respawn:/usr/sbin/getty -h tty2p0 console`.
   `firmware-console=serial` puts the console on the serial port instead:
