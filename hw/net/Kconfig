@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
 config DP8393X
     bool
 
@@ -29,6 +30,20 @@ config PCNET_PCI
 
 config PCNET_COMMON
     bool
+
+config TC90X
+    bool
+    default y if PCI_DEVICES
+    depends on PCI
+
+config MV643XX_ETH
+    bool
+
+config VIA_RHINE
+    bool
+    default y if PCI_DEVICES
+    depends on PCI
+    select NMC93XX_EEPROM
 
 config TULIP
     bool

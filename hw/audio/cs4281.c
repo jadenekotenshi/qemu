@@ -8,6 +8,8 @@
  * Technical references are listed in
  * docs/devel/device-emulation-provenance.rst.
  *
+ * Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
+ *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
@@ -882,7 +884,18 @@ static void cs4281_ba0_write(void *opaque, hwaddr addr, uint64_t value,
     case BA0_IISR:
     case BA0_SSVID:
         old = CS_REG(s, addr);
-        cs4281_vendor_write(s, addr, value);
+        if (addr == BA0_SPMC) {
+            /*
+             * CWPR protects these registers in configuration space. The
+             * copy of SPMC in BA0 can be written without it: the AmigaOS
+             * 4.1 cs4281.audio driver takes the AC-Link out of reset here
+             * without ever writing CWPR, as on the Sam440ep.
+             */
+            CS_REG(s, addr) = value;
+            cs4281_sync_vendor_config(s);
+        } else {
+            cs4281_vendor_write(s, addr, value);
+        }
         if (addr == BA0_SPMC) {
             if ((old & SPMC_RSTN) && !(CS_REG(s, addr) & SPMC_RSTN)) {
                 cs4281_codec_reset(s);
