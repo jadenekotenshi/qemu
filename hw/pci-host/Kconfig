@@ -20,6 +20,10 @@ config RAVEN_PCI
     select PCI
     select OR_IRQ
 
+config MPC105_PCI
+    bool
+    select PCI
+
 config GRACKLE_PCI
     select PCI
     bool
