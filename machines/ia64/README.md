@@ -33,7 +33,10 @@ Each folder has a `run.sh` for a ready-to-run disk next to it.
   driver for the i2000's USB, so keys and mouse must go to PS/2.
 - Windows Server 2003 runs only on `itanium2-vpc`: it has no driver for the
   rx2660's SAS controller.
-- AIX 5.1 has no driver for the i2000's network card.
+- AIX 5.1 network: AIX has no driver for the i2000's Intel 82559.
+  `-nic user,model=pcnet` puts IBM's 10/100 Mbps Ethernet PCI Adapter
+  (23100020, an AMD Am79C971) in its slot. Install the driver from CD 1:
+  `installp -acgXd /dev/cd0 devices.pci.23100020`, then `cfgmgr`.
 
 ## Firmware
 
