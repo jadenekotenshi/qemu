@@ -30,6 +30,7 @@ config PCNET_PCI
 
 config PCNET_COMMON
     bool
+    select NMC93XX_EEPROM
 
 config TC90X
     bool
