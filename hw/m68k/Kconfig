@@ -59,3 +59,12 @@ config HP300
     select SCSI
     select MC6840
     select PCNET_COMMON
+
+config ATARI_TT
+    bool
+    default y
+    depends on M68K
+    select FRAMEBUFFER
+    select ESCC
+    select SCSI
+    select PCNET_COMMON
