@@ -50,6 +50,9 @@ static void m68k_rte(CPUM68KState *env)
     uint16_t sr;
     int idx = MMU_KERNEL_IDX;
 
+    if (m68k_feature(env, M68K_FEATURE_M68030)) {
+        m68k_mmu030_df_flush(env);
+    }
     sp = env->aregs[7];
 throwaway:
     sr = cpu_lduw_be_mmuidx_ra(env, sp, idx, 0);
@@ -88,6 +91,14 @@ throwaway:
             sp += 24;
             break;
         case 0xb:   /* 68020/68030 long bus cycle fault */
+            if (m68k_feature(env, M68K_FEATURE_M68030)) {
+                /* SSW, fault address, data input buffer */
+                m68k_mmu030_df_rte(env,
+                                   cpu_lduw_be_mmuidx_ra(env, sp + 2, idx, 0),
+                                   cpu_ldl_be_mmuidx_ra(env, sp + 8, idx, 0),
+                                   cpu_ldl_be_mmuidx_ra(env, sp + 0x24, idx,
+                                                        0));
+            }
             sp += 84;
             break;
         }
@@ -442,6 +453,9 @@ static void m68k_interrupt_all(CPUM68KState *env, int is_hw)
 
 static void do_interrupt_all(CPUM68KState *env, int is_hw)
 {
+    if (m68k_feature(env, M68K_FEATURE_M68030)) {
+        m68k_mmu030_df_flush(env);
+    }
     if (m68k_feature(env, M68K_FEATURE_M68K)) {
         m68k_interrupt_all(env, is_hw);
         return;

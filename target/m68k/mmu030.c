@@ -71,6 +71,7 @@
 #define MMUSR_T         0x0040
 
 /* 68030 special status word, in the format $A and $B frames */
+#define SSW030_FC       0x8000
 #define SSW030_FB       0x4000
 #define SSW030_RB       0x1000
 #define SSW030_DF       0x0100
@@ -395,6 +396,104 @@ bool m68k_mmu030_get_phys(CPUM68KState *env, uint32_t addr, int access_type,
                             &page_size, NULL);
 }
 
+/*
+ * A fault handler that does the data cycle itself clears DF in the frame,
+ * puts the data of a read in the data input buffer, and returns. The 68030
+ * then goes on after the cycle. QEMU restarts the whole instruction, so
+ * the restarted access to the fault address is mapped, once, to a page of
+ * the CPU's address space 1, which gives the read the buffer's data and
+ * drops the write. Atari System V does this for user reads of page 0.
+ */
+static MemTxResult mmu030_df_read(void *opaque, hwaddr addr, uint64_t *data,
+                                  unsigned size, MemTxAttrs attrs)
+{
+    CPUM68KState *env = &((M68kCPU *)opaque)->env;
+
+    if (!env->mmu030.df_on || env->mmu030.df_write ||
+        addr != (env->mmu030.df_addr & ~TARGET_PAGE_MASK)) {
+        return MEMTX_DECODE_ERROR;
+    }
+    env->mmu030.df_on = false;
+    *data = extract32(env->mmu030.df_data, 0, size * 8);
+    return MEMTX_OK;
+}
+
+static MemTxResult mmu030_df_write(void *opaque, hwaddr addr, uint64_t data,
+                                   unsigned size, MemTxAttrs attrs)
+{
+    CPUM68KState *env = &((M68kCPU *)opaque)->env;
+
+    if (!env->mmu030.df_on || !env->mmu030.df_write ||
+        addr != (env->mmu030.df_addr & ~TARGET_PAGE_MASK)) {
+        return MEMTX_DECODE_ERROR;
+    }
+    env->mmu030.df_on = false;
+    return MEMTX_OK;
+}
+
+static const MemoryRegionOps mmu030_df_ops = {
+    .read_with_attrs = mmu030_df_read,
+    .write_with_attrs = mmu030_df_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4,
+               .unaligned = true },
+    .impl = { .min_access_size = 1, .max_access_size = 4,
+              .unaligned = true },
+};
+
+void m68k_mmu030_df_init(M68kCPU *cpu)
+{
+    cpu->df_mr = g_new0(MemoryRegion, 1);
+    memory_region_init_io(cpu->df_mr, OBJECT(cpu), &mmu030_df_ops, cpu,
+                          "m68k-df", TARGET_PAGE_SIZE);
+}
+
+/* the page of the last cleared-DF cycle goes back to the MMU */
+void m68k_mmu030_df_flush(CPUM68KState *env)
+{
+    if (env->mmu030.df_mapped) {
+        tlb_flush_page(env_cpu(env), env->mmu030.df_addr);
+        env->mmu030.df_mapped = false;
+    }
+    env->mmu030.df_on = false;
+}
+
+/* RTE of a format $B frame */
+void m68k_mmu030_df_rte(CPUM68KState *env, uint16_t ssw, uint32_t addr,
+                        uint32_t dib)
+{
+    if (ssw & (SSW030_FC | SSW030_FB | SSW030_DF)) {
+        return;
+    }
+    env->mmu030.df_on = true;
+    env->mmu030.df_write = !(ssw & SSW030_RW);
+    env->mmu030.df_user = !(ssw & 4);
+    env->mmu030.df_addr = addr;
+    env->mmu030.df_data = dib;
+    /* the restarted access must come to the TLB fill, also where RAM is */
+    tlb_flush_page(env_cpu(env), addr);
+}
+
+static bool mmu030_df_fill(CPUState *cs, vaddr address,
+                           MMUAccessType qemu_access_type, int mmu_idx)
+{
+    CPUM68KState *env = cpu_env(cs);
+    MemTxAttrs attrs = { .secure = 1 };
+
+    if (!env->mmu030.df_on ||
+        ((address ^ env->mmu030.df_addr) & TARGET_PAGE_MASK) ||
+        qemu_access_type != (env->mmu030.df_write ? MMU_DATA_STORE
+                                                  : MMU_DATA_LOAD) ||
+        (mmu_idx == MMU_USER_IDX) != env->mmu030.df_user) {
+        return false;
+    }
+    tlb_set_page_with_attrs(cs, address & TARGET_PAGE_MASK, 0, attrs,
+                            env->mmu030.df_write ? PAGE_WRITE : PAGE_READ,
+                            mmu_idx, TARGET_PAGE_SIZE);
+    env->mmu030.df_mapped = true;
+    return true;
+}
+
 void m68k_mmu030_fault_ssw(CPUM68KState *env, uint32_t addr, int size,
                            MMUAccessType qemu_access_type, int mmu_idx)
 {
@@ -430,6 +529,9 @@ bool m68k_mmu030_tlb_fill(CPUState *cs, vaddr address, int size,
     int prot;
     target_ulong page_size;
 
+    if (!probe && mmu030_df_fill(cs, address, qemu_access_type, mmu_idx)) {
+        return true;
+    }
     if (!m68k_mmu030_enabled(env)) {
         tlb_set_page(cs, address & TARGET_PAGE_MASK,
                      address & TARGET_PAGE_MASK,
