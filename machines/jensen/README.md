@@ -133,6 +133,10 @@ The EISA configuration lists it as an ISA card:
    A QVision entry goes away when the QVision is off.
 3. Save, then quit QEMU and start it again.
 
+The V3.2B X server runs 1280x1024 by itself. The V3.2C one starts in
+1024x768: add `-screen 1280` to its line in `/usr/dt/config/Xservers`
+(CDE) or `/usr/var/X11/xdm/Xservers` (xdm).
+
 The kernel needs the same lines as for the QVision (below). Some pixels
 of thin dashed lines, and of lines cut at a window edge, are one off
 from the X server's drawing in pixmaps. The DEC driver sends these
@@ -167,6 +171,17 @@ console (`b dka0`). It needs:
   Default (F6). The PS/2 keyboard keeps set 3 on F5 and F6 since
   b16117cdc8; before it Ctrl, Alt, `\|`, the arrows and the F-keys were
   wrong in X.
+- The floppy works since 9e54a8afa9 (`dma-latency-us`, 1 ms on the
+  Jensen): the driver starts a READ from its motor timer and fails with
+  "FDI: I've fallen and I can't get up, ERROR #112" when the transfer
+  ends at once.
+- The clock: the firmware keeps the RTC year small (the year minus
+  1980), and rejects current years. V2.0 to V3.2B take the year from
+  the root file system, so their kits run the RTC 28 years back. The
+  V3.2C clock patch (in DUV32CAS00004) reads the RTC year from 1952:
+  the V3.2C kit runs the RTC on today, and OSF/1 shows today minus 28
+  years.
 
-The kits are `osf20axp-lemu` (`osf20/`) and `osf30axp-lemu` (`osf30/`),
-with patches and GNU tools.
+The kits are `osf20axp-lemu` (`osf20/`), `osf30axp-lemu` (`osf30/`),
+`osf32baxp-lemu` (`osf32b/`) and `osf32caxp-lemu` (`osf32c/`), with
+patches and GNU tools.
