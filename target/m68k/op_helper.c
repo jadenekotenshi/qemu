@@ -48,23 +48,31 @@ static void m68k_rte(CPUM68KState *env)
     uint32_t sp;
     uint16_t fmt;
     uint16_t sr;
+    int idx = MMU_KERNEL_IDX;
 
     sp = env->aregs[7];
 throwaway:
-    sr = cpu_lduw_be_mmuidx_ra(env, sp, MMU_KERNEL_IDX, 0);
+    sr = cpu_lduw_be_mmuidx_ra(env, sp, idx, 0);
     sp += 2;
-    env->pc = cpu_ldl_be_mmuidx_ra(env, sp, MMU_KERNEL_IDX, 0);
+    env->pc = cpu_ldl_be_mmuidx_ra(env, sp, idx, 0);
     sp += 4;
     if (m68k_feature(env, M68K_FEATURE_EXCEPTION_FORMAT_VEC)) {
         /*  all except 68000 */
-        fmt = cpu_lduw_be_mmuidx_ra(env, sp, MMU_KERNEL_IDX, 0);
+        fmt = cpu_lduw_be_mmuidx_ra(env, sp, idx, 0);
         sp += 2;
         switch (fmt >> 12) {
         case 0:
             break;
         case 1:
+            /*
+             * Throwaway frame: the new SR picks the stack the second
+             * frame comes from.  With S clear that is the user stack,
+             * which ASV's sigreturn uses to return to user mode.
+             */
             env->aregs[7] = sp;
             cpu_m68k_set_sr(env, sr);
+            sp = env->aregs[7];
+            idx = (env->sr & SR_S) ? MMU_KERNEL_IDX : MMU_USER_IDX;
             goto throwaway;
         case 2:
         case 3:
