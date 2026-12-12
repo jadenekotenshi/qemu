@@ -140,6 +140,8 @@ typedef struct CPUArchState {
     uint32_t fpcr;              /* floating point control register */
     uint32_t fpcr_dyn_round;
     bool fpcr_flush_to_zero;
+    /* ieee_input() saw a denormal operand that DNZ did not flush */
+    bool fp_denormal_input;
     float_status fp_status;     /* floating point execution context */
 
     /* Load locked/store conditional state. */
@@ -184,6 +186,8 @@ typedef struct CPUArchState {
         uint64_t dtb_tag[2];
         uint64_t exc_addr;
         uint64_t exc_mask;
+        /* 21064: the bit of exc_mask that EXC_SUM<33> shows next */
+        int64_t exc_mask_bit;
         uint64_t exc_sum;
         uint64_t hier;
         union {

@@ -170,6 +170,7 @@ static inline void alpha_env_set_pc(CPUAlphaState *env, uint64_t value)
 static inline void alpha_env_reset_float_exceptions(CPUAlphaState *env)
 {
     set_float_exception_flags(0, &env->fp_status);
+    env->fp_denormal_input = false;
 }
 
 /**
