@@ -5,7 +5,8 @@ interrupt and DMA controller, an Adaptec AHA-1742 SCSI adapter, an
 S3 86C928 video card with a Bt485 RAMDAC and, if you add it, a DEC DE422
 network card. It runs the DEC V2.2 firmware
 (ARC 4.31 and the SRM console), Windows NT 3.1, 3.51 and 4.0 for Alpha,
-OpenVMS AXP V1.5-1H1 and DEC OSF/1 V2.0. Windows 2000 dropped the Jensen.
+OpenVMS AXP V1.5-1H1 and DEC OSF/1 V2.0 and V3.0. Windows 2000 dropped
+the Jensen.
 
 | Folder | What |
 |---|---|
@@ -13,6 +14,8 @@ OpenVMS AXP V1.5-1H1 and DEC OSF/1 V2.0. Windows 2000 dropped the Jensen.
 | `nt351/` | the same for the nt351axp-lemu kit |
 | `nt40/` | the same for the nt40axp-lemu kit |
 | `vms15/` | the same for the vms15axp-lemu kit (OpenVMS) |
+| `osf20/` | the same for the osf20axp-lemu kit (DEC OSF/1 V2.0) |
+| `osf30/` | the same for the osf30axp-lemu kit (DEC OSF/1 V3.0) |
 | `release/` | build, check and pack the kits |
 
 ## Machine options
@@ -117,8 +120,8 @@ asks for a power cycle: quit QEMU and start it again.
 
 ## DEC OSF/1
 
-DEC OSF/1 V2.0 installs from its CD and boots from the SRM console
-(`b dka0`). It needs:
+DEC OSF/1 V2.0 and V3.0 install from their CDs and boot from the SRM
+console (`b dka0`). It needs:
 
 - On the CD: the same RRD42 options as OpenVMS (above), but without
   `quirk_mode_page_rw_error_vms`.
@@ -135,10 +138,14 @@ DEC OSF/1 V2.0 installs from its CD and boots from the SRM console
   21064 arithmetic traps were fixed (EXC_ADDR, the EXC_SUM register
   mask, results written before the trap, INV only for denormals).
   Before that cfe died with "Floating point exception".
-- Its idle loop halts the CPU (`osf-idle`, on by default).
+- Its idle loop halts the CPU (`osf-idle`, on by default). V3.0 has a
+  new idle loop that also zeroes free pages and keeps the context
+  switch flag on the kernel stack, in mapped memory: matched since
+  69ed329b8a. V3.2 also drains a work queue in the loop (3d1de92410).
 - The X server puts the keyboard in scancode set 3, then sends Set
   Default (F6). The PS/2 keyboard keeps set 3 on F5 and F6 since
   b16117cdc8; before it Ctrl, Alt, `\|`, the arrows and the F-keys were
   wrong in X.
 
-The kit is `osf20axp-lemu` (`osf20/`), with patches and GNU tools.
+The kits are `osf20axp-lemu` (`osf20/`) and `osf30axp-lemu` (`osf30/`),
+with patches and GNU tools.

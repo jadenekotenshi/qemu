@@ -11,8 +11,9 @@ serves all four kits:
 | nt351axp-lemu | Windows NT 3.51 Workstation (build 1057, SP5) | nt351.qcow2 |
 | vms15axp-lemu | OpenVMS AXP V1.5-1H1, UCX V3.0, DECwindows Motif V1.1 | vms15.qcow2 |
 | osf20axp-lemu | DEC OSF/1 AXP V2.0 (Rev. 240), patches, GNU tools | osf20.qcow2 |
+| osf30axp-lemu | DEC OSF/1 AXP V3.0 (Rev. 347), patches, GNU tools | osf30.qcow2 |
 
-A kit has run.sh, run.cmd and README.txt from `../nt31`, `../nt40`, `../nt351`, `../vms15` or `../osf20`, the
+A kit has run.sh, run.cmd and README.txt from `../nt31`, `../nt40`, `../nt351`, `../vms15`, `../osf20` or `../osf30`, the
 disk, the flash (feprom0.bin, feprom1.bin), the NVRAM (rtc.bin), the
 firmware (fw/: the V2.2 firmware, and for NT the S3 card's BIOS) and the binaries in bin/.
 
@@ -66,6 +67,7 @@ What each platform gets:
     sh pack.sh nt351 VMDIR STAGE/alpha nt351axp-lemu.tar.lz
     sh pack.sh vms15 VMDIR STAGE/alpha vms15axp-lemu.tar.lz
     sh pack.sh osf20 VMDIR STAGE/alpha osf20axp-lemu.tar.lz
+    sh pack.sh osf30 VMDIR STAGE/alpha osf30axp-lemu.tar.lz
     sh verify.sh WORKDIR nt31axp-lemu.tar.lz nt40axp-lemu.tar.lz
     sh ltest.sh amd64 ubuntu:24.04 KITCOPY
 
