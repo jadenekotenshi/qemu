@@ -68,5 +68,14 @@ jensen_qvision_map(uint32_t base) "frame buffer at 0x%08x"
 jensen_qvision_blt(unsigned cmd0, unsigned cmd1, unsigned datapath, unsigned ctrl1, int dx, int dy, int sx, int sy, unsigned w, unsigned h) "cmd0=0x%02x cmd1=0x%02x dp=0x%02x ctrl1=0x%02x dst=%d,%d src=%d,%d %ux%u"
 jensen_qvision_line(int x, int y, int count, int err, int k1, int k2, unsigned sign, unsigned cmd) "from %d,%d count=%d err=%d k1=%d k2=%d sign=0x%x cmd=0x%02x"
 
+# jensen-mach32.c
+jensen_mach32_io(unsigned port, uint64_t value, unsigned size, bool write) "port=0x%04x value=0x%" PRIx64 " size=%u write=%d"
+jensen_mach32_map(uint32_t base, uint32_t size) "aperture at 0x%08x size 0x%x"
+jensen_mach32_on(bool on) "accelerator display %d"
+jensen_mach32_mode(int w, int h, int pitch, uint32_t start) "%dx%d pitch %d start 0x%x"
+jensen_mach32_rect(unsigned dp, int cx, int cy, int xs, int xe, int ye, int sx, int sy, int sxe, unsigned mix) "dp=0x%04x cur=%d,%d x=%d..%d yend=%d src=%d,%d sxend=%d mix=0x%04x"
+jensen_mach32_bres(int x, int y, int count, int err, int axial, int diag, unsigned opt, unsigned dp) "from %d,%d count=%d err=%d axial=%d diag=%d opt=0x%04x dp=0x%04x"
+jensen_mach32_line(int x0, int y0, int x1, int y1, unsigned opt, unsigned dp) "%d,%d to %d,%d opt=0x%04x dp=0x%04x"
+
 jensen_mpu_read(uint64_t addr, unsigned value, uint64_t ra) "addr=0x%" PRIx64 " value=0x%02x ra=0x%" PRIx64
 jensen_mpu_write(uint64_t addr, unsigned value, uint64_t ra) "addr=0x%" PRIx64 " value=0x%02x ra=0x%" PRIx64

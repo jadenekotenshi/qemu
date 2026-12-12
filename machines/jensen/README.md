@@ -25,6 +25,7 @@ the Jensen.
 | `s3-928=on` | the S3 86C928 card instead of plain VGA |
 | `qvision=on` | the Compaq QVision 1024/E card instead (see below); not with `s3-928` |
 | `qvision-slot=1` | the QVision's EISA slot, 1 (default) to 6 |
+| `mach32=on` | an ATI Mach32 ISA card instead (see below); one VGA card only |
 | `s3-vram-mb=4` | S3 video memory, 2 (default) or 4 MB; 1280x1024 with 65536 colours needs 4 |
 | `s3-romfile=fw/9gxe-dec.bin` | the card's video BIOS: the first 32 KB of the DEC #9GXE EPROM (DEC part 30-41800-01, BIOS 1.15.15s). It has no 1280x1024 mode with 65536 colours, so NT 3.51 and 4.0 run 1280x1024 with 256 colours |
 | `rtc-ram-file=rtc.bin` | keeps the 66 bytes of battery-backed RAM in a file |
@@ -118,6 +119,25 @@ Controller for Alpha AXP" in slot 1. Set its video interrupt to
 Disabled and keep the frame buffer at 4M. After the save the firmware
 asks for a power cycle: quit QEMU and start it again.
 
+## Graphics: ATI Mach32
+
+`-M jensen,mach32=on` puts an ATI Mach32 ISA card in the machine: a VGA
+with 2 MB, the Mach32 engine and a 64x64 hardware cursor. DEC OSF/1
+V3.2 finds it as "ATI32" and runs X at 1280x1024 with 256 colours. The
+firmware runs the plain VGA BIOS (`vgabios.bin`).
+
+The EISA configuration lists it as an ISA card:
+
+1. Type `runecu`, then Y and Enter.
+2. In step 2, add `!PHI8041.CFG` "Standard VGA controller" in slot 1.
+   A QVision entry goes away when the QVision is off.
+3. Save, then quit QEMU and start it again.
+
+The kernel needs the same lines as for the QVision (below). Some pixels
+of thin dashed lines, and of lines cut at a window edge, are one off
+from the X server's drawing in pixmaps. The DEC driver sends these
+lines so.
+
 ## DEC OSF/1
 
 DEC OSF/1 V2.0 and V3.0 install from their CDs and boot from the SRM
@@ -127,7 +147,8 @@ console (`b dka0`). It needs:
   `quirk_mode_page_rw_error_vms`.
 - A disk of 2 GB or more for the default layout (on 1 GB /usr does
   not fit).
-- `qvision=on` and the QVision in the EISA configuration, for X. The
+- `qvision=on` and the QVision in the EISA configuration, for X
+  (V3.2: `mach32=on` for 1280x1024). The
   kernel needs `controller vga0 at * slot ? vector vgaintr`,
   `pseudo-device ws` and `pseudo-device xcons` in its configuration.
 - The serial ports are 16450s: the machine turns off the FIFO of the

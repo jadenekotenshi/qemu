@@ -87,6 +87,7 @@ struct JensenMachineState {
     bool s3_928;
     bool qvision;
     uint32_t qvision_slot;
+    bool mach32;
     uint32_t s3_vram_mb;
     char *s3_romfile;
     PFlashCFI01 *flash[2];
@@ -934,14 +935,18 @@ static void jensen_init(MachineState *machine)
         error_report("s3-romfile requires s3-928=on");
         exit(EXIT_FAILURE);
     }
-    if (s->qvision && s->s3_928) {
-        error_report("qvision and s3-928 are both VGA cards: choose one");
+    if (s->qvision + s->s3_928 + s->mach32 > 1) {
+        error_report("qvision, s3-928 and mach32 are all VGA cards: "
+                     "choose one");
         exit(EXIT_FAILURE);
     }
     if (machine->enable_graphics) {
         if (s->qvision) {
             vga = isa_new("jensen-qvision");
             qdev_prop_set_uint32(DEVICE(vga), "slot", s->qvision_slot);
+            isa_realize_and_unref(vga, bus, &error_fatal);
+        } else if (s->mach32) {
+            vga = isa_new("jensen-mach32");
             isa_realize_and_unref(vga, bus, &error_fatal);
         } else if (s->s3_928) {
             vga = isa_new("jensen-s3-928");
@@ -952,7 +957,7 @@ static void jensen_init(MachineState *machine)
         }
     }
     if (vga) {
-        const char *vga_bios = !s->s3_928 && !s->qvision &&
+        const char *vga_bios = !s->s3_928 && !s->qvision && !s->mach32 &&
                                vga_interface_type == VGA_CIRRUS ?
                                "vgabios-cirrus.bin" : "vgabios.bin";
 
@@ -1130,6 +1135,16 @@ static void jensen_set_qvision_slot(Object *obj, Visitor *v, const char *name,
     JENSEN_MACHINE(obj)->qvision_slot = value;
 }
 
+static bool jensen_get_mach32(Object *obj, Error **errp)
+{
+    return JENSEN_MACHINE(obj)->mach32;
+}
+
+static void jensen_set_mach32(Object *obj, bool value, Error **errp)
+{
+    JENSEN_MACHINE(obj)->mach32 = value;
+}
+
 static bool jensen_get_s3_928(Object *obj, Error **errp)
 {
     return JENSEN_MACHINE(obj)->s3_928;
@@ -1244,6 +1259,10 @@ static void jensen_class_init(ObjectClass *oc, const void *data)
                               NULL, NULL);
     object_class_property_set_description(oc, "qvision-slot",
         "EISA slot of the QVision: 1 (default) to 6");
+    object_class_property_add_bool(oc, "mach32", jensen_get_mach32,
+                                   jensen_set_mach32);
+    object_class_property_set_description(oc, "mach32",
+        "ATI Mach32 ISA graphics, 2 MB, up to 1280x1024x8 (default: off)");
     object_class_property_add_bool(oc, "s3-928", jensen_get_s3_928,
                                    jensen_set_s3_928);
     object_class_property_set_description(oc, "s3-928",
