@@ -136,5 +136,9 @@ DEC OSF/1 V2.0 installs from its CD and boots from the SRM console
   mask, results written before the trap, INV only for denormals).
   Before that cfe died with "Floating point exception".
 - Its idle loop halts the CPU (`osf-idle`, on by default).
+- The X server puts the keyboard in scancode set 3, then sends Set
+  Default (F6). The PS/2 keyboard keeps set 3 on F5 and F6 since
+  b16117cdc8; before it Ctrl, Alt, `\|`, the arrows and the F-keys were
+  wrong in X.
 
 The kit is `osf20axp-lemu` (`osf20/`), with patches and GNU tools.
