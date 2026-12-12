@@ -40,7 +40,8 @@
 
 OBJECT_DECLARE_SIMPLE_TYPE(AtariIKBDState, ATARI_IKBD)
 
-#define IKBD_BYTE_NS    1280000     /* 10 bits at 7812.5 baud */
+#define IKBD_BIT_NS     128000      /* 7812.5 baud */
+#define IKBD_BYTE_NS    (10 * IKBD_BIT_NS)
 #define IKBD_RESET_NS   50000000
 
 #define SR_RDRF         0x01
@@ -60,12 +61,24 @@ struct AtariIKBDState {
     MemoryRegion mr;
     qemu_irq irq;
     QEMUTimer *rx_timer;        /* the next IKBD byte to the ACIA */
-    QEMUTimer *tx_timer;        /* a CPU byte has reached the IKBD */
+    QEMUTimer *tx_timer;        /* the frame in the TSR is sent */
+    QEMUTimer *cut_timer;       /* the IKBD has sampled a cut frame */
     QemuInputHandlerState *input;
 
     /* keyboard ACIA */
     uint8_t cr, sr, rdr, tdr;
     int64_t last_rx;
+    /* the transmit shift register: the frame now on the line */
+    bool tsr_full, tsr_lost;
+    uint8_t tsr;
+    int64_t tx_start;
+    /*
+     * A master reset cut the frame on the line. The IKBD samples it to
+     * the end anyway, with the next frame if one starts meanwhile.
+     */
+    bool cut, next_on;
+    uint8_t cut_byte, next_byte;
+    int64_t cut_start, cut_at, next_start;
     /* MIDI ACIA */
     uint8_t midi_cr;
 
@@ -585,13 +598,74 @@ static void ikbd_receive(AtariIKBDState *s, uint8_t b)
     }
 }
 
+/* move the TDR to the TSR: its frame starts on the line */
+static void acia_tx_load(AtariIKBDState *s, int64_t now)
+{
+    s->tsr = s->tdr;
+    s->tsr_full = true;
+    s->tsr_lost = false;
+    s->tx_start = now;
+    s->sr |= SR_TDRE;
+    if (s->cut && now < s->cut_start + IKBD_BIT_NS * 19 / 2) {
+        /* the IKBD still samples the cut frame: this one runs into it */
+        s->next_on = true;
+        s->next_byte = s->tsr;
+        s->next_start = now;
+        s->tsr_lost = true;
+    }
+    timer_mod(s->tx_timer, now + IKBD_BYTE_NS);
+}
+
 static void ikbd_tx_cb(void *opaque)
 {
     AtariIKBDState *s = opaque;
 
-    ikbd_receive(s, s->tdr);
-    s->sr |= SR_TDRE;
+    s->tsr_full = false;
+    if (!s->tsr_lost) {
+        ikbd_receive(s, s->tsr);
+    }
+    if (!(s->sr & SR_TDRE)) {
+        acia_tx_load(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    }
     acia_update(s);
+}
+
+/* bit k of a frame: 0 the start bit, 1 to 8 the data, then stop and idle */
+static int frame_bit(uint8_t b, int64_t k)
+{
+    return k == 0 ? 0 : k <= 8 ? (b >> (k - 1)) & 1 : 1;
+}
+
+static int ikbd_line_at(AtariIKBDState *s, int64_t t)
+{
+    if (t < s->cut_at) {
+        return frame_bit(s->cut_byte, (t - s->cut_start) / IKBD_BIT_NS);
+    }
+    if (s->next_on && t >= s->next_start) {
+        return frame_bit(s->next_byte, (t - s->next_start) / IKBD_BIT_NS);
+    }
+    return 1;
+}
+
+/*
+ * The IKBD has sampled the frame that a master reset cut: the data bits in
+ * the middle of each bit time, whatever the line carried then. The ASV boot
+ * loader resets the ACIA while its IKBD reset command is on the line, so the
+ * IKBD gets a broken command and sends no 0xf1, as on Hatari. A frame with
+ * no stop bit is a framing error, and the IKBD drops it.
+ */
+static void ikbd_cut_cb(void *opaque)
+{
+    AtariIKBDState *s = opaque;
+    uint8_t v = 0;
+
+    for (int i = 0; i < 8; i++) {
+        v |= ikbd_line_at(s, s->cut_start + (2 * i + 3) * IKBD_BIT_NS / 2) << i;
+    }
+    s->cut = false;
+    if (ikbd_line_at(s, s->cut_start + 19 * IKBD_BIT_NS / 2)) {
+        ikbd_receive(s, v);
+    }
 }
 
 /* the self test of a reset is over, or the next byte may go */
@@ -696,7 +770,16 @@ static void ikbd_reg_write(AtariIKBDState *s, hwaddr addr, uint8_t val)
     switch (addr) {
     case 0:
         if ((val & 3) == 3) {
-            /* master reset */
+            /* master reset: it cuts the frame on the line */
+            if (s->tsr_full && !s->tsr_lost && !s->cut) {
+                s->cut = true;
+                s->next_on = false;
+                s->cut_byte = s->tsr;
+                s->cut_start = s->tx_start;
+                s->cut_at = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+                timer_mod(s->cut_timer, s->cut_start + 19 * IKBD_BIT_NS / 2);
+            }
+            s->tsr_full = false;
             s->sr = SR_TDRE;
             timer_del(s->tx_timer);
         }
@@ -707,9 +790,10 @@ static void ikbd_reg_write(AtariIKBDState *s, hwaddr addr, uint8_t val)
     case 2:
         s->tdr = val;
         s->sr &= ~SR_TDRE;
+        if (!s->tsr_full) {
+            acia_tx_load(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+        }
         acia_update(s);
-        timer_mod(s->tx_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-                  IKBD_BYTE_NS);
         break;
     case 4:
         s->midi_cr = val;
@@ -776,9 +860,12 @@ static void ikbd_reset(DeviceState *dev)
     s->last_rx = 0;
     s->cmd_len = 0;
     s->resetting = false;
+    s->tsr_full = s->tsr_lost = false;
+    s->cut = s->next_on = false;
     fifo8_reset(&s->out);
     timer_del(s->rx_timer);
     timer_del(s->tx_timer);
+    timer_del(s->cut_timer);
     ikbd_defaults(s);
     acia_update(s);
 }
@@ -790,6 +877,7 @@ static void ikbd_realize(DeviceState *dev, Error **errp)
     fifo8_create(&s->out, FIFO_SIZE);
     s->rx_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, ikbd_rx_timer, s);
     s->tx_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, ikbd_tx_cb, s);
+    s->cut_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, ikbd_cut_cb, s);
     s->input = qemu_input_handler_register(dev, &ikbd_input_handler);
 }
 
@@ -804,8 +892,8 @@ static void ikbd_init(Object *obj)
 
 static const VMStateDescription vmstate_ikbd = {
     .name = "atari-ikbd",
-    .version_id = 1,
-    .minimum_version_id = 1,
+    .version_id = 2,
+    .minimum_version_id = 2,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT8(cr, AtariIKBDState),
         VMSTATE_UINT8(sr, AtariIKBDState),
@@ -840,6 +928,18 @@ static const VMStateDescription vmstate_ikbd = {
         VMSTATE_INT64(clock_offset, AtariIKBDState),
         VMSTATE_TIMER_PTR(rx_timer, AtariIKBDState),
         VMSTATE_TIMER_PTR(tx_timer, AtariIKBDState),
+        VMSTATE_BOOL(tsr_full, AtariIKBDState),
+        VMSTATE_BOOL(tsr_lost, AtariIKBDState),
+        VMSTATE_UINT8(tsr, AtariIKBDState),
+        VMSTATE_INT64(tx_start, AtariIKBDState),
+        VMSTATE_BOOL(cut, AtariIKBDState),
+        VMSTATE_BOOL(next_on, AtariIKBDState),
+        VMSTATE_UINT8(cut_byte, AtariIKBDState),
+        VMSTATE_UINT8(next_byte, AtariIKBDState),
+        VMSTATE_INT64(cut_start, AtariIKBDState),
+        VMSTATE_INT64(cut_at, AtariIKBDState),
+        VMSTATE_INT64(next_start, AtariIKBDState),
+        VMSTATE_TIMER_PTR(cut_timer, AtariIKBDState),
         VMSTATE_END_OF_LIST()
     }
 };
