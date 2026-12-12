@@ -166,7 +166,8 @@ console (`b dka0`). It needs:
 - Its idle loop halts the CPU (`osf-idle`, on by default). V3.0 has a
   new idle loop that also zeroes free pages and keeps the context
   switch flag on the kernel stack, in mapped memory: matched since
-  69ed329b8a. V3.2 also drains a work queue in the loop (3d1de92410).
+  69ed329b8a. V3.2 also drains a work queue in the loop (3d1de92410),
+  and V3.2G also calls gh_zero_memory() there (2210961790).
 - The X server puts the keyboard in scancode set 3, then sends Set
   Default (F6). The PS/2 keyboard keeps set 3 on F5 and F6 since
   b16117cdc8; before it Ctrl, Alt, `\|`, the arrows and the F-keys were
