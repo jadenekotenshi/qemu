@@ -130,3 +130,11 @@ DEC OSF/1 V2.0 installs from its CD and boots from the SRM console
 - The serial ports are 16450s: the machine turns off the FIFO of the
   serial device, else OSF/1's serial console is garbled.
 - Its network card is the DE422 (`ln0`).
+- IEEE floating point with software completion (`cc -ieee_with_inexact`,
+  and the C compiler itself when it folds constants) works since the
+  21064 arithmetic traps were fixed (EXC_ADDR, the EXC_SUM register
+  mask, results written before the trap, INV only for denormals).
+  Before that cfe died with "Floating point exception".
+- Its idle loop halts the CPU (`osf-idle`, on by default).
+
+The kit is `osf20axp-lemu` (`osf20/`), with patches and GNU tools.
