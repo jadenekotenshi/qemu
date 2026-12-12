@@ -78,6 +78,7 @@ DEF_HELPER_FLAGS_2(vax_cvtdg, TCG_CALL_NO_RWG, i64, env, i64)
 DEF_HELPER_FLAGS_2(vax_cvtgd, TCG_CALL_NO_RWG, i64, env, i64)
 
 DEF_HELPER_FLAGS_2(check_float_exceptions, TCG_CALL_NO_WG, void, env, i32)
+DEF_HELPER_FLAGS_2(arith_shadow_end, TCG_CALL_NO_WG, void, env, i32)
 DEF_HELPER_FLAGS_2(set_rounding_mode, TCG_CALL_NO_RWG, void, env, i32)
 DEF_HELPER_FLAGS_2(set_flush_zero, TCG_CALL_NO_RWG, void, env, i32)
 DEF_HELPER_FLAGS_2(set_fpcr, TCG_CALL_NO_RWG, void, env, i64)

@@ -617,17 +617,29 @@ static void alpha_update_exception_state_ev4(CPUAlphaState *env,
         break;
     }
 
-    if (flags.load_insn) {
+    if (arith && env->arith_pend_iss) {
+        /*
+         * A trap that waited for the end of its trap shadow (fpu_helper.c):
+         * EXC_ADDR is the next instruction that has not run, and the mask
+         * has the registers of every trigger in the shadow. The PALcode
+         * passes EXC_ADDR - 4 to the OS, which walks back from there to
+         * the triggers. The mask is read one bit at a time.
+         */
+        env->ipr.exc_mask = env->arith_pend_mask;
+        env->ipr.exc_mask_bit = 63;
+        exc_addr += env->arith_pend_adj;
+        env->arith_pend_iss = 0;
+        env->arith_pend_mask = 0;
+        env->arith_pend_adj = 0;
+        cpu_reset_interrupt(env_cpu(env), CPU_INTERRUPT_ARITH);
+    } else if (flags.load_insn) {
         MemOpIdx oi = make_memop_idx(MO_LEUL, cpu_mmu_index(env_cpu(env), true));
         uint32_t insn = cpu_ldl_code_mmu(env, env->pc + diff, oi, 0);
 
         if (arith) {
             /*
-             * The 21064 takes arithmetic traps after the trigger, and
-             * EXC_ADDR points past it: the PALcode passes EXC_ADDR - 4 to
-             * the OS, which walks back from there to find the trigger by
-             * the register write mask (software completion, as for an
-             * inexact ADDT/SUI). The mask is read one bit at a time.
+             * An arithmetic trap taken at once (integer /V, PAL mode):
+             * EXC_ADDR points past the trigger.
              */
             env->ipr.exc_mask = ev4_arith_write_mask(insn);
             env->ipr.exc_mask_bit = 63;
@@ -894,6 +906,21 @@ void alpha_cpu_do_interrupt(CPUState *cs)
     UpdateExceptionFlags flags = {};
     int excp = map_exception_type(cs->exception_index);
     uint64_t new_pc, vector;
+
+    /*
+     * A 21064 arithmetic trap that waits for the end of its trap shadow
+     * (fpu_helper.c) comes before any other exception or interrupt
+     * outside PALmode. EXC_ADDR is then the instruction that has not
+     * run: a fault there happens again when the OS returns to it.
+     */
+    if (unlikely(env->arith_pend_iss) && !alpha_is_pal(env) &&
+        excp != EXCP_ARITH && excp != EXCP_RESET && excp != EXCP_MCHK &&
+        excp != EXCP_MT_FPCR && excp != EXCP_CALL_PAL &&
+        excp != EXCP_HW_REI) {
+        cs->exception_index = excp = EXCP_ARITH;
+        env->exception.syndrome = syn_arith(env->arith_pend_iss);
+        env->arith_pend_adj = 0;
+    }
 
     alpha_log_exception(cs);
     alpha_clear_llsc_addr(env);
@@ -2972,6 +2999,22 @@ bool alpha_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
      * IRQs take highest priority, followed by software interrupts, finally
      * followed by ASTs.
      */
+    if (interrupt_request & CPU_INTERRUPT_ARITH) {
+        CPUAlphaState *env = cpu_env(cs);
+
+        /*
+         * The trap shadow of a 21064 arithmetic trap went past the end
+         * of a translation block (no TRAPB): take the trap here.
+         */
+        if (!env->arith_pend_iss) {
+            cpu_reset_interrupt(cs, CPU_INTERRUPT_ARITH);
+        } else if (!alpha_is_pal(env)) {
+            excp_idx = EXCP_ARITH;
+            env->exception.syndrome = syn_arith(env->arith_pend_iss);
+            env->arith_pend_adj = 0;
+            goto found;
+        }
+    }
     if (interrupt_request & CPU_INTERRUPT_HARD) {
         excp_idx = EXCP_IRQ;
         if (alpha_exception_unmasked(cs, excp_idx)) {

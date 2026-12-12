@@ -161,15 +161,20 @@ static inline int alpha_exceptbits_summary(CPUAlphaState *env, uint32_t qual)
 }
 
 /*
- * Check for exceptions after an IEEE operation.
+ * Check for exceptions after an IEEE operation. QUAL holds the
+ * instruction's qualifiers in bits 15:0, and in bits 31:16 its
+ * destination F register plus one (0: not known).
  */
 static void check_float_exceptions(CPUAlphaState *env, uint32_t qual,
                                   uintptr_t ra)
 {
+    int rc = (int)(qual >> 16) - 1;
     int flags, shifted;
     uint32_t status, mask;
     uint64_t iss = 0;
     bool swc = qual & QUAL_S;
+
+    qual &= 0xffff;
 
     status = alpha_fpcr_status(env);
     flags = alpha_exceptbits_summary(env, qual);
@@ -209,6 +214,30 @@ static void check_float_exceptions(CPUAlphaState *env, uint32_t qual,
         }
 
         alpha_env_reset_float_exceptions(env);
+
+        /*
+         * The 21064 takes arithmetic traps late: the instructions after
+         * the trigger go on until the trap shadow ends, at a TRAPB or
+         * EXCB, and the trap then names the instruction after that.
+         * Software completion depends on this: the OS walks back from
+         * there to the trigger, and the DEC OSF/1 V3.2B and V3.2C
+         * patches for PALcode 1.45 start one instruction further back.
+         * An instruction without /S traps at once, as before.
+         */
+        if (env->implver == IMPLVER_2106x && !alpha_is_pal(env) && rc >= 0) {
+            env->arith_pend_iss |= iss;
+            env->arith_pend_mask |= BIT_ULL(32 + rc);
+            if (qual & QUAL_S) {
+                CPUState *cs = env_cpu(env);
+
+                /* As cpu_interrupt() on its own CPU, without the BQL. */
+                cpu_set_interrupt(cs, CPU_INTERRUPT_ARITH);
+                qatomic_set(&cs->neg.icount_decr.u16.high, -1);
+                return;
+            }
+            env->arith_pend_adj = 4;
+            iss = env->arith_pend_iss;
+        }
         do_raise_exception_ra(env, EXCP_ARITH, syn_arith(iss), ra);
     }
 }
@@ -442,6 +471,19 @@ GEN_HELPER_UNOP_T(ieee_sqrtt, float64_sqrt)
 void HELPER(check_float_exceptions)(CPUAlphaState *env, uint32_t qual)
 {
     check_float_exceptions(env, qual, GETPC());
+}
+
+/*
+ * The end of a 21064 trap shadow (TRAPB or EXCB: ADJ 4; CALL_PAL: ADJ 0):
+ * take the arithmetic trap that waits for it.
+ */
+void HELPER(arith_shadow_end)(CPUAlphaState *env, uint32_t adj)
+{
+    if (unlikely(env->arith_pend_iss)) {
+        env->arith_pend_adj = adj;
+        do_raise_exception_ra(env, EXCP_ARITH,
+                              syn_arith(env->arith_pend_iss), GETPC());
+    }
 }
 
 void HELPER(set_rounding_mode)(CPUAlphaState *env, uint32_t val)

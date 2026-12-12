@@ -32,6 +32,7 @@
  */
 #define CPU_INTERRUPT_ASTIRQ    CPU_INTERRUPT_TGT_INT_0
 #define CPU_INTERRUPT_SIRQ      CPU_INTERRUPT_TGT_INT_1
+#define CPU_INTERRUPT_ARITH     CPU_INTERRUPT_TGT_INT_2
 
 /*
  * Alpha exception vector definitions.
@@ -236,6 +237,15 @@ typedef struct CPUArchState {
 
     /* TLB context, only relevant for full system emulation. */
     CPUAlphaTLBContext tlb[2];
+
+    /*
+     * 21064 arithmetic trap with software completion (/S) that waits for
+     * the end of its trap shadow: the EXC_SUM bits, the register write
+     * mask, and what to add to the PC of the instruction that ends it.
+     */
+    uint32_t arith_pend_iss;
+    uint64_t arith_pend_mask;
+    uint32_t arith_pend_adj;
 
     /* Fields up to this point are cleared by a CPU reset. */
     struct {} end_reset_fields;

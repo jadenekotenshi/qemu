@@ -529,6 +529,18 @@ static void gen_stt(DisasContext *s, TCGv_i64 src, TCGv_i64 addr)
 }
 
 /*
+ * Check for FP exceptions, and tell the helper which F register the
+ * instruction writes (for the 21064 register write mask).
+ */
+static void gen_check_float_exceptions(TCGv_i32 qual, int rc)
+{
+    TCGv_i32 q = tcg_temp_new_i32();
+
+    tcg_gen_ori_i32(q, qual, (rc + 1) << 16);
+    gen_helper_check_float_exceptions(tcg_env, q);
+}
+
+/*
  * Fix: gen_ieee_unop was reading from the INTEGER register file
  * (read_cpu_reg) instead of the FLOATING POINT register file (read_fpu_reg).
  *
@@ -557,7 +569,7 @@ static void gen_ieee_unop(DisasContext *s, IeeeUnaryFn *helper,
     gen_set_rounding_mode(s, fn11);
     gen_set_flush_zero(s, fn11);
     (*helper)(vc, tcg_env, vb, qual);
-    gen_helper_check_float_exceptions(tcg_env, qual);
+    gen_check_float_exceptions(qual, rc);
 }
 
 static void gen_ieee_binop(DisasContext *s, IeeeBinaryFn *helper,
@@ -573,7 +585,7 @@ static void gen_ieee_binop(DisasContext *s, IeeeBinaryFn *helper,
     gen_set_rounding_mode(s, fn11);
     gen_set_flush_zero(s, fn11);
     (*helper)(vc, tcg_env, va, vb, qual);
-    gen_helper_check_float_exceptions(tcg_env, qual);
+    gen_check_float_exceptions(qual, rc);
 }
 
 /*
@@ -601,7 +613,7 @@ static void gen_ieee_compare(DisasContext *s, IeeeCompareFn *helper,
     gen_set_rounding_mode(s, fn11);
     gen_set_flush_zero(s, fn11);        /* Fix #10: was missing */
     (*helper)(vc, tcg_env, va, vb, qual);
-    gen_helper_check_float_exceptions(tcg_env, qual);
+    gen_check_float_exceptions(qual, rc);
 }
 
 static void gen_ieee_convert(DisasContext *s, IeeeConvertFn *helper,
@@ -616,7 +628,7 @@ static void gen_ieee_convert(DisasContext *s, IeeeConvertFn *helper,
     gen_set_rounding_mode(s, fn11);
     gen_set_flush_zero(s, fn11);
     (*helper)(vc, tcg_env, vb, qual);
-    gen_helper_check_float_exceptions(tcg_env, qual);
+    gen_check_float_exceptions(qual, rc);
 }
 
 #define GEN_IEEE_UNOP(name)                                     \
@@ -678,7 +690,7 @@ static void gen_ieee_cvtql(DisasContext *s, int rb, int rc, int qualifier)
     vc = fpu_reg(s, rc);
     qual = tcg_constant_i32(qualifier);
     gen_helper_ieee_cvtql(vc, tcg_env, vb, qual);
-    gen_helper_check_float_exceptions(tcg_env, qual);
+    gen_check_float_exceptions(qual, rc);
 }
 
 static void gen_ieee_cvttq(DisasContext *s, int rb, int rc)
@@ -694,7 +706,7 @@ static void gen_ieee_cvttq(DisasContext *s, int rb, int rc)
     qual = tcg_constant_i32(fn11 & QUAL_MASK);
     gen_set_rounding_mode(s, fn11);
     gen_helper_ieee_cvttq(vc, tcg_env, vb, qual);
-    gen_helper_check_float_exceptions(tcg_env, qual);
+    gen_check_float_exceptions(qual, rc);
 }
 
 static void gen_ieee_cvtlq(TCGv_i64 vc, TCGv_i64 vb)
@@ -778,7 +790,7 @@ static void gen_vax_unop(DisasContext *s, VaxUnaryFn *helper,
     qual = tcg_constant_i32(fn11 & QUAL_MASK);
     gen_set_rounding_mode(s, fn11);
     (*helper)(vc, tcg_env, vb);
-    gen_helper_check_float_exceptions(tcg_env, qual);
+    gen_check_float_exceptions(qual, rc);
 }
 
 static void gen_vax_binop(DisasContext *s, VaxBinaryFn *helper,
@@ -793,7 +805,7 @@ static void gen_vax_binop(DisasContext *s, VaxBinaryFn *helper,
     qual = tcg_constant_i32(fn11 & QUAL_MASK);
     gen_set_rounding_mode(s, fn11);
     (*helper)(vc, tcg_env, va, vb);
-    gen_helper_check_float_exceptions(tcg_env, qual);
+    gen_check_float_exceptions(qual, rc);
 }
 
 static void gen_vax_compare(DisasContext *s, VaxCompareFn *helper,
@@ -808,7 +820,7 @@ static void gen_vax_compare(DisasContext *s, VaxCompareFn *helper,
     qual = tcg_constant_i32(fn11 & QUAL_MASK);
     gen_set_rounding_mode(s, fn11);
     (*helper)(vc, tcg_env, va, vb);
-    gen_helper_check_float_exceptions(tcg_env, qual);
+    gen_check_float_exceptions(qual, rc);
 }
 
 static void gen_vax_convert(DisasContext *s, VaxConvertFn *helper,
@@ -822,7 +834,7 @@ static void gen_vax_convert(DisasContext *s, VaxConvertFn *helper,
     qual = tcg_constant_i32(fn11 & QUAL_MASK);
     gen_set_rounding_mode(s, fn11);
     (*helper)(vc, tcg_env, vb);
-    gen_helper_check_float_exceptions(tcg_env, qual);
+    gen_check_float_exceptions(qual, rc);
 }
 
 #define GEN_VAX_UNOP(name)                                      \
@@ -1713,6 +1725,11 @@ static bool trans_call_pal(DisasContext *s, arg_call_pal *a)
         ((a->func > 0x3f) && (a->func < 0x80)) ||
         (a->func > 0xbf)) {
         return false;
+    }
+
+    /* A CALL_PAL ends a 21064 trap shadow: its trap comes first. */
+    if (!s->pal_mode) {
+        gen_helper_arith_shadow_end(tcg_env, tcg_constant_i32(0));
     }
 
     /*
@@ -3020,6 +3037,9 @@ GEN_IEEE_FCMOV_OP(fcmovgt, TCG_COND_GT)
 
 static bool trans_trapb(DisasContext *s, arg_trapb *a)
 {
+    if (!s->pal_mode) {
+        gen_helper_arith_shadow_end(tcg_env, tcg_constant_i32(4));
+    }
     /*
      * We need to break the TB after this insn to execute
      * self-modifying code correctly and also to take
@@ -3031,6 +3051,9 @@ static bool trans_trapb(DisasContext *s, arg_trapb *a)
 
 static bool trans_excb(DisasContext *s, arg_excb *a)
 {
+    if (!s->pal_mode) {
+        gen_helper_arith_shadow_end(tcg_env, tcg_constant_i32(4));
+    }
     /*
      * TODO: There is no speculation barrier opcode for TCG;
      * MB and end the TB instead.
