@@ -31,6 +31,7 @@ image only those.
 | 0023 client: `call-method` with no return cells | A client that passes `nret` 0 had the cell after its argument array overwritten. Found with OpenBSD 8.0 on sun4u; generic code that sparc32 runs too |
 | 0026 fb8: the screen blink ends | Solaris 2.x and SunOS 4.1.4 on a frame buffer console: on the first BEL the screen stayed inverted and the console hung. The blink waited on a counter that stands still once the guest has its own trap table |
 | 0027 no APC node on the LX and the Voyager | Linux on `-M LX` and `-M Voyager` crashed the first time the CPU went idle (`Trap 0x07 ... while interrupts disabled`): its apc driver took the node of a chip those machines don't have |
+| 0028 `dma` and `lebuffer` on the SPARCserver 600MP | SunOS 4.1.2 on `-M SS-600MP`: it found no disk and no network interface. It knows the 600MP's SCSI only under a DMA node named `dma` and its lance only under an `lebuffer`; OpenBIOS gave the machine the SS-10's `espdma` and `ledma`. The other machines keep those |
 | 0029 no CS4231 node where there is no codec | NetBSD 9.3 on `-M LX` panicked while it attached `audiocs0`. The node is now only on the SS-5 and the SS-4, the APC node only where QEMU has one |
 | 0034 cs4231 `intr` 0x39 | Linux on the SS-5: it read `intr` 9 as software interrupt 9 and left SBus level 5 masked, so playback stopped after the first buffer (`EIO`). `0x39` is an SBus interrupt at level 9, as the Sun PROM encodes it |
 | 0040 SRMMU tables from chunks of a larger heap | Solaris with 1 GB or more on the SS-20: `out of malloc memory (28)!`, then a kernel write fault in the firmware. Each 256-byte table took 512 bytes of a 256K heap |
@@ -87,9 +88,6 @@ patches, and later patches keep their numbers from there. The gaps:
 - **0002**, the cg3's FCode ROM for screens of any size, is
   [../sun4m/cgthree/cgthree.fs](../sun4m/cgthree/README.md) in LEMU.
 - **0012** was dropped; 0030 replaces it.
-- **0028** names the SPARCserver 600MP's `dma` and `lebuffer` nodes as
-  SunOS 4.1.2 knows them. It needs QEMU changes to that machine that LEMU
-  does not have yet.
 
 ## Rebuild
 
@@ -130,7 +128,8 @@ apply and run the tests below.
 - `tests/functional/sparc/test_openbios.py` stops at the OpenBIOS prompt on
   the serial console and checks the device tree there: no device on an empty
   SCSI target and the `disk` alias (0001), the codec's `intr` (0018, 0034),
-  and the slot 4 nodes per machine (0027, 0029). It needs no downloads and
+  the slot 4 nodes per machine (0027, 0029) and the SPARCserver 600MP's
+  `dma` and `lebuffer` nodes (0028). It needs no downloads and
   fails with QEMU's image: `make check-functional-sparc`.
 - `tests/functional/sparc64/test_openbios.py` does the same on sun4u: the
   virtual memory list (0003), the CPU's cache properties (0004), the active
