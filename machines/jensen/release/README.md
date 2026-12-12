@@ -14,8 +14,9 @@ serves all the kits:
 | osf30axp-lemu | DEC OSF/1 AXP V3.0 (Rev. 347), patches, GNU tools | osf30.qcow2 |
 | osf32baxp-lemu | DEC OSF/1 V3.2B (Rev. 214.61), CDE, patches, GNU tools | osf32b.qcow2 |
 | osf32caxp-lemu | Digital UNIX V3.2C, CDE, all patches of DUV32CAS00004, GNU tools | osf32c.qcow2 |
+| osf32gaxp-lemu | Digital UNIX V3.2G (Rev. 62), all patches of DUV32GAS00005, GNU tools | osf32g.qcow2 |
 
-A kit has run.sh, run.cmd and README.txt from `../nt31`, `../nt40`, `../nt351`, `../vms15`, `../osf20`, `../osf30`, `../osf32b` or `../osf32c`, the
+A kit has run.sh, run.cmd and README.txt from `../nt31`, `../nt40`, `../nt351`, `../vms15`, `../osf20`, `../osf30`, `../osf32b`, `../osf32c` or `../osf32g`, the
 disk, the flash (feprom0.bin, feprom1.bin), the NVRAM (rtc.bin), the
 firmware (fw/: the V2.2 firmware, and for NT the S3 card's BIOS) and the binaries in bin/.
 
@@ -72,6 +73,7 @@ What each platform gets:
     sh pack.sh osf30 VMDIR STAGE/alpha osf30axp-lemu.tar.lz
     sh pack.sh osf32b VMDIR STAGE/alpha osf32baxp-lemu.tar.lz
     sh pack.sh osf32c VMDIR STAGE/alpha osf32caxp-lemu.tar.lz
+    sh pack.sh osf32g VMDIR STAGE/alpha osf32gaxp-lemu.tar.lz
     sh verify.sh WORKDIR nt31axp-lemu.tar.lz nt40axp-lemu.tar.lz
     sh ltest.sh amd64 ubuntu:24.04 KITCOPY
 

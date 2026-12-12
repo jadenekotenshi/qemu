@@ -7,7 +7,7 @@ GNU and other free software in /usr/local (sources in /usr/local/src): bash 1.14
 Shut down: shutdown -h now as root, wait for "halting", then close the window. Reboot: shutdown -r now.
 The clock runs 28 years behind, in US Pacific time: the firmware rejects current years.
 Graphics: an ATI Mach32 ISA card at 1280x1024 with 256 colours.
-Console: the firmware (SRM) and the OSF/1 console are on the first serial port. In the QEMU window, View (or Ctrl-Alt-3) shows it.
+Console: the firmware (SRM) is on the screen, and the UNIX console on the first serial port. In the QEMU window, View (or Ctrl-Alt-3) shows the serial port.
 Network: a DEC DE422 EISA card (ln0) on QEMU user mode NAT. OSF/1 has the fixed address 192.168.1.132 (du32b). QEMU answers as 192.168.1.1 (gateway and DNS), and this computer is 192.168.1.10 (qemuhost).
 telnet: telnet 127.0.0.1 13223. rsh: 127.0.0.1:13714 goes to OSF/1's rshd, e.g. rsh-mcp (github.com/tenox7/rsh-mcp) with host 127.0.0.1, port 13714, user root. Both listen on 127.0.0.1 only, so other computers can't reach them.
 QEMU monitor: Ctrl-Alt-2 (back with Ctrl-Alt-1). The CD-ROM (rz4, an RRD42) and the floppy (fd0: 1.44 MB or 2.88 MB images) are empty: change cd0 file.iso, change fd0 file.img.
