@@ -231,6 +231,36 @@ other keys on its left side have no key on a PC or Mac keyboard.
   licence daemon of Island Productivity Series 3.0 (1992). LEMU takes any rd
   on sparc32 (`fsr_rd_ok` in `target/sparc/translate.c`).
 
+## SPARCserver 600MP
+
+`-M SS-600MP` runs SunOS 4.1.2 and Solaris 2.5.1, with LEMU's OpenBIOS or
+with Sun's own boot PROM (ROM Rev. 2.14, given with `-bios`). The Solaris
+2.1 to 2.5 CDs boot to their installer under the PROM. Solaris 2.6 and
+later refuse the machine by its name, as on the real one.
+
+```sh
+qemu-system-sparc -M SS-600MP -m 256 -bios ss600mp.bin -nographic \
+    -drive file=disk.qcow2,if=scsi,unit=3,format=qcow2 -nic user,model=lance
+```
+
+- The PROM passes its power-on self test and stops at `ok` after about ten
+  seconds; type `boot disk` or `boot cdrom`. A blank NVRAM gets the PROM's
+  configuration area with `auto-boot?` and `diag-switch?` false and
+  `skip-vme-loopback?` true. `-prom-env` has no effect with the PROM.
+- Without `-bios`, OpenBIOS boots the disk on target 3 by itself. It names
+  the SCSI's DMA node `dma` and puts the lance under `lebuffer`, which is
+  where SunOS 4.1.2 looks for them.
+- The lance works in a buffer memory of its own (128 KB), not through a DMA
+  engine, and the SCSI's DMA is the ESC gate array, as on the real machine.
+- One CPU with the PROM: with more it does not reach `ok`. Under OpenBIOS
+  Solaris 2.5.1 boots with `-smp 2` and lists both CPUs; SunOS 4.1.2 stops
+  there with a fatal trap, so give it one.
+- There is no VMEbus: the interface's registers answer, with nothing behind
+  them, and the I/O cache only stores what is written to it. The audio chip
+  is registers that read 0, enough for SunOS's driver to attach; no sound.
+- A frame buffer added after the install (`-vga cg3`) needs one reconfigure
+  boot under Solaris (`boot disk -r`) before `/dev/fb` is there.
+
 ## Testing a change
 
 Work on a copy of the disk, with user networking, never bridged:
