@@ -4189,6 +4189,29 @@ static const uint32_t osf32_idle_drain[][2] = {
     { 0xe4000000, 0xfc000000 },     /* beq   t1,return */
 };
 
+/*
+ * V3.2G also calls gh_zero_memory() after the drain routine. It returns at
+ * once while gh_zeroer_enabled is 0.
+ */
+static const uint32_t osf32g_idle_head[][2] = {
+    { 0x24000000, 0xfc000000 },     /* loop: ldah t9,hi(gp) */
+    { 0xa0000000, 0xfc000000 },     /* ldl   t9,lo(t9)      hook flag */
+    { 0xe4000001, 0xfc1fffff },     /* beq   t9,1f */
+    { 0xd3400000, 0xffe00000 },     /* bsr   ra,hook */
+    { 0xd3400000, 0xffe00000 },     /* 1: bsr ra,drain */
+    { 0xd3400000, 0xffe00000 },     /* bsr   ra,gh_zero_memory */
+    { 0x24000000, 0xfc000000 },     /* ldah  t10,hi(gp) */
+    { 0xa0000000, 0xfc000000 },     /* ldl   t10,lo(t10)    zero pages */
+    { 0xe4000000, 0xfc000000 },     /* beq   t10,tail */
+};
+static const uint32_t osf32g_idle_zeroer[][2] = {
+    { 0x23de8000, 0xffff8000 },     /* gh_zero_memory: lda sp,-n(sp) */
+    { 0x241d0000, 0xfc1f0000 },     /* ldah  t0,hi(gp) */
+    { 0xb75e0000, 0xffffffff },     /* stq   ra,0(sp) */
+    { 0xa4000000, 0xfc000000 },     /* ldq   t0,lo(t0)      zeroer enabled */
+    { 0xe4000000, 0xfc000000 },     /* beq   t0,return */
+};
+
 #define INSN_RA(insn)       extract32(insn, 21, 5)
 #define INSN_RB(insn)       extract32(insn, 16, 5)
 
@@ -4204,10 +4227,12 @@ static uint64_t osf_idle_ldah(uint32_t hi, uint32_t lo)
 }
 
 /*
- * The queue head that the V3.2 drain routine at va tests, or OSF_IDLE_NONE.
- * The routine is on another page, in KSEG: read the kernel text directly.
+ * The word that a V3.2 routine at va tests before it returns at once
+ * (the ldah at w[hi], then ldq and beq), or OSF_IDLE_NONE. The routine is
+ * on another page, in KSEG: read the kernel text directly.
  */
-static uint64_t osf32_idle_drain_word(CPUAlphaState *env, vaddr va)
+static uint64_t osf32_idle_call_word(CPUAlphaState *env, vaddr va,
+                                     const uint32_t (*pat)[2], int hi)
 {
     uint32_t w[ARRAY_SIZE(osf32_idle_drain)];
     int i;
@@ -4218,22 +4243,22 @@ static uint64_t osf32_idle_drain_word(CPUAlphaState *env, vaddr va)
     for (i = 0; i < ARRAY_SIZE(w); i++) {
         w[i] = alpha_ldl_phys(env_cpu(env),
                               (va + 4 * i) & MAKE_64BIT_MASK(0, 34));
-        if ((w[i] & osf32_idle_drain[i][1]) != osf32_idle_drain[i][0]) {
+        if ((w[i] & pat[i][1]) != pat[i][0]) {
             return OSF_IDLE_NONE;
         }
     }
     if (INSN_RA(w[4]) != INSN_RA(w[3])) {
         return OSF_IDLE_NONE;
     }
-    return osf_idle_ldah(w[2], w[3]);
+    return osf_idle_ldah(w[hi], w[3]);
 }
 
-/* At the head of the V3.0 and V3.2 idle loops, let helper_osf_idle() halt */
+/* At the head of the V3.0 to V3.2G idle loops, let helper_osf_idle() halt */
 static void gen_osf30_idle(DisasContext *s, CPUAlphaState *env, vaddr pc)
 {
-    uint32_t h[ARRAY_SIZE(osf32_idle_head)];
+    uint32_t h[ARRAY_SIZE(osf32g_idle_head)];
     uint32_t t[ARRAY_SIZE(osf30_idle_tail)];
-    uint64_t hook, zero, drain = OSF_IDLE_NONE;
+    uint64_t hook, zero, drain = OSF_IDLE_NONE, zeroer = OSF_IDLE_NONE;
     vaddr tail, out;
     int i, n, z;
 
@@ -4246,8 +4271,19 @@ static void gen_osf30_idle(DisasContext *s, CPUAlphaState *env, vaddr pc)
     } else if (nt_idle_match(s, env, pc, osf32_idle_head,
                              ARRAY_SIZE(osf32_idle_head))) {
         n = ARRAY_SIZE(osf32_idle_head);
-        drain = osf32_idle_drain_word(env, nt_idle_target(s, env, pc + 16));
+        drain = osf32_idle_call_word(env, nt_idle_target(s, env, pc + 16),
+                                     osf32_idle_drain, 2);
         if (drain == OSF_IDLE_NONE) {
+            return;
+        }
+    } else if (nt_idle_match(s, env, pc, osf32g_idle_head,
+                             ARRAY_SIZE(osf32g_idle_head))) {
+        n = ARRAY_SIZE(osf32g_idle_head);
+        drain = osf32_idle_call_word(env, nt_idle_target(s, env, pc + 16),
+                                     osf32_idle_drain, 2);
+        zeroer = osf32_idle_call_word(env, nt_idle_target(s, env, pc + 20),
+                                      osf32g_idle_zeroer, 1);
+        if (drain == OSF_IDLE_NONE || zeroer == OSF_IDLE_NONE) {
             return;
         }
     } else {
@@ -4287,13 +4323,17 @@ static void gen_osf30_idle(DisasContext *s, CPUAlphaState *env, vaddr pc)
         INSN_RA(t[9]) != INSN_RA(t[8]) || sextract32(t[6], 0, 16) < 0) {
         return;
     }
-    /* The helper takes six words: test the queue head first */
+    /* The helper takes six words: test the words of the calls first */
     if (drain != OSF_IDLE_NONE) {
         TCGLabel *busy = gen_new_label();
         TCGv_i32 empty = tcg_temp_new_i32();
 
         gen_helper_osf_idle_word(empty, tcg_env, tcg_constant_i64(drain));
         tcg_gen_brcondi_i32(TCG_COND_EQ, empty, 0, busy);
+        if (zeroer != OSF_IDLE_NONE) {
+            gen_helper_osf_idle_word(empty, tcg_env, tcg_constant_i64(zeroer));
+            tcg_gen_brcondi_i32(TCG_COND_EQ, empty, 0, busy);
+        }
         gen_osf_idle_call(s, hook, zero, osf_idle_ld(t[0]),
                           osf_idle_ld(t[2]), osf_idle_ld(t[4]),
                           OSF_IDLE_WORD(INSN_RA(t[7]), extract32(t[6], 0, 16),
