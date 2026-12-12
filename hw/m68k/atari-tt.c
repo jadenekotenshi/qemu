@@ -103,6 +103,7 @@ struct AtariTTState {
     char *nvram;
     char *monitor;
     uint32_t riebl_addr;
+    bool fastboot;
 
     /* glue state */
     uint8_t mmu_cfg;
@@ -516,12 +517,35 @@ static void atari_glue_reset(AtariTTState *s, bool cold)
     atari_update_ipl(s);
 }
 
+/*
+ * Hatari's fast boot: the system variables of a warm start, so that TOS 3
+ * skips its memory test, and its wait until the machine has run 80 s.
+ */
+static void atari_fast_boot(AtariTTState *s)
+{
+    uint8_t *ram = memory_region_get_ram_ptr(&s->stram);
+    uint32_t stram = s->stram_mb * MiB;
+    uint64_t ttram = MACHINE(s)->ram_size;
+
+    stl_be_p(ram + 0x420, 0x752019f3);              /* memvalid */
+    stl_be_p(ram + 0x43a, 0x237698aa);              /* memval2 */
+    stl_be_p(ram + 0x51a, 0x5555aaaa);              /* memval3 */
+    stl_be_p(ram + 0x5a4, ttram ? TT_TTRAM_BASE + ttram : 0); /* ramtop */
+    stl_be_p(ram + 0x5a8, 0x1357bd13);              /* ramvalid */
+    stl_be_p(ram + 0x436, stram - 32 * KiB);        /* _memtop */
+    stl_be_p(ram + 0x42e, stram);                   /* phystop */
+    stl_be_p(ram + 0x4ba, 80 * 200);                /* _hz_200 */
+}
+
 static void atari_machine_reset(MachineState *machine, ResetType type)
 {
     AtariTTState *s = ATARI_TT_MACHINE(machine);
 
     qemu_devices_reset(type);
     atari_glue_reset(s, true);
+    if (s->fastboot) {
+        atari_fast_boot(s);
+    }
 }
 
 /* the RESET instruction resets the I/O chips, not the video or the IKBD */
@@ -804,6 +828,17 @@ static void atari_tt_instance_init(Object *obj)
 
     s->stram_mb = 10;
     s->riebl_addr = 0x010000;
+    s->fastboot = true;
+}
+
+static bool atari_get_fastboot(Object *obj, Error **errp)
+{
+    return ATARI_TT_MACHINE(obj)->fastboot;
+}
+
+static void atari_set_fastboot(Object *obj, bool value, Error **errp)
+{
+    ATARI_TT_MACHINE(obj)->fastboot = value;
 }
 
 static void atari_tt_class_init(ObjectClass *oc, const void *data)
@@ -837,6 +872,11 @@ static void atari_tt_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "riebl-addr",
         "VME A24 address of the Riebl card's RAM (0x10000; the stock "
         "Atari System V driver wants 0xc10000)");
+    object_class_property_add_bool(oc, "fastboot", atari_get_fastboot,
+                                   atari_set_fastboot);
+    object_class_property_set_description(oc, "fastboot",
+        "start TOS as after a warm reset: no memory test and no 80 s wait "
+        "(on by default, as Hatari's --fast-boot)");
 }
 
 static const TypeInfo atari_tt_info = {
