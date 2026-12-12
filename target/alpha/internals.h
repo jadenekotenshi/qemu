@@ -733,4 +733,13 @@ static inline uint64_t *cpu_shadow_ptr(CPUAlphaState *env, int i)
     return (uint64_t *)((uintptr_t)env + shadow_offset(i));
 }
 
+/*
+ * A word that the DEC OSF/1 idle loop tests, for helper_osf_idle(): the
+ * ldl or ldq at (register reg & ~mask) + disp. Register 31 means no word.
+ */
+#define OSF_IDLE_WORD(reg, mask, disp, quad) \
+    ((uint64_t)(uint32_t)(disp) | (uint64_t)(reg) << 32 | \
+     (uint64_t)!!(quad) << 37 | (uint64_t)(uint16_t)(mask) << 40)
+#define OSF_IDLE_NONE           OSF_IDLE_WORD(31, 0, 0, 0)
+
 #endif /* _ALPHA_INTERNALS_H */

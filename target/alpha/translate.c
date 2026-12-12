@@ -4060,7 +4060,27 @@ static const uint32_t osf20_idle_loop[][2] = {
 /* The loads in osf20_idle_loop, each followed by its branch */
 static const int osf_idle_loads[] = { 0, 3, 5, 7, 9 };
 
-/* At the head of the OSF/1 idle loop, let helper_osf_idle() halt */
+/* The word an ldl or ldq instruction loads */
+static uint64_t osf_idle_ld(uint32_t insn)
+{
+    return OSF_IDLE_WORD(extract32(insn, 16, 5), 0, sextract32(insn, 0, 16),
+                         extract32(insn, 26, 6) == 0x29);
+}
+
+/* Call helper_osf_idle() with the words the loop tests */
+static void gen_osf_idle_call(DisasContext *s, uint64_t w0, uint64_t w1,
+                              uint64_t w2, uint64_t w3, uint64_t w4,
+                              uint64_t w5)
+{
+    if (tb_cflags(s->base.tb) & CF_USE_ICOUNT) {
+        translator_io_start(&s->base);
+    }
+    gen_helper_osf_idle(tcg_env, tcg_constant_i64(w0), tcg_constant_i64(w1),
+                        tcg_constant_i64(w2), tcg_constant_i64(w3),
+                        tcg_constant_i64(w4), tcg_constant_i64(w5));
+}
+
+/* At the head of the OSF/1 V2.0 idle loop, let helper_osf_idle() halt */
 static void gen_osf_idle(DisasContext *s, CPUAlphaState *env, vaddr pc)
 {
     uint32_t w[ARRAY_SIZE(osf20_idle_loop)];
@@ -4090,12 +4110,102 @@ static void gen_osf_idle(DisasContext *s, CPUAlphaState *env, vaddr pc)
     if (nt_idle_target(s, env, pc + 40) != pc) {
         return;
     }
-    if (tb_cflags(s->base.tb) & CF_USE_ICOUNT) {
-        translator_io_start(&s->base);
+    gen_osf_idle_call(s, osf_idle_ld(w[0]), osf_idle_ld(w[3]),
+                      osf_idle_ld(w[5]), osf_idle_ld(w[7]),
+                      osf_idle_ld(w[9]), OSF_IDLE_NONE);
+}
+
+/*
+ * DEC OSF/1 V3.0 loads the hook flag and a page zeroing flag from gp with
+ * ldah and ldl, zeroes a page between the two parts when that flag is set,
+ * and reads the context switch flag at sp & ~16383, the kernel stack.
+ */
+static const uint32_t osf30_idle_head[][2] = {
+    { 0x24000000, 0xfc000000 },     /* loop: ldah t8,hi(gp) */
+    { 0xa0000000, 0xfc000000 },     /* ldl   t8,lo(t8)      hook flag */
+    { 0xe4000001, 0xfc1fffff },     /* beq   t8,1f */
+    { 0xd3400000, 0xffe00000 },     /* bsr   ra,hook */
+    { 0x24000000, 0xfc000000 },     /* 1: ldah t9,hi(gp) */
+    { 0xa0000000, 0xfc000000 },     /* ldl   t9,lo(t9)      zero pages */
+    { 0xe4000000, 0xfc000000 },     /* beq   t9,tail */
+};
+static const uint32_t osf30_idle_tail[][2] = {
+    { 0xa4000000, 0xfc00ffff },     /* tail: ldq t4,0(s5)   next thread */
+    { 0xf4000000, 0xfc000000 },     /* bne   t4,out */
+    { 0xa0000000, 0xfc00ffff },     /* ldl   t5,0(fp)       run queue */
+    { 0xf4000000, 0xfc000000 },     /* bne   t5,out */
+    { 0xa0000000, 0xfc00ffff },     /* ldl   t6,0(s2)       run queue */
+    { 0xf4000000, 0xfc000000 },     /* bne   t6,out */
+    { 0x201f0000, 0xfc1f0000 },     /* lda   a0,16383 */
+    { 0x44000100, 0xfc00ffe0 },     /* bic   sp,a0,v0 */
+    { 0xa0000000, 0xfc000000 },     /* ldl   t7,15676(v0)   csw needed */
+    { 0xe4000000, 0xfc000000 },     /* beq   t7,loop */
+};
+
+#define INSN_RA(insn)       extract32(insn, 21, 5)
+#define INSN_RB(insn)       extract32(insn, 16, 5)
+
+/* The word an ldah and ldl pair loads, or OSF_IDLE_NONE */
+static uint64_t osf_idle_ldah(uint32_t hi, uint32_t lo)
+{
+    if (INSN_RB(lo) != INSN_RA(hi)) {
+        return OSF_IDLE_NONE;
     }
-    gen_helper_osf_idle(tcg_env, tcg_constant_i32(w[0]),
-                        tcg_constant_i32(w[3]), tcg_constant_i32(w[5]),
-                        tcg_constant_i32(w[7]), tcg_constant_i32(w[9]));
+    return OSF_IDLE_WORD(INSN_RB(hi), 0,
+                         sextract32(hi, 0, 16) * 65536 + sextract32(lo, 0, 16),
+                         false);
+}
+
+/* At the head of the OSF/1 V3.0 idle loop, let helper_osf_idle() halt */
+static void gen_osf30_idle(DisasContext *s, CPUAlphaState *env, vaddr pc)
+{
+    uint32_t h[ARRAY_SIZE(osf30_idle_head)];
+    uint32_t t[ARRAY_SIZE(osf30_idle_tail)];
+    uint64_t hook, zero;
+    vaddr tail, out;
+    int i;
+
+    if (tb_page_addr0(s->base.tb) == -1 ||
+        !nt_idle_match(s, env, pc, osf30_idle_head,
+                       ARRAY_SIZE(osf30_idle_head))) {
+        return;
+    }
+    tail = nt_idle_target(s, env, pc + 24);
+    out = tail + 4 * ARRAY_SIZE(osf30_idle_tail);
+    if (!nt_idle_match(s, env, tail, osf30_idle_tail,
+                       ARRAY_SIZE(osf30_idle_tail)) ||
+        nt_idle_target(s, env, tail + 36) != pc) {
+        return;
+    }
+    for (i = 0; i < ARRAY_SIZE(h); i++) {
+        h[i] = translator_ldl_end(env, &s->base, pc + 4 * i, MO_LE);
+    }
+    for (i = 0; i < ARRAY_SIZE(t); i++) {
+        t[i] = translator_ldl_end(env, &s->base, tail + 4 * i, MO_LE);
+    }
+
+    /* Each branch tests the word just loaded; the bne's leave to out */
+    hook = osf_idle_ldah(h[0], h[1]);
+    zero = osf_idle_ldah(h[4], h[5]);
+    if (hook == OSF_IDLE_NONE || zero == OSF_IDLE_NONE ||
+        INSN_RA(h[2]) != INSN_RA(h[1]) || INSN_RA(h[6]) != INSN_RA(h[5])) {
+        return;
+    }
+    for (i = 0; i < 6; i += 2) {
+        if (INSN_RA(t[i + 1]) != INSN_RA(t[i]) ||
+            nt_idle_target(s, env, tail + 4 * (i + 1)) != out) {
+            return;
+        }
+    }
+    /* lda a0,mask(zero); bic sp,a0,v0; ldl t7,disp(v0); beq t7,loop */
+    if (INSN_RB(t[7]) != INSN_RA(t[6]) || INSN_RB(t[8]) != (t[7] & 31) ||
+        INSN_RA(t[9]) != INSN_RA(t[8]) || sextract32(t[6], 0, 16) < 0) {
+        return;
+    }
+    gen_osf_idle_call(s, hook, zero, osf_idle_ld(t[0]), osf_idle_ld(t[2]),
+                      osf_idle_ld(t[4]),
+                      OSF_IDLE_WORD(INSN_RA(t[7]), extract32(t[6], 0, 16),
+                                    sextract32(t[8], 0, 16), false));
 }
 #endif
 
@@ -4167,9 +4277,12 @@ static void alpha_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
     if (s->nt_idle && (insn == NT_IDLE_DI || insn == NT_IDLE_NEXT)) {
         gen_nt_idle(s, env, pc, insn);
     }
-    if (s->osf_idle && (insn & OSF_IDLE_HOOK_MASK) == OSF_IDLE_HOOK &&
-        pc == s->base.pc_first) {
-        gen_osf_idle(s, env, pc);
+    if (s->osf_idle && pc == s->base.pc_first) {
+        if ((insn & OSF_IDLE_HOOK_MASK) == OSF_IDLE_HOOK) {
+            gen_osf_idle(s, env, pc);
+        } else if ((insn & 0xfc000000) == 0x24000000) {   /* ldah */
+            gen_osf30_idle(s, env, pc);
+        }
     }
 #endif
 
