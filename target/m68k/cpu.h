@@ -191,6 +191,14 @@ struct ArchCPU {
 
     /* The RESET instruction pulses this line; a board resets its devices */
     qemu_irq reset_out;
+
+    /*
+     * Interrupt acknowledge: when set, the CPU calls it as it takes an
+     * interrupt and uses the vector it returns, as the IACK cycle of a
+     * real CPU does. The board may change the request in it.
+     */
+    int (*iack)(void *opaque, int level);
+    void *iack_opaque;
 };
 
 /*

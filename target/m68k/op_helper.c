@@ -533,6 +533,22 @@ bool m68k_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
          * this, so we provide/save the vector when the interrupt is
          * first signalled.
          */
+        M68kCPU *cpu = M68K_CPU(cs);
+
+        if (cpu->iack) {
+            int level = env->pending_level;
+            int vector = cpu->iack(cpu->iack_opaque, level);
+            int new_level = env->pending_level;
+            int new_vector = env->pending_vector;
+
+            /* the mask is the level taken, whatever the IACK changed */
+            env->pending_level = level;
+            cs->exception_index = vector;
+            do_interrupt_m68k_hardirq(env);
+            env->pending_level = new_level;
+            env->pending_vector = new_vector;
+            return true;
+        }
         cs->exception_index = env->pending_vector;
         do_interrupt_m68k_hardirq(env);
         return true;
