@@ -93,9 +93,13 @@ struct FDCtrl {
     qemu_irq irq;
     /* Controller state */
     QEMUTimer *result_timer;
-    /* delays the interrupt of SEEK and RECALIBRATE, 0 raises it at once */
+    /*
+     * delays the interrupt of SEEK and RECALIBRATE (seek_latency_us), and
+     * of the end of a DMA data transfer (dma_latency_us); 0 raises it at once
+     */
     QEMUTimer *seek_timer;
     uint32_t seek_latency_us;
+    uint32_t dma_latency_us;
     int dma_chann;
     uint8_t phase;
     IsaDma *dma;

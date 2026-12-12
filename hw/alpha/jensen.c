@@ -868,6 +868,8 @@ static void jensen_init(MachineState *machine)
     memory_region_add_subregion_overlap(&s->isa_io, 0, &s->isp_ext, -1);
     fdc = isa_new(TYPE_ISA_FDC);
     qdev_prop_set_bit(DEVICE(fdc), "strict-pio", true);
+    /* DEC OSF/1 takes the end of a READ only after its motor timer is done */
+    qdev_prop_set_uint32(DEVICE(fdc), "dma-latency-us", 1000);
     for (i = 0; i < MAX_FD; i++) {
         floppy_drive[i] = drive_get(IF_FLOPPY, 0, i);
     }
