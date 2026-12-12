@@ -176,6 +176,12 @@ static bool osf_idle_zero(CPUAlphaState *env, uint64_t word)
     return (quad ? ldq_le_p(host) : ldl_le_p(host)) == 0;
 }
 
+/* Whether the word is 0, for the words that do not fit helper_osf_idle() */
+uint32_t HELPER(osf_idle_word)(CPUAlphaState *env, uint64_t word)
+{
+    return osf_idle_zero(env, word);
+}
+
 void HELPER(osf_idle)(CPUAlphaState *env, uint64_t w0, uint64_t w1,
                       uint64_t w2, uint64_t w3, uint64_t w4, uint64_t w5)
 {
