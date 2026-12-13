@@ -31,6 +31,7 @@ compiles the same code 15 times, with slightly different features.
 | qemu-system-m68k | ataritt-asv1106-ultimate | `../ataritt/release/mkrelease.sh` |
 | qemu-system-m68k | ns08computer, ns09computer, ns10computer, ns10acomputer, ns20cube, ns21color, ns22computer, ns30station, ns31turbo, ns32cube, ns33station, ns33turbocolor, os40cubeturbo, os42color | `../next/release/mkrelease.sh` |
 | qemu-system-ia64 | hpux11v3rx2660, openvms84rx2660, w2k3ia64, w2k8ia64, aix51i2000, hpux1120i2000 | `../ia64/release/mkrelease.sh` |
+| qemu-system-x86_64 | vms923x86 (private: not for osarchive) | `../pc/release/pack.sh` |
 
 Run them on an Apple Silicon Mac with Homebrew, Rosetta and Docker. The
 Linux and Windows builds run in Docker. The Intel Mac build is
@@ -71,8 +72,8 @@ commit.
 - Each binary has every feature that any of the five machine builds had,
   and the RDP server (`-rdp`, see `ui/rdp/README.md`).
   qemu-system-hppa, qemu-system-i386, qemu-system-sparc,
-  qemu-system-sparc64, qemu-system-m68k and qemu-system-ia64 get the
-  same set.
+  qemu-system-sparc64, qemu-system-m68k, qemu-system-ia64 and
+  qemu-system-x86_64 get the same set.
 - `build-mac.sh` prints the oldest macOS the binaries run on
   (`needs macOS ... (arm64)`, `needs macOS ... (x86_64)`). The kit
   READMEs must say the same.
@@ -128,7 +129,7 @@ from Rosetta. Check both macOS lists against the macOS baseline.
     sh stage.sh OUT STAGE
 
 `stage.sh` makes `STAGE` new. `STAGE/i386`, `STAGE/ppc`, `STAGE/ppc64`, `STAGE/alpha`,
-`STAGE/hppa`, `STAGE/sparc`, `STAGE/sparc64`, `STAGE/m68k` and `STAGE/ia64` each hold only their own binary, in the six
+`STAGE/hppa`, `STAGE/sparc`, `STAGE/sparc64`, `STAGE/m68k`, `STAGE/ia64` and `STAGE/x86_64` each hold only their own binary, in the six
 platform folders. `STAGE/mips` links to the six platform folders of
 `OUT`. Give the pack scripts
 these folders in place of their own build, for example:
@@ -152,6 +153,7 @@ these folders in place of their own build, for example:
     sh ../pc/release/pack.sh sinixz VMDIR STAGE/i386 sinixz542-lemu.tar.lz
     sh ../pc/release/pack.sh unixware10 VMDIR STAGE/i386 unixware10x86-lemu.tar.lz
     sh ../pc/release/pack.sh xenix234 VMDIR STAGE/i386 xenix234x86-lemu.tar.lz
+    sh ../pc/release/pack.sh vms923 VMDIR STAGE/x86_64 vms923x86-lemu.tar.lz
     sh ../rm200/release/pack.sh KITDIR qemu-system-mips64el STAGE/mips nt4-rm200-lemu.tar.lz
     sh ../hppa/release/mkrelease.sh hpux1020 VMDIR STAGE/hppa hpux1020b160l-lemu.tar.lz
     sh ../hppa/release/mkrelease.sh hpux905 VMDIR STAGE/hppa hpux905-715-lemu.tar.lz
