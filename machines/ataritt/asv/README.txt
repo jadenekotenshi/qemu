@@ -30,8 +30,8 @@ Start
   Mac) lets it go. In X, click in a window before you type in it.
 - The left mouse button on the desktop opens the menu. New Window
   starts an xterm.
-- The terminal shows the TT's serial port (the boot loader and the
-  console messages) and holds the QEMU monitor: Ctrl-A C switches
+- The terminal is the TT's serial port (Modem 1): the boot loader, then
+  a login: prompt. It also holds the QEMU monitor: Ctrl-A C switches
   between them.
 - Stop ASV as root with   init 0   and wait for "System secured for
   powering down", then close the window. QEMU does not exit by itself.
