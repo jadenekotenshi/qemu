@@ -199,6 +199,8 @@ Use these:
   itself (terminal type VT100), so the guest's telnetd needs no setup.
   When the guest ends the session, the serial tools say so at once;
   `serial-connect` again opens a new one on the same port name.
+  `vm-wait` until `port` answers the options the same way, so `expect`
+  `login:` on that port waits for the guest's login banner.
 - **A login in one call:** `steps` with this list types the user name,
   waits for the prompt and runs a command. If the prompt does not come,
   it stops there and says so. A command that fails does not stop it:
