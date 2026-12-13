@@ -1,13 +1,16 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * Compaq QVision 1024/E (Triton ASIC, EISA ID CPQ3011) for the Jensen.
+ * Compaq QVision 1024/E (Triton ASIC, EISA ID CPQ3011) and QVision 1280/E
+ * (Orion ASIC, EISA ID CPQ3112) for the Jensen.
  *
- * A VGA with 1 MB of VRAM, an 8 bpp packed-pixel mode (1024x768 with a
- * 1024-byte pitch), a linear frame buffer on the EISA bus, a BitBLT engine,
- * a line engine and a Bt484 RAMDAC with a 32x32 cursor. Modelled on how
- * the DEC OSF/1 driver and X server and the Jensen firmware use its
- * registers; see machines/jensen/README.md. The VGA core is QEMU's and the
- * firmware runs the plain VGA BIOS: no Compaq ROM is included.
+ * A VGA with 1 MB (1024/E) or 2 MB (1280/E) of VRAM, an 8 bpp packed-pixel
+ * mode, a linear frame buffer on the EISA bus, a BitBLT engine, a line
+ * engine and a Brooktree RAMDAC: a Bt484 with a 32x32 cursor on the 1024/E,
+ * a Bt485 with a 32x32 or 64x64 cursor on the 1280/E. Modelled on how the
+ * DEC OSF/1 driver and X server and the Jensen firmware use its registers;
+ * see machines/jensen/README.md. The VGA core is QEMU's. Without a romfile
+ * the firmware runs the plain VGA BIOS; with one, the card's 64 KB ROM
+ * appears as a 32 KB window at C0000, banked by zC85 bit 4.
  *
  * Every BLT and line runs to completion when it starts, so the engine never
  * reports busy. A BLT with CPU data as its source waits for that data: the
@@ -21,6 +24,7 @@
 #include "hw/core/qdev-properties.h"
 #include "migration/vmstate.h"
 #include "hw/isa/isa.h"
+#include "hw/core/loader.h"
 #include "../display/vga_int.h"
 #include "ui/console.h"
 #include "ui/pixel_ops.h"
@@ -29,9 +33,10 @@
 #define TYPE_JENSEN_QVISION "jensen-qvision"
 OBJECT_DECLARE_SIMPLE_TYPE(JensenQVState, JENSEN_QVISION)
 
-#define QV_VRAM_SIZE    (1 * MiB)
-#define QV_CHIP_ID      0x30    /* GC 0x0C: original QVision 1024 ASIC */
-#define QV_CURSOR       32
+#define QV_CHIP_TRITON  0x30    /* GC 0x0C: QVision 1024/E ASIC */
+#define QV_CHIP_ORION   0x70    /* GC 0x0C: QVision 1280/E ASIC */
+#define QV_ROM_SIZE     (64 * KiB)
+#define QV_ROM_WINDOW   (32 * KiB)
 
 /* Register groups at 0xN3C0-0xN3CF, in the order of qv_group_base[]. */
 enum { G13, G23, G33, G63, G83, G93, QV_GROUPS };
@@ -84,17 +89,22 @@ struct JensenQVState {
     ISADevice parent_obj;
     VGACommonState vga;
     GraphicHwOps hw_ops;
-    MemoryRegion vga_io, fb;
+    MemoryRegion vga_io, fb, setup_io;
     JensenQVPorts ports[QV_GROUPS + 1];
     PortioList vbe_ports;
     int (*vga_bpp)(VGACommonState *);
     void (*vga_params)(VGACommonState *, VGADisplayParams *);
     uint32_t slot;
+    uint32_t model;             /* 1024 or 1280 */
+    char *romfile;
+    uint32_t vram_size;
+    MemoryRegion rom, rom_window;
 
     uint8_t gr_index;
     uint8_t gr[256];            /* GC 0x09-0xFF; 0x00-0x08 are the core's */
     uint8_t regs[QV_GROUPS][16];
     uint8_t eisa_ctl, eisa_cfg;
+    uint8_t setup;              /* 0x46E8; bit 3 enables the VGA ports */
     uint32_t fb_base;           /* EISA address of the linear window, or 0 */
     uint8_t latch[4];
 
@@ -112,12 +122,12 @@ struct JensenQVState {
     } host;
     uint32_t dirty_lo, dirty_hi;
 
-    /* Bt484 */
-    uint8_t dac_cmd[3];
+    /* Bt484 / Bt485 */
+    uint8_t dac_cmd[4];         /* command registers 0-3; 3 is Bt485 only */
     uint8_t dac_addr;
     uint8_t cursor_addr, cursor_comp;
     uint8_t cursor_color[4][3];
-    uint8_t cursor_ram[256];
+    uint8_t cursor_ram[1024];
     uint16_t cursor_x, cursor_y;
     int cursor_last_y, cursor_last_h;
 };
@@ -196,7 +206,7 @@ static int qv_bpp(VGACommonState *vga)
     if (!qv_triton(s)) {
         return s->vga_bpp(vga);
     }
-    /* Only 8 bpp fits a 1 MB board at 1024x768. */
+    /* Only 8 bpp: 1024x768 on 1 MB, 1280x1024 on 2 MB. */
     return 8;
 }
 
@@ -214,9 +224,26 @@ static bool qv_cursor_on(JensenQVState *s)
     return s->dac_cmd[2] & 3;
 }
 
+static bool qv_bt485(JensenQVState *s)
+{
+    return s->model == 1280;
+}
+
+/* Bt485 command register 3 bit 2 selects the 64x64 cursor. */
+static int qv_cursor_size(JensenQVState *s)
+{
+    return qv_bt485(s) && (s->dac_cmd[3] & 4) ? 64 : 32;
+}
+
+/* X,Y give the lower right corner of the cursor. */
 static int qv_cursor_top(JensenQVState *s)
 {
-    return (int)s->cursor_y - QV_CURSOR;
+    return (int)s->cursor_y - qv_cursor_size(s);
+}
+
+static int qv_cursor_left(JensenQVState *s)
+{
+    return (int)s->cursor_x - qv_cursor_size(s);
 }
 
 static void qv_cursor_invalidate(VGACommonState *vga)
@@ -227,7 +254,7 @@ static void qv_cursor_invalidate(VGACommonState *vga)
     vga_invalidate_scanlines(vga, MAX(0, s->cursor_last_y),
                              MAX(0, s->cursor_last_y + s->cursor_last_h));
     s->cursor_last_y = y;
-    s->cursor_last_h = qv_cursor_on(s) ? QV_CURSOR : 0;
+    s->cursor_last_h = qv_cursor_on(s) ? qv_cursor_size(s) : 0;
     vga_invalidate_scanlines(vga, MAX(0, y), MAX(0, y + s->cursor_last_h));
 }
 
@@ -242,27 +269,30 @@ static uint32_t qv_cursor_rgb(JensenQVState *s, unsigned index)
 }
 
 /*
- * Bt484 32x32 cursor: plane 0 in bytes 0-127, plane 1 in 128-255, rows of
- * four bytes, the leftmost pixel in bit 7. The top-left corner of the
- * cursor is at (X - 32, Y - 32).
+ * Cursor RAM: plane 0, then plane 1, a row at a time, the leftmost pixel
+ * in bit 7. 32x32: rows of 4 bytes, plane 1 at 128. 64x64 (Bt485): rows
+ * of 8 bytes, plane 1 at 512. The top-left corner of the cursor is at
+ * (X - size, Y - size).
  */
 static void qv_cursor_draw_line(VGACommonState *vga, uint8_t *dest, int y)
 {
     JensenQVState *s = container_of(vga, JensenQVState, vga);
     uint32_t *pixels = (uint32_t *)dest;
+    int size = qv_cursor_size(s);
     int row = y - qv_cursor_top(s);
-    int x0 = (int)s->cursor_x - QV_CURSOR;
+    int x0 = qv_cursor_left(s);
     int width = surface_width(qemu_console_surface(vga->con));
     unsigned mode = s->dac_cmd[2] & 3;
+    unsigned plane1 = size * size / 8;
     int i;
 
-    if (!mode || row < 0 || row >= QV_CURSOR) {
+    if (!mode || row < 0 || row >= size) {
         return;
     }
-    for (i = 0; i < QV_CURSOR; i++) {
-        unsigned offset = row * 4 + i / 8, bit = 7 - (i & 7);
+    for (i = 0; i < size; i++) {
+        unsigned offset = row * (size / 8) + i / 8, bit = 7 - (i & 7);
         unsigned v = ((s->cursor_ram[offset] >> bit) & 1) |
-                     (((s->cursor_ram[offset + 128] >> bit) & 1) << 1);
+                     (((s->cursor_ram[offset + plane1] >> bit) & 1) << 1);
         int x = x0 + i;
 
         if (x < 0 || x >= width) {
@@ -299,10 +329,10 @@ static bool qv_cursor_state(void *opaque, QemuCursorState *cs)
         return false;
     }
     cs->visible = qv_cursor_on(s);
-    cs->x = (int)s->cursor_x - QV_CURSOR;
+    cs->x = qv_cursor_left(s);
     cs->y = qv_cursor_top(s);
-    cs->w = cs->h = QV_CURSOR;
-    cs->shape = qemu_cursor_shape(0, s->cursor_ram, sizeof(s->cursor_ram));
+    cs->w = cs->h = qv_cursor_size(s);
+    cs->shape = qemu_cursor_shape(0, s->cursor_ram, cs->w * cs->h / 4);
     return true;
 }
 
@@ -363,7 +393,7 @@ static void qv_pixel(JensenQVState *s, uint32_t addr, uint8_t value, int bit)
         }
         value = (!!bit ^ (qv_view(s) == 3)) ? s->gr[GC_FG] : s->gr[GC_BG];
     }
-    addr &= QV_VRAM_SIZE - 1;
+    addr &= s->vram_size - 1;
     p = &s->vga.vram_ptr[addr];
     d = *p;
     if (dp & 0xc0) {
@@ -548,11 +578,11 @@ static void qv_blt_start(JensenQVState *s)
                                         qv_rd32(s, G63, 0)) +
                                        j * spitch * 8 + i;
                     uint8_t byte = s->vga.vram_ptr[(bitaddr >> 3) &
-                                                   (QV_VRAM_SIZE - 1)];
+                                                   (s->vram_size - 1)];
                     qv_pixel(s, d, 0, (byte >> (7 - (bitaddr & 7))) & 1);
                 } else {
                     uint32_t a = qv_step(src, spitch, i, j, backward);
-                    qv_pixel(s, d, s->vga.vram_ptr[a & (QV_VRAM_SIZE - 1)],
+                    qv_pixel(s, d, s->vga.vram_ptr[a & (s->vram_size - 1)],
                              -1);
                 }
                 break;
@@ -624,7 +654,7 @@ static uint64_t qv_fb_read(void *opaque, hwaddr addr, unsigned size)
     unsigned i;
 
     for (i = 0; i < size; i++) {
-        uint8_t byte = s->vga.vram_ptr[(addr + i) & (QV_VRAM_SIZE - 1)];
+        uint8_t byte = s->vga.vram_ptr[(addr + i) & (s->vram_size - 1)];
         s->latch[(addr + i) & 3] = byte;
         value |= (uint64_t)byte << (i * 8);
     }
@@ -647,7 +677,7 @@ static void qv_fb_write(void *opaque, hwaddr addr, uint64_t value,
         return;
     }
     for (i = 0; i < size; i++) {
-        uint32_t a = (addr + i) & (QV_VRAM_SIZE - 1);
+        uint32_t a = (addr + i) & (s->vram_size - 1);
         uint8_t byte = value >> (i * 8);
 
         if (qv_triton(s)) {
@@ -698,14 +728,24 @@ static void qv_map_fb(JensenQVState *s)
 
 /* ---- Graphics controller extensions ----------------------------------- */
 
+static uint8_t qv_gc_read_raw(JensenQVState *s, uint8_t index);
+
 static uint8_t qv_gc_read(JensenQVState *s, uint8_t index)
+{
+    uint8_t v = qv_gc_read_raw(s, index);
+
+    trace_jensen_qvision_gc(index, v, false);
+    return v;
+}
+
+static uint8_t qv_gc_read_raw(JensenQVState *s, uint8_t index)
 {
     if (index != GC_LOCK && !qv_unlocked(s)) {
         return 0xff;
     }
     switch (index) {
     case GC_CHIP_ID:
-        return QV_CHIP_ID;
+        return qv_bt485(s) ? QV_CHIP_ORION : QV_CHIP_TRITON;
     case GC_LINE_CMD:
         return s->gr[index] & ~LINE_START;
     default:
@@ -715,6 +755,7 @@ static uint8_t qv_gc_read(JensenQVState *s, uint8_t index)
 
 static void qv_gc_write(JensenQVState *s, uint8_t index, uint8_t value)
 {
+    trace_jensen_qvision_gc(index, value, true);
     if (index != GC_LOCK && !qv_unlocked(s)) {
         return;
     }
@@ -767,6 +808,25 @@ static uint8_t qv_cursor_color_io(JensenQVState *s, bool write, uint8_t value)
     return value;
 }
 
+/*
+ * The next cursor RAM address. The DAC address register (0x3C7/0x3C8)
+ * gives bits 7:0; with the Bt485's 64x64 cursor, command register 3 bits
+ * 1:0 give bits 9:8 and take the carry of the increment.
+ */
+static unsigned qv_cursor_ram_next(JensenQVState *s)
+{
+    unsigned a = s->dac_addr;
+
+    if (qv_cursor_size(s) == 64) {
+        a |= (s->dac_cmd[3] & 3) << 8;
+        if (s->dac_addr == 0xff) {
+            s->dac_cmd[3] = (s->dac_cmd[3] & ~3) | ((s->dac_cmd[3] + 1) & 3);
+        }
+    }
+    s->dac_addr++;
+    return a;
+}
+
 /* ---- I/O ports -------------------------------------------------------- */
 
 static uint8_t qv_port_read(JensenQVState *s, uint16_t port)
@@ -778,9 +838,13 @@ static uint8_t qv_port_read(JensenQVState *s, uint16_t port)
     }
     switch (port) {
     case 0x13c6:
-        return 0x40;                    /* Bt484 status */
+        /* Bt485: command register 0 bit 7 and address 1 reach register 3. */
+        if (qv_bt485(s) && (s->dac_cmd[0] & 0x80) && s->dac_addr == 1) {
+            return s->dac_cmd[3];
+        }
+        return qv_bt485(s) ? 0x80 : 0x40;  /* status: the DAC's ID */
     case 0x13c7:
-        return s->cursor_ram[s->dac_addr++];
+        return s->cursor_ram[qv_cursor_ram_next(s)];
     case 0x13c8:
         return s->dac_cmd[1];
     case 0x13c9:
@@ -819,8 +883,15 @@ static void qv_port_write(JensenQVState *s, uint16_t port, uint8_t value)
         /* find the group */
     }
     switch (port) {
+    case 0x13c6:
+        /* Bt485 command register 3 (the status register is read-only). */
+        if (qv_bt485(s)) {
+            s->dac_cmd[3] = value;
+            s->vga.full_update_gfx = true;
+        }
+        return;
     case 0x13c7:
-        s->cursor_ram[s->dac_addr++] = value;
+        s->cursor_ram[qv_cursor_ram_next(s)] = value;
         s->vga.full_update_gfx = true;
         return;
     case 0x13c8:
@@ -926,16 +997,29 @@ static const MemoryRegionOps qv_ports_ops = {
     .impl = { .min_access_size = 1, .max_access_size = 4 },
 };
 
-/* EISA slot registers: ID CPQ3011 at zC80, control at zC84, ID select zC85. */
+/* zC85 bit 4 ("Extended ROM") shows the upper 32 KB of the ROM at C0000. */
+static void qv_map_rom(JensenQVState *s)
+{
+    if (s->romfile) {
+        memory_region_set_alias_offset(&s->rom_window,
+                                       s->eisa_cfg & 0x10 ? QV_ROM_WINDOW : 0);
+    }
+}
+
+/*
+ * EISA slot registers: the ID at zC80 (CPQ3011 or CPQ3112), control at
+ * zC84, controller order and ROM bank at zC85.
+ */
 static uint64_t qv_eisa_read(void *opaque, hwaddr addr, unsigned size)
 {
     JensenQVPorts *p = opaque;
     JensenQVState *s = p->s;
-    static const uint8_t id[] = { 0x0e, 0x11, 0x30, 0x11 };
+    static const uint8_t id1024[] = { 0x0e, 0x11, 0x30, 0x11 };
+    static const uint8_t id1280[] = { 0x0e, 0x11, 0x31, 0x12 };
 
     switch (addr) {
     case 0 ... 3:
-        return id[addr];
+        return qv_bt485(s) ? id1280[addr] : id1024[addr];
     case 4:
         return s->eisa_ctl;
     case 5:
@@ -958,6 +1042,7 @@ static void qv_eisa_write(void *opaque, hwaddr addr, uint64_t value,
         break;
     case 5:
         s->eisa_cfg = value;
+        qv_map_rom(s);
         break;
     }
 }
@@ -970,12 +1055,46 @@ static const MemoryRegionOps qv_eisa_ops = {
     .impl = { .min_access_size = 1, .max_access_size = 1 },
 };
 
+/*
+ * 0x46E8, the video subsystem enable of AT-bus VGAs: while bit 3 is clear
+ * the card leaves ports 0x3B0-0x3DF alone. The Compaq ROM clears it to
+ * look for another VGA, and sets up a monochrome mode if a CRTC answers.
+ */
+static uint64_t qv_setup_read(void *opaque, hwaddr addr, unsigned size)
+{
+    return ((JensenQVState *)opaque)->setup;
+}
+
+static void qv_setup_write(void *opaque, hwaddr addr, uint64_t value,
+                           unsigned size)
+{
+    JensenQVState *s = opaque;
+
+    trace_jensen_qvision_io(0x46e8, value, size, true);
+    s->setup = value;
+}
+
+static const MemoryRegionOps qv_setup_ops = {
+    .read = qv_setup_read,
+    .write = qv_setup_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 1 },
+};
+
+static bool qv_vga_enabled(JensenQVState *s)
+{
+    return s->setup & 0x08;
+}
+
 /* VGA ports 0x3B0-0x3DF: the GC extensions, the DAC and sequencer reset. */
 static uint64_t qv_vga_read(void *opaque, hwaddr addr, unsigned size)
 {
     JensenQVState *s = opaque;
     unsigned port = addr + 0x3b0;
 
+    if (!qv_vga_enabled(s)) {
+        return 0xff;
+    }
     switch (port) {
     case 0x3ce:
         return s->gr_index;
@@ -995,6 +1114,9 @@ static void qv_vga_write(void *opaque, hwaddr addr, uint64_t value,
     VGACommonState *vga = &s->vga;
     unsigned port = addr + 0x3b0;
 
+    if (!qv_vga_enabled(s)) {
+        return;
+    }
     switch (port) {
     case 0x3ce:
         s->gr_index = value;
@@ -1041,6 +1163,8 @@ static void qv_reset(DeviceState *dev)
     memset(s->preg, 0, sizeof(s->preg));
     s->preg_high = 0;
     s->eisa_ctl = s->eisa_cfg = 0;
+    s->setup = 0x0e;
+    qv_map_rom(s);
     s->start_blt = s->start_line = false;
     memset(&s->host, 0, sizeof(s->host));
     s->dirty_lo = UINT32_MAX;
@@ -1070,7 +1194,12 @@ static void qv_realize(DeviceState *dev, Error **errp)
         error_setg(errp, "QVision requires EISA slot 1..6");
         return;
     }
-    vga->vram_size_mb = QV_VRAM_SIZE / MiB;
+    if (s->model != 1024 && s->model != 1280) {
+        error_setg(errp, "QVision model must be 1024 or 1280");
+        return;
+    }
+    s->vram_size = qv_bt485(s) ? 2 * MiB : 1 * MiB;
+    vga->vram_size_mb = s->vram_size / MiB;
     if (!vga_common_init(vga, OBJECT(dev), errp)) {
         return;
     }
@@ -1087,6 +1216,10 @@ static void qv_realize(DeviceState *dev, Error **errp)
     memory_region_init_io(&s->vga_io, OBJECT(dev), &qv_vga_ops, s,
                           "jensen-qvision-vga", 0x30);
     memory_region_add_subregion(isa_address_space_io(isa), 0x3b0, &s->vga_io);
+    memory_region_init_io(&s->setup_io, OBJECT(dev), &qv_setup_ops, s,
+                          "jensen-qvision-setup", 1);
+    memory_region_add_subregion(isa_address_space_io(isa), 0x46e8,
+                                &s->setup_io);
 
     for (g = 0; g < QV_GROUPS; g++) {
         JensenQVPorts *p = &s->ports[g];
@@ -1107,7 +1240,23 @@ static void qv_realize(DeviceState *dev, Error **errp)
                                 &s->ports[QV_GROUPS].mr);
 
     memory_region_init_io(&s->fb, OBJECT(dev), &qv_fb_ops, s,
-                          "jensen-qvision-fb", QV_VRAM_SIZE);
+                          "jensen-qvision-fb", s->vram_size);
+
+    if (s->romfile) {
+        if (!memory_region_init_rom(&s->rom, OBJECT(dev), "jensen-qvision-rom",
+                                    QV_ROM_SIZE, errp)) {
+            return;
+        }
+        if (rom_add_file_mr(s->romfile, &s->rom, -1) < 0) {
+            error_setg(errp, "could not load QVision ROM '%s'", s->romfile);
+            return;
+        }
+        memory_region_init_alias(&s->rom_window, OBJECT(dev),
+                                 "jensen-qvision-rom-window", &s->rom, 0,
+                                 QV_ROM_WINDOW);
+        memory_region_add_subregion(isa_address_space(isa), 0xc0000,
+                                    &s->rom_window);
+    }
 
     s->vga_bpp = vga->get_bpp;
     s->vga_params = vga->get_params;
@@ -1130,6 +1279,8 @@ static const VMStateDescription qv_vmstate = {
 
 static const Property qv_properties[] = {
     DEFINE_PROP_UINT32("slot", JensenQVState, slot, 1),
+    DEFINE_PROP_UINT32("model", JensenQVState, model, 1024),
+    DEFINE_PROP_STRING("romfile", JensenQVState, romfile),
 };
 
 static void qv_class_init(ObjectClass *klass, const void *data)

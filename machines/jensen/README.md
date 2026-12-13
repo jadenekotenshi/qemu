@@ -23,7 +23,8 @@ the Jensen.
 | Option | What it does |
 |---|---|
 | `s3-928=on` | the S3 86C928 card instead of plain VGA |
-| `qvision=on` | the Compaq QVision 1024/E card instead (see below); not with `s3-928` |
+| `qvision=on` | the Compaq QVision 1024/E card instead (see below); not with `s3-928`. `qvision=1024` is the same, `qvision=1280` the QVision 1280/E |
+| `qvision-romfile=qv1280.bin` | the QVision's own option ROM instead of the plain VGA BIOS (see below) |
 | `qvision-slot=1` | the QVision's EISA slot, 1 (default) to 6 |
 | `mach32=on` | an ATI Mach32 ISA card instead (see below); one VGA card only |
 | `s3-vram-mb=4` | S3 video memory, 2 (default) or 4 MB; 1280x1024 with 65536 colours needs 4 |
@@ -102,7 +103,7 @@ ECU floppy `ecu18nt.img` (ECU V1.8) has its file, `!DEC4220.CFG`:
 
 The configuration is kept in feprom1.
 
-## Graphics: QVision 1024/E
+## Graphics: QVision 1024/E and 1280/E
 
 `-M jensen,qvision=on` puts a Compaq QVision 1024/E (EISA ID CPQ3011,
 Triton ASIC, 1 MB) in EISA slot 1: a VGA with a 1024x768 mode at 8 bits
@@ -118,6 +119,19 @@ The EISA configuration must list the card. The ECU floppy has its file,
 Controller for Alpha AXP" in slot 1. Set its video interrupt to
 Disabled and keep the frame buffer at 4M. After the save the firmware
 asks for a power cycle: quit QEMU and start it again.
+
+`qvision=1280` puts a QVision 1280/E there instead (EISA ID CPQ3112,
+Orion ASIC, 2 MB): a 1280x1024 mode at 8 bits per pixel and a Bt485
+RAMDAC with a 32x32 or 64x64 cursor. Its ECU file is `!CPQ3112.CFG`
+("COMPAQ QVision 1280/E Graphics Controller for Alpha AXP"); set it up
+as above. DEC OSF/1 V3.0 and V3.2G find it, but run X at 1024x768
+only. V2.0 does not know its EISA ID.
+
+`qvision-romfile=` gives the firmware the card's own 64 KB option ROM
+to run instead of the VGA BIOS: the two EPROMs interleaved, even bytes
+from one, odd bytes from the other. The card shows it at C0000 as two
+32 KB banks. Tested with the 1280/E ROM: the SRM console, the ECU and
+OSF/1 work with it. The ROM is not in LEMU.
 
 ## Graphics: ATI Mach32
 

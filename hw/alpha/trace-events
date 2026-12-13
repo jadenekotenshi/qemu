@@ -65,6 +65,7 @@ jensen_s3_memory(unsigned addr, unsigned value, bool write) "addr=0x%06x value=0
 # jensen-qvision.c
 jensen_qvision_io(unsigned port, uint64_t value, unsigned size, bool write) "port=0x%04x value=0x%" PRIx64 " size=%u write=%d"
 jensen_qvision_map(uint32_t base) "frame buffer at 0x%08x"
+jensen_qvision_gc(unsigned index, unsigned value, bool write) "GC 0x%02x value=0x%02x write=%d"
 jensen_qvision_blt(unsigned cmd0, unsigned cmd1, unsigned datapath, unsigned ctrl1, int dx, int dy, int sx, int sy, unsigned w, unsigned h) "cmd0=0x%02x cmd1=0x%02x dp=0x%02x ctrl1=0x%02x dst=%d,%d src=%d,%d %ux%u"
 jensen_qvision_line(int x, int y, int count, int err, int k1, int k2, unsigned sign, unsigned cmd) "from %d,%d count=%d err=%d k1=%d k2=%d sign=0x%x cmd=0x%02x"
 

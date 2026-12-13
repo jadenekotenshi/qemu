@@ -15,6 +15,7 @@
 #include "qemu/units.h"
 #include "qapi/error.h"
 #include "qapi/qapi-builtin-type-infos.h"
+#include "qapi/util.h"
 #include "qapi/visitor.h"
 #include "hw/core/boards.h"
 #include "hw/block/flash.h"
@@ -85,8 +86,9 @@ struct JensenMachineState {
     bool nt_idle;
     bool osf_idle;
     bool s3_928;
-    bool qvision;
+    uint32_t qvision;           /* 0, 1024 or 1280 */
     uint32_t qvision_slot;
+    char *qvision_romfile;
     bool mach32;
     uint32_t s3_vram_mb;
     char *s3_romfile;
@@ -937,7 +939,11 @@ static void jensen_init(MachineState *machine)
         error_report("s3-romfile requires s3-928=on");
         exit(EXIT_FAILURE);
     }
-    if (s->qvision + s->s3_928 + s->mach32 > 1) {
+    if (s->qvision_romfile && !s->qvision) {
+        error_report("qvision-romfile requires qvision=on or qvision=1280");
+        exit(EXIT_FAILURE);
+    }
+    if (!!s->qvision + s->s3_928 + s->mach32 > 1) {
         error_report("qvision, s3-928 and mach32 are all VGA cards: "
                      "choose one");
         exit(EXIT_FAILURE);
@@ -946,6 +952,11 @@ static void jensen_init(MachineState *machine)
         if (s->qvision) {
             vga = isa_new("jensen-qvision");
             qdev_prop_set_uint32(DEVICE(vga), "slot", s->qvision_slot);
+            qdev_prop_set_uint32(DEVICE(vga), "model", s->qvision);
+            if (s->qvision_romfile) {
+                qdev_prop_set_string(DEVICE(vga), "romfile",
+                                     s->qvision_romfile);
+            }
             isa_realize_and_unref(vga, bus, &error_fatal);
         } else if (s->mach32) {
             vga = isa_new("jensen-mach32");
@@ -958,7 +969,8 @@ static void jensen_init(MachineState *machine)
             vga = isa_vga_init(bus);
         }
     }
-    if (vga) {
+    /* A QVision with its own ROM maps it itself, banked. */
+    if (vga && !s->qvision_romfile) {
         const char *vga_bios = !s->s3_928 && !s->qvision && !s->mach32 &&
                                vga_interface_type == VGA_CIRRUS ?
                                "vgabios-cirrus.bin" : "vgabios.bin";
@@ -1104,14 +1116,42 @@ static void jensen_set_osf_idle(Object *obj, bool value, Error **errp)
     JENSEN_MACHINE(obj)->osf_idle = value;
 }
 
-static bool jensen_get_qvision(Object *obj, Error **errp)
+static char *jensen_get_qvision(Object *obj, Error **errp)
 {
-    return JENSEN_MACHINE(obj)->qvision;
+    uint32_t model = JENSEN_MACHINE(obj)->qvision;
+
+    return model ? g_strdup_printf("%u", model) : g_strdup("off");
 }
 
-static void jensen_set_qvision(Object *obj, bool value, Error **errp)
+/* on (or 1024) is the QVision 1024/E, 1280 the QVision 1280/E. */
+static void jensen_set_qvision(Object *obj, const char *value, Error **errp)
 {
-    JENSEN_MACHINE(obj)->qvision = value;
+    JensenMachineState *s = JENSEN_MACHINE(obj);
+    bool on;
+
+    if (!strcmp(value, "1280")) {
+        s->qvision = 1280;
+    } else if (!strcmp(value, "1024")) {
+        s->qvision = 1024;
+    } else if (qapi_bool_parse("qvision", value, &on, NULL)) {
+        s->qvision = on ? 1024 : 0;
+    } else {
+        error_setg(errp, "qvision must be on, off, 1024 or 1280");
+    }
+}
+
+static char *jensen_get_qvision_romfile(Object *obj, Error **errp)
+{
+    return g_strdup(JENSEN_MACHINE(obj)->qvision_romfile ?: "");
+}
+
+static void jensen_set_qvision_romfile(Object *obj, const char *value,
+                                       Error **errp)
+{
+    JensenMachineState *s = JENSEN_MACHINE(obj);
+
+    g_free(s->qvision_romfile);
+    s->qvision_romfile = *value ? g_strdup(value) : NULL;
 }
 
 static void jensen_get_qvision_slot(Object *obj, Visitor *v, const char *name,
@@ -1221,6 +1261,7 @@ static void jensen_finalize(Object *obj)
     }
     g_free(s->rtc_ram_file);
     g_free(s->s3_romfile);
+    g_free(s->qvision_romfile);
 }
 
 static void jensen_class_init(ObjectClass *oc, const void *data)
@@ -1252,10 +1293,16 @@ static void jensen_class_init(ObjectClass *oc, const void *data)
     mc->no_floppy = false;
     mc->no_parallel = true;
     mc->lost_tick_slew = true;
-    object_class_property_add_bool(oc, "qvision", jensen_get_qvision,
-                                   jensen_set_qvision);
+    object_class_property_add_str(oc, "qvision", jensen_get_qvision,
+                                  jensen_set_qvision);
     object_class_property_set_description(oc, "qvision",
-        "Compaq QVision 1024/E EISA graphics, 1024x768x8 (default: off)");
+        "Compaq QVision EISA graphics: on or 1024 (QVision 1024/E, "
+        "1024x768x8), 1280 (QVision 1280/E, 1280x1024x8) or off (default)");
+    object_class_property_add_str(oc, "qvision-romfile",
+                                  jensen_get_qvision_romfile,
+                                  jensen_set_qvision_romfile);
+    object_class_property_set_description(oc, "qvision-romfile",
+        "Optional original 64 KB QVision option ROM (default: the VGA BIOS)");
     object_class_property_add(oc, "qvision-slot", "uint32", &uint32_type_info,
                               jensen_get_qvision_slot, jensen_set_qvision_slot,
                               NULL, NULL);
