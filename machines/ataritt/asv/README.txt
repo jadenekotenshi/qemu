@@ -75,11 +75,13 @@ tools and programs (in /usr/local).
   then in an xterm on the TT:  archaic &
   It finds WRP at 10.0.2.2:8080. Ctrl-Q quits.
 - Atari's GEM porting kit (XFaceMaker 2, AtariLib, Motif) and two GEM
-  programs ported with it:
+  programs ported with it. Apps > Tools > XFaceMaker 2 starts the
+  interface builder (or type xfm). The programs:
   - addr, a GEM address book: Atari's sample from the 1991 developer
-    release. Apps > Tools > Addr, or type addr. The source is in
-    /usr/local/src/samples/gem.examples, with UniSoft's SCSI driver
-    example in scsi_sample.
+    release. Apps > Tools > Addr, or type addr. Its database files go
+    in the current folder. The source is in /usr/local/src/samples/
+    gem.examples (README.ultimate lists our fixes), with UniSoft's
+    SCSI driver example in scsi_sample.
   - Landmine, Atari's 1992 GEM mine game by Kenneth Soohoo, ported in
     2026. Apps > Toys > Landmine, or type landmine. The port, the GEM
     source and a GEM .RSC to FaceMaker converter are in
@@ -90,7 +92,8 @@ tools and programs (in /usr/local).
   Tools > Console Config (1991)), startx, makedepend, showrgb, xdpr,
   crypt (DES), setfont, the code set maps in /usr/lib/codeset, spr and
   spradm (Atari's System Problem Report forms), and sample twm and xdm
-  setups.
+  setups (/usr/lib/X11/twm, /usr/lib/X11/xdm.net and xdm.nonet,
+  /home/X-distr).
 
 It is asv-ultimate.img.lz from os/asv/diskimages on osarchive. That
 folder also has the disks of the earlier steps (Runtime only; with
@@ -129,9 +132,14 @@ Known problems
   for each process. As root, run first:  ulimit -d 49152; ulimit -v 49152
 - Most web sites today use https, which Mosaic cannot open: use http
   sites, or Archaic. Mosaic shows GIF pictures; JPEG and PNG pictures
-  show as an icon.
+  show as an icon (Mosaic-pngjpeg can show them, but it crashes on
+  them). Mosaic-2.5 and xmosaic need IP addresses, not host names.
 - X11-Basic 1.00 shows each program line while it runs: put ECHO OFF
   as the first line of a program, as the examples do.
+- In /usr/lib/X11/xmdemos, motifanim and mre stop with UIL colour icon
+  errors, and pict needs a colour screen. The hebrew and kanji demos
+  ask for font names that ASV's fonts do not have, so they show the
+  default font. Apps > Motif Demos has the others.
 - No floppy drive and no sound yet.
 
 
