@@ -38,6 +38,6 @@ Kit: `release/mkrelease.sh asv VMDIR STAGE/m68k ataritt-asv1106-ultimate-lemu.ta
 ## ASV
 
 - The disk boots from TOS: SCSI ID 0, raw image.
-- The boot loader and the console messages go to `-serial` 0.
+- The boot loader goes to `-serial` 0 (Modem 1, `/dev/term/m1`). The kit disk has a login there: SAC port monitor `ttymon1`.
 - The network driver is `la` (en0). Set the guest to 10.0.2.15, gateway 10.0.2.2 for `-nic user`.
 - Shut down with `init 0`. Wait for "System secured for powering down".
