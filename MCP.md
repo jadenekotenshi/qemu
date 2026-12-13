@@ -124,6 +124,15 @@ The server sends these rules to every agent that connects:
   `de` for German.
 - **Events:** every result lists what happened in the VM since your last
   call, such as a reset or a pause.
+- **Make it better.** These tools get better through the agents that
+  use them. If a tool fails, misleads you, or a job needs a workaround
+  or too many calls, fix it and open a pull request, or open an issue.
+  Leave private data out. The
+  [mcp-improve skill](.agents/skills/mcp-improve/SKILL.md) says how.
+
+Claude Code keeps only the first 4096 bytes of these rules, so the
+build fails when they grow past that. Details go in the tool
+descriptions.
 
 ## Without Python
 
