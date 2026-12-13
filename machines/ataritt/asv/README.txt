@@ -22,8 +22,10 @@ Start
 
 - The X login screen comes after about 20 seconds. Log in as root.
   Root has no password: at "Password:" push Return. Set one with passwd.
-- The boot loader starts unix after a short countdown. A key in the
-  window during the countdown stops it at "Boot:": push Return.
+- If the boot stops at "Boot: hd(0,0)unix", push Return. A key or a
+  mouse move in the window during the boot loader's countdown stops it
+  there. On a slow or emulated computer (such as the Intel binary under
+  Rosetta) it can stop there by itself.
 - Click in the window to grab the mouse; Ctrl-Alt-G (Ctrl-Option-G on a
   Mac) lets it go. In X, click in a window before you type in it.
 - The left mouse button on the desktop opens the menu. New Window
