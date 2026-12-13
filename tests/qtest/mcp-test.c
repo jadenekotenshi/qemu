@@ -19,6 +19,9 @@
  * The telnet test plays a telnet server: "serial-connect" must answer
  * its options and take the telnet commands out of what it sends, and
  * what is typed must have IAC doubled and a lone CR followed by NUL.
+ * The bridge's "vm-wait" until port must answer the options of a
+ * telnetd that shows its login banner only then, and match expect on
+ * the text.
  *
  * The steps test runs several tools in one call over MCP: it must stop
  * at the first wait that is not met or the first error, and run nothing
@@ -5349,6 +5352,181 @@ static void test_bridge(void)
     g_assert(strstr(qdict_get_str(result, "instructions"), "screenshot"));
 }
 
+/* The bridge as a child, for calls that take a while */
+typedef struct Bridge {
+    GPid pid;
+    int in;
+    FILE *out;
+} Bridge;
+
+static void bridge_start(Bridge *b)
+{
+    char *argv[] = {
+        (char *)g_getenv("QTEST_QEMU_BINARY"), (char *)"-mcp-bridge", NULL
+    };
+    g_autoptr(GError) err = NULL;
+    int out;
+
+    g_assert(g_spawn_async_with_pipes(NULL, argv, NULL,
+                                      G_SPAWN_DO_NOT_REAP_CHILD, NULL, NULL,
+                                      &b->pid, &b->in, &out, NULL, &err));
+    g_assert_no_error(err);
+    b->out = fdopen(out, "r");
+    g_assert(b->out);
+}
+
+/* Send one request; returns the result of the reply */
+static QDict *bridge_call(Bridge *b, const char *line)
+{
+    g_autofree char *buf = NULL;
+    size_t cap = 0;
+    QDict *reply, *result;
+
+    g_assert(write(b->in, line, strlen(line)) == strlen(line));
+    g_assert(write(b->in, "\n", 1) == 1);
+    g_assert(getline(&buf, &cap, b->out) > 0);
+    reply = qobject_to(QDict, qobject_from_json(buf, &error_abort));
+    result = qdict_get_qdict(reply, "result");
+    g_assert(result);
+    qobject_ref(result);
+    qobject_unref(reply);
+    return result;
+}
+
+/* The text of content block @i of a tool result */
+static const char *bridge_text(QDict *result, int i)
+{
+    QListEntry *e;
+
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(result, "content"), e) {
+        if (!i--) {
+            return qdict_get_str(qobject_to(QDict, e->value), "text");
+        }
+    }
+    g_assert_not_reached();
+}
+
+static void bridge_stop(Bridge *b)
+{
+    int status;
+
+    close(b->in);               /* the client is done: the bridge ends */
+    fclose(b->out);
+    g_assert(waitpid(b->pid, &status, 0) == b->pid);
+    g_assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    g_spawn_close_pid(b->pid);
+}
+
+/* Wait for the client to hang up */
+static void telnet_drain(TelnetServer *ts, int fd)
+{
+    char buf[64];
+    ssize_t n;
+
+    while ((n = recv(fd, buf, sizeof(buf), 0)) > 0) {
+        /* more answers do no harm */
+    }
+    if (n < 0 && !ts->failed) {
+        ts->failed = g_strdup("vm-wait did not close the connection");
+    }
+}
+
+/*
+ * A telnetd that shows its login banner only after its options are
+ * answered, as BSD telnetd does.  The first time, it never does.
+ */
+static gpointer telnet_banner_server(gpointer opaque)
+{
+    TelnetServer *ts = opaque;
+    int fd = telnet_accept(ts->fd);
+
+    TN_SEND(fd, TN_IAC TN_DO TN_TTYPE);
+    TN_EXPECT(ts, fd, "first try's option answer", TN_IAC TN_WILL TN_TTYPE);
+    telnet_drain(ts, fd);
+    close(fd);
+    if (ts->failed) {
+        return NULL;
+    }
+
+    fd = telnet_accept(ts->fd);
+    TN_SEND(fd, TN_IAC TN_DO TN_TTYPE TN_IAC TN_DO TN_NAWS);
+    if (!TN_EXPECT(ts, fd, "option answers",
+                   TN_IAC TN_WILL TN_TTYPE TN_IAC TN_WONT TN_NAWS)) {
+        goto out;
+    }
+    TN_SEND(fd, TN_IAC TN_SB TN_TTYPE "\x01" TN_IAC TN_SE);
+    if (!TN_EXPECT(ts, fd, "terminal type",
+                   TN_IAC TN_SB TN_TTYPE "\x00" "VT100" TN_IAC TN_SE)) {
+        goto out;
+    }
+    /* more options, with the banner in the same packet */
+    TN_SEND(fd, TN_IAC TN_WILL TN_ECHO TN_IAC TN_WILL TN_SGA
+                "\r\n\r\nUNIX System V\r\n\r\nlogin: ");
+    if (TN_EXPECT(ts, fd, "answers before the banner",
+                  TN_IAC TN_DO TN_ECHO TN_IAC TN_DO TN_SGA)) {
+        telnet_drain(ts, fd);
+    }
+out:
+    close(fd);
+    return NULL;
+}
+
+/*
+ * vm-wait until port with expect on a telnet port: it must answer the
+ * options, or the server never shows the text expect waits for
+ */
+static void test_bridge_wait_telnet(void)
+{
+    TelnetServer ts = { 0 };
+    Bridge b;
+    g_autofree char *call = NULL;
+    g_autoptr(QDict) json = NULL;
+    QDict *ret;
+
+    ts.fd = telnet_listen(&ts.port, true);
+    ts.thread = g_thread_new("telnet", telnet_banner_server, &ts);
+    bridge_start(&b);
+
+    /* options answered, but no text: the timeout says so */
+    call = g_strdup_printf("{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\":"
+                           " \"tools/call\", \"params\": {\"name\":"
+                           " \"vm-wait\", \"arguments\": {\"until\":"
+                           " \"port\", \"port\": %d, \"expect\": \"login:\","
+                           " \"timeout-ms\": 1500}}}", ts.port);
+    ret = bridge_call(&b, call);
+    g_test_message("vm-wait: %s", bridge_text(ret, 0));
+    g_assert(!qdict_get_bool(ret, "isError"));
+    g_assert(strstr(bridge_text(ret, 0), "a telnet server; vm-wait answered"
+                                         " its options, but no text came"));
+    qobject_unref(ret);
+
+    g_free(call);
+    call = g_strdup_printf("{\"jsonrpc\": \"2.0\", \"id\": 2, \"method\":"
+                           " \"tools/call\", \"params\": {\"name\":"
+                           " \"vm-wait\", \"arguments\": {\"until\":"
+                           " \"port\", \"port\": %d, \"expect\": \"login:\","
+                           " \"timeout-ms\": 20000}}}", ts.port);
+    ret = bridge_call(&b, call);
+    g_test_message("vm-wait: %s", bridge_text(ret, 0));
+    g_assert(!qdict_get_bool(ret, "isError"));
+    json = qobject_to(QDict, qobject_from_json(bridge_text(ret, 1),
+                                               &error_abort));
+    g_assert(qdict_get_bool(json, "done"));
+    g_assert(qdict_get_bool(json, "telnet"));
+    g_assert_cmpint(qdict_get_int(json, "tries"), ==, 1);
+    g_assert_cmpstr(qdict_get_str(json, "answer"), ==,
+                    "\\r\\n\\r\\nUNIX System V\\r\\n\\r\\nlogin: ");
+    qobject_unref(ret);
+
+    bridge_stop(&b);
+    g_thread_join(ts.thread);
+    close(ts.fd);
+    if (ts.failed) {
+        g_test_message("telnet server: %s", ts.failed);
+        g_assert_not_reached();
+    }
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -5365,6 +5543,7 @@ int main(int argc, char **argv)
     }
 
     qtest_add_func("/mcp/bridge", test_bridge);
+    qtest_add_func("/mcp/bridge/wait-telnet", test_bridge_wait_telnet);
 
     qtest_add_func("/mcp/keys", test_keys);
     qtest_add_func("/mcp/screen/change", test_screen_change);

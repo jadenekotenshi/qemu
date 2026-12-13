@@ -215,6 +215,143 @@ GString *mcp_unescape(const char *text)
     return s;
 }
 
+enum {
+    T_SE = 240, T_SB = 250, T_WILL = 251, T_WONT = 252, T_DO = 253,
+    T_DONT = 254, T_IAC = MCP_TELNET_IAC,
+};
+
+enum { OPT_ECHO = 1, OPT_SGA = 3, OPT_TTYPE = 24 };
+enum { TTYPE_IS = 0, TTYPE_SEND = 1 };
+
+enum { RX_DATA, RX_CR, RX_IAC, RX_OPT, RX_SB, RX_SB_IAC };
+
+void mcp_telnet_rx_reset(McpTelnetRx *rx)
+{
+    memset(rx, 0, sizeof(*rx));
+    rx->state = RX_DATA;
+}
+
+static void mcp_telnet_reply(GByteArray *reply, uint8_t cmd, uint8_t opt)
+{
+    uint8_t r[3] = { T_IAC, cmd, opt };
+
+    g_byte_array_append(reply, r, sizeof(r));
+}
+
+/*
+ * Answer a request only when it changes something, so the two ends
+ * cannot keep answering each other (RFC 854).
+ */
+static void mcp_telnet_option(McpTelnetRx *rx, uint8_t cmd, uint8_t opt,
+                              GByteArray *reply)
+{
+    switch (cmd) {
+    case T_DO:
+        if (!rx->us[opt]) {
+            rx->us[opt] = opt == OPT_TTYPE || opt == OPT_SGA;
+            mcp_telnet_reply(reply, rx->us[opt] ? T_WILL : T_WONT, opt);
+        }
+        break;
+    case T_DONT:
+        if (rx->us[opt]) {
+            rx->us[opt] = false;
+            mcp_telnet_reply(reply, T_WONT, opt);
+        }
+        break;
+    case T_WILL:
+        if (!rx->him[opt]) {
+            rx->him[opt] = opt == OPT_ECHO || opt == OPT_SGA;
+            mcp_telnet_reply(reply, rx->him[opt] ? T_DO : T_DONT, opt);
+        }
+        break;
+    case T_WONT:
+        if (rx->him[opt]) {
+            rx->him[opt] = false;
+            mcp_telnet_reply(reply, T_DONT, opt);
+        }
+        break;
+    }
+}
+
+static void mcp_telnet_sub(McpTelnetRx *rx, GByteArray *reply)
+{
+    static const uint8_t ttype[] = {
+        T_IAC, T_SB, OPT_TTYPE, TTYPE_IS, 'V', 'T', '1', '0', '0', T_IAC, T_SE
+    };
+
+    if (rx->sb_len >= 2 && rx->sb[0] == OPT_TTYPE &&
+        rx->sb[1] == TTYPE_SEND && rx->us[OPT_TTYPE]) {
+        g_byte_array_append(reply, ttype, sizeof(ttype));
+    }
+}
+
+size_t mcp_telnet_rx(McpTelnetRx *rx, const uint8_t *buf, size_t len,
+                     uint8_t *text, GByteArray *reply)
+{
+    size_t n = 0, i;
+
+    for (i = 0; i < len; i++) {
+        uint8_t c = buf[i];
+
+        switch (rx->state) {
+        case RX_CR:
+            rx->state = RX_DATA;
+            if (c == 0) {
+                break;          /* CR NUL is a lone CR */
+            }
+            /* fall through */
+        case RX_DATA:
+            if (c == T_IAC) {
+                rx->state = RX_IAC;
+                break;
+            }
+            text[n++] = c;
+            if (c == '\r') {
+                rx->state = RX_CR;
+            }
+            break;
+        case RX_IAC:
+            rx->state = RX_DATA;
+            if (c == T_IAC) {
+                text[n++] = c;
+            } else if (c >= T_WILL) {
+                rx->cmd = c;
+                rx->state = RX_OPT;
+            } else if (c == T_SB) {
+                rx->sb_len = 0;
+                rx->state = RX_SB;
+            }
+            /* NOP, GA, DM, AYT and the like need nothing */
+            break;
+        case RX_OPT:
+            rx->state = RX_DATA;
+            mcp_telnet_option(rx, rx->cmd, c, reply);
+            break;
+        case RX_SB:
+            if (c == T_IAC) {
+                rx->state = RX_SB_IAC;
+            } else if (rx->sb_len < MCP_TELNET_SB_MAX) {
+                rx->sb[rx->sb_len++] = c;
+            }
+            break;
+        case RX_SB_IAC:
+            if (c == T_IAC) {
+                if (rx->sb_len < MCP_TELNET_SB_MAX) {
+                    rx->sb[rx->sb_len++] = c;
+                }
+                rx->state = RX_SB;
+                break;
+            }
+            rx->state = RX_DATA;
+            if (c == T_SE) {
+                mcp_telnet_sub(rx, reply);
+            }
+            break;
+        }
+    }
+    return n;
+}
+
 #ifdef _WIN32
 
 /*
