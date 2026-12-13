@@ -23,6 +23,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/cutils.h"
 #include "qemu/log.h"
 #include "qemu/timer.h"
 #include "qemu/error-report.h"
@@ -87,7 +88,7 @@ static void rtc_get_tm(AtariRTCState *s, struct tm *tm)
 
 static void rtc_set_tm(AtariRTCState *s, struct tm *tm)
 {
-    s->offset = (int64_t)timegm(tm) - host_seconds();
+    s->offset = (int64_t)mktimegm(tm) - host_seconds();
 }
 
 static uint8_t rtc_to_reg(AtariRTCState *s, int v)
@@ -463,7 +464,7 @@ static void rtc_realize(DeviceState *dev, Error **errp)
     rtc_load(s);
     /* the clock starts at the host's local time */
     localtime_r(&t, &tm);
-    s->offset = (int64_t)timegm(&tm) - t;
+    s->offset = (int64_t)mktimegm(&tm) - t;
 }
 
 static void rtc_init(Object *obj)
