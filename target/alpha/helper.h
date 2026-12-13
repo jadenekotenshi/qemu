@@ -78,6 +78,7 @@ DEF_HELPER_FLAGS_2(vax_cvtdg, TCG_CALL_NO_RWG, i64, env, i64)
 DEF_HELPER_FLAGS_2(vax_cvtgd, TCG_CALL_NO_RWG, i64, env, i64)
 
 DEF_HELPER_FLAGS_2(check_float_exceptions, TCG_CALL_NO_WG, void, env, i32)
+DEF_HELPER_FLAGS_2(arith_shadow_end, TCG_CALL_NO_WG, void, env, i32)
 DEF_HELPER_FLAGS_2(set_rounding_mode, TCG_CALL_NO_RWG, void, env, i32)
 DEF_HELPER_FLAGS_2(set_flush_zero, TCG_CALL_NO_RWG, void, env, i32)
 DEF_HELPER_FLAGS_2(set_fpcr, TCG_CALL_NO_RWG, void, env, i64)
@@ -85,5 +86,6 @@ DEF_HELPER_FLAGS_1(get_fpcr, TCG_CALL_NO_RWG_SE, i64, env)
 
 #ifndef CONFIG_USER_ONLY
 DEF_HELPER_4(nt_idle, void, env, i32, i32, i32)
-DEF_HELPER_6(osf_idle, void, env, i32, i32, i32, i32, i32)
+DEF_HELPER_7(osf_idle, void, env, i64, i64, i64, i64, i64, i64)
+DEF_HELPER_FLAGS_2(osf_idle_word, TCG_CALL_NO_WG, i32, env, i64)
 #endif

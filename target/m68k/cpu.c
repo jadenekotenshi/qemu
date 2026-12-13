@@ -481,6 +481,15 @@ static void m68k_cpu_realizefn(DeviceState *dev, Error **errp)
 
     m68k_cpu_init_gdb(cpu);
 
+#ifndef CONFIG_USER_ONLY
+    if (m68k_feature(&cpu->env, M68K_FEATURE_M68030)) {
+        /* address space 1: the page of a cleared-DF cycle, see mmu030.c */
+        m68k_mmu030_df_init(cpu);
+        cpu_address_space_init(cs, 0, "cpu-memory", cs->memory);
+        cpu_address_space_init(cs, 1, "cpu-df", cpu->df_mr);
+    }
+#endif
+
     cpu_reset(cs);
     qemu_init_vcpu(cs);
 
@@ -730,7 +739,14 @@ static const MonitorDef m68k_monitor_defs[] = {
 
 #include "hw/core/sysemu-cpu-ops.h"
 
+static int m68k_asidx_from_attrs(CPUState *cs, MemTxAttrs attrs)
+{
+    /* only the 68030's cleared-DF page has the attribute */
+    return attrs.secure;
+}
+
 static const struct SysemuCPUOps m68k_sysemu_ops = {
+    .asidx_from_attrs = m68k_asidx_from_attrs,
     .has_work = m68k_cpu_has_work,
     .translate_for_debug = m68k_cpu_translate_for_debug,
 #ifdef CONFIG_HMP
@@ -780,6 +796,7 @@ static void m68k_cpu_class_init(ObjectClass *c, const void *data)
     device_class_set_parent_realize(dc, m68k_cpu_realizefn,
                                     &mcc->parent_realize);
     device_class_set_props(dc, m68k_cpu_properties);
+    cc->max_as = 1;     /* 1: the 68030's page of a cleared-DF cycle */
     resettable_class_set_parent_phases(rc, NULL, m68k_cpu_reset_hold, NULL,
                                        &mcc->parent_phases);
 

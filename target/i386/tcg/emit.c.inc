@@ -1464,29 +1464,16 @@ static TCGv gen_bt_mask(DisasContext *s, X86DecodedInsn *decode)
 static void gen_bt_flags(DisasContext *s, X86DecodedInsn *decode, TCGv src,
                          TCGv count, TCGv mask)
 {
-    TCGv cf;
+    TCGv cf = tcg_temp_new();
 
     /*
-     * C is the result of the test, Z is unchanged, and the others
-     * are all undefined.
+     * C is the result of the test, Z is unchanged.  The SDM calls O, S, A
+     * and P undefined, but real processors leave them unchanged too, and
+     * code relies on that: OpenVMS x86-64 does "dec; bt; lahf; jg" and
+     * expects O from the DEC.  So keep every flag but C.
      */
-    if (s->cc_op == CC_OP_DYNAMIC || CC_OP_HAS_EFLAGS(s->cc_op)) {
-        /* Generate EFLAGS and replace the C bit.  */
-        cf = tcg_temp_new();
-        tcg_gen_setcond_tl(TCG_COND_TSTNE, cf, src, mask);
-        prepare_update_cf(decode, s, cf);
-    } else {
-        /*
-         * Z was going to be computed from the non-zero status of CC_DST.
-         * We can get that same Z value (and the new C value) by leaving
-         * CC_DST alone, setting CC_SRC, and using a CC_OP_SAR of the
-         * same width.
-         */
-        decode->cc_src = tcg_temp_new();
-        decode->cc_dst = cpu_cc_dst;
-        decode->cc_op = CC_OP_SARB + cc_op_size(s->cc_op);
-        tcg_gen_shr_tl(decode->cc_src, src, count);
-    }
+    tcg_gen_setcond_tl(TCG_COND_TSTNE, cf, src, mask);
+    prepare_update_cf(decode, s, cf);
 }
 
 static void gen_BT(DisasContext *s, X86DecodedInsn *decode)

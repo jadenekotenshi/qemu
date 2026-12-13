@@ -124,6 +124,15 @@ The server sends these rules to every agent that connects:
   `de` for German.
 - **Events:** every result lists what happened in the VM since your last
   call, such as a reset or a pause.
+- **Make it better.** These tools get better through the agents that
+  use them. If a tool fails, misleads you, or a job needs a workaround
+  or too many calls, fix it and open a pull request, or open an issue.
+  Leave private data out. The
+  [mcp-improve skill](.agents/skills/mcp-improve/SKILL.md) says how.
+
+Claude Code keeps only the first 4096 bytes of these rules, so the
+build fails when they grow past that. Details go in the tool
+descriptions.
 
 ## Without Python
 
@@ -190,6 +199,8 @@ Use these:
   itself (terminal type VT100), so the guest's telnetd needs no setup.
   When the guest ends the session, the serial tools say so at once;
   `serial-connect` again opens a new one on the same port name.
+  `vm-wait` until `port` answers the options the same way, so `expect`
+  `login:` on that port waits for the guest's login banner.
 - **A login in one call:** `steps` with this list types the user name,
   waits for the prompt and runs a command. If the prompt does not come,
   it stops there and says so. A command that fails does not stop it:

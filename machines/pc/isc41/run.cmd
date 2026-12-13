@@ -10,7 +10,7 @@ bin\windows-%arch%\qemu-system-i386.exe ^
  -M isapc,fd-bootchk=off -cpu 486 -m 16 ^
  -rtc base=localtime ^
  -global i8042.kbd-reply-us=1000 ^
- -vga none -device et3000 -device laserview ^
+ -vga none -device et4000,vgamem_mb=2 -device laserview ^
  -drive file=isc41.qcow2,if=none,id=hd0,format=qcow2 ^
  -device ide-hd,drive=hd0,bus=ide.0,unit=0,cyls=1024,heads=16,secs=63,bios-chs-trans=none,cmd-during-drq=on,cmd-delay-us=1000 ^
  -drive if=floppy,index=0,id=fd0 -global isa-fdc.fallback=144 ^

@@ -18,7 +18,10 @@
 #include "cpu.h"
 #include "internals.h"
 #include "accel/tcg/cpu-loop.h"
+#include "accel/tcg/probe.h"
 #include "exec/helper-proto.h"
+#include "exec/tlb-flags.h"
+#include "qemu/bswap.h"
 #include "system/memory.h"
 #include "trace.h"
 
@@ -123,42 +126,71 @@ void HELPER(nt_idle)(CPUAlphaState *env, uint32_t dpc, uint32_t next,
 }
 
 /*
- * DEC OSF/1's idle_thread() spins at IPL 0 on five words: a hook flag
+ * DEC OSF/1's idle_thread() spins at IPL 0 on a few words: a hook flag
  * (the loop calls the hook while it is set), the next thread (a quad),
- * two run queue counts and a context switch flag. ld0 to ld4 are the
- * ldl and ldq instructions that load them. With all of them 0 and no
- * interrupt pending there is no work: halt until the next interrupt.
+ * two run queue counts and a context switch flag; V3.0 also a page
+ * zeroing flag. w0 to w5 say where they are (OSF_IDLE_WORD). With all
+ * of them 0 and no interrupt pending there is no work: halt until the
+ * next interrupt.
  */
-static bool osf_idle_zero(CPUAlphaState *env, uint32_t insn)
+static bool osf_idle_zero(CPUAlphaState *env, uint64_t word)
 {
-    uint64_t va = nt_idle_addr(env, insn);
-    MemTxResult res;
+    int reg = extract64(word, 32, 5);
+    bool quad = extract64(word, 37, 1);
+    uint64_t va;
     uint64_t val;
+    MemTxResult res;
+    void *host;
+    int flags;
 
-    /* OSF/1 keeps its data in KSEG, the superpage of physical memory */
-    if ((va >> 41) != 0x7ffffe || (va & 3)) {
+    if (reg == 31) {
+        return true;
+    }
+    va = (env->gpregs[reg] & ~extract64(word, 40, 16)) + (int32_t)word;
+    if (va & (quad ? 7 : 3)) {
         return false;
     }
-    va &= MAKE_64BIT_MASK(0, 34);
-    if (extract32(insn, 26, 6) == 0x29) {           /* ldq */
-        val = address_space_ldq_le(env_cpu(env)->as, va,
-                                   MEMTXATTRS_UNSPECIFIED, &res);
-    } else {
-        val = address_space_ldl_le(env_cpu(env)->as, va,
-                                   MEMTXATTRS_UNSPECIFIED, &res);
+
+    /* Most of it is in KSEG, the superpage of physical memory */
+    if ((va >> 41) == 0x7ffffe) {
+        va &= MAKE_64BIT_MASK(0, 34);
+        if (quad) {
+            val = address_space_ldq_le(env_cpu(env)->as, va,
+                                       MEMTXATTRS_UNSPECIFIED, &res);
+        } else {
+            val = address_space_ldl_le(env_cpu(env)->as, va,
+                                       MEMTXATTRS_UNSPECIFIED, &res);
+        }
+        return res == MEMTX_OK && val == 0;
     }
-    return res == MEMTX_OK && val == 0;
+
+    /*
+     * V3.0's context switch flag is on the kernel stack, in mapped kernel
+     * space. The loop reads it each round, so the TLB has it; don't fault.
+     */
+    flags = probe_access_flags(env, va, quad ? 8 : 4, MMU_DATA_LOAD,
+                               AlphaMMUIdx_Kernel, true, &host, 0);
+    if (!host || (flags & (TLB_INVALID_MASK | TLB_MMIO))) {
+        return false;
+    }
+    return (quad ? ldq_le_p(host) : ldl_le_p(host)) == 0;
 }
 
-void HELPER(osf_idle)(CPUAlphaState *env, uint32_t ld0, uint32_t ld1,
-                      uint32_t ld2, uint32_t ld3, uint32_t ld4)
+/* Whether the word is 0, for the words that do not fit helper_osf_idle() */
+uint32_t HELPER(osf_idle_word)(CPUAlphaState *env, uint64_t word)
+{
+    return osf_idle_zero(env, word);
+}
+
+void HELPER(osf_idle)(CPUAlphaState *env, uint64_t w0, uint64_t w1,
+                      uint64_t w2, uint64_t w3, uint64_t w4, uint64_t w5)
 {
     CPUState *cs = env_cpu(env);
 
     if (!alpha_idle_enabled(env) ||
-        !osf_idle_zero(env, ld0) || !osf_idle_zero(env, ld1) ||
-        !osf_idle_zero(env, ld2) || !osf_idle_zero(env, ld3) ||
-        !osf_idle_zero(env, ld4)) {
+        !osf_idle_zero(env, w0) || !osf_idle_zero(env, w1) ||
+        !osf_idle_zero(env, w2) || !osf_idle_zero(env, w3) ||
+        !osf_idle_zero(env, w4) || !osf_idle_zero(env, w5)) {
         return;
     }
     if (alpha_idle_poll(env)) {

@@ -78,7 +78,11 @@ static const char vm_wait_tool[] =
     " host sends an answer, such as a port that hostfwd forwards to the"
     " guest; for a server that waits for the client to talk first (rsh,"
     " http), give send. It connects from a source port below 1024 when"
-    " this host allows it, as rshd wants.\","
+    " this host allows it, as rshd wants. A telnet server (its first"
+    " bytes are IAC) gets its options answered as serial-connect does"
+    " (terminal type VT100), so that it goes on to its banner; expect"
+    " then matches the text that follows, without the telnet commands,"
+    " such as a login prompt.\","
     "\"inputSchema\":{\"type\":\"object\",\"properties\":{"
     "\"vm\":{\"type\":\"string\",\"description\":\"until up and gone: the"
     " VM, a name or PID\"},"
@@ -95,8 +99,8 @@ static const char vm_wait_tool[] =
     " send once connected; \\\\r, \\\\n, \\\\t, \\\\\\\\ and \\\\xHH are"
     " escapes\"},"
     "\"expect\":{\"type\":\"string\",\"description\":\"until port: a"
-    " regular expression that the answer must match (default: any"
-    " answer)\"},"
+    " regular expression that the answer must match; from a telnet"
+    " server, the text after its options (default: any answer)\"},"
     "\"timeout-ms\":{\"type\":\"integer\",\"description\":\"give up after"
     " this long, at most 1500000, 25 minutes (default: 30000)\"}}},"
     "\"annotations\":{\"destructiveHint\":false,\"openWorldHint\":true}}";
@@ -1274,7 +1278,10 @@ typedef struct Wait {
     guint fd_watch;
     bool connected;
     bool reserved;              /* from a source port below 1024 */
-    GString *answer;
+    GString *answer;            /* without telnet commands */
+    size_t got;                 /* bytes this try got, telnet commands too */
+    bool telnet;                /* this try's server speaks telnet */
+    McpTelnetRx telnet_rx;
     int tries;
     char *last;                 /* what the last try saw */
     char *heard;                /* the last answer that did not match */
@@ -1541,30 +1548,68 @@ static char *port_no_answer(Wait *w)
 {
     g_autofree char *shown = NULL;
 
-    if (!w->answer->len) {
+    if (!w->got) {
         return g_strdup_printf("it took the connection but sent nothing in"
                                " %.1f s: the guest may not answer yet, or"
                                " the server waits for the client to talk"
                                " first (give send)",
                                (now_ms() - w->try_start_ms) / 1000.0);
     }
+    if (!w->answer->len) {
+        return g_strdup_printf("it is a telnet server; vm-wait answered its"
+                               " options, but no text came after them in"
+                               " %.1f s: the guest may not be ready yet",
+                               (now_ms() - w->try_start_ms) / 1000.0);
+    }
     shown = show_bytes(w->answer->str, w->answer->len, PORT_SHOW_MAX);
-    return g_strdup_printf("it answered \"%s\", which does not match"
-                           " expect", shown);
+    return g_strdup_printf("it answered \"%s\"%s, which does not match"
+                           " expect", shown,
+                           w->telnet ? " after its telnet options" : "");
 }
 
 static void port_succeed(Wait *w)
 {
     g_autofree char *shown = show_bytes(w->answer->str, w->answer->len,
                                         PORT_SHOW_MAX);
-    g_autofree char *text = g_strdup_printf("%s answered after %.1f s (try"
-                                            " %d): \"%s\"", w->target,
-                                            wait_secs(w), w->tries, shown);
+    g_autofree char *text = NULL;
     QDict *json = qdict_new();
 
+    if (!w->telnet) {
+        text = g_strdup_printf("%s answered after %.1f s (try %d): \"%s\"",
+                               w->target, wait_secs(w), w->tries, shown);
+    } else if (w->answer->len) {
+        text = g_strdup_printf("%s answered after %.1f s (try %d): \"%s\""
+                               " (a telnet server: vm-wait answered its"
+                               " options and took them out)", w->target,
+                               wait_secs(w), w->tries, shown);
+    } else {
+        text = g_strdup_printf("%s answered after %.1f s (try %d) with"
+                               " telnet options: a telnet server listens",
+                               w->target, wait_secs(w), w->tries);
+    }
     qdict_put_str(json, "answer", shown);
     qdict_put_int(json, "tries", w->tries);
+    if (w->telnet) {
+        qdict_put_bool(json, "telnet", true);
+    }
     wait_done(w, true, text, json);
+}
+
+/*
+ * A telnet server waits for answers to its options before it shows its
+ * banner: answer them, and keep only the text.  False if the answer
+ * could not be sent.
+ */
+static bool port_telnet(Wait *w, int fd, const char *buf, size_t len)
+{
+    g_autofree uint8_t *text = g_malloc(len);
+    g_autoptr(GByteArray) reply = g_byte_array_new();
+    size_t n = mcp_telnet_rx(&w->telnet_rx, (const uint8_t *)buf, len, text,
+                             reply);
+
+    g_string_append_len(w->answer, (const char *)text, n);
+    return !reply->len ||
+           sock_write_all(fd, (const char *)reply->data, reply->len);
 }
 
 static gboolean port_io(int fd, GIOCondition cond, gpointer opaque)
@@ -1605,26 +1650,38 @@ static gboolean port_io(int fd, GIOCondition cond, gpointer opaque)
         return G_SOURCE_REMOVE;
     }
 
-    n = sock_read(fd, buf, MIN(sizeof(buf),
-                                PORT_ANSWER_MAX - w->answer->len));
+    n = sock_read(fd, buf, MIN(sizeof(buf), PORT_ANSWER_MAX - w->got));
     if (n < 0 && (errno == EINTR || errno == EAGAIN)) {
         return G_SOURCE_CONTINUE;
     }
     if (n > 0) {
-        g_string_append_len(w->answer, buf, n);
+        if (!w->got && (uint8_t)buf[0] == MCP_TELNET_IAC) {
+            w->telnet = true;   /* no text protocol begins with 0xff */
+        }
+        w->got += n;
+        if (!w->telnet) {
+            g_string_append_len(w->answer, buf, n);
+        } else if (!port_telnet(w, fd, buf, n)) {
+            w->fd_watch = 0;
+            port_try_end(w, g_strdup_printf("the connection closed while"
+                                            " answering its telnet options:"
+                                            " %s", strerror(errno)));
+            return G_SOURCE_REMOVE;
+        }
         if (!w->expect ||
-            g_regex_match_full(w->expect, w->answer->str, w->answer->len, 0,
-                               0, NULL, NULL)) {
+            (w->answer->len &&
+             g_regex_match_full(w->expect, w->answer->str, w->answer->len, 0,
+                                0, NULL, NULL))) {
             w->fd_watch = 0;
             port_succeed(w);
             return G_SOURCE_REMOVE;
         }
-        if (w->answer->len < PORT_ANSWER_MAX) {
+        if (w->got < PORT_ANSWER_MAX) {
             return G_SOURCE_CONTINUE;
         }
     }
     w->fd_watch = 0;
-    if (!w->answer->len) {
+    if (!w->got) {
         port_try_end(w, g_strdup_printf("it took the connection and closed it"
                                         " after %" PRId64 " ms without a"
                                         " word: with QEMU user networking"
@@ -1683,6 +1740,9 @@ static void port_try_start(Wait *w)
     w->tries++;
     w->try_start_ms = now_ms();
     g_string_truncate(w->answer, 0);
+    w->got = 0;
+    w->telnet = false;
+    mcp_telnet_rx_reset(&w->telnet_rx);
     fd = qemu_socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
     if (fd < 0) {
         port_try_end(w, g_strdup_printf("cannot make a socket: %s",
@@ -1742,7 +1802,7 @@ static void wait_timeout(Wait *w)
         break;
     case WAIT_PORT:
         /* a try still going says more, unless it only just began */
-        if (w->fd >= 0 && (w->answer->len || !w->last)) {
+        if (w->fd >= 0 && (w->got || !w->last)) {
             port_try_end(w, w->connected ? port_no_answer(w)
                             : g_strdup_printf("connecting to %s did not"
                                               " finish", w->target));

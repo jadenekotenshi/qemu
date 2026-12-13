@@ -2,7 +2,7 @@
 
 <!-- Copyright (c) 2026 Natalia Portillo <claunia@claunia.com> -->
 
-These scripts build QEMU once for all the kits: the eleven binaries the
+These scripts build QEMU once for all the kits: the thirteen binaries the
 kits use, for macOS, Linux and Windows, each on x86-64 and on ARM64.
 Each machine's own `release/`
 folder then packs its kits from that one build. Without them, each of
@@ -19,17 +19,20 @@ compiles the same code 15 times, with slightly different features.
 | qemu-system-ppc | machten414mac99 | `../mac99/release/mkrelease.sh` |
 | qemu-system-ppc | beos11d7bebox, beos11d71bebox, beosdr8bebox, beosprbebox, beospr2bebox, beosr3bebox, beosr4bebox, beosr45bebox, beosr5bebox | `../bebox/release/mkrelease.sh` |
 | qemu-system-ppc64 | aix53pseries, aix61pseries, aix71pseries, aix72pseries, aix73pseries | `../pseries/release/mkrelease.sh` |
-| qemu-system-alpha | nt31axp, nt351axp, nt40axp, vms15axp | `../jensen/release/pack.sh` |
+| qemu-system-alpha | nt31axp, nt351axp, nt40axp, vms15axp, osf20axp, osf30axp, osf32baxp, osf32caxp, osf32gaxp | `../jensen/release/pack.sh` |
 | qemu-system-mips64el | nt31mips, nt351-jazz, nt351-rm200, nt4-jazz, nt4-rm200, nt4-rm200-smp, nt4srv-rm300-smp4 | `../rm200/release/pack.sh` |
 | qemu-system-mips64 | sinixn545 | `../rm200/release/pack.sh` |
 | qemu-system-hppa | hpux1020b160l, hpux905-715, hpux907-715, hpux1100b160l, hpux11v1b160l, hpux11v2c3700, hpux11v3a400 | `../hppa/release/mkrelease.sh` |
 | qemu-system-i386 | nt31x86, nt351x86, nt40x86, aix13ps2, aix13ps2-tcf, dellunix22, dgux420x86, sinixz542, unixware10x86, xenix234x86, 386ix20x86 | `../pc/release/pack.sh` |
 | qemu-system-sparc | sunos414 | `../sun4m/release/mkrelease.sh` |
+| qemu-system-sparc64 | sol7-ultra, sol8-ultra, sol9-ultra | `../sun4u/release/mkrelease.sh` |
 | qemu-system-m68k | aux311q800, machten23q800 | `../q800/release/mkrelease.sh` |
 | qemu-system-m68k | hpux910-hp9k370 | `../hp300/release/mkrelease.sh` |
+| qemu-system-m68k | ataritt-asv1106-ultimate | `../ataritt/release/mkrelease.sh` |
 | qemu-system-m68k | ns08computer, ns09computer, ns10computer, ns10acomputer, ns20cube, ns21color, ns22computer, ns30station, ns31turbo, ns32cube, ns33station, ns33turbocolor, os40cubeturbo, os42color | `../next/release/mkrelease.sh` |
 | qemu-system-ia64 | hpux11v3rx2660, openvms84rx2660, w2k3ia64, w2k8ia64, aix51i2000, hpux1120i2000 | `../ia64/release/mkrelease.sh` |
 | qemu-system-arm | ar120a420, ro200a3000, riscix121r140, riscix121a540, ro310a5000, ro350rpc600, ro360rpc700, ro371rpcsa | `../acorn/release/mkrelease.sh` |
+| qemu-system-x86_64 | vms923x86 (private: not for osarchive) | `../pc/release/pack.sh` |
 
 Run them on an Apple Silicon Mac with Homebrew, Rosetta and Docker. The
 Linux and Windows builds run in Docker. The Intel Mac build is
@@ -70,7 +73,8 @@ commit.
 - Each binary has every feature that any of the five machine builds had,
   and the RDP server (`-rdp`, see `ui/rdp/README.md`).
   qemu-system-hppa, qemu-system-i386, qemu-system-sparc,
-  qemu-system-m68k, qemu-system-ia64 and qemu-system-arm get the same set.
+  qemu-system-sparc64, qemu-system-m68k, qemu-system-ia64,
+  qemu-system-x86_64 and qemu-system-arm get the same set.
 - `build-mac.sh` prints the oldest macOS the binaries run on
   (`needs macOS ... (arm64)`, `needs macOS ... (x86_64)`). The kit
   READMEs must say the same.
@@ -126,7 +130,7 @@ from Rosetta. Check both macOS lists against the macOS baseline.
     sh stage.sh OUT STAGE
 
 `stage.sh` makes `STAGE` new. `STAGE/i386`, `STAGE/ppc`, `STAGE/ppc64`, `STAGE/alpha`,
-`STAGE/hppa`, `STAGE/sparc`, `STAGE/m68k`, `STAGE/ia64` and `STAGE/arm` each hold only their own binary, in the six
+`STAGE/hppa`, `STAGE/sparc`, `STAGE/sparc64`, `STAGE/m68k`, `STAGE/ia64`, `STAGE/x86_64` and `STAGE/arm` each hold only their own binary, in the six
 platform folders. `STAGE/mips` links to the six platform folders of
 `OUT`. Give the pack scripts
 these folders in place of their own build, for example:
@@ -150,6 +154,7 @@ these folders in place of their own build, for example:
     sh ../pc/release/pack.sh sinixz VMDIR STAGE/i386 sinixz542-lemu.tar.lz
     sh ../pc/release/pack.sh unixware10 VMDIR STAGE/i386 unixware10x86-lemu.tar.lz
     sh ../pc/release/pack.sh xenix234 VMDIR STAGE/i386 xenix234x86-lemu.tar.lz
+    sh ../pc/release/pack.sh vms923 VMDIR STAGE/x86_64 vms923x86-lemu.tar.lz
     sh ../rm200/release/pack.sh KITDIR qemu-system-mips64el STAGE/mips nt4-rm200-lemu.tar.lz
     sh ../hppa/release/mkrelease.sh hpux1020 VMDIR STAGE/hppa hpux1020b160l-lemu.tar.lz
     sh ../hppa/release/mkrelease.sh hpux905 VMDIR STAGE/hppa hpux905-715-lemu.tar.lz
@@ -159,10 +164,12 @@ these folders in place of their own build, for example:
     sh ../hppa/release/mkrelease.sh hpux11v2 VMDIR STAGE/hppa hpux11v2c3700-lemu.tar.lz
     sh ../hppa/release/mkrelease.sh hpux11v3 VMDIR STAGE/hppa hpux11v3a400-lemu.tar.lz
     sh ../sun4m/release/mkrelease.sh sunos414 VMDIR STAGE/sparc sunos414-lemu.tar.lz
+    sh ../sun4u/release/mkrelease.sh sol9 VMDIR STAGE/sparc64 sol9-ultra-lemu.tar.lz
     sh ../q800/release/mkrelease.sh aux311 VMDIR STAGE/m68k aux311q800-lemu.tar.lz
     sh ../q800/release/mkrelease.sh machten23 VMDIR STAGE/m68k machten23q800-lemu.tar.lz
     sh ../mac99/release/mkrelease.sh machten414 VMDIR STAGE/ppc machten414mac99-lemu.tar.lz
     sh ../next/release/mkrelease.sh ns33station VMDIR STAGE/m68k ns33station-lemu.tar.lz
+    sh ../ataritt/release/mkrelease.sh asv VMDIR STAGE/m68k ataritt-asv1106-ultimate-lemu.tar.lz
     sh ../ia64/release/mkrelease.sh hpux1131 VMDIR STAGE/ia64 hpux11v3rx2660-lemu.tar.lz
     sh ../ia64/release/mkrelease.sh hpux1120 VMDIR STAGE/ia64 hpux1120i2000-lemu.tar.lz
 

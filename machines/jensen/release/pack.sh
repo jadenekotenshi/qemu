@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Pack a Jensen kit: the disk, flash, NVRAM and firmware from VMDIR,
 # run.sh, run.cmd and README.txt from ../GUEST, the binaries from BINDIR
-# usage: pack.sh nt31|nt40|nt351|vms15 VMDIR BINDIR OUT.tar.lz
+# usage: pack.sh nt31|nt40|nt351|vms15|osf20|osf30|osf32b|osf32c|osf32g VMDIR BINDIR OUT.tar.lz
 #   VMDIR   holds GUEST.qcow2, feprom0.bin, feprom1.bin, rtc.bin,
 #           fw/jensen-v2.2.bin and, for NT, fw/9gxe-dec.bin; it is only read
 #   BINDIR  the OUT folder of the build scripts
 set -e
-[ $# -eq 4 ] || { echo "usage: $0 nt31|nt40|nt351|vms15 VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
+[ $# -eq 4 ] || { echo "usage: $0 nt31|nt40|nt351|vms15|osf20|osf30|osf32b|osf32c|osf32g VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 top=$(cd "$here/../../.." && pwd)
 g=$1 vm=$2 bin=$3
@@ -49,6 +49,14 @@ case $g in vms*)
     cp "$top/pc-bios/vgabios-cirrus.bin" "$r/bin/share/qemu/"
     cp "$top/pc-bios/vgabios-cirrus.bin" "$r/bin/windows-x86_64/share/"
     cp "$top/pc-bios/vgabios-cirrus.bin" "$r/bin/windows-arm64/share/"
+    ;;
+# the QVision (OSF/1) runs the standard VGA BIOS, also looked up by name
+osf*)
+    mkdir -p "$r/bin/windows-x86_64/share"
+    mkdir -p "$r/bin/windows-arm64/share"
+    cp "$top/pc-bios/vgabios.bin" "$r/bin/share/qemu/"
+    cp "$top/pc-bios/vgabios.bin" "$r/bin/windows-x86_64/share/"
+    cp "$top/pc-bios/vgabios.bin" "$r/bin/windows-arm64/share/"
     ;;
 esac
 

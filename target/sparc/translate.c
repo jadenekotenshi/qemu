@@ -1578,6 +1578,7 @@ typedef enum {
     GET_ASI_SHORT,
     GET_ASI_BCOPY,
     GET_ASI_BFILL,
+    GET_ASI_PST,
 } ASIType;
 
 typedef struct {
@@ -1726,6 +1727,12 @@ static DisasASI resolve_asi(DisasContext *dc, int asi, MemOp memop)
         case ASI_FL16_S:
         case ASI_FL16_SL:
         case ASI_MON_S:
+        case ASI_PST8_S:
+        case ASI_PST8_SL:
+        case ASI_PST16_S:
+        case ASI_PST16_SL:
+        case ASI_PST32_S:
+        case ASI_PST32_SL:
             if (mem_idx == MMU_USER_IDX) {
                 mem_idx = MMU_USER_SECONDARY_IDX;
             } else if (mem_idx == MMU_KERNEL_IDX) {
@@ -1814,6 +1821,21 @@ static DisasASI resolve_asi(DisasContext *dc, int asi, MemOp memop)
         case ASI_FL16_PL:
             memop = MO_BEUW;
             type = GET_ASI_SHORT;
+            break;
+        case ASI_PST8_P:
+        case ASI_PST8_S:
+        case ASI_PST8_PL:
+        case ASI_PST8_SL:
+        case ASI_PST16_P:
+        case ASI_PST16_S:
+        case ASI_PST16_PL:
+        case ASI_PST16_SL:
+        case ASI_PST32_P:
+        case ASI_PST32_S:
+        case ASI_PST32_PL:
+        case ASI_PST32_SL:
+            memop = MO_BEUQ;
+            type = GET_ASI_PST;
             break;
         }
         /* The little-endian asis all have bit 3 set.  */
@@ -4742,10 +4764,60 @@ TRANS(LDFA, 64, do_ld_fpr, a, MO_32)
 TRANS(LDDFA, 64, do_ld_fpr, a, MO_64)
 TRANS(LDQFA, 64, do_ld_fpr, a, MO_128)
 
+#ifdef TARGET_SPARC64
+static bool asi_is_pst(int asi)
+{
+    return (asi & 0xf0) == 0xc0 && (asi & 7) <= 5;
+}
+
+/*
+ * VIS partial store: stda %fN, [rs1] rs2, ASI_PST*.  The address is
+ * R[rs1] alone; R[rs2] holds the mask of the elements to write.  The
+ * Ultra 5 has one CPU, so a read, a merge and a write of the doubleword
+ * do the job.  Little-endian ASIs store the merged doubleword swapped.
+ */
+static bool do_st_pst(DisasContext *dc, arg_r_r_ri_asi *a, int asi)
+{
+    static const uint8_t esize[3] = { 1, 2, 4 };
+    TCGv addr = gen_ldst_addr(dc, a->rs1, true, 0);
+    TCGv_i64 bm, old, d;
+    DisasASI da;
+
+    if (gen_trap_ifnofpu(dc) || gen_trap_iffppending(dc, addr, 7)) {
+        return true;
+    }
+    da = resolve_asi(dc, asi, MO_BEUQ);
+    if (da.type == GET_ASI_EXCP) {
+        return advance_pc(dc);
+    }
+    bm = tcg_temp_new_i64();
+    gen_helper_pst_mask(bm, gen_load_gpr(dc, a->rs2_or_imm & 31),
+                        tcg_constant_i32(esize[(asi >> 1) & 3]));
+    old = tcg_temp_new_i64();
+    tcg_gen_qemu_ld_i64(old, addr, da.mem_idx, da.memop | MO_ALIGN);
+    d = tcg_temp_new_i64();
+    tcg_gen_and_i64(d, gen_load_fpr_D(dc, a->rd), bm);
+    tcg_gen_andc_i64(old, old, bm);
+    tcg_gen_or_i64(d, d, old);
+    tcg_gen_qemu_st_i64(d, addr, da.mem_idx, da.memop | MO_ALIGN);
+    return advance_pc(dc);
+}
+#endif
+
 static bool do_st_fpr(DisasContext *dc, arg_r_r_ri_asi *a, MemOp sz)
 {
-    TCGv addr = gen_ldst_addr(dc, a->rs1, a->imm, a->rs2_or_imm);
+    TCGv addr;
     DisasASI da;
+
+#ifdef TARGET_SPARC64
+    if (sz == MO_64 && a->asi != -1) {
+        int asi = a->asi < 0 ? dc->asi : a->asi;
+        if (asi_is_pst(asi)) {
+            return do_st_pst(dc, a, asi);
+        }
+    }
+#endif
+    addr = gen_ldst_addr(dc, a->rs1, a->imm, a->rs2_or_imm);
 
     if (addr == NULL) {
         return false;

@@ -3,11 +3,9 @@
  * Helpers for floating point instructions.
  *
  * Fixes applied:
- * 1. Added check_float_exceptions to all arithmetic operation macros
- * 2. Fixed inverted status flag condition in check_float_exceptions
- * 3. Removed incorrect infinity->invalid raise in ieee_input (IEEE mode)
- * 4. Fixed flush_to_zero to only require UNDZ, not UNFD+UNDZ
- * 5. Added check_float_exceptions to ieee_cvtst and ieee_cvtts
+ * 1. Fixed inverted status flag condition in check_float_exceptions
+ * 2. Removed incorrect infinity->invalid raise in ieee_input (IEEE mode)
+ * 3. Fixed flush_to_zero to only require UNDZ, not UNFD+UNDZ
  */
 
 #include "qemu/osdep.h"
@@ -128,6 +126,11 @@ static inline int alpha_exceptbits_summary(CPUAlphaState *env, uint32_t qual)
     if (unlikely(flags)) {
         ret = alpha_exceptbits_from_host(flags);
 
+        /* A denormal operand reports INV only: see ieee_input().  */
+        if (env->fp_denormal_input) {
+            ret &= R_ARITH_ISS_INV_MASK;
+        }
+
         /*
          * Deal with flag masks that certain instructions require.
          */
@@ -158,15 +161,20 @@ static inline int alpha_exceptbits_summary(CPUAlphaState *env, uint32_t qual)
 }
 
 /*
- * Check for exceptions after an IEEE operation.
+ * Check for exceptions after an IEEE operation. QUAL holds the
+ * instruction's qualifiers in bits 15:0, and in bits 31:16 its
+ * destination F register plus one (0: not known).
  */
 static void check_float_exceptions(CPUAlphaState *env, uint32_t qual,
                                   uintptr_t ra)
 {
+    int rc = (int)(qual >> 16) - 1;
     int flags, shifted;
     uint32_t status, mask;
     uint64_t iss = 0;
     bool swc = qual & QUAL_S;
+
+    qual &= 0xffff;
 
     status = alpha_fpcr_status(env);
     flags = alpha_exceptbits_summary(env, qual);
@@ -206,18 +214,49 @@ static void check_float_exceptions(CPUAlphaState *env, uint32_t qual,
         }
 
         alpha_env_reset_float_exceptions(env);
+
+        /*
+         * The 21064 takes arithmetic traps late: the instructions after
+         * the trigger go on until the trap shadow ends, at a TRAPB or
+         * EXCB, and the trap then names the instruction after that.
+         * Software completion depends on this: the OS walks back from
+         * there to the trigger, and the DEC OSF/1 V3.2B and V3.2C
+         * patches for PALcode 1.45 start one instruction further back.
+         * An instruction without /S traps at once, as before.
+         */
+        if (env->implver == IMPLVER_2106x && !alpha_is_pal(env) && rc >= 0) {
+            env->arith_pend_iss |= iss;
+            env->arith_pend_mask |= BIT_ULL(32 + rc);
+            if (qual & QUAL_S) {
+                CPUState *cs = env_cpu(env);
+
+                /* As cpu_interrupt() on its own CPU, without the BQL. */
+                cpu_set_interrupt(cs, CPU_INTERRUPT_ARITH);
+                qatomic_set(&cs->neg.icount_decr.u16.high, -1);
+                return;
+            }
+            env->arith_pend_adj = 4;
+            iss = env->arith_pend_iss;
+        }
         do_raise_exception_ra(env, EXCP_ARITH, syn_arith(iss), ra);
     }
 }
 
-static inline float64 ieee_input(float_status *fpst, float64 val, uint32_t qual,
-                                 bool is_cmp)
+static inline float64 ieee_input(CPUAlphaState *env, float64 val,
+                                 uint32_t qual, bool is_cmp)
 {
+    float_status *fpst = &env->fp_status;
+
     if (float64_is_denormal(val)) {
-        /* Denormals without /S raise an exception.  */
+        /*
+         * The 21064 has no denormal hardware: unless DNZ flushes it, a
+         * denormal operand traps with only INV set, and with /S the
+         * OS's software completion does the operation.
+         */
         if ((qual & QUAL_S) == 0 ||
             !get_flush_inputs_to_zero(fpst)) {
             float_raise(float_flag_invalid, fpst);
+            env->fp_denormal_input = true;
         }
         val = float64_squash_input_denormal(val, fpst);
     }
@@ -259,28 +298,17 @@ uint32_t HELPER(ieee_sts)(uint64_t f64)
     return ieee_register_to_single(f64);
 }
 
-/*
- * Fix: Added check_float_exceptions to ieee_cvtst.
- * Converting single->double can raise inexact or invalid
- * (e.g., signaling NaN input) which must be reported.
- */
 uint64_t HELPER(ieee_cvtst)(CPUAlphaState *env, uint64_t val, uint32_t qual)
 {
     float_status *fpst = &env->fp_status;
     float64 input, ret;
 
     alpha_env_reset_float_exceptions(env);
-    input = ieee_input(fpst, val, qual, false);
+    input = ieee_input(env, val, qual, false);
     ret = float32_to_float64(ieee_register_to_single(input), fpst);
-    check_float_exceptions(env, qual, GETPC());
     return ret;
 }
 
-/*
- * Fix: Added check_float_exceptions to ieee_cvtts.
- * Converting double->single can raise overflow, underflow,
- * or inexact which must be reported to the PALcode handler.
- */
 uint64_t HELPER(ieee_cvtts)(CPUAlphaState *env, uint64_t val, uint32_t qual)
 {
     float_status *fpst = &env->fp_status;
@@ -288,9 +316,8 @@ uint64_t HELPER(ieee_cvtts)(CPUAlphaState *env, uint64_t val, uint32_t qual)
     float32 ret;
 
     alpha_env_reset_float_exceptions(env);
-    input = ieee_input(fpst, val, qual, false);
+    input = ieee_input(env, val, qual, false);
     ret = float64_to_float32(input, fpst);
-    check_float_exceptions(env, qual, GETPC());
     return ieee_single_to_register(ret);
 }
 
@@ -309,7 +336,6 @@ uint64_t HELPER(ieee_cvtqt)(CPUAlphaState *env, uint64_t val, uint32_t qual)
 
     alpha_env_reset_float_exceptions(env);
     ret = int64_to_float64(val, &env->fp_status);
-    check_float_exceptions(env, qual, GETPC());
     return ret;
 }
 
@@ -334,16 +360,11 @@ uint64_t HELPER(ieee_cvttq)(CPUAlphaState *env, uint64_t val, uint32_t qual)
     int64_t ret;
 
     alpha_env_reset_float_exceptions(env);
-    input = ieee_input(fpst, val, qual, false);
+    input = ieee_input(env, val, qual, false);
     ret = float64_to_int64_modulo(input, mode, fpst);
     return ret;
 }
 
-/*
- * Fix: Added check_float_exceptions to all four comparison helpers.
- * Comparisons involving signaling NaNs must raise invalid operation.
- * Without the check, the exception was silently swallowed.
- */
 #define GEN_HELPER_FCMP(NAME, CMPFN)                        \
 uint64_t HELPER(NAME)(CPUAlphaState *env, uint64_t a,       \
                       uint64_t b, uint32_t qual)            \
@@ -352,14 +373,13 @@ uint64_t HELPER(NAME)(CPUAlphaState *env, uint64_t a,       \
     float64 lhs, rhs, ret;                                  \
                                                             \
     alpha_env_reset_float_exceptions(env);                  \
-    lhs = ieee_input(fpst, a, qual, true);                  \
-    rhs = ieee_input(fpst, b, qual, true);                  \
+    lhs = ieee_input(env, a, qual, true);                  \
+    rhs = ieee_input(env, b, qual, true);                  \
     if (CMPFN(lhs, rhs, fpst)) {                            \
         ret = float64_two;                                  \
     } else {                                                \
         ret = 0;                                            \
     }                                                       \
-    check_float_exceptions(env, qual, GETPC());             \
     return ret;                                             \
 }
 
@@ -369,18 +389,13 @@ GEN_HELPER_FCMP(ieee_cmptle, float64_le_quiet)
 GEN_HELPER_FCMP(ieee_cmptlt, float64_lt_quiet)
 
 /*
- * Fix: Added check_float_exceptions to all S-format binary
- * and unary operation macros.
- *
- * Without this, float32 arithmetic exceptions (overflow, underflow,
- * inexact, invalid, divbyzero) were never reported to the PALcode
- * ARITH handler. This meant:
- *   - Underflow producing denormals went undetected
- *   - Programs relying on SIGFPE or structured exception handling
- *     for FP faults (e.g., IE's error recovery paths) never
- *     received the signal and continued with corrupt values
- *   - Pinball physics calculations silently produced NaN/denormal
- *     results that propagated until causing an unrelated fault
+ * The IEEE helpers only compute the result and leave the exception
+ * flags in fp_status.  translate.c calls check_float_exceptions after
+ * the result is in the destination register, as on the hardware: the
+ * 21064 writes the register and traps after it, and the DEC OSF/1
+ * trap handler reads the result there.  A trap raised in here would
+ * leave the old value in the register, and these helpers are
+ * TCG_CALL_NO_RWG, so the CPU state would not be up to date either.
  */
 #define GEN_HELPER_BINOP_S(NAME, FN)                        \
 uint64_t HELPER(NAME)(CPUAlphaState *env, uint64_t a,       \
@@ -391,12 +406,11 @@ uint64_t HELPER(NAME)(CPUAlphaState *env, uint64_t a,       \
     float32 lhs, rhs, ret;                                  \
                                                             \
     alpha_env_reset_float_exceptions(env);                  \
-    input1 = ieee_input(fpst, a, qual, false);              \
-    input2 = ieee_input(fpst, b, qual, false);              \
+    input1 = ieee_input(env, a, qual, false);              \
+    input2 = ieee_input(env, b, qual, false);              \
     lhs = ieee_register_to_single(input1);                  \
     rhs = ieee_register_to_single(input2);                  \
     ret = FN(lhs, rhs, fpst);                               \
-    check_float_exceptions(env, qual, GETPC());             \
     return ieee_single_to_register(ret);                    \
 }
 
@@ -409,10 +423,9 @@ uint64_t HELPER(NAME)(CPUAlphaState *env, uint64_t a,       \
     float32 lhs, ret;                                       \
                                                             \
     alpha_env_reset_float_exceptions(env);                  \
-    input = ieee_input(fpst, a, qual, false);               \
+    input = ieee_input(env, a, qual, false);               \
     lhs = ieee_register_to_single(input);                   \
     ret = FN(lhs, fpst);                                    \
-    check_float_exceptions(env, qual, GETPC());             \
     return ieee_single_to_register(ret);                    \
 }
 
@@ -422,16 +435,6 @@ GEN_HELPER_BINOP_S(ieee_muls, float32_mul)
 GEN_HELPER_BINOP_S(ieee_divs, float32_div)
 GEN_HELPER_UNOP_S(ieee_sqrts, float32_sqrt)
 
-/*
- * Fix: Added check_float_exceptions to all T-format binary
- * and unary operation macros. Same reasoning as S-format above
- * but for float64 (double precision) operations.
- *
- * T-format ops are the primary path for most double-precision
- * math in Windows NT applications on Alpha. The missing exception
- * check here is the most likely direct cause of the Pinball and
- * early IE crashes described in the bug report.
- */
 #define GEN_HELPER_BINOP_T(NAME, FN)                        \
 uint64_t HELPER(NAME)(CPUAlphaState *env, uint64_t a,       \
                       uint64_t b, uint32_t qual)            \
@@ -440,10 +443,9 @@ uint64_t HELPER(NAME)(CPUAlphaState *env, uint64_t a,       \
     float64 lhs, rhs, ret;                                  \
                                                             \
     alpha_env_reset_float_exceptions(env);                  \
-    lhs = ieee_input(fpst, a, qual, false);                 \
-    rhs = ieee_input(fpst, b, qual, false);                 \
+    lhs = ieee_input(env, a, qual, false);                 \
+    rhs = ieee_input(env, b, qual, false);                 \
     ret = FN(lhs, rhs, fpst);                               \
-    check_float_exceptions(env, qual, GETPC());             \
     return ret;                                             \
 }
 
@@ -455,9 +457,8 @@ uint64_t HELPER(NAME)(CPUAlphaState *env, uint64_t a,       \
     float64 lhs, ret;                                       \
                                                             \
     alpha_env_reset_float_exceptions(env);                  \
-    lhs = ieee_input(fpst, a, qual, false);                 \
+    lhs = ieee_input(env, a, qual, false);                 \
     ret = FN(lhs, fpst);                                    \
-    check_float_exceptions(env, qual, GETPC());             \
     return ret;                                             \
 }
 
@@ -470,6 +471,19 @@ GEN_HELPER_UNOP_T(ieee_sqrtt, float64_sqrt)
 void HELPER(check_float_exceptions)(CPUAlphaState *env, uint32_t qual)
 {
     check_float_exceptions(env, qual, GETPC());
+}
+
+/*
+ * The end of a 21064 trap shadow (TRAPB or EXCB: ADJ 4; CALL_PAL: ADJ 0):
+ * take the arithmetic trap that waits for it.
+ */
+void HELPER(arith_shadow_end)(CPUAlphaState *env, uint32_t adj)
+{
+    if (unlikely(env->arith_pend_iss)) {
+        env->arith_pend_adj = adj;
+        do_raise_exception_ra(env, EXCP_ARITH,
+                              syn_arith(env->arith_pend_iss), GETPC());
+    }
 }
 
 void HELPER(set_rounding_mode)(CPUAlphaState *env, uint32_t val)
