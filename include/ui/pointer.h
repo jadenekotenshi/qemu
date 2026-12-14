@@ -101,6 +101,12 @@ bool coroutine_fn qemu_pointer_co_move_by(QemuConsole *con, QemuInputCtx *ctx,
  */
 void qemu_pointer_stir(QemuConsole *con);
 /*
+ * The pointer is at @x, @y, as the user saw it: take that, and do not
+ * look.  Fails on an absolute mouse, and off the screen.
+ */
+bool qemu_pointer_tell(QemuConsole *con, int x, int y,
+                       QemuPointerResult *res, Error **errp);
+/*
  * Find where the pointer really is and re-sync the model: from the
  * card's cursor if it has one, else by nudging the mouse and looking
  * for what moved.  *@how says which, for the user.

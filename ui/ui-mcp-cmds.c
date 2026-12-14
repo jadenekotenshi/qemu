@@ -2103,7 +2103,9 @@ McpScreenTextResult *qmp_screen_text(QObject *console, Error **errp)
 
 /* Pointer and wheel */
 
-McpInputResult *coroutine_fn qmp_pointer_locate(QObject *console,
+McpInputResult *coroutine_fn qmp_pointer_locate(bool has_x, int64_t x,
+                                                bool has_y, int64_t y,
+                                                QObject *console,
                                                 Error **errp)
 {
     QemuConsole *con = mcp_console(console, 0, errp);
@@ -2117,12 +2119,20 @@ McpInputResult *coroutine_fn qmp_pointer_locate(QObject *console,
     if (!con) {
         return NULL;
     }
-    if (!runstate_is_running()) {
+    if (has_x != has_y) {
+        error_setg(errp, "give both x and y, or neither");
+        return NULL;
+    }
+    if (has_x) {
+        if (!qemu_pointer_tell(con, x, y, &pr, errp)) {
+            return NULL;
+        }
+        how = "as you saw it; lemu did not look";
+    } else if (!runstate_is_running()) {
         error_setg(errp, "VM is paused (state %s); resume it first",
                    RunState_str(runstate_get()));
         return NULL;
-    }
-    if (!qemu_pointer_co_locate(con, ctx, &pr, &how, errp)) {
+    } else if (!qemu_pointer_co_locate(con, ctx, &pr, &how, errp)) {
         return NULL;
     }
     res = g_new0(McpInputResult, 1);

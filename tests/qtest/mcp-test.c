@@ -1069,6 +1069,44 @@ static void test_pointer_arrow(void)
 }
 
 /*
+ * When the user tells where the pointer is (the guest moved it, and
+ * nothing could find it), lemu takes that, and moves from there
+ */
+static void test_pointer_told(void)
+{
+    FakeGuest g;
+    QDict *rsp, *ptr;
+    const char *summary;
+
+    fake_init(&g, 1, 0);
+    fake_move(&g, 300, 200, 0, NULL);
+    /* the guest moves the pointer by itself */
+    fake_draw(&g, 420, 260);
+    g.fx = g.x = 420;
+    g.fy = g.y = 260;
+    rsp = fake_run(&g, "{'execute': 'pointer-locate', 'arguments':"
+                   " {'x': 420, 'y': 260}}");
+    summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+    g_test_message("told: %s", summary);
+    g_assert(strstr(summary, "as you saw it"));
+    ptr = qdict_get_qdict(qdict_get_qdict(rsp, "return"), "pointer");
+    g_assert_cmpint(qdict_get_int(ptr, "x"), ==, 420);
+    g_assert_cmpint(qdict_get_int(ptr, "y"), ==, 260);
+    qobject_unref(rsp);
+    fake_move(&g, 500, 300, 1, NULL);
+
+    rsp = fake_run(&g, "{'execute': 'pointer-locate', 'arguments':"
+                   " {'x': 420}}");
+    g_assert(qdict_haskey(rsp, "error"));
+    qobject_unref(rsp);
+    rsp = fake_run(&g, "{'execute': 'pointer-locate', 'arguments':"
+                   " {'x': 420, 'y': 9999}}");
+    g_assert(qdict_haskey(rsp, "error"));
+    qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
  * A click without x and y after a move by dx, dy goes where the pointer
  * is, even when the guest lost motion: it must not hop to where lemu
  * thought the pointer was
@@ -6364,6 +6402,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/busy", test_pointer_busy);
     qtest_add_func("/mcp/pointer/natural-held", test_pointer_natural_held);
     qtest_add_func("/mcp/pointer/look-stirred", test_pointer_look_stirred);
+    qtest_add_func("/mcp/pointer/told", test_pointer_told);
     qtest_add_func("/mcp/pointer/look-on-way", test_pointer_look_on_way);
     if (qtest_has_device("ati-vga")) {
         qtest_add_func("/mcp/pointer/hw-cursor", test_pointer_hw_cursor);

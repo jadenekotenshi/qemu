@@ -3806,6 +3806,36 @@ bool coroutine_fn qemu_pointer_co_move_by(QemuConsole *con, QemuInputCtx *ctx,
     return qemu_input_co_run(ctx, b, errp);
 }
 
+bool qemu_pointer_tell(QemuConsole *con, int x, int y,
+                       QemuPointerResult *res, Error **errp)
+{
+    int w = qemu_console_get_width(con, 0);
+    int h = qemu_console_get_height(con, 0);
+    QemuPointer *p;
+
+    memset(res, 0, sizeof(*res));
+    if (qemu_input_is_absolute(con)) {
+        error_setg(errp, "the mouse is absolute: mouse-move puts the "
+                   "pointer where you say");
+        return false;
+    }
+    if (x < 0 || y < 0 || x >= w || y >= h) {
+        error_setg(errp, "%d,%d is off the screen (0,0 to %d,%d)", x, y,
+                   w - 1, h - 1);
+        return false;
+    }
+    p = pointer_find(con, true);
+    p->aimed = false;
+    pointer_found(p, x, y, w, h);
+    res->known = true;
+    res->x = p->x;
+    res->y = p->y;
+    res->method = p->method;
+    trace_pointer_move(qemu_console_get_index(con), p->x, p->y, "told",
+                       false, 0, true);
+    return true;
+}
+
 bool coroutine_fn qemu_pointer_co_locate(QemuConsole *con, QemuInputCtx *ctx,
                                          QemuPointerResult *res,
                                          const char **how, Error **errp)

@@ -65,8 +65,11 @@ and pauses before clicks. Don't undo that with robot habits:
   take may overshoot while lemu learns the guest. With a button held
   (menus) a move ends with a short slide along the row where lemu looks;
   aim at the middle of a menu row, not at its edge. The first move after
-  a click or a key looks too, as the guest may be busy. Run `pointer-locate` before the take, and when a click
-  still misses. Things that follow the pointer, such as the eyes of
+  a click or a key looks too, as the guest may be busy. Run
+  `pointer-locate` before the take, and when a click still misses. When
+  it cannot find the pointer (a shape it does not know), find the
+  pointer in a screenshot and give `pointer-locate` its x and y. Things
+  that follow the pointer, such as the eyes of
   xeyes, can fool a look: keep targets away from them.
 
 ## 3. Window layout
