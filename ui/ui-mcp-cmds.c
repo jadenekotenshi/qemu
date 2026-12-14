@@ -1640,7 +1640,14 @@ static McpPointer *mcp_pointer_info(QemuConsole *con)
 /* What the check before a click found (see QemuPointerOpts) */
 static void mcp_check_summary(const QemuPointerResult *pr, GString *summary)
 {
-    if (pr->checked && (abs(pr->check_dx) > 1 || abs(pr->check_dy) > 1)) {
+    if (pr->checked && pr->check_stayed &&
+        (abs(pr->check_dx) > 1 || abs(pr->check_dy) > 1)) {
+        g_string_append_printf(summary, " (looked where the pointer was:"
+                               " %+d,%+d px from where lemu thought, as the"
+                               " guest lost motion; left there, as no x and"
+                               " y were given)", pr->check_dx, pr->check_dy);
+    } else if (pr->checked &&
+               (abs(pr->check_dx) > 1 || abs(pr->check_dy) > 1)) {
         g_string_append_printf(summary, " (looked where the pointer was:"
                                " %+d,%+d px off, as the guest lost motion;"
                                " corrected)", pr->check_dx, pr->check_dy);
