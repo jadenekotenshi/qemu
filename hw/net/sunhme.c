@@ -45,6 +45,8 @@
 
 #define HME_SEBI_STAT                  0x100
 #define HME_SEBI_STAT_LINUXBUG         0x108
+#define HME_SEB_STAT_GOTFRAME          0x1
+#define HME_SEB_STAT_SENTFRAME         0x100
 #define HME_SEB_STAT_RXTOHOST          0x10000
 #define HME_SEB_STAT_NORXD             0x20000
 #define HME_SEB_STAT_MIFIRQ            0x800000
@@ -81,6 +83,10 @@
 
 #define HME_MAC_REG_SIZE               0x1000
 
+#define HME_MACI_XIFCFG                0x0
+#define HME_MAC_XIFCFG_XLBACK          0x2
+#define HME_MAC_XIFCFG_MLBACK          0x4
+
 #define HME_MACI_TXCFG                 0x20c
 #define HME_MAC_TXCFG_ENABLE           0x1
 
@@ -100,6 +106,9 @@
 
 #define HME_MIF_REG_SIZE               0x20
 
+#define HME_MIFI_BBCLK                 0x0
+#define HME_MIFI_BBDATA                0x4
+#define HME_MIFI_BBOE                  0x8
 #define HME_MIFI_FO                    0xc
 #define HME_MIF_FO_ST                  0xc0000000
 #define HME_MIF_FO_ST_SHIFT            30
@@ -114,7 +123,9 @@
 #define HME_MIF_FO_DATA                0xffff
 
 #define HME_MIFI_CFG                   0x10
+#define HME_MIF_CFG_PSELECT            0x1
 #define HME_MIF_CFG_POLL               0x2
+#define HME_MIF_CFG_BBMODE             0x4
 #define HME_MIF_CFG_PRADDR             0xf8
 #define HME_MIF_CFG_PRADDR_SHIFT       3
 #define HME_MIF_CFG_MDI0               0x100
@@ -181,6 +192,13 @@ struct SunHMEState {
     uint32_t mifregs[HME_MIF_REG_SIZE >> 2];
 
     uint16_t miiregs[HME_MII_REGS_SIZE];
+
+    /* an MII frame the driver clocks bit by bit (MIF bit-bang mode) */
+    uint32_t bb_bits;           /* the bits from the start bit on */
+    uint8_t bb_count;           /* how many; 0 before a frame */
+    uint8_t bb_ones;            /* ones in a row (the preamble) */
+    int8_t bb_read_pos;         /* clocks since a read's address; -1 none */
+    uint16_t bb_read_data;
 };
 
 static const Property sunhme_properties[] = {
@@ -199,7 +217,8 @@ static void sunhme_update_irq(SunHMEState *s);
  */
 static void sunhme_reset_tx(SunHMEState *s)
 {
-    s->sebregs[HME_SEBI_STAT >> 2] &= ~(HME_SEB_STAT_HOSTTOTX |
+    s->sebregs[HME_SEBI_STAT >> 2] &= ~(HME_SEB_STAT_SENTFRAME |
+                                        HME_SEB_STAT_HOSTTOTX |
                                         HME_SEB_STAT_TXALL);
     sunhme_update_irq(s);
 
@@ -210,7 +229,8 @@ static void sunhme_reset_tx(SunHMEState *s)
 static void sunhme_reset_rx(SunHMEState *s)
 {
     s->erxregs[HME_ERXI_CFG >> 2] &= ~HME_ERX_CFG_DMAENABLE;
-    s->sebregs[HME_SEBI_STAT >> 2] &= ~(HME_SEB_STAT_RXTOHOST |
+    s->sebregs[HME_SEBI_STAT >> 2] &= ~(HME_SEB_STAT_GOTFRAME |
+                                        HME_SEB_STAT_RXTOHOST |
                                         HME_SEB_STAT_NORXD);
     sunhme_update_irq(s);
 
@@ -477,6 +497,82 @@ static uint16_t sunhme_mii_read(SunHMEState *s, uint8_t reg)
     return data;
 }
 
+/*
+ * MIF bit-bang mode, which Sun's OpenBoot uses: the driver clocks MDC
+ * (BBCLK), drives MDIO (BBDATA) while BBOE is set, and reads the internal
+ * transceiver's MDIO in MDI0. A frame is a preamble of ones, start 01, the
+ * opcode (10 read, 01 write), the PHY and the register address, two
+ * turnaround bits and 16 data bits. In a read, the PHY drives the second
+ * turnaround bit (0) and the data, each after a rising edge.
+ */
+static void sunhme_bb_line(SunHMEState *s)
+{
+    uint32_t *cfg = &s->mifregs[HME_MIFI_CFG >> 2];
+    int pos = s->bb_read_pos;
+    bool level = true;
+
+    if (pos == 1) {
+        level = false;
+    } else if (pos >= 2 && pos <= 17) {
+        level = s->bb_read_data & (0x8000 >> (pos - 2));
+    }
+    *cfg &= ~(HME_MIF_CFG_MDI0 | HME_MIF_CFG_MDI1);
+    if (level) {
+        *cfg |= HME_MIF_CFG_MDI0;
+    }
+}
+
+static void sunhme_bb_clock(SunHMEState *s)
+{
+    bool oe = s->mifregs[HME_MIFI_BBOE >> 2] & 1;
+    int bit = s->mifregs[HME_MIFI_BBDATA >> 2] & 1;
+    bool ours = !(s->mifregs[HME_MIFI_CFG >> 2] & HME_MIF_CFG_PSELECT);
+    uint8_t op, phy, reg;
+
+    if (s->bb_read_pos >= 0) {
+        if (++s->bb_read_pos > 17) {
+            s->bb_read_pos = -1;
+        }
+    } else if (oe && !s->bb_count) {
+        if (bit) {
+            s->bb_ones = MIN(s->bb_ones + 1, 32);
+        } else if (s->bb_ones) {
+            s->bb_bits = 0;
+            s->bb_count = 1;
+        }
+    } else if (oe) {
+        s->bb_bits = (s->bb_bits << 1) | bit;
+        s->bb_count++;
+        if (s->bb_count == 2 && !bit) {
+            /* not a start: 00 */
+            s->bb_count = 0;
+            s->bb_ones = 0;
+        } else if (s->bb_count == 14) {
+            op = (s->bb_bits >> 10) & 3;
+            phy = (s->bb_bits >> 5) & 0x1f;
+            reg = s->bb_bits & 0x1f;
+            if (op != MII_COMMAND_WRITE) {
+                if (op == MII_COMMAND_READ && ours &&
+                    phy == HME_PHYAD_INTERNAL) {
+                    s->bb_read_data = sunhme_mii_read(s, reg);
+                    s->bb_read_pos = 0;
+                }
+                s->bb_count = 0;
+                s->bb_ones = 0;
+            }
+        } else if (s->bb_count == 32) {
+            phy = (s->bb_bits >> 23) & 0x1f;
+            reg = (s->bb_bits >> 18) & 0x1f;
+            if (ours && phy == HME_PHYAD_INTERNAL) {
+                sunhme_mii_write(s, reg, s->bb_bits & 0xffff);
+            }
+            s->bb_count = 0;
+            s->bb_ones = 0;
+        }
+    }
+    sunhme_bb_line(s);
+}
+
 static void sunhme_mif_write(void *opaque, hwaddr addr,
                           uint64_t val, unsigned size)
 {
@@ -487,6 +583,14 @@ static void sunhme_mif_write(void *opaque, hwaddr addr,
     trace_sunhme_mif_write(addr, val);
 
     switch (addr) {
+    case HME_MIFI_BBCLK:
+        if ((s->mifregs[HME_MIFI_CFG >> 2] & HME_MIF_CFG_BBMODE) &&
+            !(s->mifregs[HME_MIFI_BBCLK >> 2] & 1) && (val & 1)) {
+            s->mifregs[HME_MIFI_BBCLK >> 2] = val;
+            sunhme_bb_clock(s);
+            return;
+        }
+        break;
     case HME_MIFI_CFG:
         /* Mask the read-only bits */
         val &= ~(HME_MIF_CFG_MDI0 | HME_MIF_CFG_MDI1);
@@ -576,9 +680,29 @@ static const MemoryRegionOps sunhme_mif_ops = {
     },
 };
 
+static bool sunhme_can_receive(NetClientState *nc);
+static ssize_t sunhme_receive(NetClientState *nc, const uint8_t *buf,
+                              size_t size);
+
+/*
+ * The MAC says it sent the frame (SENTFRAME). In loopback, at the XIF or in
+ * the PHY, the frame comes back in, and does not go out: Sun's OpenBoot
+ * tests the NIC so before it boots from the network.
+ */
 static void sunhme_transmit_frame(SunHMEState *s, uint8_t *buf, int size)
 {
-    qemu_send_packet(qemu_get_queue(s->nic), buf, size);
+    NetClientState *nc = qemu_get_queue(s->nic);
+
+    s->sebregs[HME_SEBI_STAT >> 2] |= HME_SEB_STAT_SENTFRAME;
+    if ((s->macregs[HME_MACI_XIFCFG >> 2] &
+         (HME_MAC_XIFCFG_XLBACK | HME_MAC_XIFCFG_MLBACK)) ||
+        (s->miiregs[MII_BMCR] & MII_BMCR_LOOPBACK)) {
+        if (sunhme_can_receive(nc)) {
+            sunhme_receive(nc, buf, size);
+        }
+        return;
+    }
+    qemu_send_packet(nc, buf, size);
 }
 
 static inline int sunhme_get_tx_ring_count(SunHMEState *s)
@@ -876,7 +1000,7 @@ static ssize_t sunhme_receive(NetClientState *nc, const uint8_t *buf,
 
     /* Indicate RX complete */
     intstatus = s->sebregs[HME_SEBI_STAT >> 2];
-    intstatus |= HME_SEB_STAT_RXTOHOST;
+    intstatus |= HME_SEB_STAT_GOTFRAME | HME_SEB_STAT_RXTOHOST;
     s->sebregs[HME_SEBI_STAT >> 2] = intstatus;
 
     sunhme_update_irq(s);
@@ -946,6 +1070,9 @@ static void sunhme_reset(DeviceState *ds)
 
     /* Configure internal transceiver */
     s->mifregs[HME_MIFI_CFG >> 2] |= HME_MIF_CFG_MDI0;
+    s->bb_count = 0;
+    s->bb_ones = 0;
+    s->bb_read_pos = -1;
 
     /* Advertise auto, 100Mbps FD */
     s->miiregs[MII_ANAR] = MII_ANAR_TXFD;
