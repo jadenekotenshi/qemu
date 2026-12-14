@@ -870,7 +870,14 @@ McpWaitResult *coroutine_fn qmp_wait_screen(McpWaitUntil until,
                    " \"text\"");
         return NULL;
     }
-    if (!mcp_until(until, &c.until, errp)) {
+    if (until == MCP_WAIT_UNTIL_NONE) {
+        /* no wait: a screen stable for 0 ms, for the screenshot */
+        c.until = QEMU_FRAMES_STABLE;
+        has_stable_ms = true;
+        stable_ms = 0;
+        has_timeout_ms = true;
+        timeout_ms = 1000;
+    } else if (!mcp_until(until, &c.until, errp)) {
         return NULL;
     }
     if (region) {
@@ -918,7 +925,11 @@ McpWaitResult *coroutine_fn qmp_wait_screen(McpWaitUntil until,
         return NULL;
     }
     info = mcp_wait_info(&r);
-    mcp_wait_summary(summary, c.until, c.ignore_animation, &r);
+    if (until == MCP_WAIT_UNTIL_NONE) {
+        g_string_append(summary, "no wait");
+    } else {
+        mcp_wait_summary(summary, c.until, c.ignore_animation, &r);
+    }
 
 done:
     res = g_new0(McpWaitResult, 1);

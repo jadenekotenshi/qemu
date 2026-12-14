@@ -89,7 +89,8 @@
 # @McpWaitUntil:
 #     What to wait for.
 #
-# @none: do not wait
+# @none: do not wait; wait-screen only takes the screenshot, for a
+#     look between the steps of a steps call
 #
 # @change: the screen changes
 #
