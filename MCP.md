@@ -409,7 +409,8 @@ What you get:
   as when a guest leaves its text-mode boot for a desktop, and after
   1 GiB. An hour is about 0.6 GB for the sound, plus the picture.
 - **`<file>.json`**: the files, the marks, every MCP call with its
-  time in the video, and the cuts. **`<file>.srt`**: the captions.
+  time in the video, the cuts, and the pointer's path (`[ms, x, y]`
+  each time it moved), for a trail or a zoom that follows it. **`<file>.srt`**: the captions.
 - **`render`**: an ffmpeg command that makes `<file>.mp4` for YouTube:
   4K with sharp pixels, 4:3 for old text modes, the files joined. Run
   it in a shell (`brew install ffmpeg` on a Mac).

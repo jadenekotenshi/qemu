@@ -82,6 +82,13 @@ void qemu_input_batch_key(QemuInputBatch *b, unsigned int lnx, bool down);
 void qemu_input_batch_btn(QemuInputBatch *b, InputButton btn, bool down);
 void qemu_input_batch_move(QemuInputBatch *b, InputEventKind kind,
                            int x, int y);
+/*
+ * Call @fn(@con, @x, @y) when the batch gets here, in step with its
+ * input: for example to say where the pointer is now
+ */
+typedef void QemuInputNote(QemuConsole *con, int x, int y);
+void qemu_input_batch_note(QemuInputBatch *b, QemuInputNote *fn, int x,
+                           int y);
 size_t qemu_input_batch_length(QemuInputBatch *b);
 /*
  * Queue @b (and take ownership of it) behind the earlier input for its

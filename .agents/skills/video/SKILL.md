@@ -109,11 +109,12 @@ Use `record` `mark` with `hold-ms` to linger on a result.
 ## 6. Check, then re-take
 
 - Watch the video, or at least the contact sheet.
-- **See the pointer's paths in one picture:** ffmpeg's
-  `lagfun=decay=1` over the AVI keeps every pointer position. Paths
+- **See the pointer's paths:** the JSON's `pointer` list has
+  `[ms, x, y]` each time the pointer moved. Plot it, or read it: paths
   must curve and differ; no straight lines, no star of lines from one
-  spot. Windows that open and close fill that picture: take a part of
-  the video without them (`-ss` and `-t`).
+  spot, no stops at the same pixel. ffmpeg's `lagfun=decay=1` over the
+  AVI shows the same in a picture, but windows that open and close
+  fill it.
 - Re-take a step that went wrong rather than leave it in.
 
 ## When the tools are the problem
