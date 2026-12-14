@@ -30,11 +30,21 @@ typedef struct QemuPointerOpts {
     bool step_auto;             /* step_px is the default: calibrate */
     int step_delay_ms;          /* open loop: time between steps */
     /*
-     * Move like a hand: speed up, slow down before the target and bend
-     * a little on the way, so a video of it looks natural
+     * Move like a hand, so a video of it looks natural: along a curve,
+     * faster at first than at the end, often stopping short or past
+     * the target and correcting, with a small tremor; never twice alike
      */
     bool natural;
     int duration_ms;            /* natural: how long; 0: from the distance */
+    int scatter_px;             /* natural: land up to this far off */
+    bool dragging;              /* natural: a button is held, as in a
+                                   drag or a menu: slower, and close to
+                                   the straight line */
+    /*
+     * Open loop, before a click: after long travel, find the pointer on
+     * the screen and correct, since some guests lose motion
+     */
+    bool check;
 } QemuPointerOpts;
 
 typedef struct QemuPointerResult {
@@ -49,11 +59,22 @@ typedef struct QemuPointerResult {
     bool hot_guess;
     bool known;
     int x, y;
+    bool checked;               /* check: it looked where the pointer is */
+    int check_dx, check_dy;     /* checked: how far off it was, in px */
+    char check_error[160];      /* check: why it could not look */
 } QemuPointerResult;
 
 void qemu_pointer_opts_init(QemuPointerOpts *o);
 const char *qemu_pointer_method_str(QemuPointerMethod m);
 
+/*
+ * With @o->check, before a click where the pointer is: check it, as a
+ * move to there would (see QemuPointerOpts)
+ */
+bool coroutine_fn qemu_pointer_co_check(QemuConsole *con, QemuInputCtx *ctx,
+                                        const QemuPointerOpts *o,
+                                        QemuPointerResult *res,
+                                        Error **errp);
 /* Move the pointer of @con to @x, @y (framebuffer pixels) */
 bool coroutine_fn qemu_pointer_co_move(QemuConsole *con, QemuInputCtx *ctx,
                                        int x, int y,

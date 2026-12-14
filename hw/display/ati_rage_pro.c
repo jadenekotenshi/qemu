@@ -1,7 +1,8 @@
 /*
- * ATI mach64 3D Rage Pro (215GP, PCI 1002:4750) with 4 MiB of SGRAM: the
- * on-board graphics of the Sun Ultra 5 and Ultra 10, and Sun's PGX24
- * (SUNW,m64B).
+ * ATI mach64 3D Rage Pro (215GP, PCI 1002:4750) with 2 to 8 MiB of SGRAM:
+ * the on-board graphics of the Sun Ultra 5 and Ultra 10 and Sun's PGX24
+ * (SUNW,m64B), 4 MiB, the default; with vram-mb=8, Sun's PGX64, whose
+ * memory holds 1280x1024 at 24 bits a pixel.
  *
  * Ported to QEMU from UltraViolet's model of the chip
  * (src/devices/mach64.cpp and mach64_engine.cpp, Copyright (C) 2026 Andy
@@ -39,6 +40,8 @@
 #include "qemu/timer.h"
 #include "qemu/units.h"
 #include "hw/pci/pci_device.h"
+#include "hw/core/qdev-properties.h"
+#include "qapi/error.h"
 #include "migration/vmstate.h"
 #include "system/memory.h"
 #include "ui/console.h"
@@ -49,7 +52,6 @@ OBJECT_DECLARE_SIMPLE_TYPE(RageProState, ATI_RAGE_PRO)
 
 #define RP_VENDOR_ATI   0x1002
 #define RP_DEVICE_GP    0x4750
-#define RP_VRAM_SIZE    (4 * MiB)
 #define RP_HALF         (8 * MiB)
 
 /* Block 0 registers (dword index) */
@@ -232,6 +234,7 @@ struct RageProState {
     uint8_t *vram_ptr;
     MemoryRegion bar0, bar0_bg, half_ram[2], half_swap[2], half_regs[2];
     MemoryRegion io, mmregs;
+    uint32_t vram_mb, vram_size;
 
     uint32_t regs[512];
     uint8_t pll[64];
@@ -462,7 +465,7 @@ static void rp_flush_dirty(RageProState *s)
 {
     if (s->dirty_lo < s->dirty_hi) {
         memory_region_set_dirty(&s->vram, s->dirty_lo,
-                                MIN(s->dirty_hi, RP_VRAM_SIZE) - s->dirty_lo);
+                                MIN(s->dirty_hi, s->vram_size) - s->dirty_lo);
     }
     s->dirty_lo = UINT64_MAX;
     s->dirty_hi = 0;
@@ -484,7 +487,7 @@ static uint64_t rp_swap_read(RageProState *s, hwaddr addr, unsigned size,
     for (unsigned i = 0; i < size; i++) {
         hwaddr a = (addr + i) ^ x;
 
-        if (a < RP_VRAM_SIZE) {
+        if (a < s->vram_size) {
             v |= (uint64_t)s->vram_ptr[a] << (8 * i);
         }
     }
@@ -499,7 +502,7 @@ static void rp_swap_write(RageProState *s, hwaddr addr, uint64_t value,
     for (unsigned i = 0; i < size; i++) {
         hwaddr a = (addr + i) ^ x;
 
-        if (a < RP_VRAM_SIZE) {
+        if (a < s->vram_size) {
             s->vram_ptr[a] = value >> (8 * i);
         }
     }
@@ -691,7 +694,7 @@ static uint32_t rp_vram_get(RageProState *s, uint64_t bit, unsigned bpp,
     uint64_t byte = bit / 8;
     uint32_t v = 0;
 
-    if (byte >= RP_VRAM_SIZE) {
+    if (byte >= s->vram_size) {
         return 0;
     }
     if (bpp < 8) {
@@ -699,7 +702,7 @@ static uint32_t rp_vram_get(RageProState *s, uint64_t bit, unsigned bpp,
 
         return (s->vram_ptr[byte] >> shift) & width_mask(bpp);
     }
-    for (unsigned i = 0; i < bpp / 8 && byte + i < RP_VRAM_SIZE; i++) {
+    for (unsigned i = 0; i < bpp / 8 && byte + i < s->vram_size; i++) {
         v |= (uint32_t)s->vram_ptr[byte + i] << (8 * i);
     }
     return v;
@@ -710,7 +713,7 @@ static void rp_vram_put(RageProState *s, uint64_t bit, unsigned bpp,
 {
     uint64_t byte = bit / 8;
 
-    if (byte >= RP_VRAM_SIZE) {
+    if (byte >= s->vram_size) {
         return;
     }
     rp_mark(s, byte, byte + 4);
@@ -721,7 +724,7 @@ static void rp_vram_put(RageProState *s, uint64_t bit, unsigned bpp,
         s->vram_ptr[byte] = (s->vram_ptr[byte] & ~m) | ((value << shift) & m);
         return;
     }
-    for (unsigned i = 0; i < bpp / 8 && byte + i < RP_VRAM_SIZE; i++) {
+    for (unsigned i = 0; i < bpp / 8 && byte + i < s->vram_size; i++) {
         s->vram_ptr[byte + i] = value >> (8 * i);
     }
 }
@@ -1407,7 +1410,8 @@ static void rp_regs_write(RageProState *s, uint32_t offset, unsigned size,
 /*
  * The register windows at the top of each half of BAR 0 (2 KiB: block 1,
  * then block 0). Block 1 only with BUS_CNTL's EXT_REG_EN; neither with
- * APER_REG_DIS (then the aperture there is memory past the 4 MiB fitted).
+ * APER_REG_DIS (then the aperture there is memory, or with less than 8 MiB
+ * fitted, nothing).
  * The upper half's window swaps bytes as MEM_CNTL swaps that half's memory
  * (an Ultra 10's PROM diagnostics walk the scratch registers there).
  */
@@ -1595,7 +1599,7 @@ static RageProCursor rp_cursor(RageProState *s)
 
 static uint8_t rp_byte(RageProState *s, uint32_t a)
 {
-    return a < RP_VRAM_SIZE ? s->vram_ptr[a] : 0;
+    return a < s->vram_size ? s->vram_ptr[a] : 0;
 }
 
 /* A row of the picture as the CRTC scans it out, without the cursor */
@@ -1606,7 +1610,7 @@ static void rp_draw_row(RageProState *s, const RageProScanout *sc,
     uint32_t row = sc->base + y * sc->pitch;
     const uint8_t *m = s->vram_ptr + row;
     bool inside = row + (sc->width * depth_bits[sc->depth] + 7) / 8 <=
-                  RP_VRAM_SIZE;
+                  s->vram_size;
 
     if (sc->depth == 2 && inside) {
         for (unsigned x = 0; x < sc->width; x++) {
@@ -1727,7 +1731,7 @@ static bool rp_gfx_update(void *opaque)
     }
     all = s->full_update || memcmp(&sc, &s->shown, sizeof(sc)) ||
           memcmp(s->palette, s->shown_palette, sizeof(s->palette));
-    snap = memory_region_snapshot_and_clear_dirty(&s->vram, 0, RP_VRAM_SIZE,
+    snap = memory_region_snapshot_and_clear_dirty(&s->vram, 0, s->vram_size,
                                                   DIRTY_MEMORY_VGA);
     cursor_moved = all || memcmp(&c, &s->shown_cursor, sizeof(c)) ||
                    (c.shown && memory_region_snapshot_get_dirty(&s->vram, snap,
@@ -1809,7 +1813,7 @@ static bool rp_cursor_state(void *opaque, QemuCursorState *cs)
     cs->y = c.y - (int)c.voff;
     cs->w = 64;
     cs->h = 64;
-    if (c.bits + 1024 <= RP_VRAM_SIZE) {
+    if (c.bits + 1024 <= s->vram_size) {
         cs->shape = qemu_cursor_shape(0, s->vram_ptr + c.bits, 1024);
     }
     return true;
@@ -1834,7 +1838,9 @@ static void rp_reset(DeviceState *dev)
     s->latched_at = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     memset(s->regs, 0, sizeof(s->regs));
     s->regs[CRTC_GEN_CNTL] = GEN_DISP_REQ_DIS;  /* display requests off */
-    s->regs[MEM_CNTL] = 7;                      /* 4 MiB */
+    /* the size field, as X.Org's driver names it: 2, 4, 6 or 8 MiB */
+    s->regs[MEM_CNTL] = s->vram_mb == 2 ? 3 : s->vram_mb == 4 ? 7 :
+                        s->vram_mb == 6 ? 9 : 0xb;
     /* as a real Ultra 10 reads them at power-on: internal DAC, SGRAM */
     s->regs[DAC_CNTL] = 0x87010182;
     s->regs[CONFIG_STAT0] = 0x0080001d;
@@ -1872,8 +1878,14 @@ static void rp_realize(PCIDevice *pdev, Error **errp)
     c[PCI_MIN_GNT] = 0x08;
     pci_set_long(c + 0x40, 0x0000000c);
 
+    if (s->vram_mb != 2 && s->vram_mb != 4 && s->vram_mb != 6 &&
+        s->vram_mb != 8) {
+        error_setg(errp, "vram-mb must be 2, 4, 6 or 8");
+        return;
+    }
+    s->vram_size = s->vram_mb * MiB;
     if (!memory_region_init_ram(&s->vram, OBJECT(s), "ati-rage-pro.vram",
-                                RP_VRAM_SIZE, errp)) {
+                                s->vram_size, errp)) {
         return;
     }
     memory_region_set_log(&s->vram, true, DIRTY_MEMORY_VGA);
@@ -1889,11 +1901,11 @@ static void rp_realize(PCIDevice *pdev, Error **errp)
 
         memory_region_init_alias(&s->half_ram[i], OBJECT(s),
                                  i ? "ati-rage-pro.big" : "ati-rage-pro.little",
-                                 &s->vram, 0, RP_VRAM_SIZE);
+                                 &s->vram, 0, s->vram_size);
         memory_region_add_subregion_overlap(&s->bar0, base, &s->half_ram[i], 1);
         memory_region_init_io(&s->half_swap[i], OBJECT(s), &rp_swap_ops[i], s,
                               i ? "ati-rage-pro.big-swap" :
-                                  "ati-rage-pro.little-swap", RP_VRAM_SIZE);
+                                  "ati-rage-pro.little-swap", s->vram_size);
         memory_region_add_subregion_overlap(&s->bar0, base, &s->half_swap[i],
                                             1);
         memory_region_set_enabled(&s->half_swap[i], false);
@@ -1956,6 +1968,10 @@ static const VMStateDescription vmstate_rp = {
     },
 };
 
+static const Property rp_properties[] = {
+    DEFINE_PROP_UINT32("vram-mb", RageProState, vram_mb, 4),
+};
+
 static void rp_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
@@ -1971,6 +1987,7 @@ static void rp_class_init(ObjectClass *klass, const void *data)
     k->romfile = "QEMU,m64B.bin";
     dc->desc = "ATI 3D Rage Pro (Sun PGX24, Ultra 5/10 on-board graphics)";
     dc->vmsd = &vmstate_rp;
+    device_class_set_props(dc, rp_properties);
     device_class_set_legacy_reset(dc, rp_reset);
     set_bit(DEVICE_CATEGORY_DISPLAY, dc->categories);
 }

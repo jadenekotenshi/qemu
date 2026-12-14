@@ -53,6 +53,7 @@ only when exactly one VM is running and you started it.
 | `vm-info` | Describe one VM: screens, mouse, disks, serial ports. Use it first |
 | `vm-stats` | Measure how much host CPU a VM uses and how often its CPUs are halted |
 | `screenshot` | Take a picture of a screen (PNG) |
+| `screen-layout` | Find the windows on the screen and the free desktop around them, to the pixel: to lay windows out without overlap |
 | `frames` | List recent screens, to find one that went by too fast |
 | `sound` | Hear the guest's sound: whether it plays one, how long and how loud; wait for a sound and the quiet after it |
 | `record` | Record a screen as a video with the guest's sound, for YouTube: chapters, captions, an ffmpeg command that renders it |
@@ -61,7 +62,7 @@ only when exactly one VM is running and you started it.
 | `key` | Press keys and key combinations |
 | `type-text` | Type a string, in the guest's keyboard layout |
 | `mouse-move`, `mouse-click`, `mouse-drag`, `mouse-button`, `mouse-wheel` | Use the mouse, also in guests with a relative mouse |
-| `pointer-locate` | Find where the guest's mouse pointer really is |
+| `pointer-locate` | Find where the guest's mouse pointer really is. Clicks on a relative mouse look by themselves after long moves |
 | `serial-read`, `serial-write`, `serial-expect` | Read, write and wait for serial port text |
 | `serial-run` | Run a command in a shell on a serial port: get its output and exit status in one call |
 | `serial-connect` | Open a telnet session to the guest and use it like a serial port |
@@ -124,6 +125,9 @@ The server sends these rules to every agent that connects:
   `de` for German.
 - **Events:** every result lists what happened in the VM since your last
   call, such as a reset or a pause.
+- **Videos:** while `record` runs, act like a person: never park the
+  pointer on one spot between actions. The
+  [video skill](.agents/skills/video/SKILL.md) says more.
 - **Make it better.** These tools get better through the agents that
   use them. If a tool fails, misleads you, or a job needs a workaround
   or too many calls, fix it and open a pull request, or open an issue.
@@ -182,6 +186,7 @@ Use these:
 | Wait until a guest service answers on a forwarded port | `vm-wait` until `port` |
 | See how much host CPU a VM uses, and whether the guest idles | `vm-stats` |
 | Crop or zoom a screenshot | `screenshot` with `region` and `scale` |
+| Find the windows, and free room for the next one | `screen-layout`, then move windows by their title bar with `mouse-drag` |
 | Find a screen that went by | `frames` |
 | Check that the guest plays sound (a startup sound, a beep), how long and how loud | `sound` `start` (before the guest boots, for a startup sound), then `sound` `wait`; `stop` lists all it heard |
 | Change a CD or floppy | `media` |
@@ -375,12 +380,20 @@ plays, for a screencast or a YouTube video.
 
 1. `record` `start`, with a `file` name (no extension). The files go
    to the VM's folder unless the path says otherwise.
-2. Use the other tools as usual. While it records, the mouse tools
-   move the pointer like a hand: it speeds up, slows down before the
-   target and bends a little on the way. `type-text` types like a
-   person, about 8 characters a second. Give `motion: direct` or
-   `human: false` for the old speed, and `duration-ms` for a slower or
-   faster move.
+2. Use the other tools as usual. While it records, the input tools
+   act like a person (`human`, on by default): the mouse moves along a
+   curve, faster at first than at the end, often stops a little short
+   or past and corrects, shakes a little, and is never twice the same;
+   a `mouse-move` lands a few pixels off; a click comes after a short
+   stop; `type-text` types about 8 characters a second, unevenly, with
+   a pause to think now and then. A relative mouse is never pushed into
+   a corner on the way. Give `human: false` at `start` to turn it all
+   off, `motion: direct` or `human: false` on one call, and
+   `duration-ms` for a slower or faster move.
+   **Act like a person too:** don't park the pointer on one spot
+   between actions, and move the mouse once before `start`, so lemu
+   knows where the pointer is. The `video` skill in
+   `.agents/skills/video` has the rest: window layout, pacing, takes.
 3. `record` `mark` as you go: a `chapter` with a title, a `caption`
    (a subtitle for `duration-ms`), a `zoom` on a `region`, or a
    `note` for the edit.
