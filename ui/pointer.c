@@ -76,6 +76,14 @@
 #define POINTER_PROBES          4       /* closed loop: steps sent again */
 #define POINTER_HOT_HOMINGS     2       /* closed loop: homings in one move */
 #define POINTER_GLIDE_TICK_MS   16      /* natural: time between moves */
+/*
+ * ... in the open loop: 4 or 2 moves each frame of a 30 fps video, so
+ * the pointer goes as far in each frame and does not judder
+ */
+#define POINTER_GLIDE_FAST_MS   (1000.0 / 120)
+#define POINTER_GLIDE_SLOW_MS   (1000.0 / 60)   /* when the guest loses
+                                                   motion, or a button is
+                                                   held */
 
 /* Closed loop: the hotspot of a cursor image, from its top-left corner */
 typedef struct PointerHot {
@@ -123,9 +131,11 @@ typedef struct QemuPointer {
     bool aimed;
     /*
      * open loop: the biggest step while looks find motion lost (0: no
-     * limit), and looks since one did
+     * limit), and looks since one did; natural moves go at the slow
+     * tick once a look found motion lost
      */
     int step_cap, cap_clean;
+    bool tick_slow;
     /* where it is now, also during a move (see qemu_pointer_live) */
     bool live_known;
     int live_x, live_y;
@@ -273,6 +283,7 @@ void qemu_pointer_opts_init(QemuPointerOpts *o)
     o->step_px = 4;
     o->step_auto = true;
     o->step_delay_ms = 20;
+    o->step_delay_set = false;
     o->natural = false;
     o->duration_ms = 0;
     o->scatter_px = 0;
@@ -608,7 +619,7 @@ done:
 }
 
 /* Where the hand of @pp is @t ms into the move, in px */
-static void pointer_path_at(const PointerPath *pp, int t, double *x,
+static void pointer_path_at(const PointerPath *pp, double t, double *x,
                             double *y)
 {
     const PointerSub *s = NULL;
@@ -1701,6 +1712,7 @@ static bool coroutine_fn pointer_co_calibrate(QemuPointer *p,
     p->cal_h = h;
     p->cal_step = 0;
     p->step_cap = p->cap_clean = 0;
+    p->tick_slow = false;
     p->gain_x = p->gain_y = 0;
     p->err_x = p->err_y = 0;
 
@@ -1811,8 +1823,9 @@ typedef struct PointerGlide {
     int fx, fy;                 /* px where the counts start */
     double gx, gy;
     int nx, ny;                 /* counts to send in all */
-    int step, tick, w, h;
-    int t;                      /* ms into the path */
+    int step, w, h;
+    double tick;                /* ms between moves */
+    double t;                   /* ms into the path */
     double hx, hy;              /* where the hand is, in counts */
     int sx, sy;                 /* counts sent */
     int moves;
@@ -1823,10 +1836,16 @@ typedef struct PointerGlide {
  * most @step counts a tick, into @b; with @look, one that lemu can
  * look in on the way
  */
+static double pointer_fast_tick(QemuPointer *p)
+{
+    return p->tick_slow ? POINTER_GLIDE_SLOW_MS : POINTER_GLIDE_FAST_MS;
+}
+
 static void pointer_glide_init(PointerGlide *g, QemuInputBatch *b, int fx,
                                int fy, int x, int y, int nx, int ny,
-                               double gx, double gy, int step, int w, int h,
-                               const QemuPointerOpts *o, bool look)
+                               double gx, double gy, int step, double fast,
+                               int w, int h, const QemuPointerOpts *o,
+                               bool look)
 {
     memset(g, 0, sizeof(*g));
     g->b = b;
@@ -1837,13 +1856,19 @@ static void pointer_glide_init(PointerGlide *g, QemuInputBatch *b, int fx,
     g->nx = nx;
     g->ny = ny;
     g->step = step;
-    g->tick = o->step_delay_ms > 0 ? o->step_delay_ms
-                                   : POINTER_GLIDE_TICK_MS;
     g->w = w;
     g->h = h;
     pointer_path_plan(&g->pp, fx, fy, x, y, w, h, o, look);
+    /*
+     * A hand speeds up on a long way: small steps, often (@fast ms
+     * apart), as a mouse reports them, so the guest sees no bigger step
+     * than it was measured with.  With a button held, as in a menu,
+     * slower.
+     */
+    g->tick = o->step_delay_set && o->step_delay_ms > 0 ? o->step_delay_ms :
+              g->pp.careful ? POINTER_GLIDE_SLOW_MS : fast;
     if (o->duration_ms <= 0) {
-        pointer_path_fit(&g->pp, gx, gy, step, g->tick);
+        pointer_path_fit(&g->pp, gx, gy, step, (int)lround(g->tick));
     }
 }
 
@@ -1862,7 +1887,7 @@ static void pointer_glide_init(PointerGlide *g, QemuInputBatch *b, int fx,
 static void pointer_glide_run(PointerGlide *g, int t_end, bool finish)
 {
     for (;;) {
-        int t = g->t + g->tick;
+        double t = g->t + g->tick;
         double ex = g->nx, ey = g->ny, m;
         int cx, cy, cap = g->step;
 
@@ -1900,7 +1925,8 @@ static void pointer_glide_run(PointerGlide *g, int t_end, bool finish)
                              g->fy + g->sy * g->gy, g->w, g->h);
             g->moves++;
         }
-        qemu_input_batch_delay(g->b, g->tick);
+        /* whole ms that add up to the tick */
+        qemu_input_batch_delay(g->b, (int)(lround(t) - lround(t - g->tick)));
     }
 }
 
@@ -2088,8 +2114,8 @@ static bool coroutine_fn pointer_co_glide_look(QemuPointer *p,
     tx = (int)lround(x - (x - fx) / d * POINTER_LOOK_NUDGE);
     ty = (int)lround(y - (y - fy) / d * POINTER_LOOK_NUDGE);
     pointer_glide_init(&g, b, fx, fy, tx, ty, (int)lround((tx - fx) / gx),
-                       (int)lround((ty - fy) / gy), gx, gy, step, w, h, o,
-                       true);
+                       (int)lround((ty - fy) / gy), gx, gy, step,
+                       pointer_fast_tick(p), w, h, o, true);
     b = NULL;
     if (g.pp.look_sub) {
         const PointerSub *c = &g.pp.sub[g.pp.look_sub];
@@ -2134,8 +2160,8 @@ static bool coroutine_fn pointer_co_glide_look(QemuPointer *p,
             ty = (int)lround(y - (y - cy) / d * POINTER_LOOK_NUDGE);
             pointer_glide_init(&g2, b, cx, cy, tx, ty,
                                (int)lround((tx - cx) / gx),
-                               (int)lround((ty - cy) / gy), gx, gy, step, w,
-                               h, o, false);
+                               (int)lround((ty - cy) / gy), gx, gy, step,
+                               pointer_fast_tick(p), w, h, o, false);
             /* a short pause, as between a person's corrections */
             qemu_input_batch_delay(g2.b, (int)pointer_rand_in(20, 90));
             pointer_glide_run(&g2, g2.pp.ms, true);
@@ -2147,7 +2173,7 @@ static bool coroutine_fn pointer_co_glide_look(QemuPointer *p,
         }
         pointer_glide_init(&g3, b, cx, cy, x, y, (int)lround((x - cx) / gx),
                            (int)lround((y - cy) / gy), gx, gy, MIN(step, 4),
-                           w, h, o, false);
+                           pointer_fast_tick(p), w, h, o, false);
         b = NULL;
         if (!pointer_co_look_part(p, ctx, &g3, 0, 0, g3.pp.ms, travel,
                                   &seen, &lx, &ly, &ox, &oy, errp)) {
@@ -2175,7 +2201,7 @@ static bool coroutine_fn pointer_co_glide_look(QemuPointer *p,
 
         pointer_glide_init(&g4, b, cx, cy, x, y, (int)lround((x - cx) / gx),
                            (int)lround((y - cy) / gy), gx, gy, MIN(step, 4),
-                           w, h, o, false);
+                           pointer_fast_tick(p), w, h, o, false);
         if (g4.nx || g4.ny) {
             qemu_input_batch_delay(g4.b, (int)pointer_rand_in(20, 90));
         }
@@ -2307,8 +2333,8 @@ static bool coroutine_fn pointer_co_open_loop(QemuPointer *p,
         } else {
             PointerGlide g;
 
-            pointer_glide_init(&g, b, fx, fy, x, y, nx, ny, gx, gy, step, w,
-                               h, o, false);
+            pointer_glide_init(&g, b, fx, fy, x, y, nx, ny, gx, gy, step,
+                               pointer_fast_tick(p), w, h, o, false);
             pointer_glide_run(&g, g.pp.ms, true);
             res->steps += g.moves;
         }
@@ -2358,15 +2384,23 @@ static void pointer_cap_step(QemuPointer *p, int travel, int off)
         p->cap_clean = 0;
         double kept = 1 - MIN(1.0, (double)off / travel);
 
-        if (cur > POINTER_CAP_MIN) {
+        /* fewer steps a second first, then smaller ones */
+        if (!p->tick_slow) {
+            p->tick_slow = true;
+        } else if (cur > POINTER_CAP_MIN) {
             p->step_cap = MAX(POINTER_CAP_MIN,
                               MIN(cur / 2, (int)(cur * kept)));
         }
-    } else if (p->step_cap && off <= travel * POINTER_CAP_LOSS / 3 +
-                                     POINTER_CHECK_SLACK &&
+    } else if ((p->step_cap || p->tick_slow) &&
+               off <= travel * POINTER_CAP_LOSS / 3 + POINTER_CHECK_SLACK &&
                ++p->cap_clean >= POINTER_CAP_CLEAN) {
         p->cap_clean = 0;
-        p->step_cap = p->step_cap * 2 >= p->cal_step ? 0 : p->step_cap * 2;
+        if (p->step_cap) {
+            p->step_cap = p->step_cap * 2 >= p->cal_step ? 0
+                                                         : p->step_cap * 2;
+        } else {
+            p->tick_slow = false;
+        }
     }
 }
 

@@ -825,7 +825,10 @@
 #     far a count moves the pointer, on the first open loop move, and
 #     makes it smaller while looks before clicks find motion lost)
 #
-# @step-delay-ms: open loop: pause between steps (default: 20)
+# @step-delay-ms: open loop: pause between steps (default: 20; a
+#     natural move sends a step each 8.3 ms, 4 in each frame of a
+#     30 fps video, and each 16.7 ms once a look finds the guest lost
+#     motion, or with a button held)
 #
 # @motion: how the pointer travels (default: auto)
 #

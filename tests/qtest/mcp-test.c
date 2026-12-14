@@ -1101,8 +1101,9 @@ static void test_pointer_natural(void)
 
 /*
  * On a guest that does not speed up big steps, natural motion goes
- * about as fast as a hand, 16 counts each 20 ms tick, and keeps close
- * to duration-ms.  It must not crawl a count a tick, 50 px a second.
+ * about as fast as a hand, up to 16 counts each 8 ms tick, and keeps
+ * close to duration-ms.  It must not crawl a count a tick.  Without
+ * duration-ms, a long move takes about as long as a hand's.
  */
 static void test_pointer_natural_fast(void)
 {
@@ -1120,9 +1121,21 @@ static void test_pointer_natural_fast(void)
                    qdict_get_str(ret, "summary"));
     g_assert_cmpint(qdict_get_int(ret, "step-px"), ==, 16);
     g_assert_cmpint(qdict_get_int(ret, "steps"), >=, 20);
-    g_assert_cmpint(qdict_get_int(ret, "steps"), <=, 60);
+    g_assert_cmpint(qdict_get_int(ret, "steps"), <=, 120);
     g_assert_cmpint(abs(g.x - 600), <=, 3);
     g_assert_cmpint(abs(g.y - 400), <=, 3);
+    qobject_unref(rsp);
+
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments': {'x': 60,"
+                   " 'y': 80, 'motion': 'natural'}}");
+    ret = qdict_get_qdict(rsp, "return");
+    g_test_message("640 px back in %" PRId64 " ms, %" PRId64 " moves: %s",
+                   qdict_get_int(ret, "elapsed-ms"),
+                   qdict_get_int(ret, "steps"),
+                   qdict_get_str(ret, "summary"));
+    g_assert_cmpint(qdict_get_int(ret, "elapsed-ms"), <=, 1600);
+    g_assert_cmpint(abs(g.x - 60), <=, 3);
+    g_assert_cmpint(abs(g.y - 80), <=, 3);
     qobject_unref(rsp);
     screen_free(&g.s);
 }

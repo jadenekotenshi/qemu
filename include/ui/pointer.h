@@ -29,6 +29,7 @@ typedef struct QemuPointerOpts {
     int step_px;                /* open loop: largest step */
     bool step_auto;             /* step_px is the default: calibrate */
     int step_delay_ms;          /* open loop: time between steps */
+    bool step_delay_set;        /* ... as the caller asked */
     /*
      * Move like a hand, so a video of it looks natural: along a curve,
      * faster at first than at the end, often stopping short or past

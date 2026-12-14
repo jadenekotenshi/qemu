@@ -1750,6 +1750,7 @@ McpInputResult *coroutine_fn qmp_mouse_move(bool has_x, int64_t x,
     }
     if (has_step_delay_ms) {
         o.step_delay_ms = MAX(0, step_delay_ms);
+        o.step_delay_set = true;
     }
     /* with a button held, as in a menu, stay on the row */
     o.dragging = qemu_input_button_held(con);
@@ -1964,6 +1965,7 @@ McpInputResult *coroutine_fn qmp_mouse_drag(McpPoint *from, McpPoint *to,
     }
     if (has_step_delay_ms) {
         o.step_delay_ms = MAX(0, step_delay_ms);
+        o.step_delay_set = true;
     }
     o.home = QEMU_POINTER_HOME_NEVER;
     o.duration_ms = drag_ms;
