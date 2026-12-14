@@ -1342,6 +1342,25 @@ static void test_pointer_xcur(void)
 }
 
 /*
+ * A guest that lost nothing for a while starts to lose a quarter of
+ * each move in its right half, as X does over a busy window: a natural
+ * move there must still look, and land
+ */
+static void test_pointer_gate(void)
+{
+    FakeGuest g;
+
+    fake_init(&g, 1, 0);
+    fake_move(&g, 120, 110, 0, NULL);
+    fake_move_opts(&g, 250, 300, ", 'motion': 'natural'", 4, NULL);
+    fake_move_opts(&g, 100, 200, ", 'motion': 'natural'", 4, NULL);
+    fake_move_opts(&g, 200, 120, ", 'motion': 'natural'", 4, NULL);
+    g.loss = 0.25;
+    fake_move_opts(&g, 360, 200, ", 'motion': 'natural'", 6, NULL);
+    screen_free(&g.s);
+}
+
+/*
  * pointer-locate on @g, which draws its pointer at @x, @y: its summary
  * must say @how, and its x and y be within @sx and @sy px
  */
@@ -6764,6 +6783,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/xcur", test_pointer_xcur);
     qtest_add_func("/mcp/pointer/side", test_pointer_side);
     qtest_add_func("/mcp/pointer/edge", test_pointer_edge);
+    qtest_add_func("/mcp/pointer/gate", test_pointer_gate);
     qtest_add_func("/mcp/pointer/here", test_pointer_here);
     qtest_add_func("/mcp/pointer/fast", test_pointer_fast);
     qtest_add_func("/mcp/pointer/accel", test_pointer_accel);

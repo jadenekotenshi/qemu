@@ -72,6 +72,8 @@
 #define POINTER_WAY_ERR_PX      4       /* a natural move looks when it may
                                            end this far off */
 #define POINTER_LOSE_TRAVEL     40      /* px of travel a look learns from */
+#define POINTER_LOSE_FLOOR      0.03    /* a guest that lost nothing yet may
+                                           start to lose this much a px */
 #define POINTER_HELD_NUDGE      10      /* px: a held move's last part, to
                                            the side, looked at */
 #define POINTER_HELD_AGAIN_PX   16      /* this far off after a held look:
@@ -3032,7 +3034,9 @@ fail:
  * and down) look where the pointer is?  Always with a button held
  * (@held), as down a menu, and after a click or a key; else when it may
  * end a few px off, from what the guest lost of it and of the moves
- * before it, and once in a while, to learn what the guest loses.
+ * before it, and once in a while, to learn what the guest loses.  A
+ * guest that lost nothing so far may start to, as X does over a busy
+ * window: a long way always looks.
  */
 static bool pointer_way_look(QemuPointer *p, double leg, int run, bool held)
 {
@@ -3044,7 +3048,8 @@ static bool pointer_way_look(QemuPointer *p, double leg, int run, bool held)
      * loses much more than it did before
      */
     if (held || p->stirred ||
-        p->lose * (p->unseen + run) >= POINTER_WAY_ERR_PX) {
+        MAX(p->lose, POINTER_LOSE_FLOOR) * (p->unseen + run) >=
+        POINTER_WAY_ERR_PX) {
         return true;
     }
     return p->unseen + run >= p->check_every;
