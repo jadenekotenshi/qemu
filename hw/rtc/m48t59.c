@@ -569,7 +569,8 @@ static const MemoryRegionOps nvram_ops = {
     .impl.min_access_size = 1,
     .impl.max_access_size = 1,
     .valid.min_access_size = 1,
-    .valid.max_access_size = 4,
+    /* Sun's OpenBoot for the Ultra 5/10 reads and writes 8 bytes at once */
+    .valid.max_access_size = 8,
     .endianness = DEVICE_BIG_ENDIAN,
 };
 
