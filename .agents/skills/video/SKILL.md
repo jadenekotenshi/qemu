@@ -63,7 +63,8 @@ and pauses before clicks. Don't undo that with robot habits:
   up. Natural moves look where the pointer is on the way and home in on
   the target, as a hand does; nothing hops. The first long moves of a
   take may overshoot while lemu learns the guest. With a button held
-  (menus) they do not look: keep those legs short. Run `pointer-locate` before the take, and when a click
+  (menus) a move ends with a short sideways nudge where lemu looks; aim
+  at the middle of a menu row, not at its edge. Run `pointer-locate` before the take, and when a click
   still misses. Things that follow the pointer, such as the eyes of
   xeyes, can fool a look: keep targets away from them.
 

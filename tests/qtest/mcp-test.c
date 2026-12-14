@@ -1307,8 +1307,8 @@ static void test_pointer_natural_held(void)
  * with the last part of the move, with no wiggle: on the right half the
  * guest loses a quarter of the motion, and the moves still land.  The
  * first leg starts on the left half, where nothing is lost.  With a
- * button held, as in a menu, they do not stop to look: a stop may open
- * or close a cascade.
+ * button held, as in a menu, the part looked at goes sideways, and the
+ * held moves land too: else a menu row is missed.
  */
 static void test_pointer_look_on_way(void)
 {
@@ -1319,8 +1319,9 @@ static void test_pointer_look_on_way(void)
     QDict *rsp;
     int i, looked = 0;
 
-    fake_init(&g, 1, 0);
-    fake_move(&g, 100, 100, 0, "steps of 16 counts");
+    /* a count is a little less than a px, as on many guests */
+    fake_init(&g, 0.99, 0);
+    fake_move(&g, 100, 100, 1, "steps of 16 counts");
     g.loss = 0.25;
     for (i = 0; i < ARRAY_SIZE(to); i++) {
         g_autofree char *cmd = g_strdup_printf("{'execute': 'mouse-move',"
@@ -1349,11 +1350,20 @@ static void test_pointer_look_on_way(void)
                    " {'action': 'down'}}");
     g_assert(qdict_haskey(rsp, "return"));
     qobject_unref(rsp);
-    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments': {'x': 560,"
-                   " 'y': 180, 'motion': 'natural'}}");
-    g_assert(!strstr(qdict_get_str(qdict_get_qdict(rsp, "return"),
-                                   "summary"), "looked"));
-    qobject_unref(rsp);
+    for (i = 0; i < 2; i++) {
+        const char *summary;
+
+        rsp = fake_run(&g, i ? "{'execute': 'mouse-move', 'arguments':"
+                       " {'x': 560, 'y': 420, 'motion': 'natural'}}" :
+                       "{'execute': 'mouse-move', 'arguments': {'x': 560,"
+                       " 'y': 180, 'motion': 'natural'}}");
+        summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+        g_test_message("held, the guest has %d,%d: %s", g.x, g.y, summary);
+        g_assert(strstr(summary, "looked where the pointer was"));
+        g_assert_cmpint(abs(g.x - 560), <=, 6);
+        g_assert_cmpint(abs(g.y - (i ? 420 : 180)), <=, 6);
+        qobject_unref(rsp);
+    }
     rsp = fake_run(&g, "{'execute': 'mouse-button', 'arguments':"
                    " {'action': 'up'}}");
     g_assert(qdict_haskey(rsp, "return"));
