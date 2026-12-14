@@ -1237,8 +1237,9 @@ static void ram_init_ultra5(ram_addr_t ram_size)
     MemoryRegion *no_mem = g_new(MemoryRegion, 1);
 
     if (ram_size % ULTRA5_SIDE_SIZE || ram_size > 4 * ULTRA5_SIDE_SIZE) {
-        error_report("Sun's OpenBoot on the Ultra 5/10 needs 256, 512, 768 "
-                     "or 1024 MB of memory (-m)");
+        error_report("Sun's OpenBoot on the Ultra 5/10 takes 256, 512, 768 "
+                     "or 1024 MB of memory (-m), as the board's DIMMs; "
+                     "-bios openbios-sparc64 takes other sizes");
         exit(1);
     }
     ram_init(0, ram_size);
@@ -1739,8 +1740,11 @@ static void sun4u_class_init(ObjectClass *oc, const void *data)
     mc->ignore_boot_device_suffixes = true;
     mc->default_display = "std";
     mc->default_nic = "sunhme";
-    /* OpenBoot takes memory in 256 MB sides, see ram_init_ultra5() */
-    mc->default_ram_size = 256 * MiB;
+    /*
+     * OpenBoot takes memory in 256 MB sides, at most four: 1 GB, as an
+     * Ultra 10 with four 256 MB DIMMs. See ram_init_ultra5().
+     */
+    mc->default_ram_size = 1 * GiB;
     mc->no_parallel = !module_object_class_by_name(TYPE_ISA_PARALLEL);
     fwc->get_dev_path = sun4u_fw_dev_path;
     compat_props_add(mc->compat_props, hw_compat_sparc64, hw_compat_sparc64_len);

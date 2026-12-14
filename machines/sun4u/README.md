@@ -18,7 +18,9 @@ its CD as on QEMU (OpenBIOS).
   warning. `-bios openbios-sparc64` picks OpenBIOS, and so does
   `-kernel`: OpenBoot boots what a real Ultra 5 boots, from disk, CD or
   the net.
-- Memory in 256 MB sides: `-m 256` (the default now), 512, 768 or 1024.
+- Memory in 256 MB sides: `-m 256`, 512, 768 or 1024 (the default): at
+  most 1 GB, as an Ultra 10 with four 256 MB DIMMs. OpenBoot 3.31 probes
+  no more.
 - NVRAM: OpenBoot keeps its variables in the M48T59. Without a file,
   each start gets OpenBoot's own defaults (`diag-switch?` false, boot
   from disk). To keep `setenv` and `nvalias` across starts, give it a
