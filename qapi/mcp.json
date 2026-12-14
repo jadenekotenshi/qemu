@@ -818,9 +818,10 @@
 # @home: when to home the pointer first (default: auto)
 #
 # @step-px: open loop: largest step in mouse counts, keep it below
-#     guest acceleration (default: 4, or less if the guest speeds up
-#     steps of 4; lemu measures that, and how far a count moves the
-#     pointer, on the first open loop move)
+#     guest acceleration (default: the largest of 1, 2, 4 and 16 that
+#     the guest does not speed up or lose; lemu measures that, and how
+#     far a count moves the pointer, on the first open loop move, and
+#     makes it smaller while looks before clicks find motion lost)
 #
 # @step-delay-ms: open loop: pause between steps (default: 20)
 #
