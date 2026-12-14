@@ -129,6 +129,9 @@ typedef struct QemuPointer {
     /* where it is now, also during a move (see qemu_pointer_live) */
     bool live_known;
     int live_x, live_y;
+    /* open loop: looks that found it, and how far off the last was */
+    unsigned looks;
+    int look_dx, look_dy;
     QLIST_ENTRY(QemuPointer) node;
 } QemuPointer;
 
@@ -214,7 +217,7 @@ static void pointer_add_note(QemuInputBatch *b, double x, double y, int w,
                           MAX(0, MIN(h - 1, (int)lround(y))));
 }
 
-bool qemu_pointer_live(QemuConsole *con, int *x, int *y)
+bool qemu_pointer_live(QemuConsole *con, int *x, int *y, bool *seen)
 {
     QemuPointer *p = pointer_find(con, false);
 
@@ -223,7 +226,29 @@ bool qemu_pointer_live(QemuConsole *con, int *x, int *y)
     }
     *x = p->live_x;
     *y = p->live_y;
+    *seen = p->method != QEMU_POINTER_OPEN_LOOP;
     return true;
+}
+
+unsigned qemu_pointer_looks(QemuConsole *con, int *dx, int *dy)
+{
+    QemuPointer *p = pointer_find(con, false);
+
+    if (!p) {
+        return 0;
+    }
+    *dx = p->look_dx;
+    *dy = p->look_dy;
+    return p->looks;
+}
+
+/* A look found the pointer at @x, @y: set it there, and count the look */
+static void pointer_found(QemuPointer *p, int x, int y, int w, int h)
+{
+    p->look_dx = p->live_known ? x - p->live_x : 0;
+    p->look_dy = p->live_known ? y - p->live_y : 0;
+    p->looks++;
+    pointer_set(p, x, y, w, h, QEMU_POINTER_OPEN_LOOP);
 }
 
 void qemu_pointer_opts_init(QemuPointerOpts *o)
@@ -1906,7 +1931,7 @@ static bool coroutine_fn pointer_co_check(QemuPointer *p, QemuInputCtx *ctx,
                 gy = MAX(gy / 4, MIN(gy * 2, (double)(fy - py) / pny));
             }
         }
-        pointer_set(p, fx, fy, w, h, QEMU_POINTER_OPEN_LOOP);
+        pointer_found(p, fx, fy, w, h);
         if (abs(fx - x) <= POINTER_CHECK_SLACK &&
             abs(fy - y) <= POINTER_CHECK_SLACK) {
             break;
@@ -2742,7 +2767,7 @@ bool coroutine_fn qemu_pointer_co_locate(QemuConsole *con, QemuInputCtx *ctx,
                          &x, &y, NULL, how, errp)) {
         return false;
     }
-    pointer_set(p, x, y, w, h, QEMU_POINTER_OPEN_LOOP);
+    pointer_found(p, x, y, w, h);
 
 found_model:
     res->known = true;

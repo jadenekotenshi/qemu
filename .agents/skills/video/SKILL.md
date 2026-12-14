@@ -113,7 +113,9 @@ Use `record` `mark` with `hold-ms` to linger on a result.
 
 - Watch the video, or at least the contact sheet.
 - **See the pointer's paths:** the JSON's `pointer` list has
-  `[ms, x, y]` each time the pointer moved. Plot it, or read it: paths
+  `[ms, x, y, seen]` each time the pointer moved. seen 1: lemu knew
+  the place; 0: lemu's idea, corrected after each look, but it may be
+  off by some pixels between looks. Plot it, or read it: paths
   must curve and differ; no straight lines, no star of lines from one
   spot, no stops at the same pixel. ffmpeg's `lagfun=decay=1` over the
   AVI shows the same in a picture, but windows that open and close

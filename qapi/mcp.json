@@ -1821,9 +1821,14 @@
 #
 # @sidecar: with stop: a JSON file with the files, the marks, every
 #     MCP call (with at-ms and end-ms, in milliseconds of the video),
-#     the cuts, and the pointer's path for the edit: [ms, x, y] each
-#     time it moved.  The path is the card's cursor where lemu draws
-#     it, else where the mouse tools moved the pointer.
+#     the cuts, and the pointer's path for the edit: [ms, x, y, seen]
+#     each time it moved.  The path is the card's cursor where lemu
+#     draws it, else where the mouse tools moved the pointer.  seen is
+#     1 where lemu knew the place: an absolute mouse, the card's
+#     cursor, or a look that found the pointer.  0 is lemu's idea in
+#     the open loop: when a look finds the guest lost motion, the
+#     points since the last known place are corrected, more the later
+#     they are, so the path ends where the look found it.
 #
 # @subtitles: with stop: an SRT file with the captions, if any
 #

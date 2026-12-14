@@ -2047,7 +2047,7 @@ static void test_record_pointer(void)
     g_autofree char *json = NULL;
     g_autofree char *avi = NULL;
     int64_t last_ms = -1;
-    int n = 0, lx = -1, ly = -1, mid = 0;
+    int n = 0, lx = -1, ly = -1, mid = 0, seen = 0, gx0, gy0;
     FakeGuest g;
     QDict *rsp, *sc;
     QList *path;
@@ -2061,6 +2061,17 @@ static void test_record_pointer(void)
     qobject_unref(fake_run(&g, cmd));
     qobject_unref(fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
                            " {'x': 500, 'y': 300}}"));
+    /*
+     * the guest loses motion now: the path lemu thought it took is
+     * corrected when the look before the click finds where it went
+     */
+    g.loss = 0.25;
+    qobject_unref(fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
+                           " {'x': 600, 'y': 420}}"));
+    gx0 = g.x;
+    gy0 = g.y;
+    g_assert_cmpint(abs(gx0 - 600) + abs(gy0 - 420), >, 6);
+    qobject_unref(fake_run(&g, "{'execute': 'mouse-click'}"));
     rsp = fake_run(&g, "{'execute': 'record', 'arguments':"
                    " {'action': 'stop'}}");
     json = g_strdup(qdict_get_str(qdict_get_qdict(rsp, "return"),
@@ -2074,19 +2085,28 @@ static void test_record_pointer(void)
     QLIST_FOREACH_ENTRY(path, e) {
         QList *pt = qobject_to(QList, qlist_entry_obj(e));
         QListEntry *f;
-        int64_t v3[3];
+        int64_t v[4];
         int i = 0;
 
-        g_assert(pt && qlist_size(pt) == 3);
+        g_assert(pt && qlist_size(pt) == 4);
         QLIST_FOREACH_ENTRY(pt, f) {
-            v3[i++] = qnum_get_int(qobject_to(QNum, qlist_entry_obj(f)));
+            v[i++] = qnum_get_int(qobject_to(QNum, qlist_entry_obj(f)));
         }
-        lx = v3[1];
-        ly = v3[2];
-        g_assert_cmpint(v3[0], >=, last_ms);
-        last_ms = v3[0];
-        if (lx > 150 && lx < 450) {
+        lx = v[1];
+        ly = v[2];
+        g_assert_cmpint(v[0], >=, last_ms);
+        last_ms = v[0];
+        if (lx > 150 && lx < 450 && ly < 300) {
             mid++;              /* on the way, not a jump */
+        }
+        /* before the look, the path does not go where it did not */
+        g_assert(seen || abs(lx - 600) + abs(ly - 420) > 2);
+        if (v[3] && !seen++) {
+            /* the look found the pointer where it was */
+            g_test_message("first seen at %d,%d, the guest had %d,%d",
+                           lx, ly, gx0, gy0);
+            g_assert_cmpint(abs(lx - gx0), <=, 2);
+            g_assert_cmpint(abs(ly - gy0), <=, 2);
         }
         n++;
     }
@@ -2094,6 +2114,7 @@ static void test_record_pointer(void)
                    ly, g.x, g.y);
     g_assert_cmpint(n, >=, 5);
     g_assert_cmpint(mid, >=, 2);
+    g_assert_cmpint(seen, >=, 1);
     g_assert_cmpint(abs(lx - g.x), <=, 1);
     g_assert_cmpint(abs(ly - g.y), <=, 1);
     qobject_unref(sc);
