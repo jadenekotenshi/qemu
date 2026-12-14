@@ -1915,7 +1915,7 @@ static bool coroutine_fn pointer_co_check(QemuPointer *p, QemuInputCtx *ctx,
             res->checked = res->check_stayed = true;
             res->check_dx = fx - x;
             res->check_dy = fy - y;
-            pointer_set(p, fx, fy, w, h, QEMU_POINTER_OPEN_LOOP);
+            pointer_found(p, fx, fy, w, h);
             break;
         }
         if (!round) {
