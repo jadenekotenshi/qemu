@@ -15,6 +15,8 @@ SPARCCPU *sparc64_cpu_devinit(const char *cpu_type, uint64_t prom_addr);
 SPARCCPU *sparc64_cpu_create(const char *cpu_type);
 void sparc64_cpu_reset_timers(SPARCCPU *cpu);
 void sparc64_cpu_stop_timers(SPARCCPU *cpu);
+/* when the last %tick_cmpr interrupt was due, in virtual ns; opaque = cpu */
+int64_t sparc64_cpu_tick_irq_due(void *opaque);
 
 void sparc64_cpu_set_ivec_irq(void *opaque, int irq, int level);
 
