@@ -551,6 +551,7 @@ typedef struct FakeGuest {
     bool mark;                  /* a ruler mark follows the pointer's x */
     bool arrow;                 /* an arrow on a dithered desktop */
     bool corner;                /* a resize pointer right of CORNER_X */
+    bool xcur;                  /* a big X */
     bool anim;                  /* a box that changes by itself, as ico */
     int anim_frame;
     int64_t anim_next;          /* us: when it changes next */
@@ -616,10 +617,39 @@ static const char *const corner_img[] = {
 #define CORNER_HY 1
 #define CORNER_X 400            /* right of where calibration goes */
 
+/* The root window's X pointer as X draws it: its hotspot in the middle */
+static const char *const xcur_img[] = {
+    "WWB.............BWW",
+    "WWWB...........BWWW",
+    "BWWWB.........BWWWB",
+    ".BWWWB.......BWWWB.",
+    "..BWWWB.....BWWWB..",
+    "...BWWWB...BWWWB...",
+    "....BWWWB.BWWWB....",
+    ".....BWWWBWWWB.....",
+    "......BWWWWWB......",
+    ".......BWWWB.......",
+    "......BWWWWWB......",
+    ".....BWWWBWWWB.....",
+    "....BWWWB.BWWWB....",
+    "...BWWWB...BWWWB...",
+    "..BWWWB.....BWWWB..",
+    ".BWWWB.......BWWWB.",
+    "BWWWB.........BWWWB",
+    "WWWB...........BWWW",
+    "WWB.............BWW",
+};
+#define XCUR_SIZE 19
+
 /* The pointer image the guest draws at @x,@y, and its hotspot */
 static const char *const *fake_image(const FakeGuest *g, int x, int *w,
                                      int *h, int *hx, int *hy)
 {
+    if (g->xcur) {
+        *w = *h = XCUR_SIZE;
+        *hx = *hy = XCUR_SIZE / 2;
+        return xcur_img;
+    }
     if (g->corner && x >= CORNER_X) {
         *w = CORNER_W;
         *h = CORNER_H;
@@ -1206,6 +1236,43 @@ static void test_pointer_corner(void)
     g_assert_cmpint(abs((int)qdict_get_int(ptr, "x") - g.x), <=, 2);
     g_assert_cmpint(abs((int)qdict_get_int(ptr, "y") - g.y), <=, 2);
     qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
+ * A big X pointer: a wiggle or a move along one of its strokes shows
+ * only the other, which is not the same as its mirror image, but is
+ * the same turned half round.  pointer-locate must find its middle, and
+ * natural moves on a guest that loses motion must land.
+ */
+static void test_pointer_xcur(void)
+{
+    static const int to[][2] = {
+        { 450, 120 }, { 560, 300 }, { 440, 400 }, { 600, 90 }, { 480, 250 },
+    };
+    FakeGuest g;
+    QDict *rsp, *ptr;
+    const char *summary;
+    int i;
+
+    fake_init(&g, 1, 0);
+    g.xcur = true;
+    fake_draw(&g, g.x, g.y);
+    fake_move(&g, 120, 110, 0, NULL);
+    rsp = fake_run(&g, "{'execute': 'pointer-locate'}");
+    summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+    g_test_message("locate: %s; the guest has %d,%d", summary, g.x, g.y);
+    g_assert(strstr(summary, "the middle of the pointer image"));
+    ptr = qdict_get_qdict(qdict_get_qdict(rsp, "return"), "pointer");
+    g_assert_cmpint(abs((int)qdict_get_int(ptr, "x") - g.x), <=, 1);
+    g_assert_cmpint(abs((int)qdict_get_int(ptr, "y") - g.y), <=, 1);
+    qobject_unref(rsp);
+
+    g.loss = 0.25;
+    for (i = 0; i < ARRAY_SIZE(to); i++) {
+        fake_move_opts(&g, to[i][0], to[i][1], ", 'motion': 'natural'", 6,
+                       NULL);
+    }
     screen_free(&g.s);
 }
 
@@ -6578,6 +6645,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/ruler", test_pointer_ruler);
     qtest_add_func("/mcp/pointer/arrow", test_pointer_arrow);
     qtest_add_func("/mcp/pointer/corner", test_pointer_corner);
+    qtest_add_func("/mcp/pointer/xcur", test_pointer_xcur);
     qtest_add_func("/mcp/pointer/here", test_pointer_here);
     qtest_add_func("/mcp/pointer/fast", test_pointer_fast);
     qtest_add_func("/mcp/pointer/accel", test_pointer_accel);

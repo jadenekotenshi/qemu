@@ -1171,6 +1171,44 @@ static bool pointer_mask_mirrors(const uint8_t *m, int w, int mx0, int my0,
 }
 
 /*
+ * Do the margins of mask @m (@w wide) in @mx0,@my0-@mx1,@my1 match
+ * those of the mask turned half round: for each row, the margin on the
+ * left that on the right of the row as far from the bottom as this one
+ * is from the top?  An X that moves along one of its strokes shows only
+ * the other, which still matches itself turned; an arrow does not.  As
+ * in pointer_mask_mirrors(), take each row with the ones next to it.
+ */
+static bool pointer_mask_turns(const uint8_t *m, int w, int mx0, int my0,
+                               int mx1, int my1)
+{
+    int rows = my1 - my0 + 1;
+    g_autofree int *lo = g_new(int, rows);
+    g_autofree int *hi = g_new(int, rows);
+    double off = 0;
+    int a, b, c, n = 0;
+
+    for (a = 0; a < rows; a++) {
+        lo[a] = hi[a] = -1;
+        for (c = MAX(0, a - 1); c <= MIN(rows - 1, a + 1); c++) {
+            for (b = mx0; b <= mx1; b++) {
+                if (m[(my0 + c) * w + b]) {
+                    lo[a] = lo[a] < 0 ? b : MIN(lo[a], b);
+                    hi[a] = MAX(hi[a], b);
+                }
+            }
+        }
+    }
+    for (a = 0; a < rows; a++) {
+        if (lo[a] >= 0 && lo[rows - 1 - a] >= 0) {
+            off += abs((lo[a] - mx0) - (mx1 - hi[rows - 1 - a]));
+            n++;
+        }
+    }
+    return n && off / n <= MAX(POINTER_EDGE_PX,
+                               (mx1 - mx0 + 1) * POINTER_EDGE_PART);
+}
+
+/*
  * Does a bar run along side @side (0 top, 1 bottom, 2 left, 3 right) of
  * the pointer image in mask @f, @w x @h: is a pixel in the band next to
  * that side in nearly each column (or row) of it?  The bars of a resize
@@ -1292,7 +1330,9 @@ static bool pointer_bars(const PointerDiff *d, int ox, int oy, int ow,
  * Where in the old pointer image, the pixels of @x0,@y0-@x1,@y1 that
  * moved by @dx,@dy, is its hotspot?  A pointer whose weight is in the
  * middle and that matches its mirror images both ways (an X, an
- * I-beam, a cross, a box) has it in the middle; else take the top-left
+ * I-beam, a cross, a box), or itself turned half round (an X that moved
+ * along one stroke, so only the other shows), has it in the middle;
+ * else take the top-left
  * corner, the tip of an arrow, unless it is a resize pointer (*@bar,
  * see pointer_bars()).  Pixels of the pointer that have the
  * colour of the desktop under them do not show, and a patterned
@@ -1306,6 +1346,7 @@ static void pointer_hotspot(const PointerDiff *d, int x0, int y0, int x1,
     int w = x1 - x0 + 1, h = y1 - y0 + 1;
     g_autofree uint8_t *m = g_new0(uint8_t, w * h);
     int mx0 = x1, my0 = y1, mx1 = x0, my1 = y0, n = 0, sh = 0, sv = 0;
+    int st = 0;
     /*
      * moved clear of where it was: each pixel that changed there is
      * the pointer's.  Else only those that show up moved, and not on
@@ -1347,18 +1388,23 @@ static void pointer_hotspot(const PointerDiff *d, int x0, int y0, int x1,
             if (m[(y - y0) * w + x - x0]) {
                 sh += pointer_mask_near(m, w, h, mx0 + mx1 - x - x0, y - y0);
                 sv += pointer_mask_near(m, w, h, x - x0, my0 + my1 - y - y0);
+                st += pointer_mask_near(m, w, h, mx0 + mx1 - x - x0,
+                                        my0 + my1 - y - y0);
             }
         }
     }
-    *middle = sh >= n * POINTER_SYMMETRIC && sv >= n * POINTER_SYMMETRIC &&
-              fabs(sx / n - (mx0 + mx1) / 2.0) <=
+    *middle = fabs(sx / n - (mx0 + mx1) / 2.0) <=
               (mx1 - mx0 + 1) * POINTER_CENTRED &&
               fabs(sy / n - (my0 + my1) / 2.0) <=
               (my1 - my0 + 1) * POINTER_CENTRED &&
-              pointer_mask_mirrors(m, w, mx0 - x0, my0 - y0, mx1 - x0,
-                                   my1 - y0, true) &&
-              pointer_mask_mirrors(m, w, mx0 - x0, my0 - y0, mx1 - x0,
-                                   my1 - y0, false);
+              ((sh >= n * POINTER_SYMMETRIC && sv >= n * POINTER_SYMMETRIC &&
+                pointer_mask_mirrors(m, w, mx0 - x0, my0 - y0, mx1 - x0,
+                                     my1 - y0, true) &&
+                pointer_mask_mirrors(m, w, mx0 - x0, my0 - y0, mx1 - x0,
+                                     my1 - y0, false)) ||
+               (st >= n * POINTER_SYMMETRIC &&
+                pointer_mask_turns(m, w, mx0 - x0, my0 - y0, mx1 - x0,
+                                   my1 - y0)));
     *hx = *middle ? (mx0 + mx1 + 1) / 2 : mx0;
     *hy = *middle ? (my0 + my1 + 1) / 2 : my0;
     if (!*middle) {
