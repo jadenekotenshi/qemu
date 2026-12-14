@@ -1815,8 +1815,10 @@
 #     and the files joined
 #
 # @sidecar: with stop: a JSON file with the files, the marks, every
-#     MCP call (with at-ms and end-ms, in milliseconds of the video)
-#     and the cuts, for the edit
+#     MCP call (with at-ms and end-ms, in milliseconds of the video),
+#     the cuts, and the pointer's path for the edit: [ms, x, y] each
+#     time it moved.  The path is the card's cursor where lemu draws
+#     it, else where the mouse tools moved the pointer.
 #
 # @subtitles: with stop: an SRT file with the captions, if any
 #

@@ -51,6 +51,7 @@
 #include "qobject/qdict.h"
 #include "qobject/qjson.h"
 #include "qobject/qlist.h"
+#include "qobject/qnum.h"
 #include "qobject/qstring.h"
 #include "qemu/bswap.h"
 #include "qemu/timer.h"
@@ -1871,6 +1872,75 @@ static void test_record_calls(void)
     unlink(json);
     unlink(avi);
     steps_vm_stop(&v);
+}
+
+/*
+ * The record JSON has the pointer's path: [ms, x, y] each time it
+ * moved, also in the middle of a move, in time order
+ */
+static void test_record_pointer(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("mcp-test-XXXXXX", NULL);
+    g_autofree char *cmd = NULL;
+    g_autofree char *data = NULL;
+    g_autofree char *json = NULL;
+    g_autofree char *avi = NULL;
+    int64_t last_ms = -1;
+    int n = 0, lx = -1, ly = -1, mid = 0;
+    FakeGuest g;
+    QDict *rsp, *sc;
+    QList *path;
+    QListEntry *e;
+
+    g_assert(dir);
+    fake_init(&g, 1, 0);
+    fake_move(&g, 100, 80, 0, NULL);
+    cmd = g_strdup_printf("{'execute': 'record', 'arguments':"
+                          " {'action': 'start', 'file': '%s/take'}}", dir);
+    qobject_unref(fake_run(&g, cmd));
+    qobject_unref(fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
+                           " {'x': 500, 'y': 300}}"));
+    rsp = fake_run(&g, "{'execute': 'record', 'arguments':"
+                   " {'action': 'stop'}}");
+    json = g_strdup(qdict_get_str(qdict_get_qdict(rsp, "return"),
+                                  "sidecar"));
+    qobject_unref(rsp);
+    g_assert(g_file_get_contents(json, &data, NULL, NULL));
+    sc = qobject_to(QDict, qobject_from_json(data, &error_abort));
+    g_assert(sc);
+    path = qdict_get_qlist(sc, "pointer");
+    g_assert(path);
+    QLIST_FOREACH_ENTRY(path, e) {
+        QList *pt = qobject_to(QList, qlist_entry_obj(e));
+        QListEntry *f;
+        int64_t v3[3];
+        int i = 0;
+
+        g_assert(pt && qlist_size(pt) == 3);
+        QLIST_FOREACH_ENTRY(pt, f) {
+            v3[i++] = qnum_get_int(qobject_to(QNum, qlist_entry_obj(f)));
+        }
+        lx = v3[1];
+        ly = v3[2];
+        g_assert_cmpint(v3[0], >=, last_ms);
+        last_ms = v3[0];
+        if (lx > 150 && lx < 450) {
+            mid++;              /* on the way, not a jump */
+        }
+        n++;
+    }
+    g_test_message("%d points, the last %d,%d, the guest's %d,%d", n, lx,
+                   ly, g.x, g.y);
+    g_assert_cmpint(n, >=, 5);
+    g_assert_cmpint(mid, >=, 2);
+    g_assert_cmpint(abs(lx - g.x), <=, 1);
+    g_assert_cmpint(abs(ly - g.y), <=, 1);
+    qobject_unref(sc);
+    unlink(json);
+    avi = g_strdup_printf("%s/take.avi", dir);
+    unlink(avi);
+    rmdir(dir);
+    screen_free(&g.s);
 }
 
 /* Call "steps" with @steps (JSON) over MCP; the text and *@json blocks */
@@ -5915,6 +5985,7 @@ int main(int argc, char **argv)
     }
     qtest_add_func("/mcp/record", test_record);
     qtest_add_func("/mcp/record/calls", test_record_calls);
+    qtest_add_func("/mcp/record/pointer", test_record_pointer);
     qtest_add_func("/mcp/vm-stats", test_vm_stats);
     qtest_add_func("/mcp/serial/expect", test_serial_expect);
     qtest_add_func("/mcp/serial/run", test_serial_run);

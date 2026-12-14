@@ -105,6 +105,9 @@ typedef struct QemuPointer {
     float step_gain[2][POINTER_LOOP_CAP + 1];
     /* open loop: px travelled since the last check, and checks' rhythm */
     int check_travel, check_every, check_clean;
+    /* where it is now, also during a move (see qemu_pointer_live) */
+    bool live_known;
+    int live_x, live_y;
     QLIST_ENTRY(QemuPointer) node;
 } QemuPointer;
 
@@ -164,6 +167,42 @@ static void pointer_set(QemuPointer *p, int x, int y, int w, int h,
     p->method = method;
     p->sync_ms = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
     p->foreign = qemu_input_foreign_mouse_count();
+    p->live_known = true;
+    p->live_x = x;
+    p->live_y = y;
+}
+
+/* A batch got to a step that should have put the pointer at @x, @y */
+static void pointer_note(QemuConsole *con, int x, int y)
+{
+    QemuPointer *p = pointer_find(con, false);
+
+    if (p) {
+        p->live_known = true;
+        p->live_x = x;
+        p->live_y = y;
+    }
+}
+
+/* In @b, after a step: the pointer should now be at @x, @y */
+static void pointer_add_note(QemuInputBatch *b, double x, double y, int w,
+                             int h)
+{
+    qemu_input_batch_note(b, pointer_note,
+                          MAX(0, MIN(w - 1, (int)lround(x))),
+                          MAX(0, MIN(h - 1, (int)lround(y))));
+}
+
+bool qemu_pointer_live(QemuConsole *con, int *x, int *y)
+{
+    QemuPointer *p = pointer_find(con, false);
+
+    if (!p || !p->live_known) {
+        return false;
+    }
+    *x = p->live_x;
+    *y = p->live_y;
+    return true;
 }
 
 void qemu_pointer_opts_init(QemuPointerOpts *o)
@@ -609,6 +648,7 @@ void qemu_pointer_forget(QemuConsole *con)
 
     if (p) {
         p->known = false;
+        p->live_known = false;
         p->n_hot = 0;
     }
 }
@@ -680,6 +720,7 @@ static void pointer_add_abs(QemuInputBatch *b, int x, int y, int w, int h)
                           qemu_input_scale_axis(y, 0, MAX(h - 1, 1),
                                                 INPUT_EVENT_ABS_MIN,
                                                 INPUT_EVENT_ABS_MAX));
+    pointer_add_note(b, x, y, w, h);
 }
 
 static bool coroutine_fn pointer_co_absolute(QemuPointer *p,
@@ -1364,13 +1405,14 @@ static int pointer_add_glide_rel(QemuInputBatch *b, int fx, int fy,
         hy += ey;
         cx = clamp_step((int)lround(hx) - sx, cap);
         cy = clamp_step((int)lround(hy) - sy, cap);
+        sx += cx;
+        sy += cy;
         if (cx || cy) {
             qemu_input_batch_move(b, INPUT_EVENT_KIND_REL, cx, cy);
+            pointer_add_note(b, fx + sx * gx, fy + sy * gy, w, h);
             moves++;
         }
         qemu_input_batch_delay(b, tick);
-        sx += cx;
-        sy += cy;
     }
     return moves;
 }
@@ -1472,9 +1514,10 @@ static bool coroutine_fn pointer_co_open_loop(QemuPointer *p,
         int sy = clamp_step(ny, step);
 
         qemu_input_batch_move(b, INPUT_EVENT_KIND_REL, sx, sy);
-        qemu_input_batch_delay(b, o->step_delay_ms);
         nx -= sx;
         ny -= sy;
+        pointer_add_note(b, x - nx * gx, y - ny * gy, w, h);
+        qemu_input_batch_delay(b, o->step_delay_ms);
         res->steps++;
     }
     if (!qemu_input_co_run(ctx, b, errp)) {
@@ -1570,9 +1613,11 @@ static bool coroutine_fn pointer_co_check(QemuPointer *p, QemuInputCtx *ctx,
             int sy = clamp_step(ny, step);
 
             qemu_input_batch_move(b, INPUT_EVENT_KIND_REL, sx, sy);
-            qemu_input_batch_delay(b, o->step_delay_ms);
             nx -= sx;
             ny -= sy;
+            pointer_add_note(b, fx + (pnx - nx) * gx, fy + (pny - ny) * gy,
+                             w, h);
+            qemu_input_batch_delay(b, o->step_delay_ms);
             res->steps++;
         }
         qemu_input_batch_delay(b, POINTER_SETTLE_MS);
@@ -2120,6 +2165,10 @@ static bool coroutine_fn pointer_co_closed_loop(QemuPointer *p,
         stuck = 0;
         trace_pointer_cursor(qemu_console_get_index(p->con), sx, sy,
                              cs.x, cs.y, cs.visible, cs.shape);
+        if (cs.visible) {
+            pointer_note(p->con, MAX(0, MIN(w - 1, cs.x + hot.x)),
+                         MAX(0, MIN(h - 1, cs.y + hot.y)));
+        }
         if (cs.shape == old.shape && cs.visible && old.visible) {
             int hx = cs.x + hot.x, hy = cs.y + hot.y;
 

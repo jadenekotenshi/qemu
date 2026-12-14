@@ -94,6 +94,12 @@ bool coroutine_fn qemu_pointer_co_move_by(QemuConsole *con, QemuInputCtx *ctx,
 bool coroutine_fn qemu_pointer_co_locate(QemuConsole *con, QemuInputCtx *ctx,
                                          QemuPointerResult *res,
                                          const char **how, Error **errp);
+/*
+ * Where the pointer is now, also in the middle of a move, as far as
+ * lemu knows: the card's cursor in the closed loop, else where lemu's
+ * steps took it.  For a video's pointer path.
+ */
+bool qemu_pointer_live(QemuConsole *con, int *x, int *y);
 /* Where lemu thinks the pointer is */
 bool qemu_pointer_get(QemuConsole *con, int *x, int *y,
                       QemuPointerMethod *method);

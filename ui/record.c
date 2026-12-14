@@ -130,6 +130,12 @@ typedef struct RecThumb {
     pixman_image_t *img;
 } RecThumb;
 
+/* Where the pointer went, at a time in the video */
+typedef struct RecPoint {
+    int64_t ms;
+    int x, y;
+} RecPoint;
+
 struct Recorder {
     DisplayChangeListener dcl;
     QemuConsole *con;
@@ -166,6 +172,7 @@ struct Recorder {
     int mouse_x, mouse_y;
     bool mouse_on;
     RecBox cursor_box;          /* where it is in @out */
+    GArray *path;               /* RecPoint, each time it moved */
 
     /* sound */
     GPtrArray *ears;
@@ -872,6 +879,32 @@ static bool rec_new_file(Recorder *r, int w, int h, Error **errp)
  * Write frame r->next_frame: what the screen shows now if @fresh, else
  * the frame before again.
  */
+/*
+ * Where is the pointer in the frame being written?  The card's cursor,
+ * where the card leaves drawing it to the UI; else where lemu's mouse
+ * tools put it.  Kept in @path when it moved.
+ */
+static void rec_pointer_sample(Recorder *r)
+{
+    RecPoint pt;
+
+    if (r->cursor && r->mouse_on) {
+        pt.x = r->mouse_x;
+        pt.y = r->mouse_y;
+    } else if (!qemu_pointer_live(r->con, &pt.x, &pt.y)) {
+        return;
+    }
+    if (r->path->len) {
+        RecPoint *last = &g_array_index(r->path, RecPoint, r->path->len - 1);
+
+        if (last->x == pt.x && last->y == pt.y) {
+            return;
+        }
+    }
+    pt.ms = rec_frame_ns(r, r->next_frame) / SCALE_MS;
+    g_array_append_val(r->path, pt);
+}
+
 static void rec_frame(Recorder *r, bool fresh)
 {
     DisplaySurface *s = qemu_console_surface(r->con);
@@ -899,6 +932,7 @@ static void rec_frame(Recorder *r, bool fresh)
     if (!r->files->len || r->failed) {
         return;
     }
+    rec_pointer_sample(r);
     rec_thumb(r);
     if (!fresh || !s) {
         rec_push_video(r, false, NULL);
@@ -1342,6 +1376,21 @@ static bool rec_write_sidecar(Recorder *r, const char *path, Error **errp)
     qdict_put(d, "cuts", qobject_ref(r->cuts));
     qdict_put(d, "calls", qobject_ref(r->calls));
     json = qobject_to_json_pretty(QOBJECT(d), true);
+    /* the pointer's path, one point a line: a QList would take five */
+    if (json->len && json->str[json->len - 1] == '}') {
+        g_string_truncate(json, json->len - 1);
+        while (json->len && g_ascii_isspace(json->str[json->len - 1])) {
+            g_string_truncate(json, json->len - 1);
+        }
+        g_string_append(json, ",\n    \"pointer\": [");
+        for (i = 0; i < r->path->len; i++) {
+            RecPoint *pt = &g_array_index(r->path, RecPoint, i);
+
+            g_string_append_printf(json, "%s\n        [%" PRId64 ", %d, %d]",
+                                   i ? "," : "", pt->ms, pt->x, pt->y);
+        }
+        g_string_append(json, r->path->len ? "\n    ]\n}" : "]\n}");
+    }
     g_string_append_c(json, '\n');
     ok = g_file_set_contents(path, json->str, json->len, &gerr);
     if (!ok) {
@@ -1500,6 +1549,7 @@ static void rec_free(Recorder *r)
     qobject_unref(r->marks);
     qobject_unref(r->calls);
     qobject_unref(r->cuts);
+    g_array_free(r->path, true);
     g_hash_table_unref(r->open_calls);
     qemu_mutex_destroy(&r->lock);
     qemu_cond_destroy(&r->cond);
@@ -1703,6 +1753,7 @@ static McpRecord *rec_start(QObject *console, int64_t head, const char *file,
     r->marks = qlist_new();
     r->calls = qlist_new();
     r->cuts = qlist_new();
+    r->path = g_array_new(false, false, sizeof(RecPoint));
     r->open_calls = g_hash_table_new(NULL, NULL);
     r->thumb_every_ms = 1000;
     qemu_mutex_init(&r->lock);
@@ -2006,8 +2057,8 @@ static McpRecord *coroutine_fn rec_stop(Error **errp)
                                res->subtitles);
     }
     if (res->sidecar) {
-        g_string_append_printf(s, " %s has the marks, the calls and the"
-                               " cuts.", res->sidecar);
+        g_string_append_printf(s, " %s has the marks, the calls, the cuts"
+                               " and the pointer's path.", res->sidecar);
     }
     if (err) {
         g_string_append_printf(s, " But: %s.", error_get_pretty(err));
