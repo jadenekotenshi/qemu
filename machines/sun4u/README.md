@@ -114,6 +114,13 @@ too big!`).
 - Solaris 10 1/13 (`SUNWm64*` is in its Entire group) works as installed:
   dtlogin starts Xsun on `/dev/fb`, and the Java Desktop System and CDE
   run. `m64config` needs `/dev/fbs/m640`: `devfsadm -i m64` makes it.
+- Solaris 10 boots to the login in about 4 minutes on an Apple M-series
+  Mac. Before two fixes it took 7: OpenBIOS read the 96 MB boot archive
+  in 78 s, 1 ms at a time (now 24 s, patch 0048), and at each context
+  switch Solaris replaces a locked 4 MB TLB entry (its TSB), which QEMU
+  flushed as 512 single pages (now one range flush). The screen shows
+  nothing between the `exception -13` line (the kernel's Forth debugger
+  words, which OpenBIOS lacks; harmless) and the login.
 - Tested: Solaris 7 11/99, 8 2/04 and 9 9/05 HW to the CDE desktop, 8 bit,
   1152x900, with the console on the card and the Sun keyboard and mouse;
   Solaris 8 and 9 also with USB ones. Solaris 10 1/13 at 1280x1024, 8 and
