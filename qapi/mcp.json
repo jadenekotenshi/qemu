@@ -857,6 +857,10 @@
 #     Click a mouse button, after moving to @x, @y if given.  With a
 #     relative mouse lemu homes the pointer if its position is
 #     unknown, then moves in small paced steps (see @mouse-move).
+#     Without @x and @y it clicks where the pointer is: after a
+#     mouse-move to x, y it corrects to that place if the guest lost
+#     motion; after a move by dx, dy or pointer-locate it leaves the
+#     pointer where it is.
 #
 # @x: target x in framebuffer pixels
 #

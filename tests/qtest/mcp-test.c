@@ -988,6 +988,41 @@ static void test_pointer_ruler(void)
     screen_free(&g.s);
 }
 
+/*
+ * A click without x and y after a move by dx, dy goes where the pointer
+ * is, even when the guest lost motion: it must not hop to where lemu
+ * thought the pointer was
+ */
+static void test_pointer_here(void)
+{
+    FakeGuest g;
+    QDict *rsp;
+    const char *summary;
+    int x, y;
+
+    fake_init(&g, 1, 4);
+    fake_move(&g, 100, 200, 0, "steps of 1 count");
+    g.loss = 0.25;
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
+                   " {'x': 600, 'y': 300}}");
+    qobject_unref(rsp);
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
+                   " {'dx': 20, 'dy': 20}}");
+    qobject_unref(rsp);
+    x = g.x;
+    y = g.y;
+    g_assert_cmpint(abs(x - 620) + abs(y - 320), >, 8);
+    rsp = fake_run(&g, "{'execute': 'mouse-click'}");
+    summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+    g_test_message("click at %d,%d, the guest has %d,%d: %s", x, y, g.x,
+                   g.y, summary);
+    g_assert(strstr(summary, "left there, as no x and y were given"));
+    g_assert_cmpint(abs(g.x - x), <=, 1);
+    g_assert_cmpint(abs(g.y - y), <=, 1);
+    qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
 /* A guest that moves the pointer 2 px per count */
 static void test_pointer_fast(void)
 {
@@ -6023,6 +6058,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/slow", test_pointer_slow);
     qtest_add_func("/mcp/pointer/lossy", test_pointer_lossy);
     qtest_add_func("/mcp/pointer/ruler", test_pointer_ruler);
+    qtest_add_func("/mcp/pointer/here", test_pointer_here);
     qtest_add_func("/mcp/pointer/fast", test_pointer_fast);
     qtest_add_func("/mcp/pointer/accel", test_pointer_accel);
     qtest_add_func("/mcp/pointer/natural", test_pointer_natural);

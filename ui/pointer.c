@@ -105,6 +105,12 @@ typedef struct QemuPointer {
     float step_gain[2][POINTER_LOOP_CAP + 1];
     /* open loop: px travelled since the last check, and checks' rhythm */
     int check_travel, check_every, check_clean;
+    /*
+     * The last move went to a place the caller named; a move by an
+     * amount or pointer-locate goes where the pointer is, which is all
+     * the place there is
+     */
+    bool aimed;
     /* where it is now, also during a move (see qemu_pointer_live) */
     bool live_known;
     int live_x, live_y;
@@ -1746,7 +1752,8 @@ static bool coroutine_fn pointer_co_open_loop(QemuPointer *p,
 
 /*
  * Open loop, before a click at @x, @y: after long travel, find the
- * pointer on the screen and hop to @x, @y if it is off.  Some guests
+ * pointer on the screen and hop to @x, @y if it is off, or with !@hop
+ * just learn where it is.  Some guests
  * lose part of the motion while they are busy (X over a window), so the
  * idea of where the pointer is drifts.  Each hop also shows how far a
  * count moves there just now, for the next hop.  Checks that find the
@@ -1756,6 +1763,7 @@ static bool coroutine_fn pointer_co_open_loop(QemuPointer *p,
  */
 static bool coroutine_fn pointer_co_check(QemuPointer *p, QemuInputCtx *ctx,
                                           int x, int y, int w, int h,
+                                          bool hop,
                                           const QemuPointerOpts *o,
                                           QemuPointerResult *res,
                                           Error **errp)
@@ -1794,6 +1802,13 @@ static bool coroutine_fn pointer_co_check(QemuPointer *p, QemuInputCtx *ctx,
         if (!middle && abs(fx - x) <= POINTER_CHECK_CORNER &&
             abs(fy - y) <= POINTER_CHECK_CORNER) {
             res->checked = true;    /* close enough, as far as it can tell */
+            break;
+        }
+        if (!hop) {
+            res->checked = res->check_stayed = true;
+            res->check_dx = fx - x;
+            res->check_dy = fy - y;
+            pointer_set(p, fx, fy, w, h, QEMU_POINTER_OPEN_LOOP);
             break;
         }
         if (!round) {
@@ -1870,7 +1885,8 @@ bool coroutine_fn qemu_pointer_co_check(QemuConsole *con, QemuInputCtx *ctx,
 
     memset(res, 0, sizeof(*res));
     res->method = p->method;
-    ok = pointer_co_check(p, ctx, p->x, p->y, w, h, o, res, errp);
+    /* where the caller aimed, or where the pointer went */
+    ok = pointer_co_check(p, ctx, p->x, p->y, w, h, p->aimed, o, res, errp);
     res->known = p->known;
     res->x = p->x;
     res->y = p->y;
@@ -2506,9 +2522,10 @@ bool coroutine_fn qemu_pointer_co_move(QemuConsole *con, QemuInputCtx *ctx,
         break;
     default:
         ok = pointer_co_open_loop(p, ctx, x, y, w, h, o, res, errp) &&
-             pointer_co_check(p, ctx, x, y, w, h, o, res, errp);
+             pointer_co_check(p, ctx, x, y, w, h, true, o, res, errp);
         break;
     }
+    p->aimed = true;
 
     res->known = p->known;
     res->x = p->x;
@@ -2531,6 +2548,7 @@ bool coroutine_fn qemu_pointer_co_move_by(QemuConsole *con, QemuInputCtx *ctx,
     int step = MAX(1, o->step_px);
     QemuInputBatch *b;
     int nx, ny;
+    bool ok;
 
     if (pointer_valid(p, w, h)) {
         QemuPointerOpts oo = *o;
@@ -2539,7 +2557,9 @@ bool coroutine_fn qemu_pointer_co_move_by(QemuConsole *con, QemuInputCtx *ctx,
         int ox = p->x + dx - tx, oy = p->y + dy - ty;
 
         oo.home = QEMU_POINTER_HOME_NEVER;
-        if (!qemu_pointer_co_move(con, ctx, tx, ty, &oo, res, errp)) {
+        ok = qemu_pointer_co_move(con, ctx, tx, ty, &oo, res, errp);
+        p->aimed = false;
+        if (!ok) {
             return false;
         }
         if ((!ox && !oy) || res->method != QEMU_POINTER_OPEN_LOOP) {
@@ -2569,6 +2589,7 @@ bool coroutine_fn qemu_pointer_co_move_by(QemuConsole *con, QemuInputCtx *ctx,
 
     /* position unknown: just send the steps */
     memset(res, 0, sizeof(*res));
+    p->aimed = false;
     if (o->step_auto && pointer_cal_valid(p, w, h) && p->cal_step) {
         step = MIN(step, p->cal_step);
     }
@@ -2603,6 +2624,7 @@ bool coroutine_fn qemu_pointer_co_locate(QemuConsole *con, QemuInputCtx *ctx,
     int x, y;
 
     memset(res, 0, sizeof(*res));
+    p->aimed = false;
     if (qemu_input_is_absolute(con)) {
         if (!pointer_valid(p, w, h)) {
             error_setg(errp, "the mouse is absolute, so it is wherever "
