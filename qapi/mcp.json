@@ -1815,7 +1815,8 @@
 #     and the files joined
 #
 # @sidecar: with stop: a JSON file with the files, the marks, every
-#     MCP call and the cuts, for the edit
+#     MCP call (with at-ms and end-ms, in milliseconds of the video)
+#     and the cuts, for the edit
 #
 # @subtitles: with stop: an SRT file with the captions, if any
 #

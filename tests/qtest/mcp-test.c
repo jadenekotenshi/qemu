@@ -1813,6 +1813,66 @@ static void steps_vm_stop(StepsVm *v)
     g_free(v->dir);
 }
 
+/* Call @tool with @args (JSON) over MCP; it must not fail */
+static void mcp_tool_ok(int fd, int id, const char *tool, const char *args)
+{
+    g_autofree char *req = g_strdup_printf(
+        "{\"jsonrpc\": \"2.0\", \"id\": %d, \"method\": \"tools/call\", "
+        "\"params\": {\"name\": \"%s\", \"arguments\": %s}}",
+        id, tool, args);
+    g_autofree char *line = NULL;
+
+    mcp_send(fd, req);
+    line = mcp_recv(fd);
+    g_test_message("%s: %s", tool, line);
+    g_assert(strstr(line, "\"isError\": false"));
+}
+
+/*
+ * The sidecar of a recording lists every MCP call with when it began
+ * and ended, also the record stop that was still running as it was
+ * written
+ */
+static void test_record_calls(void)
+{
+    g_autofree char *base = NULL;
+    g_autofree char *json = NULL;
+    g_autofree char *start = NULL;
+    g_autofree char *data = NULL;
+    g_autofree char *avi = NULL;
+    StepsVm v;
+    QDict *sc;
+    QList *calls;
+    QListEntry *e;
+    int n = 0;
+
+    steps_vm_start(&v, "-machine pc -vga std");
+    base = g_build_filename(v.dir, "take", NULL);
+    json = g_strdup_printf("%s.json", base);
+    avi = g_strdup_printf("%s.avi", base);
+    start = g_strdup_printf("{\"action\": \"start\", \"file\": \"%s\"}",
+                            base);
+    mcp_tool_ok(v.fd, 2, "record", start);
+    mcp_tool_ok(v.fd, 3, "screenshot", "{}");
+    mcp_tool_ok(v.fd, 4, "record", "{\"action\": \"stop\"}");
+    g_assert(g_file_get_contents(json, &data, NULL, NULL));
+    sc = qobject_to(QDict, qobject_from_json(data, &error_abort));
+    calls = qdict_get_qlist(sc, "calls");
+    QLIST_FOREACH_ENTRY(calls, e) {
+        QDict *c = qobject_to(QDict, qlist_entry_obj(e));
+
+        g_assert(qdict_haskey(c, "end-ms"));
+        g_assert_cmpint(qdict_get_int(c, "end-ms"), >=,
+                        qdict_get_int(c, "at-ms"));
+        n++;
+    }
+    g_assert_cmpint(n, ==, 2);         /* the screenshot and the stop */
+    qobject_unref(sc);
+    unlink(json);
+    unlink(avi);
+    steps_vm_stop(&v);
+}
+
 /* Call "steps" with @steps (JSON) over MCP; the text and *@json blocks */
 static char *steps_call(int fd, int id, const char *steps, bool *is_error,
                         bool *image, QDict **json)
@@ -5854,6 +5914,7 @@ int main(int argc, char **argv)
         qtest_add_func("/mcp/pointer/natural-hw", test_pointer_natural_hw);
     }
     qtest_add_func("/mcp/record", test_record);
+    qtest_add_func("/mcp/record/calls", test_record_calls);
     qtest_add_func("/mcp/vm-stats", test_vm_stats);
     qtest_add_func("/mcp/serial/expect", test_serial_expect);
     qtest_add_func("/mcp/serial/run", test_serial_run);
