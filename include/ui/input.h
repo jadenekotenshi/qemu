@@ -82,6 +82,13 @@ void qemu_input_batch_key(QemuInputBatch *b, unsigned int lnx, bool down);
 void qemu_input_batch_btn(QemuInputBatch *b, InputButton btn, bool down);
 void qemu_input_batch_move(QemuInputBatch *b, InputEventKind kind,
                            int x, int y);
+/*
+ * Call @fn(@con, @x, @y) when the batch gets here, in step with its
+ * input: for example to say where the pointer is now
+ */
+typedef void QemuInputNote(QemuConsole *con, int x, int y);
+void qemu_input_batch_note(QemuInputBatch *b, QemuInputNote *fn, int x,
+                           int y);
 size_t qemu_input_batch_length(QemuInputBatch *b);
 /*
  * Queue @b (and take ownership of it) behind the earlier input for its
@@ -96,6 +103,8 @@ void qemu_input_batch_cancel(uint64_t id);
 void qemu_input_release_owner(void *owner);
 /* True while the scheduler itself is delivering an event */
 bool qemu_input_scheduler_delivering(void);
+/* True while a batch holds a mouse button of @con down */
+bool qemu_input_button_held(QemuConsole *con);
 /* Counts mouse events that did not come from the scheduler */
 uint64_t qemu_input_foreign_mouse_count(void);
 

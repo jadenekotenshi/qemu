@@ -51,6 +51,7 @@
 #include "qobject/qdict.h"
 #include "qobject/qjson.h"
 #include "qobject/qlist.h"
+#include "qobject/qnum.h"
 #include "qobject/qstring.h"
 #include "qemu/bswap.h"
 #include "qemu/timer.h"
@@ -364,6 +365,123 @@ static bool blink_wait(Screen *s, bool ignore_blink)
     return matched;
 }
 
+/*
+ * screen-layout on a desktop of @bg_a and @bg_b in a 2x2 pattern (the
+ * same colour twice: plain): two windows apart, two that overlap, two
+ * 8 pixels apart, a small square, an icon with its label, and a window
+ * cut off at the right edge
+ */
+static void layout_check(uint32_t bg_a, uint32_t bg_b)
+{
+    static const struct {
+        int x, y, w, h;
+        uint32_t rgb;
+    } box[] = {
+        { 40, 40, 200, 150, 0xffffff },
+        { 300, 100, 250, 200, 0xc0c0c0 },
+        { 60, 300, 150, 100, 0xffffff },
+        { 84, 324, 150, 100, 0x0000ff },
+        { 320, 330, 100, 60, 0xffffff },
+        { 428, 330, 100, 60, 0xffffff },
+        { 600, 20, 20, 20, 0xffff00 },
+        { 400, 20, 32, 32, 0xffff00 },          /* an icon */
+        { 392, 56, 48, 8, 0xffffff },           /* and its label */
+        { 560, 380, 80, 60, 0xff0000 },
+    };
+    g_autofree uint32_t *fb = g_new(uint32_t, SCR_W * SCR_H);
+    QDict *rsp, *ret, *it;
+    QList *items, *free_list;
+    const char *summary;
+    Screen s;
+    int x, y, i;
+
+    for (y = 0; y < SCR_H; y++) {
+        for (x = 0; x < SCR_W; x++) {
+            fb[y * SCR_W + x] = cpu_to_le32((x + y) & 1 ? bg_b : bg_a);
+        }
+    }
+    for (i = 0; i < ARRAY_SIZE(box); i++) {
+        for (y = box[i].y; y < box[i].y + box[i].h; y++) {
+            for (x = box[i].x; x < box[i].x + box[i].w; x++) {
+                fb[y * SCR_W + x] = cpu_to_le32(box[i].rgb);
+            }
+        }
+    }
+    screen_init(&s);
+    qpci_memwrite(s.dev, s.lfb, 0, fb, SCR_W * SCR_H * 4);
+    qtest_qmp_assert_success(s.qts, "{'execute': 'wait-screen', 'arguments':"
+                             " {'until': 'stable', 'stable-ms': 300,"
+                             " 'timeout-ms': 5000, 'screenshot': false}}");
+    rsp = qtest_qmp(s.qts, "{'execute': 'screen-layout'}");
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(ret);
+    summary = qdict_get_str(ret, "summary");
+    g_test_message("%s", summary);
+    g_assert(qdict_get_bool(ret, "desktop"));
+    g_assert(strstr(summary, bg_a == bg_b ? "desktop colour" :
+                    "desktop pattern"));
+    items = qdict_get_qlist(ret, "items");
+    g_assert_cmpint(qlist_size(items), ==, 8);
+
+    /* the two that overlap, as one, not a rectangle */
+    it = NULL;
+    for (i = 0; i < qlist_size(items); i++) {
+        QDict *d = qobject_to(QDict, qlist_peek(items));
+
+        qlist_append(items, qobject_ref(d));
+        qobject_unref(qlist_pop(items));
+        if (qdict_get_int(d, "x") == 60) {
+            it = d;
+        }
+    }
+    g_assert(it);
+    g_assert_cmpstr(qdict_get_str(it, "kind"), ==, "window");
+    g_assert_cmpint(qdict_get_int(it, "y"), ==, 300);
+    g_assert_cmpint(qdict_get_int(it, "w"), ==, 174);
+    g_assert_cmpint(qdict_get_int(it, "h"), ==, 124);
+    g_assert(!qdict_get_bool(it, "rectangular"));
+    g_assert(strstr(summary, "desktop at its top right, bottom left"
+                    " corners"));
+    /* two windows 8 pixels apart, two items */
+    g_assert(strstr(summary, "window 320,330 100x60\n"));
+    g_assert(strstr(summary, "window 428,330 100x60\n"));
+    g_assert(strstr(summary, "window 300,100 250x200\n"));
+    g_assert(strstr(summary, "window 40,40 200x150\n"));
+    g_assert(strstr(summary, "window 560,380 80x60 (at the screen edge"));
+    g_assert(strstr(summary, "small 600,20 20x20"));
+    g_assert(strstr(summary, "small 392,20 48x44"));
+    free_list = qdict_get_qlist(ret, "free");
+    g_assert(free_list && qlist_size(free_list) >= 1);
+    qobject_unref(rsp);
+    screen_free(&s);
+}
+
+/* until none only takes the screenshot, at once */
+static void test_screen_none(void)
+{
+    Screen s;
+    QDict *rsp, *ret;
+
+    screen_init(&s);
+    rsp = qtest_qmp(s.qts, "{'execute': 'wait-screen', 'arguments':"
+                    " {'until': 'none'}}");
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(ret);
+    g_assert_cmpstr(qdict_get_str(ret, "summary"), ==, "no wait");
+    g_assert(qdict_get_bool(qdict_get_qdict(ret, "wait"), "matched"));
+    g_assert_cmpint(qdict_get_int(qdict_get_qdict(ret, "wait"),
+                                  "elapsed-ms"), <, 1000);
+    g_assert(qlist_size(qdict_get_qlist(ret, "images")) == 1);
+    qobject_unref(rsp);
+    screen_free(&s);
+}
+
+static void test_screen_layout(void)
+{
+    layout_check(0x008080, 0x008080);
+    layout_check(0x404040, 0x808080);
+}
+
 static void test_screen_blink(void)
 {
     Screen s;
@@ -425,6 +543,10 @@ typedef struct FakeGuest {
     uint8_t pkt[3];
     int npkt;
     QDict *reply;
+    bool track;                 /* how far the pointer strays from a line */
+    double lx0, ly0, lx1, ly1;
+    double off_max, past_max;   /* across it, and past its end */
+    double loss;                /* the right half loses this much motion */
 } FakeGuest;
 
 /*
@@ -535,8 +657,19 @@ static void fake_packet(FakeGuest *g, const uint8_t *p)
     int dy = p[2] - (p[0] & 0x20 ? 256 : 0);
     double k = g->gain * (g->accel && abs(dx) + abs(dy) >= g->accel ? 2 : 1);
 
+    if (g->fx >= SCR_W / 2) {
+        k *= 1 - g->loss;       /* busy there, as X over a window */
+    }
+
     g->fx = MAX(0, MIN(SCR_W - 1, g->fx + dx * k));
     g->fy = MAX(0, MIN(SCR_H - 1, g->fy - dy * k));     /* PS/2 y is up */
+    if (g->track) {
+        double ux = g->lx1 - g->lx0, uy = g->ly1 - g->ly0;
+        double d = hypot(ux, uy), px = g->fx - g->lx0, py = g->fy - g->ly0;
+
+        g->off_max = MAX(g->off_max, fabs(px * uy - py * ux) / d);
+        g->past_max = MAX(g->past_max, (px * ux + py * uy) / d - d);
+    }
     if (g->hw) {
         fake_hw_cursor(g);
     } else if (lround(g->fx) != g->x || lround(g->fy) != g->y) {
@@ -731,6 +864,81 @@ static void test_pointer_slow(void)
     screen_free(&g.s);
 }
 
+/* Click at @x, @y with @opts; it must land within 1 px */
+static void fake_click_at(FakeGuest *g, int x, int y, const char *opts,
+                          const char *want)
+{
+    g_autofree char *cmd = g_strdup_printf("{'execute': 'mouse-click',"
+                                           " 'arguments': {'x': %d, 'y': %d"
+                                           "%s}}", x, y, opts);
+    QDict *rsp = fake_run(g, cmd);
+    const char *summary;
+
+    g_assert(qdict_haskey(rsp, "return"));
+    summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+    g_test_message("click at %d,%d, the guest has %d,%d: %s", x, y, g->x,
+                   g->y, summary);
+    g_assert(!want || strstr(summary, want));
+    g_assert_cmpint(abs(g->x - x), <=, 1);
+    g_assert_cmpint(abs(g->y - y), <=, 1);
+    qobject_unref(rsp);
+}
+
+/*
+ * A guest that loses a quarter of the motion in the right half of the
+ * screen, as X does over a busy window: before a click, lemu looks
+ * where the pointer went and corrects, learning on the first hop how
+ * far a count goes there
+ */
+static void test_pointer_lossy(void)
+{
+    FakeGuest g;
+    QDict *rsp;
+
+    fake_init(&g, 1, 4);
+    fake_move(&g, 100, 200, 0, "steps of 1 count");
+    g.loss = 0.25;
+    fake_click_at(&g, 560, 400, "", "as the guest lost motion; corrected");
+    fake_click_at(&g, 420, 80, "", NULL);
+    fake_click_at(&g, 120, 300, "", NULL);
+    fake_click_at(&g, 600, 250, "", NULL);
+
+    /* a move alone does not look; a click where the pointer is does */
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
+                   " {'x': 380, 'y': 420}}");
+    qobject_unref(rsp);
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
+                   " {'x': 500, 'y': 60}}");
+    qobject_unref(rsp);
+    g_assert_cmpint(abs(g.x - 500) + abs(g.y - 60), >, 4);
+    rsp = fake_run(&g, "{'execute': 'mouse-click'}");
+    g_test_message("click: %s", qdict_get_str(qdict_get_qdict(rsp, "return"),
+                                              "summary"));
+    qobject_unref(rsp);
+    g_assert_cmpint(abs(g.x - 500), <=, 1);
+    g_assert_cmpint(abs(g.y - 60), <=, 1);
+
+    /* method open-loop, given: no looks, so it lands short */
+    rsp = fake_run(&g, "{'execute': 'mouse-click', 'arguments':"
+                   " {'x': 330, 'y': 300, 'method': 'open-loop'}}");
+    qobject_unref(rsp);
+    g_assert_cmpint(abs(g.x - 330) + abs(g.y - 300), >, 4);
+
+    /*
+     * lemu thinks the pointer is at the left edge, but it stopped short:
+     * a move further left must still go, and push it there
+     */
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
+                   " {'x': 0, 'y': 300}}");
+    qobject_unref(rsp);
+    g_assert_cmpint(g.x, >, 4);
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
+                   " {'dx': -100, 'dy': 0}}");
+    qobject_unref(rsp);
+    g_assert_cmpint(g.x, ==, 0);
+    screen_free(&g.s);
+}
+
 /* A guest that moves the pointer 2 px per count */
 static void test_pointer_fast(void)
 {
@@ -754,23 +962,91 @@ static void test_pointer_accel(void)
 }
 
 /*
- * Natural motion, for videos, lands as exactly as a direct move, in the
- * open loop on a guest that speeds up moves of 4 counts or more
+ * mouse-click at @x, @y, with the arguments @opts too, must leave the
+ * pointer exactly there
+ */
+static void fake_click_opts(FakeGuest *g, int x, int y, const char *opts)
+{
+    g_autofree char *cmd = g_strdup_printf("{'execute': 'mouse-click',"
+                                           " 'arguments': {'x': %d, 'y': %d"
+                                           "%s}}", x, y, opts);
+    QDict *rsp = fake_run(g, cmd);
+
+    g_assert(qdict_get_qdict(rsp, "return"));
+    g_test_message("click at %d,%d, the guest has %d,%d", x, y, g->x, g->y);
+    g_assert_cmpint(g->x, ==, x);
+    g_assert_cmpint(g->y, ==, y);
+    qobject_unref(rsp);
+}
+
+/*
+ * Natural motion, for videos, lands a click as exactly as a direct
+ * move, and a mouse-move up to 3 px off, in the open loop on a guest
+ * that speeds up moves of 4 counts or more
  */
 static void test_pointer_natural(void)
 {
     FakeGuest g;
     QDict *rsp;
+    int i;
 
     fake_init(&g, 1, 4);
     fake_move(&g, 150, 100, 0, "steps of 1 count");
-    fake_move_opts(&g, 400, 300, ", 'motion': 'natural'", 0, NULL);
+    fake_move_opts(&g, 400, 300, ", 'motion': 'natural'", 3, NULL);
     fake_move_opts(&g, 60, 420, ", 'motion': 'natural',"
-                   " 'duration-ms': 300", 0, NULL);
+                   " 'duration-ms': 300", 3, NULL);
+    /* every path is another: overshoots, corrections, hesitations */
+    for (i = 0; i < 6; i++) {
+        fake_click_opts(&g, i & 1 ? 600 : 30, i & 2 ? 20 : 450,
+                        ", 'motion': 'natural'");
+    }
     rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments': {'x': 1,"
                    " 'y': 1, 'motion': 'direct', 'duration-ms': 100}}");
     g_assert(strstr(qdict_get_str(qdict_get_qdict(rsp, "error"), "desc"),
                     "duration-ms is for natural motion"));
+    qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
+ * With a button held, as in a press-and-hold menu, natural moves keep
+ * close to the straight line and hardly pass the target, or the menu
+ * would close
+ */
+static void test_pointer_natural_held(void)
+{
+    static const int to[][2] = {
+        { 500, 200 }, { 520, 330 }, { 140, 330 }, { 140, 60 }, { 600, 60 },
+        { 330, 420 },
+    };
+    FakeGuest g;
+    QDict *rsp;
+    int i;
+
+    fake_init(&g, 1, 4);
+    fake_move(&g, 100, 200, 0, "steps of 1 count");
+    rsp = fake_run(&g, "{'execute': 'mouse-button', 'arguments':"
+                   " {'action': 'down'}}");
+    g_assert(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
+    for (i = 0; i < ARRAY_SIZE(to); i++) {
+        g.track = true;
+        g.lx0 = g.fx;
+        g.ly0 = g.fy;
+        g.lx1 = to[i][0];
+        g.ly1 = to[i][1];
+        g.off_max = g.past_max = 0;
+        fake_move_opts(&g, to[i][0], to[i][1], ", 'motion': 'natural'", 1,
+                       NULL);
+        g_test_message("off the line by up to %.1f px, past the end by %.1f",
+                       g.off_max, g.past_max);
+        g_assert_cmpfloat(g.off_max, <=, 8);
+        g_assert_cmpfloat(g.past_max, <=, 15);
+    }
+    g.track = false;
+    rsp = fake_run(&g, "{'execute': 'mouse-button', 'arguments':"
+                   " {'action': 'up'}}");
+    g_assert(qdict_haskey(rsp, "return"));
     qobject_unref(rsp);
     screen_free(&g.s);
 }
@@ -782,14 +1058,19 @@ static void test_pointer_natural(void)
 static void test_pointer_natural_hw(void)
 {
     FakeGuest g;
+    int i;
 
     fake_init_hw(&g, 1, 4);
     fake_move(&g, 100, 300, 0, "homed first");
-    fake_move_opts(&g, 500, 200, ", 'motion': 'natural'", 0, NULL);
-    fake_move_opts(&g, 330, 400, ", 'motion': 'natural'", 0, NULL);
-    fake_move_opts(&g, 20, 10, ", 'motion': 'natural'", 0, NULL);
+    fake_move_opts(&g, 500, 200, ", 'motion': 'natural'", 3, NULL);
+    fake_move_opts(&g, 330, 400, ", 'motion': 'natural'", 3, NULL);
+    fake_move_opts(&g, 20, 10, ", 'motion': 'natural'", 3, NULL);
     fake_move_opts(&g, 600, 450, ", 'motion': 'natural',"
-                   " 'duration-ms': 400", 0, NULL);
+                   " 'duration-ms': 400", 3, NULL);
+    for (i = 0; i < 4; i++) {
+        fake_click_opts(&g, i & 1 ? 610 : 25, i & 2 ? 15 : 460,
+                        ", 'motion': 'natural'");
+    }
     screen_free(&g.s);
 }
 
@@ -1531,6 +1812,135 @@ static void steps_vm_stop(StepsVm *v)
     rmdir(v->dir);
     g_free(v->path);
     g_free(v->dir);
+}
+
+/* Call @tool with @args (JSON) over MCP; it must not fail */
+static void mcp_tool_ok(int fd, int id, const char *tool, const char *args)
+{
+    g_autofree char *req = g_strdup_printf(
+        "{\"jsonrpc\": \"2.0\", \"id\": %d, \"method\": \"tools/call\", "
+        "\"params\": {\"name\": \"%s\", \"arguments\": %s}}",
+        id, tool, args);
+    g_autofree char *line = NULL;
+
+    mcp_send(fd, req);
+    line = mcp_recv(fd);
+    g_test_message("%s: %s", tool, line);
+    g_assert(strstr(line, "\"isError\": false"));
+}
+
+/*
+ * The sidecar of a recording lists every MCP call with when it began
+ * and ended, also the record stop that was still running as it was
+ * written
+ */
+static void test_record_calls(void)
+{
+    g_autofree char *base = NULL;
+    g_autofree char *json = NULL;
+    g_autofree char *start = NULL;
+    g_autofree char *data = NULL;
+    g_autofree char *avi = NULL;
+    StepsVm v;
+    QDict *sc;
+    QList *calls;
+    QListEntry *e;
+    int n = 0;
+
+    steps_vm_start(&v, "-machine pc -vga std");
+    base = g_build_filename(v.dir, "take", NULL);
+    json = g_strdup_printf("%s.json", base);
+    avi = g_strdup_printf("%s.avi", base);
+    start = g_strdup_printf("{\"action\": \"start\", \"file\": \"%s\"}",
+                            base);
+    mcp_tool_ok(v.fd, 2, "record", start);
+    mcp_tool_ok(v.fd, 3, "screenshot", "{}");
+    mcp_tool_ok(v.fd, 4, "record", "{\"action\": \"stop\"}");
+    g_assert(g_file_get_contents(json, &data, NULL, NULL));
+    sc = qobject_to(QDict, qobject_from_json(data, &error_abort));
+    calls = qdict_get_qlist(sc, "calls");
+    QLIST_FOREACH_ENTRY(calls, e) {
+        QDict *c = qobject_to(QDict, qlist_entry_obj(e));
+
+        g_assert(qdict_haskey(c, "end-ms"));
+        g_assert_cmpint(qdict_get_int(c, "end-ms"), >=,
+                        qdict_get_int(c, "at-ms"));
+        n++;
+    }
+    g_assert_cmpint(n, ==, 2);         /* the screenshot and the stop */
+    qobject_unref(sc);
+    unlink(json);
+    unlink(avi);
+    steps_vm_stop(&v);
+}
+
+/*
+ * The record JSON has the pointer's path: [ms, x, y] each time it
+ * moved, also in the middle of a move, in time order
+ */
+static void test_record_pointer(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("mcp-test-XXXXXX", NULL);
+    g_autofree char *cmd = NULL;
+    g_autofree char *data = NULL;
+    g_autofree char *json = NULL;
+    g_autofree char *avi = NULL;
+    int64_t last_ms = -1;
+    int n = 0, lx = -1, ly = -1, mid = 0;
+    FakeGuest g;
+    QDict *rsp, *sc;
+    QList *path;
+    QListEntry *e;
+
+    g_assert(dir);
+    fake_init(&g, 1, 0);
+    fake_move(&g, 100, 80, 0, NULL);
+    cmd = g_strdup_printf("{'execute': 'record', 'arguments':"
+                          " {'action': 'start', 'file': '%s/take'}}", dir);
+    qobject_unref(fake_run(&g, cmd));
+    qobject_unref(fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
+                           " {'x': 500, 'y': 300}}"));
+    rsp = fake_run(&g, "{'execute': 'record', 'arguments':"
+                   " {'action': 'stop'}}");
+    json = g_strdup(qdict_get_str(qdict_get_qdict(rsp, "return"),
+                                  "sidecar"));
+    qobject_unref(rsp);
+    g_assert(g_file_get_contents(json, &data, NULL, NULL));
+    sc = qobject_to(QDict, qobject_from_json(data, &error_abort));
+    g_assert(sc);
+    path = qdict_get_qlist(sc, "pointer");
+    g_assert(path);
+    QLIST_FOREACH_ENTRY(path, e) {
+        QList *pt = qobject_to(QList, qlist_entry_obj(e));
+        QListEntry *f;
+        int64_t v3[3];
+        int i = 0;
+
+        g_assert(pt && qlist_size(pt) == 3);
+        QLIST_FOREACH_ENTRY(pt, f) {
+            v3[i++] = qnum_get_int(qobject_to(QNum, qlist_entry_obj(f)));
+        }
+        lx = v3[1];
+        ly = v3[2];
+        g_assert_cmpint(v3[0], >=, last_ms);
+        last_ms = v3[0];
+        if (lx > 150 && lx < 450) {
+            mid++;              /* on the way, not a jump */
+        }
+        n++;
+    }
+    g_test_message("%d points, the last %d,%d, the guest's %d,%d", n, lx,
+                   ly, g.x, g.y);
+    g_assert_cmpint(n, >=, 5);
+    g_assert_cmpint(mid, >=, 2);
+    g_assert_cmpint(abs(lx - g.x), <=, 1);
+    g_assert_cmpint(abs(ly - g.y), <=, 1);
+    qobject_unref(sc);
+    unlink(json);
+    avi = g_strdup_printf("%s/take.avi", dir);
+    unlink(avi);
+    rmdir(dir);
+    screen_free(&g.s);
 }
 
 /* Call "steps" with @steps (JSON) over MCP; the text and *@json blocks */
@@ -5548,6 +5958,8 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/keys", test_keys);
     qtest_add_func("/mcp/screen/change", test_screen_change);
     qtest_add_func("/mcp/screen/blink", test_screen_blink);
+    qtest_add_func("/mcp/screen/layout", test_screen_layout);
+    qtest_add_func("/mcp/screen/none", test_screen_none);
     if (qtest_has_device("bochs-display")) {
         qtest_add_func("/mcp/screen/text-none", test_screen_text_none);
     }
@@ -5560,9 +5972,11 @@ int main(int argc, char **argv)
                         " {\"x\": 100, \"y\": 100}}",
                         test_input_quit);
     qtest_add_func("/mcp/pointer/slow", test_pointer_slow);
+    qtest_add_func("/mcp/pointer/lossy", test_pointer_lossy);
     qtest_add_func("/mcp/pointer/fast", test_pointer_fast);
     qtest_add_func("/mcp/pointer/accel", test_pointer_accel);
     qtest_add_func("/mcp/pointer/natural", test_pointer_natural);
+    qtest_add_func("/mcp/pointer/natural-held", test_pointer_natural_held);
     if (qtest_has_device("ati-vga")) {
         qtest_add_func("/mcp/pointer/hw-cursor", test_pointer_hw_cursor);
         qtest_add_func("/mcp/pointer/hw-cursor-clamped",
@@ -5570,6 +5984,8 @@ int main(int argc, char **argv)
         qtest_add_func("/mcp/pointer/natural-hw", test_pointer_natural_hw);
     }
     qtest_add_func("/mcp/record", test_record);
+    qtest_add_func("/mcp/record/calls", test_record_calls);
+    qtest_add_func("/mcp/record/pointer", test_record_pointer);
     qtest_add_func("/mcp/vm-stats", test_vm_stats);
     qtest_add_func("/mcp/serial/expect", test_serial_expect);
     qtest_add_func("/mcp/serial/run", test_serial_run);

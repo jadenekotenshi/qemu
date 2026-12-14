@@ -37,6 +37,7 @@ typedef enum {
     QEMU_INPUT_ITEM_DELAY = 1,
     QEMU_INPUT_ITEM_EVENT,
     QEMU_INPUT_ITEM_SYNC,
+    QEMU_INPUT_ITEM_NOTE,
     QEMU_INPUT_ITEM_END,
 } QemuInputItemType;
 
@@ -46,6 +47,8 @@ typedef struct QemuInputItem {
     uint32_t delay_ms;
     QemuConsole *src;
     QemuInputEvent evt;
+    QemuInputNote *note;        /* NOTE: call it with @note_x, @note_y */
+    int note_x, note_y;
     QSIMPLEQ_ENTRY(QemuInputItem) node;
 } QemuInputItem;
 
@@ -484,6 +487,9 @@ static void qemu_input_lane_run(QemuInputLane *lane)
             qemu_input_event_sync();
             input_scheduler_delivering--;
             break;
+        case QEMU_INPUT_ITEM_NOTE:
+            item->note(item->src, item->note_x, item->note_y);
+            break;
         case QEMU_INPUT_ITEM_END:
             break;
         }
@@ -605,6 +611,18 @@ void qemu_input_batch_move(QemuInputBatch *b, InputEventKind kind,
     evt.rel.value = y;
     qemu_input_batch_event(b, &evt);
     qemu_input_batch_sync(b);
+}
+
+void qemu_input_batch_note(QemuInputBatch *b, QemuInputNote *fn, int x,
+                           int y)
+{
+    QemuInputItem *item = qemu_input_item_new(QEMU_INPUT_ITEM_NOTE);
+
+    item->src = b->con;
+    item->note = fn;
+    item->note_x = x;
+    item->note_y = y;
+    qemu_input_batch_append(b, item);
 }
 
 size_t qemu_input_batch_length(QemuInputBatch *b)
@@ -747,6 +765,18 @@ void qemu_input_release_owner(void *owner)
 bool qemu_input_scheduler_delivering(void)
 {
     return input_scheduler_delivering > 0;
+}
+
+bool qemu_input_button_held(QemuConsole *con)
+{
+    QemuInputHeld *h;
+
+    QTAILQ_FOREACH(h, &input_held, node) {
+        if (h->is_button && h->src == con) {
+            return true;
+        }
+    }
+    return false;
 }
 
 uint64_t qemu_input_foreign_mouse_count(void)
