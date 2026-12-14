@@ -189,6 +189,13 @@ typedef struct QemuPointer {
      */
     int64_t *anim_ms;
     size_t anim_cells;
+    /*
+     * a natural move: the screen before it, and around where the
+     * pointer was then, @ref_x0, @ref_y0 to @ref_x1, @ref_y1, the part
+     * that does not count (see pointer_find_ref)
+     */
+    pixman_image_t *ref;
+    int ref_x0, ref_y0, ref_x1, ref_y1;
     QLIST_ENTRY(QemuPointer) node;
 } QemuPointer;
 
@@ -2499,6 +2506,11 @@ static void pointer_cap_step(QemuPointer *p, int travel, int off);
                                            far at least */
 #define POINTER_LOOK_NUDGE      12      /* px: the last part, looked at */
 #define POINTER_LOOK_TRIES      4       /* looks as it homes in, at most */
+#define POINTER_REF_R           48      /* px around where a natural move
+                                           starts: the pointer was there */
+#define POINTER_REF_FAR         96      /* ... if it goes this far */
+#define POINTER_REF_MAX         40      /* px: a change bigger than this, in
+                                           width or height, is not it */
 #define POINTER_LOOK_TRUST_PX   40      /* a look that finds it further off
                                            is made sure of with another */
 #define POINTER_LOOK_SURE_PX    24      /* ... after a move this long */
@@ -2586,6 +2598,84 @@ static void pointer_anim_note(QemuPointer *p, const uint8_t *busy,
         if (busy[i]) {
             p->anim_ms[i] = now;
         }
+    }
+}
+
+/*
+ * Find the pointer in @now by what differs from @p->ref, the screen
+ * before the move: within @near_r px of @near_x, @near_y, less where
+ * the pointer was then and the cells @busy marks (animations).  That is the whole pointer image, whatever
+ * its shape, as when it moves far: a look on the way sees nothing when
+ * the pointer changes its shape, as at a window's frame.  True with its
+ * hotspot, as pointer_hotspot() guesses it, in *@m; false when nothing,
+ * or more than a pointer, changed there.
+ */
+static bool pointer_find_ref(QemuPointer *p, pixman_image_t *now,
+                             const uint8_t *busy, int near_x, int near_y,
+                             int near_r, PointerMoved *m)
+{
+    PointerDiff d = {
+        .w = pixman_image_get_width(now),
+        .h = pixman_image_get_height(now),
+        .sa = pixman_image_get_stride(now) / 4,
+        .da = pixman_image_get_data(now),
+    };
+    int gw = DIV_ROUND_UP(d.w, POINTER_CELL), x, y, x0, y0, x1, y1;
+    int bx0 = INT_MAX, by0 = INT_MAX, bx1 = -1, by1 = -1;
+
+    if (!p->ref || pixman_image_get_width(p->ref) != d.w ||
+        pixman_image_get_height(p->ref) != d.h) {
+        return false;
+    }
+    d.sb = pixman_image_get_stride(p->ref) / 4;
+    d.db = pixman_image_get_data(p->ref);
+    x0 = MAX(0, near_x - near_r - POINTER_REF_MAX);
+    y0 = MAX(0, near_y - near_r - POINTER_REF_MAX);
+    x1 = MIN(d.w, near_x + near_r + POINTER_REF_MAX + 1);
+    y1 = MIN(d.h, near_y + near_r + POINTER_REF_MAX + 1);
+    for (y = y0; y < y1; y++) {
+        for (x = x0; x < x1; x++) {
+            if ((busy && busy[(y / POINTER_CELL) * gw + x / POINTER_CELL]) ||
+                (x >= p->ref_x0 && x < p->ref_x1 && y >= p->ref_y0 &&
+                 y < p->ref_y1) ||
+                pointer_old(&d, x, y) == pointer_new(&d, x, y)) {
+                continue;
+            }
+            bx0 = MIN(bx0, x);
+            by0 = MIN(by0, y);
+            bx1 = MAX(bx1, x);
+            by1 = MAX(by1, y);
+        }
+    }
+    /*
+     * one pointer, whole: not cut off by the area looked in, except at
+     * the edge of the screen, nor by where the pointer was
+     */
+    if (bx1 < 0 || bx1 - bx0 >= POINTER_REF_MAX ||
+        by1 - by0 >= POINTER_REF_MAX || (bx0 == x0 && x0 > 0) ||
+        (by0 == y0 && y0 > 0) || (bx1 == x1 - 1 && x1 < d.w) ||
+        (by1 == y1 - 1 && y1 < d.h) ||
+        (bx0 <= p->ref_x1 && bx1 >= p->ref_x0 - 1 &&
+         by0 <= p->ref_y1 && by1 >= p->ref_y0 - 1)) {
+        return false;
+    }
+    memset(m, 0, sizeof(*m));
+    m->x0 = bx0;
+    m->y0 = by0;
+    m->x1 = bx1;
+    m->y1 = by1;
+    /* as if it moved far: all of the image is the pointer */
+    pointer_hotspot(&d, bx0, by0, bx1, by1, bx1 - bx0 + 1, 0, &m->hx,
+                    &m->hy, &m->middle, &m->bar, &m->side);
+    return true;
+}
+
+/* Forget the screen kept from before a natural move */
+static void pointer_ref_drop(QemuPointer *p)
+{
+    if (p->ref) {
+        pixman_image_unref(p->ref);
+        p->ref = NULL;
     }
 }
 
@@ -2693,7 +2783,18 @@ static bool coroutine_fn pointer_co_look_part(QemuPointer *p,
     r.near_r = pointer_near_r(travel);
     r.away = true;
     if (!pointer_find_moved(before, after, true, &r, &m, why, sizeof(why))) {
+        int nx = (int)lround(bx + vx), ny = (int)lround(by + vy);
+
         trace_pointer_look_on_way(bx, by, false, 0, 0);
+        /* what differs from the screen before the move, near the target */
+        if (pointer_find_ref(p, after, r.busy, nx, ny, r.near_r, &m)) {
+            trace_pointer_look_ref(m.hx, m.hy, nx, ny);
+            *found = true;
+            *fx = m.hx;
+            *fy = m.hy;
+            *offx = m.hx - nx;
+            *offy = m.hy - ny;
+        }
         return true;
     }
     *found = true;
@@ -2854,6 +2955,20 @@ static bool coroutine_fn pointer_co_glide_look(QemuPointer *p,
     double d, ratio, aim;
 
     *bp = NULL;
+    /*
+     * the screen before the move: when a look on the way sees nothing,
+     * as the pointer changes its shape at a window frame, what differs
+     * from it, away from where the pointer was, is the pointer (not
+     * after homing: the pointer was elsewhere then)
+     */
+    pointer_ref_drop(p);
+    if (!res->homed && hypot(x - fx, y - fy) >= POINTER_REF_FAR) {
+        p->ref = qemu_console_co_capture(p->con, NULL, 1.0, NULL);
+        p->ref_x0 = fx - POINTER_REF_R;
+        p->ref_y0 = fy - POINTER_REF_R;
+        p->ref_x1 = fx + POINTER_REF_R + 1;
+        p->ref_y1 = fy + POINTER_REF_R + 1;
+    }
     /*
      * The primary submovement, and a look at the correction after it.
      * It aims as far as the guest took such moves, and short of the
@@ -3017,12 +3132,14 @@ static bool coroutine_fn pointer_co_glide_look(QemuPointer *p,
         cy = MAX(0, MIN(h - 1, (int)lround(cy + g4.ny * gy)));
         b = g4.b;
     }
+    pointer_ref_drop(p);
     *bp = b;
     *ex = cx;
     *ey = cy;
     return true;
 
 fail:
+    pointer_ref_drop(p);
     if (b) {
         qemu_input_batch_free(b);
     }

@@ -554,6 +554,9 @@ typedef struct FakeGuest {
     bool xcur;                  /* a big X */
     bool side;                  /* an arrow that points up */
     bool ibeam;                 /* an I-beam */
+    bool frame;                 /* X's pointers: the root window's X
+                                   left of FRAME_X, a frame's resize
+                                   pointer, then a window's arrow */
     bool anim;                  /* a box that changes by itself, as ico */
     int anim_frame;
     int64_t anim_next;          /* us: when it changes next */
@@ -642,6 +645,8 @@ static const char *const xcur_img[] = {
     "WWB.............BWW",
 };
 #define XCUR_SIZE 19
+#define FRAME_X 400             /* a window's frame, FRAME_W px wide */
+#define FRAME_W 6
 
 /*
  * The resize pointer of a frame's top side as X draws it, but without
@@ -693,9 +698,27 @@ static const char *const ibeam_img[] = {
 #define IBEAM_H 17
 
 /* The pointer image the guest draws at @x,@y, and its hotspot */
-static const char *const *fake_image(const FakeGuest *g, int x, int *w,
-                                     int *h, int *hx, int *hy)
+static const char *const *fake_image(const FakeGuest *g, int x, int y,
+                                     int *w, int *h, int *hx, int *hy)
 {
+    if (g->frame) {
+        if (x < FRAME_X) {
+            *w = *h = XCUR_SIZE;
+            *hx = *hy = XCUR_SIZE / 2;
+            return xcur_img;
+        }
+        if (x < FRAME_X + FRAME_W) {
+            *w = CORNER_W;
+            *h = CORNER_H;
+            *hx = CORNER_HX;
+            *hy = CORNER_HY;
+            return corner_img;
+        }
+        *w = ARROW_W;
+        *h = ARROW_H;
+        *hx = *hy = 0;
+        return arrow_img;
+    }
     if (g->side) {
         *w = SIDE_W;
         *h = SIDE_H;
@@ -828,8 +851,8 @@ static void fake_draw(FakeGuest *g, int nx, int ny)
     int top, bottom, i, j;
     g_autofree uint32_t *rows = NULL;
 
-    fake_image(g, g->x, &ow, &oh, &ohx, &ohy);
-    img = fake_image(g, nx, &pw, &ph, &hx, &hy);
+    fake_image(g, g->x, g->y, &ow, &oh, &ohx, &ohy);
+    img = fake_image(g, nx, ny, &pw, &ph, &hx, &hy);
     top = MAX(0, MIN(g->y - ohy, ny - hy));
     bottom = MIN(SCR_H, MAX(g->y - ohy + oh, ny - hy + ph));
     rows = g_new0(uint32_t, SCR_W * (bottom - top));
@@ -1357,6 +1380,38 @@ static void test_pointer_gate(void)
     fake_move_opts(&g, 200, 120, ", 'motion': 'natural'", 4, NULL);
     g.loss = 0.25;
     fake_move_opts(&g, 360, 200, ", 'motion': 'natural'", 6, NULL);
+    screen_free(&g.s);
+}
+
+/*
+ * A button just inside a window's frame, as X draws the pointer: the
+ * root window's X, the frame's resize pointer, then the window's arrow.
+ * The last look of a natural move there crosses the frame, and sees
+ * nothing move: the pointer is another image after the move.  Natural
+ * moves on a guest that loses a quarter of each must still land, from
+ * what differs from the screen before the move.
+ */
+static void test_pointer_frame(void)
+{
+    static const int from[][2] = {
+        { 120, 110 }, { 150, 400 }, { 200, 250 }, { 100, 60 },
+    };
+    FakeGuest g;
+    int i;
+
+    fake_init(&g, 1, 0);
+    g.frame = true;
+    fake_draw(&g, g.x, g.y);
+    fake_move(&g, 120, 110, 0, NULL);
+    g.loss = 0.25;
+    for (i = 0; i < ARRAY_SIZE(from); i++) {
+        g.loss = 0;
+        fake_move_opts(&g, from[i][0], from[i][1], ", 'motion': 'natural'",
+                       6, NULL);
+        g.loss = 0.25;
+        fake_move_opts(&g, FRAME_X + FRAME_W + 6, 250,
+                       ", 'motion': 'natural'", 6, NULL);
+    }
     screen_free(&g.s);
 }
 
@@ -6784,6 +6839,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/side", test_pointer_side);
     qtest_add_func("/mcp/pointer/edge", test_pointer_edge);
     qtest_add_func("/mcp/pointer/gate", test_pointer_gate);
+    qtest_add_func("/mcp/pointer/frame", test_pointer_frame);
     qtest_add_func("/mcp/pointer/here", test_pointer_here);
     qtest_add_func("/mcp/pointer/fast", test_pointer_fast);
     qtest_add_func("/mcp/pointer/accel", test_pointer_accel);
