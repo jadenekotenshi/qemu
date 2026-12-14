@@ -550,6 +550,7 @@ typedef struct FakeGuest {
     double loss;                /* the right half loses this much motion */
     bool mark;                  /* a ruler mark follows the pointer's x */
     bool arrow;                 /* an arrow on a dithered desktop */
+    bool corner;                /* a resize pointer right of CORNER_X */
     bool anim;                  /* a box that changes by itself, as ico */
     int anim_frame;
     int64_t anim_next;          /* us: when it changes next */
@@ -585,6 +586,57 @@ static const char *const arrow_img[] = {
 };
 #define ARROW_W 10
 #define ARROW_H 16
+
+/*
+ * The resize pointer of a window frame's top-right corner as X draws it:
+ * an arrow that points at the corner of a bar along the top and one
+ * down the right, its hotspot there, at 14,1
+ */
+static const char *const corner_img[] = {
+    "WWWWWWWWWWWWWWWW",
+    "WBBBBBBBBBBBBBBW",
+    "WBBBBBBBBBBBBBBW",
+    "WWWWWWWWWWWWWBBW",
+    ".....WWWWWW.WBBW",
+    ".....WBBBBW.WBBW",
+    "......WBBBW.WBBW",
+    ".....WBBBBW.WBBW",
+    "....WBBBWBW.WBBW",
+    "...WBBBW.WW.WBBW",
+    "..WBBBW.....WBBW",
+    "..WBBW......WBBW",
+    "...WW.......WBBW",
+    "............WBBW",
+    "............WBBW",
+    "............WWWW",
+};
+#define CORNER_W 16
+#define CORNER_H 16
+#define CORNER_HX 14
+#define CORNER_HY 1
+#define CORNER_X 400            /* right of where calibration goes */
+
+/* The pointer image the guest draws at @x,@y, and its hotspot */
+static const char *const *fake_image(const FakeGuest *g, int x, int *w,
+                                     int *h, int *hx, int *hy)
+{
+    if (g->corner && x >= CORNER_X) {
+        *w = CORNER_W;
+        *h = CORNER_H;
+        *hx = CORNER_HX;
+        *hy = CORNER_HY;
+        return corner_img;
+    }
+    if (g->arrow) {
+        *w = ARROW_W;
+        *h = ARROW_H;
+        *hx = *hy = 0;
+        return arrow_img;
+    }
+    *w = *h = PTR_SIZE;
+    *hx = *hy = PTR_HOT;
+    return NULL;
+}
 
 /* the dithered desktop: every other pixel white */
 static uint32_t fake_desktop(const FakeGuest *g, int x, int y)
@@ -676,12 +728,16 @@ static void fake_blink(FakeGuest *g)
 /* Move the pointer to @nx, @ny in one write, as screen_fill() does */
 static void fake_draw(FakeGuest *g, int nx, int ny)
 {
-    int hot = g->arrow ? 0 : PTR_HOT;
-    int pw = g->arrow ? ARROW_W : PTR_SIZE, ph = g->arrow ? ARROW_H : PTR_SIZE;
-    int top = MAX(0, MIN(g->y, ny) - hot);
-    int bottom = MIN(SCR_H, MAX(g->y, ny) - hot + ph);
-    g_autofree uint32_t *rows = g_new0(uint32_t, SCR_W * (bottom - top));
-    int i, j;
+    int ow, oh, ohx, ohy, pw, ph, hx, hy;
+    const char *const *img;
+    int top, bottom, i, j;
+    g_autofree uint32_t *rows = NULL;
+
+    fake_image(g, g->x, &ow, &oh, &ohx, &ohy);
+    img = fake_image(g, nx, &pw, &ph, &hx, &hy);
+    top = MAX(0, MIN(g->y - ohy, ny - hy));
+    bottom = MIN(SCR_H, MAX(g->y - ohy + oh, ny - hy + ph));
+    rows = g_new0(uint32_t, SCR_W * (bottom - top));
 
     for (i = top; i < bottom; i++) {
         for (j = 0; j < SCR_W; j++) {
@@ -689,11 +745,11 @@ static void fake_draw(FakeGuest *g, int nx, int ny)
         }
     }
     for (i = 0; i < ph; i++) {
-        int y = ny - hot + i;
+        int y = ny - hy + i;
 
         for (j = 0; j < pw; j++) {
-            int x = nx - hot + j;
-            char c = g->arrow ? arrow_img[i][j] : 'W';
+            int x = nx - hx + j;
+            char c = img ? img[i][j] : 'W';
 
             if (c != '.' && x >= 0 && x < SCR_W && y >= top && y < bottom) {
                 rows[(y - top) * SCR_W + x] =
@@ -1097,6 +1153,58 @@ static void test_pointer_arrow(void)
     ptr = qdict_get_qdict(qdict_get_qdict(rsp, "return"), "pointer");
     g_assert_cmpint(abs((int)qdict_get_int(ptr, "x") - g.x), <=, 1);
     g_assert_cmpint(abs((int)qdict_get_int(ptr, "y") - g.y), <=, 1);
+    qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
+ * Right of CORNER_X the guest draws the resize pointer of a frame's
+ * corner, whose hotspot is where its bars meet, not its top-left
+ * corner.  Natural moves there, on a guest that loses motion, must find
+ * the pointer there and land, and pointer-locate must say where it is.
+ * The desktop is plain: on a patterned one a bar can fit a short move
+ * along itself better than the pointer's own move, and a look then
+ * sees nothing.
+ */
+static void test_pointer_corner(void)
+{
+    static const int to[][2] = {
+        { 450, 120 }, { 560, 300 }, { 440, 400 }, { 600, 90 }, { 480, 250 },
+    };
+    FakeGuest g;
+    QDict *rsp, *ptr;
+    const char *summary;
+    int i, looked = 0;
+
+    fake_init(&g, 0.99, 0);
+    g.corner = true;
+    fake_move(&g, 120, 110, 1, NULL);
+    g.loss = 0.25;
+    for (i = 0; i < ARRAY_SIZE(to); i++) {
+        g_autofree char *cmd = g_strdup_printf("{'execute': 'mouse-move',"
+                                               " 'arguments': {'x': %d,"
+                                               " 'y': %d, 'motion':"
+                                               " 'natural'}}", to[i][0],
+                                               to[i][1]);
+
+        rsp = fake_run(&g, cmd);
+        summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+        g_test_message("to %d,%d, the guest has %d,%d: %s", to[i][0],
+                       to[i][1], g.x, g.y, summary);
+        looked += !!strstr(summary, "looked where the pointer was");
+        g_assert_cmpint(abs(g.x - to[i][0]), <=, 6);
+        g_assert_cmpint(abs(g.y - to[i][1]), <=, 6);
+        qobject_unref(rsp);
+    }
+    g_assert_cmpint(looked, >=, 3);
+
+    rsp = fake_run(&g, "{'execute': 'pointer-locate'}");
+    summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+    g_test_message("locate: %s; the guest has %d,%d", summary, g.x, g.y);
+    g_assert(strstr(summary, "resize pointer"));
+    ptr = qdict_get_qdict(qdict_get_qdict(rsp, "return"), "pointer");
+    g_assert_cmpint(abs((int)qdict_get_int(ptr, "x") - g.x), <=, 2);
+    g_assert_cmpint(abs((int)qdict_get_int(ptr, "y") - g.y), <=, 2);
     qobject_unref(rsp);
     screen_free(&g.s);
 }
@@ -6469,6 +6577,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/lossy", test_pointer_lossy);
     qtest_add_func("/mcp/pointer/ruler", test_pointer_ruler);
     qtest_add_func("/mcp/pointer/arrow", test_pointer_arrow);
+    qtest_add_func("/mcp/pointer/corner", test_pointer_corner);
     qtest_add_func("/mcp/pointer/here", test_pointer_here);
     qtest_add_func("/mcp/pointer/fast", test_pointer_fast);
     qtest_add_func("/mcp/pointer/accel", test_pointer_accel);

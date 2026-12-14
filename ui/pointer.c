@@ -960,6 +960,9 @@ static bool coroutine_fn pointer_co_absolute(QemuPointer *p,
 #define POINTER_EDGE_PX         1.5     /* its margins differ from their mirror
                                            images by this much on average */
 #define POINTER_EDGE_PART       0.12    /* or this part of its size */
+#define POINTER_BAR_BAND        3       /* px from its edge a bar is in */
+#define POINTER_BAR_PART        0.9     /* of that side a bar runs along */
+#define POINTER_BAR_MIN         10      /* px: the shortest side with one */
 
 /* Two screens, before and after the wiggle */
 typedef struct PointerDiff {
@@ -989,6 +992,7 @@ typedef struct PointerMoved {
     int dx, dy;                 /* how far it moved */
     int hx, hy;                 /* hot: its hotspot, else the box corner */
     bool middle;                /* the hotspot is in the image's middle */
+    bool bar;                   /* ... on the bars of a resize pointer */
 } PointerMoved;
 
 static inline uint32_t pointer_old(const PointerDiff *d, int x, int y)
@@ -1167,18 +1171,137 @@ static bool pointer_mask_mirrors(const uint8_t *m, int w, int mx0, int my0,
 }
 
 /*
+ * Does a bar run along side @side (0 top, 1 bottom, 2 left, 3 right) of
+ * the pointer image in mask @f, @w x @h: is a pixel in the band next to
+ * that side in nearly each column (or row) of it?  The bars of a resize
+ * pointer run along whole sides; the left edge of an arrow does not.
+ * On a patterned desktop a bar shows in every other pixel, the band
+ * takes it all the same.
+ */
+static bool pointer_mask_bar(const uint8_t *f, int w, int h, int side)
+{
+    bool across = side < 2;
+    int len = across ? w : h, n = 0, i, j;
+
+    if (len < POINTER_BAR_MIN) {
+        return false;
+    }
+    for (i = 0; i < len; i++) {
+        for (j = 0; j < MIN(POINTER_BAR_BAND, across ? h : w); j++) {
+            int x = across ? i : side == 2 ? j : w - 1 - j;
+            int y = !across ? i : side == 0 ? j : h - 1 - j;
+
+            if (f[y * w + x]) {
+                n++;
+                break;
+            }
+        }
+    }
+    return n >= len * POINTER_BAR_PART;
+}
+
+/*
+ * Is the old pointer image, @ow x @oh at @ox,@oy in @d's old screen
+ * before it moved by @dx,@dy, a resize pointer of a window frame, an
+ * arrow that points at a bar along one or two sides?  Then *@hx, *@hy:
+ * its hotspot, where the two bars meet, else in the middle of the one.
+ * A bar on a line of its colour, as a frame's border, does not show: a
+ * lone bar of an image that the screen's edge cuts off is a corner's,
+ * the corner at that edge.
+ * Which of its pixels differ from the desktop: where only one of the
+ * two images is, the other screen shows the desktop there; where both
+ * are, after a short move, @m (@mw wide, from @mx,@my), what moved.
+ */
+static bool pointer_bars(const PointerDiff *d, int ox, int oy, int ow,
+                         int oh, int dx, int dy, const uint8_t *m, int mw,
+                         int mx, int my, int *hx, int *hy)
+{
+    g_autofree uint8_t *f = NULL;
+    g_autofree uint8_t *t = NULL;
+    int fx0 = ow, fy0 = oh, fx1 = -1, fy1 = -1, fw, fh, x, y;
+    bool top, bottom, left, right;
+
+    if (ow < POINTER_BAR_MIN && oh < POINTER_BAR_MIN) {
+        return false;
+    }
+    f = g_new0(uint8_t, ow * oh);
+    for (y = 0; y < oh; y++) {
+        for (x = 0; x < ow; x++) {
+            int qx = ox + x, qy = oy + y, nx = qx + dx, ny = qy + dy;
+            bool set;
+
+            if (x - dx < 0 || x - dx >= ow || y - dy < 0 || y - dy >= oh) {
+                set = pointer_old(d, qx, qy) != pointer_new(d, qx, qy);
+            } else if ((x + dx < 0 || x + dx >= ow || y + dy < 0 ||
+                        y + dy >= oh) &&
+                       nx >= 0 && nx < d->w && ny >= 0 && ny < d->h) {
+                set = pointer_new(d, nx, ny) != pointer_old(d, nx, ny);
+            } else {
+                set = m[(qy - my) * mw + qx - mx];
+            }
+            if (set) {
+                f[y * ow + x] = 1;
+                fx0 = MIN(fx0, x);
+                fy0 = MIN(fy0, y);
+                fx1 = MAX(fx1, x);
+                fy1 = MAX(fy1, y);
+            }
+        }
+    }
+    if (fx1 < 0) {
+        return false;
+    }
+    /* the image's own box */
+    fw = fx1 - fx0 + 1;
+    fh = fy1 - fy0 + 1;
+    t = g_new(uint8_t, fw * fh);
+    for (y = 0; y < fh; y++) {
+        memcpy(t + y * fw, f + (fy0 + y) * ow + fx0, fw);
+    }
+    top = pointer_mask_bar(t, fw, fh, 0);
+    bottom = pointer_mask_bar(t, fw, fh, 1);
+    left = pointer_mask_bar(t, fw, fh, 2);
+    right = pointer_mask_bar(t, fw, fh, 3);
+    if (top == bottom && left == right) {
+        return false;           /* none, or a box: not a resize pointer */
+    }
+    if (top != bottom && left != right) {
+        *hx = left ? fx0 : fx1;
+        *hy = top ? fy0 : fy1;
+    } else if (top != bottom) {
+        if (left || right) {
+            return false;
+        }
+        *hx = ox + fx0 == 0 ? fx0 : ox + fx1 == d->w - 1 ? fx1 :
+              (fx0 + fx1 + 1) / 2;
+        *hy = top ? fy0 : fy1;
+    } else {
+        if (top || bottom) {
+            return false;
+        }
+        *hx = left ? fx0 : fx1;
+        *hy = oy + fy0 == 0 ? fy0 : oy + fy1 == d->h - 1 ? fy1 :
+              (fy0 + fy1 + 1) / 2;
+    }
+    *hx += ox;
+    *hy += oy;
+    return true;
+}
+
+/*
  * Where in the old pointer image, the pixels of @x0,@y0-@x1,@y1 that
  * moved by @dx,@dy, is its hotspot?  A pointer whose weight is in the
  * middle and that matches its mirror images both ways (an X, an
  * I-beam, a cross, a box) has it in the middle; else take the top-left
- * corner, the tip of an arrow.  Pixels of the pointer that have the
+ * corner, the tip of an arrow, unless it is a resize pointer (*@bar,
+ * see pointer_bars()).  Pixels of the pointer that have the
  * colour of the desktop under them do not show, and a patterned
  * desktop hides them in a pattern, so a mirrored pixel may match one
  * next to it.
  */
 static void pointer_hotspot(const PointerDiff *d, int x0, int y0, int x1,
                             int y1, int dx, int dy, int *hx, int *hy,
-                            bool *middle)
+                            bool *middle, bool *bar)
 {
     int w = x1 - x0 + 1, h = y1 - y0 + 1;
     g_autofree uint8_t *m = g_new0(uint8_t, w * h);
@@ -1213,7 +1336,7 @@ static void pointer_hotspot(const PointerDiff *d, int x0, int y0, int x1,
             }
         }
     }
-    *middle = false;
+    *middle = *bar = false;
     *hx = x0;
     *hy = y0;
     if (!n) {
@@ -1238,6 +1361,15 @@ static void pointer_hotspot(const PointerDiff *d, int x0, int y0, int x1,
                                    my1 - y0, false);
     *hx = *middle ? (mx0 + mx1 + 1) / 2 : mx0;
     *hy = *middle ? (my0 + my1 + 1) / 2 : my0;
+    if (!*middle) {
+        /* the old image alone: the box less the move, unless apart */
+        int ox = apart ? x0 : x0 + MAX(0, -dx);
+        int oy = apart ? y0 : y0 + MAX(0, -dy);
+        int ow = apart ? w : w - abs(dx), oh = apart ? h : h - abs(dy);
+
+        *bar = ow > 0 && oh > 0 &&
+               pointer_bars(d, ox, oy, ow, oh, dx, dy, m, w, x0, y0, hx, hy);
+    }
 }
 
 /*
@@ -1425,7 +1557,7 @@ static bool pointer_find_moved(pixman_image_t *a, pixman_image_t *b,
         };
         if (hot) {
             pointer_hotspot(&d, bx0, by0, bx1, by1, bdx, bdy, &m->hx,
-                            &m->hy, &m->middle);
+                            &m->hy, &m->middle, &m->bar);
         }
         return true;
     }
@@ -1745,11 +1877,12 @@ static void pointer_wiggle_range(int counts, double gain, int *lo, int *hi)
  * 0).  With @hot, where its hotspot is as pointer_hotspot() guesses it;
  * else the top-left corner of the pointer image.  Either is where the
  * pointer is after the wiggle: a guest may lose a part of it.
+ * *@sure_out: the image's shape told the hotspot; else it is a guess.
  */
 static bool coroutine_fn pointer_co_find(QemuConsole *con, QemuInputCtx *ctx,
                                          bool hot, double gx, double gy,
                                          int near_x, int near_y, int near_r,
-                                         int *x, int *y, bool *middle_out,
+                                         int *x, int *y, bool *sure_out,
                                          const char **how, Error **errp)
 {
     int w = qemu_console_get_width(con, 0);
@@ -1759,8 +1892,8 @@ static bool coroutine_fn pointer_co_find(QemuConsole *con, QemuInputCtx *ctx,
     bool on;
     int i;
 
-    if (middle_out) {
-        *middle_out = false;
+    if (sure_out) {
+        *sure_out = false;
     }
     if (qemu_frames_get_hw_cursor(qemu_console_frames(con), x, y, &on) &&
         on) {
@@ -1836,12 +1969,15 @@ static bool coroutine_fn pointer_co_find(QemuConsole *con, QemuInputCtx *ctx,
             *x = MAX(0, MIN(w - 1, m.hx + m.dx + mb.dx));
             *y = MAX(0, MIN(h - 1, m.hy + m.dy + mb.dy));
         }
-        if (middle_out) {
-            *middle_out = m.middle;
+        if (sure_out) {
+            *sure_out = m.middle || m.bar;
         }
         *how = m.middle ?
             "screen diff, the middle of the pointer image (it is"
             " symmetric, as an X or an I-beam)" :
+            m.bar ?
+            "screen diff, where the bars of a resize pointer meet, or"
+            " the middle of its one bar" :
             "screen diff, pointer image corner (the tip of an arrow;"
             " approximate for other shapes)";
         return true;
@@ -3115,12 +3251,12 @@ static bool coroutine_fn pointer_co_check(QemuPointer *p, QemuInputCtx *ctx,
         Error *local_err = NULL;
         QemuInputBatch *b;
         const char *how;
-        bool middle;
+        bool sure;
         int fx, fy, nx, ny;
 
         if (!pointer_co_find(p->con, ctx, true, gx, gy, p->x, p->y,
                              round ? 0 : pointer_near_r(p->unseen),
-                             &fx, &fy, &middle,
+                             &fx, &fy, &sure,
                              &how, &local_err)) {
             if (ctx->cancelled) {
                 error_propagate(errp, local_err);
@@ -3136,7 +3272,7 @@ static bool coroutine_fn pointer_co_check(QemuPointer *p, QemuInputCtx *ctx,
             pointer_cap_step(p, travel, abs(fx - x) + abs(fy - y));
             step = MIN(step, pointer_auto_step(p));
         }
-        if (!middle && abs(fx - x) <= POINTER_CHECK_CORNER &&
+        if (!sure && abs(fx - x) <= POINTER_CHECK_CORNER &&
             abs(fy - y) <= POINTER_CHECK_CORNER) {
             res->checked = true;    /* close enough, as far as it can tell */
             break;
