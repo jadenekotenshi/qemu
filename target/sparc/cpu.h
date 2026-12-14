@@ -378,6 +378,9 @@ struct CPUTimer
     uint64_t    npt_mask;
     int64_t     clock_offset;
     QEMUTimer  *qtimer;
+    uint64_t    limit;          /* as last written; not migrated */
+    int64_t     expires;        /* when qtimer was last set to fire */
+    int64_t     last_due;       /* when the last interrupt was due */
 };
 
 typedef struct CPUTimer CPUTimer;
@@ -698,6 +701,17 @@ struct CPUArchState {
     uint32_t gl; // UA2005
     /* UA 2005 hyperprivileged registers */
     uint64_t hpstate, htstate[MAXTL_MAX], hintp, htba, hver, hstick_cmpr, ssr;
+    /*
+     * E-cache tags, for the diagnostic accesses (ASI_EC_W and ASI_EC_R
+     * with VA<39> set). Sun's OpenBoot finds the E-cache size with them:
+     * it writes each power of two at its own offset and reads tag 0, where
+     * the size aliases. 256 KB, as on the UltraSPARC-IIi at 270-360 MHz.
+     */
+#define SPARC64_ECACHE_SIZE (256 * 1024)
+    uint64_t dcr;               /* dispatch control register, %asr18 */
+    uint64_t upa_config;        /* ASI_UPA_CONFIG */
+    uint64_t sdb_control[2];    /* SDBH and SDBL control, ASI_INTR_W */
+    uint64_t ecache_tag[SPARC64_ECACHE_SIZE / 64];
     uint64_t scratch[8];
     CPUTimer *hstick; // UA 2005
     /* Interrupt vector registers */

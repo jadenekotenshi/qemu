@@ -539,6 +539,11 @@ static void sparc_raise_mmu_fault(CPUState *cs, hwaddr addr,
         cpu_raise_exception_ra(env, f.tt, retaddr);
     }
 
+    qemu_log_mask(LOG_GUEST_ERROR, "sparc64: %s access error at physical "
+                  HWADDR_FMT_plx ", %u bytes, pc " TARGET_FMT_lx "\n",
+                  is_exec ? "instruction" : is_write ? "data write" :
+                  "data read", addr, size, env->pc);
+
     if (is_exec) { /* XXX has_hypervisor */
         if (env->lsu & (IMMU_E)) {
             cpu_raise_exception_ra(env, TT_CODE_ACCESS, retaddr);
@@ -1654,7 +1659,8 @@ uint64_t HELPER(ld_asi)(CPUSPARCState *env, target_ulong addr,
         g_assert_not_reached();
 
     case ASI_UPA_CONFIG: /* UPA config */
-        /* XXX */
+        /* reads back as written: OpenBoot sets ELIM and checks it */
+        ret = env->upa_config;
         break;
     case ASI_LSU_CONTROL: /* LSU */
         ret = env->lsu;
@@ -1783,13 +1789,27 @@ uint64_t HELPER(ld_asi)(CPUSPARCState *env, target_ulong addr,
         ret = env->ivec_status;
         break;
     case ASI_INTR_R: /* Incoming interrupt vector, RO */
-        {
-            int reg = (addr >> 4) & 0x3;
-            if (reg < 3) {
-                ret = env->ivec_data[reg];
+        switch (addr & 0x7f) {
+        case 0x00: /* SDBH error */
+        case 0x18: /* SDBL error */
+            ret = 0;
+            break;
+        case 0x20: /* SDBH control */
+            ret = env->sdb_control[0];
+            break;
+        case 0x38: /* SDBL control */
+            ret = env->sdb_control[1];
+            break;
+        default:
+            {
+                int reg = (addr >> 4) & 0x3;
+                if (reg < 3) {
+                    ret = env->ivec_data[reg];
+                }
             }
             break;
         }
+        break;
     case ASI_SCRATCHPAD: /* UA2005 privileged scratchpad */
         if (unlikely(((addr >> 3) & 6) == 4)) {
             /*
@@ -1843,8 +1863,12 @@ uint64_t HELPER(ld_asi)(CPUSPARCState *env, target_ulong addr,
     case ASI_IC_TAG:          /* I-cache tag access */
     case ASI_IC_PRE_DECODE:   /* I-cache predecode */
     case ASI_IC_NEXT_FIELD:   /* I-cache LRU etc. */
+        break;
     case ASI_EC_W:            /* E-cache tag */
     case ASI_EC_R:            /* E-cache tag */
+        if (addr & (1ULL << 39)) {
+            ret = env->ecache_tag[(addr & (SPARC64_ECACHE_SIZE - 1)) >> 6];
+        }
         break;
     case ASI_DMMU_TSB_DIRECT_PTR: /* D-MMU data pointer */
     case ASI_ITLB_DATA_IN:        /* I-MMU data in, WO */
@@ -1990,7 +2014,7 @@ void HELPER(st_asi)(CPUSPARCState *env, target_ulong addr, target_ulong val,
         }
         break;
     case ASI_UPA_CONFIG: /* UPA config */
-        /* XXX */
+        env->upa_config = val;
         return;
     case ASI_LSU_CONTROL: /* LSU */
         env->lsu = val & (DMMU_E | IMMU_E);
@@ -2152,6 +2176,23 @@ void HELPER(st_asi)(CPUSPARCState *env, target_ulong addr, target_ulong val,
     case ASI_INTR_RECEIVE: /* Interrupt data receive */
         env->ivec_status = val & 0x20;
         return;
+    case ASI_INTR_W: /* SDB registers, interrupt vector dispatch */
+        switch (addr & 0x7f) {
+        case 0x20: /* SDBH control */
+            env->sdb_control[0] = val;
+            break;
+        case 0x38: /* SDBL control */
+            env->sdb_control[1] = val;
+            break;
+        default:
+            /*
+             * The SDB error registers (0x00, 0x18), cleared by writing
+             * their bits, never have an error here; the dispatch data and
+             * command (0x40-0x70) have no other CPU to go to.
+             */
+            break;
+        }
+        return;
     case ASI_SCRATCHPAD: /* UA2005 privileged scratchpad */
         if (unlikely(((addr >> 3) & 6) == 4)) {
             /*
@@ -2216,8 +2257,12 @@ void HELPER(st_asi)(CPUSPARCState *env, target_ulong addr, target_ulong val,
     case ASI_IC_TAG: /* I-cache tag access */
     case ASI_IC_PRE_DECODE: /* I-cache predecode */
     case ASI_IC_NEXT_FIELD: /* I-cache LRU etc. */
+        return;
     case ASI_EC_W: /* E-cache tag */
     case ASI_EC_R: /* E-cache tag */
+        if (addr & (1ULL << 39)) {
+            env->ecache_tag[(addr & (SPARC64_ECACHE_SIZE - 1)) >> 6] = val;
+        }
         return;
     case ASI_IMMU_TSB_8KB_PTR: /* I-MMU 8k TSB pointer, RO */
     case ASI_IMMU_TSB_64KB_PTR: /* I-MMU 64k TSB pointer, RO */
