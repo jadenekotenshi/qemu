@@ -29,6 +29,7 @@ struct SabreState {
 
     hwaddr special_base;
     hwaddr mem_base;
+    bool ultra5_irqs;   /* INOs as an Ultra 5/10 wires them, see sabre.c */
     MemoryRegion sabre_config;
     MemoryRegion pci_config;
     MemoryRegion pci_mmio;
@@ -44,6 +45,7 @@ struct SabreState {
     qemu_irq ivec_irqs[MAX_IVEC];
     unsigned int irq_request;
     uint32_t reset_control;
+    uint32_t mem_control[8];    /* 0xf000-0xf01f, as written */
     unsigned int nr_resets;
 };
 
