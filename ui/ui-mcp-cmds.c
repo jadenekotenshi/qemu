@@ -1969,6 +1969,7 @@ McpInputResult *coroutine_fn qmp_mouse_drag(McpPoint *from, McpPoint *to,
     o.duration_ms = drag_ms;
     o.dragging = true;
     o.check = false;            /* a look would shake what is dragged */
+    o.look = false;             /* what is dragged moves with the pointer */
     if (!mcp_co_sleep(ctx, wait) ||
         !qemu_pointer_co_move(con, ctx, to->x, to->y, &o, &pr2, errp) ||
         !mcp_co_button(con, ctx, btn, false, release_wait, errp)) {

@@ -735,8 +735,10 @@
 #     travel lemu looks where the pointer is (it nudges the mouse and
 #     finds what moved) and hops to the target if it is off: some
 #     guests lose motion while they are busy, such as X over a window.
-#     The hop learns how far a count goes there.  Looks that find
-#     nothing off come further apart.
+#     The hop learns how far a count goes there.  A natural move looks
+#     on the way instead, with no nudge to see: at the stop after its
+#     first fast part, and as it homes in on the last few px, slowly,
+#     up to 3 times.  Looks that find nothing off come further apart.
 #
 # @absolute: the mouse takes absolute positions
 #

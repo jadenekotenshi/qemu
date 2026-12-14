@@ -1062,7 +1062,9 @@ static void fake_click_opts(FakeGuest *g, int x, int y, const char *opts)
     QDict *rsp = fake_run(g, cmd);
 
     g_assert(qdict_get_qdict(rsp, "return"));
-    g_test_message("click at %d,%d, the guest has %d,%d", x, y, g->x, g->y);
+    g_test_message("click at %d,%d, the guest has %d,%d: %s", x, y, g->x,
+                   g->y, qdict_get_str(qdict_get_qdict(rsp, "return"),
+                                       "summary"));
     g_assert_cmpint(g->x, ==, x);
     g_assert_cmpint(g->y, ==, y);
     qobject_unref(rsp);
@@ -1118,7 +1120,7 @@ static void test_pointer_natural_fast(void)
                    qdict_get_str(ret, "summary"));
     g_assert_cmpint(qdict_get_int(ret, "step-px"), ==, 16);
     g_assert_cmpint(qdict_get_int(ret, "steps"), >=, 20);
-    g_assert_cmpint(qdict_get_int(ret, "steps"), <=, 45);
+    g_assert_cmpint(qdict_get_int(ret, "steps"), <=, 60);
     g_assert_cmpint(abs(g.x - 600), <=, 3);
     g_assert_cmpint(abs(g.y - 400), <=, 3);
     qobject_unref(rsp);
@@ -1205,6 +1207,61 @@ static void test_pointer_natural_held(void)
         g_assert_cmpfloat(g.past_max, <=, 15);
     }
     g.track = false;
+    rsp = fake_run(&g, "{'execute': 'mouse-button', 'arguments':"
+                   " {'action': 'up'}}");
+    g_assert(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
+ * Natural moves look where the pointer is on the way, in what moved
+ * with the last part of the move, with no wiggle: on the right half the
+ * guest loses a quarter of the motion, and the moves still land, also
+ * with a button held, as in a menu.  The first leg starts on the left
+ * half, where nothing is lost.
+ */
+static void test_pointer_look_on_way(void)
+{
+    static const int to[][2] = {
+        { 500, 300 }, { 420, 120 }, { 600, 400 }, { 380, 260 },
+    };
+    FakeGuest g;
+    QDict *rsp;
+    int i, looked = 0;
+
+    fake_init(&g, 1, 0);
+    fake_move(&g, 100, 100, 0, "steps of 16 counts");
+    g.loss = 0.25;
+    for (i = 0; i < ARRAY_SIZE(to); i++) {
+        g_autofree char *cmd = g_strdup_printf("{'execute': 'mouse-move',"
+                                               " 'arguments': {'x': %d,"
+                                               " 'y': %d, 'motion':"
+                                               " 'natural'}}", to[i][0],
+                                               to[i][1]);
+        const char *summary;
+
+        rsp = fake_run(&g, cmd);
+        summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+        g_test_message("to %d,%d, the guest has %d,%d: %s", to[i][0],
+                       to[i][1], g.x, g.y, summary);
+        looked += !!strstr(summary, "looked where the pointer was");
+        /*
+         * a hover lands up to 3 px off on purpose, and the loss of the
+         * rest is guessed from a short part
+         */
+        g_assert_cmpint(abs(g.x - to[i][0]), <=, 6);
+        g_assert_cmpint(abs(g.y - to[i][1]), <=, 6);
+        qobject_unref(rsp);
+    }
+    g_assert_cmpint(looked, >=, 3);
+
+    rsp = fake_run(&g, "{'execute': 'mouse-button', 'arguments':"
+                   " {'action': 'down'}}");
+    g_assert(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
+    fake_move_opts(&g, 560, 180, ", 'motion': 'natural'", 5, NULL);
+    fake_move_opts(&g, 440, 330, ", 'motion': 'natural'", 5, NULL);
     rsp = fake_run(&g, "{'execute': 'mouse-button', 'arguments':"
                    " {'action': 'up'}}");
     g_assert(qdict_haskey(rsp, "return"));
@@ -2059,15 +2116,16 @@ static void test_record_pointer(void)
     cmd = g_strdup_printf("{'execute': 'record', 'arguments':"
                           " {'action': 'start', 'file': '%s/take'}}", dir);
     qobject_unref(fake_run(&g, cmd));
+    /* direct moves: natural ones would look on the way, and land */
     qobject_unref(fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
-                           " {'x': 500, 'y': 300}}"));
+                           " {'x': 500, 'y': 300, 'motion': 'direct'}}"));
     /*
      * the guest loses motion now: the path lemu thought it took is
      * corrected when the look before the click finds where it went
      */
     g.loss = 0.25;
     qobject_unref(fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
-                           " {'x': 600, 'y': 420}}"));
+                           " {'x': 600, 'y': 420, 'motion': 'direct'}}"));
     gx0 = g.x;
     gy0 = g.y;
     g_assert_cmpint(abs(gx0 - 600) + abs(gy0 - 420), >, 6);
@@ -6163,6 +6221,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/natural-fast", test_pointer_natural_fast);
     qtest_add_func("/mcp/pointer/busy", test_pointer_busy);
     qtest_add_func("/mcp/pointer/natural-held", test_pointer_natural_held);
+    qtest_add_func("/mcp/pointer/look-on-way", test_pointer_look_on_way);
     if (qtest_has_device("ati-vga")) {
         qtest_add_func("/mcp/pointer/hw-cursor", test_pointer_hw_cursor);
         qtest_add_func("/mcp/pointer/hw-cursor-clamped",

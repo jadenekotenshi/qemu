@@ -45,6 +45,11 @@ typedef struct QemuPointerOpts {
      * the screen and correct, since some guests lose motion
      */
     bool check;
+    /*
+     * Open loop, natural motion: look where the pointer is in the last
+     * part of the move, and aim the rest from there
+     */
+    bool look;
 } QemuPointerOpts;
 
 typedef struct QemuPointerResult {

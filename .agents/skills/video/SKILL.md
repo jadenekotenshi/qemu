@@ -59,9 +59,11 @@ and pauses before clicks. Don't undo that with robot habits:
 - **Mistakes are fine** if a person could make them: a click that misses
   and is corrected looks human. A crash or a wrong window does not.
 - **Relative mice drift** on some guests: the guest loses part of the
-  motion when it is busy, often over windows. Clicks, drags and button
-  presses look where the pointer is after long moves and correct it.
-  Run `pointer-locate` before the take, and when a click still misses.
+  motion when it is busy, often over windows. Natural moves look where
+  the pointer is on the way and home in on the target, as a hand does;
+  nothing hops. Run `pointer-locate` before the take, and when a click
+  still misses. Things that follow the pointer, such as the eyes of
+  xeyes, can fool a look: keep targets away from them.
 
 ## 3. Window layout
 
