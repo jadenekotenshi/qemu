@@ -455,6 +455,89 @@
   'if': 'CONFIG_PIXMAN' }
 
 ##
+# @McpLayoutItem:
+#     Something on the desktop that @screen-layout found.
+#
+# @x: left edge
+#
+# @y: top edge
+#
+# @w: width
+#
+# @h: height
+#
+# @kind: "window"; "small", smaller than 64x64 pixels (an icon, a
+#     small window); or "bar", a panel or menu bar along a screen edge
+#
+# @rectangular: false when desktop shows at a corner of its box:
+#     windows that overlap, or a window that touches an icon or
+#     another window
+#
+# @at-edge: it touches the screen edge, so it may be cut off
+#
+# Since: 11.2
+##
+{ 'struct': 'McpLayoutItem',
+  'data': { 'x': 'int', 'y': 'int', 'w': 'int', 'h': 'int',
+            'kind': 'str', 'rectangular': 'bool', 'at-edge': 'bool' },
+  'if': 'CONFIG_PIXMAN' }
+
+##
+# @McpLayout:
+#     What @screen-layout returns.
+#
+# @width: screen width
+#
+# @height: screen height
+#
+# @desktop: whether a plain desktop was found
+#
+# @items: what is on the desktop, biggest first
+#
+# @free: the biggest free areas of the desktop, biggest first
+#
+# Since: 11.2
+##
+{ 'struct': 'McpLayout',
+  'base': 'McpResult',
+  'data': { 'width': 'int', 'height': 'int', 'desktop': 'bool',
+            '*items': [ 'McpLayoutItem' ], '*free': [ 'ScreenRegion' ] },
+  'if': 'CONFIG_PIXMAN' }
+
+##
+# @screen-layout:
+#     Find the windows on the screen and the free desktop around them,
+#     to lay windows out as a person would for a video: no overlap,
+#     margins, nothing cut off at an edge, a new window in a free
+#     area.  It takes the desktop's plain colour or small repeating
+#     pattern from the screen edges; everything else becomes
+#     rectangles, to the pixel.  Windows that overlap merge into one
+#     item that is not rectangular, and so do windows that touch.
+#     Items less than 16 pixels apart are split where a row or column
+#     of desktop runs between them.  A desktop picture or a window
+#     that fills the screen leaves no desktop to find.  The pointer is
+#     left out where lemu put it.  Move a window by its title bar with
+#     mouse-drag; resize it from a corner.
+#
+# @console: console index (a number) or device id (a string)
+#     (default: the default console)
+#
+# Features:
+#
+# @mcp: offered as an MCP tool
+#
+# @mcp-read-only: does not change the VM
+#
+# Since: 11.2
+##
+{ 'command': 'screen-layout',
+  'data': { '*console': 'any' },
+  'returns': 'McpLayout',
+  'features': [ 'mcp', 'mcp-read-only' ],
+  'coroutine': true,
+  'if': 'CONFIG_PIXMAN' }
+
+##
 # @McpPixel:
 #     A pixel colour to wait for.
 #

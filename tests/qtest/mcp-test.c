@@ -364,6 +364,103 @@ static bool blink_wait(Screen *s, bool ignore_blink)
     return matched;
 }
 
+/*
+ * screen-layout on a desktop of @bg_a and @bg_b in a 2x2 pattern (the
+ * same colour twice: plain): two windows apart, two that overlap, two
+ * 8 pixels apart, a small square, an icon with its label, and a window
+ * cut off at the right edge
+ */
+static void layout_check(uint32_t bg_a, uint32_t bg_b)
+{
+    static const struct {
+        int x, y, w, h;
+        uint32_t rgb;
+    } box[] = {
+        { 40, 40, 200, 150, 0xffffff },
+        { 300, 100, 250, 200, 0xc0c0c0 },
+        { 60, 300, 150, 100, 0xffffff },
+        { 84, 324, 150, 100, 0x0000ff },
+        { 320, 330, 100, 60, 0xffffff },
+        { 428, 330, 100, 60, 0xffffff },
+        { 600, 20, 20, 20, 0xffff00 },
+        { 400, 20, 32, 32, 0xffff00 },          /* an icon */
+        { 392, 56, 48, 8, 0xffffff },           /* and its label */
+        { 560, 380, 80, 60, 0xff0000 },
+    };
+    g_autofree uint32_t *fb = g_new(uint32_t, SCR_W * SCR_H);
+    QDict *rsp, *ret, *it;
+    QList *items, *free_list;
+    const char *summary;
+    Screen s;
+    int x, y, i;
+
+    for (y = 0; y < SCR_H; y++) {
+        for (x = 0; x < SCR_W; x++) {
+            fb[y * SCR_W + x] = cpu_to_le32((x + y) & 1 ? bg_b : bg_a);
+        }
+    }
+    for (i = 0; i < ARRAY_SIZE(box); i++) {
+        for (y = box[i].y; y < box[i].y + box[i].h; y++) {
+            for (x = box[i].x; x < box[i].x + box[i].w; x++) {
+                fb[y * SCR_W + x] = cpu_to_le32(box[i].rgb);
+            }
+        }
+    }
+    screen_init(&s);
+    qpci_memwrite(s.dev, s.lfb, 0, fb, SCR_W * SCR_H * 4);
+    qtest_qmp_assert_success(s.qts, "{'execute': 'wait-screen', 'arguments':"
+                             " {'until': 'stable', 'stable-ms': 300,"
+                             " 'timeout-ms': 5000, 'screenshot': false}}");
+    rsp = qtest_qmp(s.qts, "{'execute': 'screen-layout'}");
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(ret);
+    summary = qdict_get_str(ret, "summary");
+    g_test_message("%s", summary);
+    g_assert(qdict_get_bool(ret, "desktop"));
+    g_assert(strstr(summary, bg_a == bg_b ? "desktop colour" :
+                    "desktop pattern"));
+    items = qdict_get_qlist(ret, "items");
+    g_assert_cmpint(qlist_size(items), ==, 8);
+
+    /* the two that overlap, as one, not a rectangle */
+    it = NULL;
+    for (i = 0; i < qlist_size(items); i++) {
+        QDict *d = qobject_to(QDict, qlist_peek(items));
+
+        qlist_append(items, qobject_ref(d));
+        qobject_unref(qlist_pop(items));
+        if (qdict_get_int(d, "x") == 60) {
+            it = d;
+        }
+    }
+    g_assert(it);
+    g_assert_cmpstr(qdict_get_str(it, "kind"), ==, "window");
+    g_assert_cmpint(qdict_get_int(it, "y"), ==, 300);
+    g_assert_cmpint(qdict_get_int(it, "w"), ==, 174);
+    g_assert_cmpint(qdict_get_int(it, "h"), ==, 124);
+    g_assert(!qdict_get_bool(it, "rectangular"));
+    g_assert(strstr(summary, "desktop at its top right, bottom left"
+                    " corners"));
+    /* two windows 8 pixels apart, two items */
+    g_assert(strstr(summary, "window 320,330 100x60\n"));
+    g_assert(strstr(summary, "window 428,330 100x60\n"));
+    g_assert(strstr(summary, "window 300,100 250x200\n"));
+    g_assert(strstr(summary, "window 40,40 200x150\n"));
+    g_assert(strstr(summary, "window 560,380 80x60 (at the screen edge"));
+    g_assert(strstr(summary, "small 600,20 20x20"));
+    g_assert(strstr(summary, "small 392,20 48x44"));
+    free_list = qdict_get_qlist(ret, "free");
+    g_assert(free_list && qlist_size(free_list) >= 1);
+    qobject_unref(rsp);
+    screen_free(&s);
+}
+
+static void test_screen_layout(void)
+{
+    layout_check(0x008080, 0x008080);
+    layout_check(0x404040, 0x808080);
+}
+
 static void test_screen_blink(void)
 {
     Screen s;
@@ -5711,6 +5808,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/keys", test_keys);
     qtest_add_func("/mcp/screen/change", test_screen_change);
     qtest_add_func("/mcp/screen/blink", test_screen_blink);
+    qtest_add_func("/mcp/screen/layout", test_screen_layout);
     if (qtest_has_device("bochs-display")) {
         qtest_add_func("/mcp/screen/text-none", test_screen_text_none);
     }

@@ -53,6 +53,7 @@ only when exactly one VM is running and you started it.
 | `vm-info` | Describe one VM: screens, mouse, disks, serial ports. Use it first |
 | `vm-stats` | Measure how much host CPU a VM uses and how often its CPUs are halted |
 | `screenshot` | Take a picture of a screen (PNG) |
+| `screen-layout` | Find the windows on the screen and the free desktop around them, to the pixel: to lay windows out without overlap |
 | `frames` | List recent screens, to find one that went by too fast |
 | `sound` | Hear the guest's sound: whether it plays one, how long and how loud; wait for a sound and the quiet after it |
 | `record` | Record a screen as a video with the guest's sound, for YouTube: chapters, captions, an ffmpeg command that renders it |
@@ -184,6 +185,7 @@ Use these:
 | Wait until a guest service answers on a forwarded port | `vm-wait` until `port` |
 | See how much host CPU a VM uses, and whether the guest idles | `vm-stats` |
 | Crop or zoom a screenshot | `screenshot` with `region` and `scale` |
+| Find the windows, and free room for the next one | `screen-layout`, then move windows by their title bar with `mouse-drag` |
 | Find a screen that went by | `frames` |
 | Check that the guest plays sound (a startup sound, a beep), how long and how loud | `sound` `start` (before the guest boots, for a startup sound), then `sound` `wait`; `stop` lists all it heard |
 | Change a CD or floppy | `media` |
