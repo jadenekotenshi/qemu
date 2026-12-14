@@ -1384,6 +1384,21 @@ static void test_pointer_gate(void)
 }
 
 /*
+ * The first move is a natural one, as when a recording starts on a
+ * guest lemu has not moved the pointer of: it calibrates, then glides
+ * from the corner, on a screen whose size it knows only from this move.
+ */
+static void test_pointer_first(void)
+{
+    FakeGuest g;
+
+    fake_init(&g, 1, 0);
+    fake_move_opts(&g, 600, 420, ", 'motion': 'natural'", 6, NULL);
+    fake_move_opts(&g, 200, 150, ", 'motion': 'natural'", 6, NULL);
+    screen_free(&g.s);
+}
+
+/*
  * A button just inside a window's frame, as X draws the pointer: the
  * root window's X, the frame's resize pointer, then the window's arrow.
  * The last look of a natural move there crosses the frame, and sees
@@ -6839,6 +6854,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/side", test_pointer_side);
     qtest_add_func("/mcp/pointer/edge", test_pointer_edge);
     qtest_add_func("/mcp/pointer/gate", test_pointer_gate);
+    qtest_add_func("/mcp/pointer/first", test_pointer_first);
     qtest_add_func("/mcp/pointer/frame", test_pointer_frame);
     qtest_add_func("/mcp/pointer/here", test_pointer_here);
     qtest_add_func("/mcp/pointer/fast", test_pointer_fast);

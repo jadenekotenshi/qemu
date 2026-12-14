@@ -3409,6 +3409,12 @@ static bool coroutine_fn pointer_co_open_loop(QemuPointer *p,
         if (res->homed) {
             p->unseen = 0;      /* it starts from the corner */
         }
+        /*
+         * the looks on the way plan on this screen: before the first
+         * move, or after the guest changed its mode, lemu knew another
+         */
+        p->fb_w = w;
+        p->fb_h = h;
         p->way = look && !o->dragging;
         if (p->way && pointer_way_look(p, leg, run, false)) {
             ok = pointer_co_glide_look(p, ctx, &b, fx, fy, x, y, gx, gy,
