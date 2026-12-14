@@ -24,7 +24,8 @@ class NetBSDSun4u(QemuSystemTest):
         # The CD-ROM is the secondary master of the cmd646, where
         # OpenBIOS's cdrom alias points; it boots it with -boot d
         self.vm.set_console()
-        self.vm.add_args('-m', '512',
+        self.vm.add_args('-bios', 'openbios-sparc64',
+                         '-m', '512',
                          '-prom-env', 'input-device=ttya',
                          '-prom-env', 'output-device=ttya',
                          '-drive', f'file={cdrom_path},if=none,id=cd,'

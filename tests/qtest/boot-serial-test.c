@@ -187,7 +187,7 @@ static const testdef_t tests[] = {
     { "sparc", "LX", "", "TMS390S10" },
     { "sparc", "SS-4", "", "MB86904" },
     { "sparc", "SS-600MP", "", "TMS390Z55" },
-    { "sparc64", "sun4u", "", "UltraSPARC" },
+    { "sparc64", "sun4u", "-bios openbios-sparc64", "UltraSPARC" },
     { "s390x", "s390-ccw-virtio", "", "device" },
     { "loongarch64", "virt", "-cpu max", "TT", sizeof(bios_loongarch64),
       NULL, bios_loongarch64 },

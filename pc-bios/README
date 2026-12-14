@@ -18,6 +18,13 @@
   Sparc32 (including QEMU,tcx.bin and QEMU,cgthree.bin) and Sparc64 are built
   from OpenBIOS SVN revision 1280.
 
+- ultra5-obp-3.31.bin is Sun's OpenBoot 3.31 (with POST 3.1.0) for the
+  Ultra 5 and 10, the default firmware of the sun4u machine. It comes from
+  Sun's patch 106121-18, file flash-update-Ultra510-latest: the OpenBoot
+  image at offset 0x5f078 (296804 bytes) and the POST image at 0x15f0b8
+  (356584 bytes), each padded with 0xff to 512 KiB, as in the flash.
+  "-bios openbios-sparc64" gives OpenBIOS instead.
+
 - SLOF (Slimline Open Firmware) is a free IEEE 1275 Open Firmware
   implementation for certain IBM POWER hardware.  The sources are at
   https://gitlab.com/slof/slof, and the image currently in qemu is
