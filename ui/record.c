@@ -1292,9 +1292,19 @@ static bool rec_write_sidecar(Recorder *r, const char *path, Error **errp)
     g_autoptr(QDict) d = qdict_new();
     g_autoptr(GError) gerr = NULL;
     QList *files = qlist_new();
+    GHashTableIter it;
+    gpointer c;
     GString *json;
     bool ok;
     guint i;
+
+    /* calls that run on, such as this stop: they end now, in the video */
+    g_hash_table_iter_init(&it, r->open_calls);
+    while (g_hash_table_iter_next(&it, NULL, &c)) {
+        if (!qdict_haskey(c, "end-ms")) {
+            qdict_put_int(c, "end-ms", rec_time(r) / SCALE_MS);
+        }
+    }
 
     for (i = 0; i < r->files->len; i++) {
         RecFile *f = g_ptr_array_index(r->files, i);
