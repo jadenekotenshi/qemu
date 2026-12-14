@@ -552,6 +552,8 @@ typedef struct FakeGuest {
     bool arrow;                 /* an arrow on a dithered desktop */
     bool corner;                /* a resize pointer right of CORNER_X */
     bool xcur;                  /* a big X */
+    bool side;                  /* an arrow that points up */
+    bool ibeam;                 /* an I-beam */
     bool anim;                  /* a box that changes by itself, as ico */
     int anim_frame;
     int64_t anim_next;          /* us: when it changes next */
@@ -641,10 +643,73 @@ static const char *const xcur_img[] = {
 };
 #define XCUR_SIZE 19
 
+/*
+ * The resize pointer of a frame's top side as X draws it, but without
+ * the bar it points at, which has the colour of the frame: an arrow
+ * that points up, its hotspot at its tip
+ */
+static const char *const side_img[] = {
+    "........W........",
+    ".......WBW.......",
+    "......WBBBW......",
+    ".....WBBBBBW.....",
+    "....WBBBBBBBW....",
+    "...WBBBWBWBBBW...",
+    "..WBBW.WBW.WBBW..",
+    ".WBBW..WBW..WBBW.",
+    "WBBW...WBW...WBBW",
+    "WWW....WBW....WWW",
+    ".......WBW.......",
+    ".......WBW.......",
+    ".......WBW.......",
+    ".......WBW.......",
+    ".......WBW.......",
+    ".......WWW.......",
+};
+#define SIDE_W 17
+#define SIDE_H 16
+
+/* xterm's I-beam, its hotspot in the middle */
+static const char *const ibeam_img[] = {
+    "WWWWWWWWW",
+    "WWWWWWWWW",
+    "...WWW...",
+    "...WWW...",
+    "...WWW...",
+    "...WWW...",
+    "...WWW...",
+    "...WWW...",
+    "...WWW...",
+    "...WWW...",
+    "...WWW...",
+    "...WWW...",
+    "...WWW...",
+    "...WWW...",
+    "...WWW...",
+    "WWWWWWWWW",
+    "WWWWWWWWW",
+};
+#define IBEAM_W 9
+#define IBEAM_H 17
+
 /* The pointer image the guest draws at @x,@y, and its hotspot */
 static const char *const *fake_image(const FakeGuest *g, int x, int *w,
                                      int *h, int *hx, int *hy)
 {
+    if (g->side) {
+        *w = SIDE_W;
+        *h = SIDE_H;
+        *hx = SIDE_W / 2;
+        *hy = 0;
+        return side_img;
+    }
+    if (g->ibeam) {
+        *w = IBEAM_W;
+        *h = IBEAM_H;
+        *hx = IBEAM_W / 2;
+        *hy = IBEAM_H / 2;
+        return ibeam_img;
+    }
     if (g->xcur) {
         *w = *h = XCUR_SIZE;
         *hx = *hy = XCUR_SIZE / 2;
@@ -1273,6 +1338,57 @@ static void test_pointer_xcur(void)
         fake_move_opts(&g, to[i][0], to[i][1], ", 'motion': 'natural'", 6,
                        NULL);
     }
+    screen_free(&g.s);
+}
+
+/*
+ * pointer-locate on @g, which draws its pointer at @x, @y: its summary
+ * must say @how, and its x and y be within @sx and @sy px
+ */
+static void fake_locate_at(FakeGuest *g, int x, int y, const char *how,
+                           int sx, int sy)
+{
+    QDict *rsp, *ptr;
+    const char *summary;
+
+    fake_draw(g, g->x, g->y);
+    fake_move(g, x, y, 0, NULL);
+    rsp = fake_run(g, "{'execute': 'pointer-locate'}");
+    summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+    g_test_message("locate: %s; the guest has %d,%d", summary, g->x, g->y);
+    g_assert(strstr(summary, how));
+    ptr = qdict_get_qdict(qdict_get_qdict(rsp, "return"), "pointer");
+    g_assert_cmpint(abs((int)qdict_get_int(ptr, "x") - g->x), <=, sx);
+    g_assert_cmpint(abs((int)qdict_get_int(ptr, "y") - g->y), <=, sy);
+    qobject_unref(rsp);
+}
+
+/*
+ * An arrow that points straight up, as X's resize pointer at the top of
+ * a frame whose bar has the frame's colour: its hotspot is its tip, in
+ * the middle across
+ */
+static void test_pointer_side(void)
+{
+    FakeGuest g;
+
+    fake_init(&g, 1, 0);
+    g.side = true;
+    fake_locate_at(&g, 300, 200, "points straight up", 1, 1);
+    screen_free(&g.s);
+}
+
+/*
+ * xterm's I-beam with its top cut off by the top of the screen: its
+ * bottom is not a bar, and its hotspot is at the top, in the middle
+ */
+static void test_pointer_edge(void)
+{
+    FakeGuest g;
+
+    fake_init(&g, 1, 0);
+    g.ibeam = true;
+    fake_locate_at(&g, 300, 3, "the screen's edge", 1, 3);
     screen_free(&g.s);
 }
 
@@ -6646,6 +6762,8 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/arrow", test_pointer_arrow);
     qtest_add_func("/mcp/pointer/corner", test_pointer_corner);
     qtest_add_func("/mcp/pointer/xcur", test_pointer_xcur);
+    qtest_add_func("/mcp/pointer/side", test_pointer_side);
+    qtest_add_func("/mcp/pointer/edge", test_pointer_edge);
     qtest_add_func("/mcp/pointer/here", test_pointer_here);
     qtest_add_func("/mcp/pointer/fast", test_pointer_fast);
     qtest_add_func("/mcp/pointer/accel", test_pointer_accel);

@@ -993,6 +993,7 @@ typedef struct PointerMoved {
     int hx, hy;                 /* hot: its hotspot, else the box corner */
     bool middle;                /* the hotspot is in the image's middle */
     bool bar;                   /* ... on the bars of a resize pointer */
+    bool side;                  /* ... in the middle of one side */
 } PointerMoved;
 
 static inline uint32_t pointer_old(const PointerDiff *d, int x, int y)
@@ -1209,6 +1210,71 @@ static bool pointer_mask_turns(const uint8_t *m, int w, int mx0, int my0,
 }
 
 /*
+ * How many rows from the top of mask @m (@w wide) in @mx0,@my0-@mx1,
+ * @my1 keep about the width of the top row, @run[0], and from the
+ * bottom that of the bottom one, @run[1]?  With @rows false, columns
+ * from the left and the right.  From its tip an arrow widens at once,
+ * while its tail keeps the width of its stem for a while; the two ends
+ * of an X, an I-beam or a box are alike.  As in pointer_mask_mirrors(),
+ * take each row with the ones next to it.
+ */
+static void pointer_mask_ends(const uint8_t *m, int w, int mx0, int my0,
+                              int mx1, int my1, bool rows, int run[2])
+{
+    int a0 = rows ? my0 : mx0, a1 = rows ? my1 : mx1;
+    int b0 = rows ? mx0 : my0, b1 = rows ? mx1 : my1;
+    int len = a1 - a0 + 1, a, b, c, e, i;
+    g_autofree int *wide = g_new0(int, len);
+
+    for (a = 0; a < len; a++) {
+        int lo = -1, hi = -1;
+
+        for (c = MAX(0, a - 1); c <= MIN(len - 1, a + 1); c++) {
+            for (b = b0; b <= b1; b++) {
+                if (rows ? m[(a0 + c) * w + b] : m[b * w + a0 + c]) {
+                    lo = lo < 0 ? b : MIN(lo, b);
+                    hi = MAX(hi, b);
+                }
+            }
+        }
+        wide[a] = lo < 0 ? 0 : hi - lo + 1;
+    }
+    for (e = 0; e < 2; e++) {
+        int base = wide[e ? len - 1 : 0];
+
+        for (i = 1; i < len && wide[e ? len - 1 - i : i] <= base + 2; i++) {
+            /* the same width: the stem */
+        }
+        run[e] = i;
+    }
+}
+
+/* Are the two ends of mask @m alike (see pointer_mask_ends())? */
+static bool pointer_mask_ends_alike(const uint8_t *m, int w, int mx0,
+                                    int my0, int mx1, int my1, bool rows)
+{
+    int run[2];
+
+    pointer_mask_ends(m, w, mx0, my0, mx1, my1, rows, run);
+    return abs(run[0] - run[1]) <=
+           MAX(2, ((rows ? my1 - my0 : mx1 - mx0) + 1) / 8);
+}
+
+/*
+ * Which end of mask @m does an arrow that points straight along it
+ * point to (see pointer_mask_ends()): the top (@rows; else the left),
+ * false, or the bottom (else the right), true?
+ */
+static bool pointer_mask_points(const uint8_t *m, int w, int mx0, int my0,
+                                int mx1, int my1, bool rows)
+{
+    int run[2];
+
+    pointer_mask_ends(m, w, mx0, my0, mx1, my1, rows, run);
+    return run[1] < run[0];
+}
+
+/*
  * Does a bar run along side @side (0 top, 1 bottom, 2 left, 3 right) of
  * the pointer image in mask @f, @w x @h: is a pixel in the band next to
  * that side in nearly each column (or row) of it?  The bars of a resize
@@ -1331,8 +1397,13 @@ static bool pointer_bars(const PointerDiff *d, int ox, int oy, int ow,
  * moved by @dx,@dy, is its hotspot?  A pointer whose weight is in the
  * middle and that matches its mirror images both ways (an X, an
  * I-beam, a cross, a box), or itself turned half round (an X that moved
- * along one stroke, so only the other shows), has it in the middle;
- * else take the top-left
+ * along one stroke, so only the other shows), has it in the middle
+ * (*@middle).  One that matches its mirror image one way only has it
+ * in the middle across that way (*@side): at the edge of the screen if
+ * the image touches it, as an I-beam whose top the screen cuts off,
+ * else at the tip of an arrow that points straight up, down or
+ * sideways, as the resize pointer at the top of a window frame whose
+ * bar has the frame's colour.  Else take the top-left
  * corner, the tip of an arrow, unless it is a resize pointer (*@bar,
  * see pointer_bars()).  Pixels of the pointer that have the
  * colour of the desktop under them do not show, and a patterned
@@ -1341,7 +1412,7 @@ static bool pointer_bars(const PointerDiff *d, int ox, int oy, int ow,
  */
 static void pointer_hotspot(const PointerDiff *d, int x0, int y0, int x1,
                             int y1, int dx, int dy, int *hx, int *hy,
-                            bool *middle, bool *bar)
+                            bool *middle, bool *bar, bool *side)
 {
     int w = x1 - x0 + 1, h = y1 - y0 + 1;
     g_autofree uint8_t *m = g_new0(uint8_t, w * h);
@@ -1355,6 +1426,7 @@ static void pointer_hotspot(const PointerDiff *d, int x0, int y0, int x1,
      */
     bool apart = abs(dx) > x1 - x0 || abs(dy) > y1 - y0;
     double sx = 0, sy = 0;
+    bool lr, tb;
     int x, y;
 
     for (y = apart ? y0 : MAX(y0, -dy);
@@ -1377,7 +1449,7 @@ static void pointer_hotspot(const PointerDiff *d, int x0, int y0, int x1,
             }
         }
     }
-    *middle = *bar = false;
+    *middle = *bar = *side = false;
     *hx = x0;
     *hy = y0;
     if (!n) {
@@ -1393,21 +1465,54 @@ static void pointer_hotspot(const PointerDiff *d, int x0, int y0, int x1,
             }
         }
     }
-    *middle = fabs(sx / n - (mx0 + mx1) / 2.0) <=
-              (mx1 - mx0 + 1) * POINTER_CENTRED &&
-              fabs(sy / n - (my0 + my1) / 2.0) <=
-              (my1 - my0 + 1) * POINTER_CENTRED &&
-              ((sh >= n * POINTER_SYMMETRIC && sv >= n * POINTER_SYMMETRIC &&
-                pointer_mask_mirrors(m, w, mx0 - x0, my0 - y0, mx1 - x0,
-                                     my1 - y0, true) &&
-                pointer_mask_mirrors(m, w, mx0 - x0, my0 - y0, mx1 - x0,
-                                     my1 - y0, false)) ||
-               (st >= n * POINTER_SYMMETRIC &&
-                pointer_mask_turns(m, w, mx0 - x0, my0 - y0, mx1 - x0,
-                                   my1 - y0)));
+    /* the same as its mirror image left to right, upside down */
+    lr = sh >= n * POINTER_SYMMETRIC &&
+         fabs(sx / n - (mx0 + mx1) / 2.0) <=
+         (mx1 - mx0 + 1) * POINTER_CENTRED &&
+         pointer_mask_mirrors(m, w, mx0 - x0, my0 - y0, mx1 - x0, my1 - y0,
+                              true) &&
+         pointer_mask_ends_alike(m, w, mx0 - x0, my0 - y0, mx1 - x0,
+                                 my1 - y0, false);
+    tb = sv >= n * POINTER_SYMMETRIC &&
+         fabs(sy / n - (my0 + my1) / 2.0) <=
+         (my1 - my0 + 1) * POINTER_CENTRED &&
+         pointer_mask_mirrors(m, w, mx0 - x0, my0 - y0, mx1 - x0, my1 - y0,
+                              false) &&
+         pointer_mask_ends_alike(m, w, mx0 - x0, my0 - y0, mx1 - x0,
+                                 my1 - y0, true);
+    /*
+     * half round: one stroke of an X matches itself turned better than
+     * its mirror image, which may pass by chance; an arrow that points
+     * up, or a cut I-beam, matches its mirror image better
+     */
+    *middle = (lr && tb) ||
+              (st > (lr ? sh : tb ? sv : 0) &&
+               fabs(sx / n - (mx0 + mx1) / 2.0) <=
+               (mx1 - mx0 + 1) * POINTER_CENTRED &&
+               fabs(sy / n - (my0 + my1) / 2.0) <=
+               (my1 - my0 + 1) * POINTER_CENTRED &&
+               st >= n * POINTER_SYMMETRIC &&
+               pointer_mask_turns(m, w, mx0 - x0, my0 - y0, mx1 - x0,
+                                  my1 - y0));
     *hx = *middle ? (mx0 + mx1 + 1) / 2 : mx0;
     *hy = *middle ? (my0 + my1 + 1) / 2 : my0;
-    if (!*middle) {
+    if (*middle) {
+        return;
+    }
+    /* cut off by the edge of the screen: what is left touches it */
+    if (lr && (my0 == 0 || my1 == d->h - 1)) {
+        *hx = (mx0 + mx1 + 1) / 2;
+        *hy = my0 == 0 ? 0 : d->h - 1;
+        *side = true;
+        return;
+    }
+    if (tb && (mx0 == 0 || mx1 == d->w - 1)) {
+        *hx = mx0 == 0 ? 0 : d->w - 1;
+        *hy = (my0 + my1 + 1) / 2;
+        *side = true;
+        return;
+    }
+    {
         /* the old image alone: the box less the move, unless apart */
         int ox = apart ? x0 : x0 + MAX(0, -dx);
         int oy = apart ? y0 : y0 + MAX(0, -dy);
@@ -1415,6 +1520,19 @@ static void pointer_hotspot(const PointerDiff *d, int x0, int y0, int x1,
 
         *bar = ow > 0 && oh > 0 &&
                pointer_bars(d, ox, oy, ow, oh, dx, dy, m, w, x0, y0, hx, hy);
+    }
+    if (*bar || lr == tb) {
+        return;
+    }
+    *side = true;
+    if (lr) {
+        *hx = (mx0 + mx1 + 1) / 2;
+        *hy = pointer_mask_points(m, w, mx0 - x0, my0 - y0, mx1 - x0,
+                                  my1 - y0, true) ? my1 : my0;
+    } else {
+        *hx = pointer_mask_points(m, w, mx0 - x0, my0 - y0, mx1 - x0,
+                                  my1 - y0, false) ? mx1 : mx0;
+        *hy = (my0 + my1 + 1) / 2;
     }
 }
 
@@ -1603,7 +1721,7 @@ static bool pointer_find_moved(pixman_image_t *a, pixman_image_t *b,
         };
         if (hot) {
             pointer_hotspot(&d, bx0, by0, bx1, by1, bdx, bdy, &m->hx,
-                            &m->hy, &m->middle, &m->bar);
+                            &m->hy, &m->middle, &m->bar, &m->side);
         }
         return true;
     }
@@ -2016,7 +2134,7 @@ static bool coroutine_fn pointer_co_find(QemuConsole *con, QemuInputCtx *ctx,
             *y = MAX(0, MIN(h - 1, m.hy + m.dy + mb.dy));
         }
         if (sure_out) {
-            *sure_out = m.middle || m.bar;
+            *sure_out = m.middle || m.bar || m.side;
         }
         *how = m.middle ?
             "screen diff, the middle of the pointer image (it is"
@@ -2024,6 +2142,10 @@ static bool coroutine_fn pointer_co_find(QemuConsole *con, QemuInputCtx *ctx,
             m.bar ?
             "screen diff, where the bars of a resize pointer meet, or"
             " the middle of its one bar" :
+            m.side ?
+            "screen diff, the tip of an arrow that points straight up,"
+            " down or sideways, or the middle of what the screen's edge"
+            " leaves of a pointer" :
             "screen diff, pointer image corner (the tip of an arrow;"
             " approximate for other shapes)";
         return true;

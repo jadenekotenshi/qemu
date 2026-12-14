@@ -1448,8 +1448,10 @@
 #     lemu's idea of it.  Uses the display card's cursor when there
 #     is one; otherwise nudges the mouse and looks for what moved: the
 #     middle of a symmetric pointer image (an X, an I-beam), where the
-#     bars of a resize pointer meet (at a window frame's corner), else
-#     its top-left corner, the tip of an arrow.  A busy guest may draw
+#     bars of a resize pointer meet (at a window frame's corner), the
+#     tip of an arrow that points straight up, down or sideways, the
+#     screen's edge for a pointer it cuts off, else its top-left
+#     corner, the tip of an arrow.  A busy guest may draw
 #     the pointer late; it waits up to a second for that.  Use it when
 #     clicks land in the wrong place.  When it cannot find the pointer
 #     (a shape it does not know), find the pointer in a screenshot and
