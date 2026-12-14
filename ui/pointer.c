@@ -2335,7 +2335,7 @@ static bool coroutine_fn pointer_co_look_part(QemuPointer *p,
         return false;
     }
     g->b = NULL;
-    if (MAX(fabs(vx), fabs(vy)) < POINTER_LOOK_MIN_PX) {
+    if (hypot(vx, vy) < POINTER_LOOK_MIN_PX) {
         g->b = qemu_input_batch_new(p->con);
         return true;
     }
