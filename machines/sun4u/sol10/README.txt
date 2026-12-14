@@ -1,7 +1,7 @@
-Solaris 10 on QEMU's Ultra 5 (sun4u: UltraSPARC-IIi, 512 MB, 64-bit kernel, ATI Rage Pro graphics with 8 MB, IDE disk, hme network)
+Solaris 10 on QEMU's Ultra 5 (sun4u: UltraSPARC-IIi, 1 GB, 64-bit kernel, ATI Rage Pro graphics with 8 MB, IDE disk, hme network)
 
 Run ./run.sh (macOS 26+ arm64 or 13+ x86_64, Linux x86_64/aarch64 with glibc 2.34+ and X11/XWayland) or run.cmd (Windows 10+ x64 or arm64).
-The QEMU window shows the boot (OpenBIOS, then Solaris) and, after a few minutes, the desktop login. Log in as root, no password: the Java Desktop System (GNOME) starts. Options > Session on the login screen picks CDE. The screen saver locks the screen: press Return to unlock it.
+The QEMU window shows the boot (Sun's OpenBoot 3.31 and its self-test, then Solaris) and, after a few minutes, the desktop login. Log in as root, no password: the Java Desktop System (GNOME) starts. Options > Session on the login screen picks CDE. The screen saver locks the screen: press Return to unlock it.
 Telnet: telnet localhost 41023, root without a password. The port listens on this computer only.
 The terminal holds ttya and the QEMU monitor: Ctrl-A c switches between them, Ctrl-A x quits QEMU at once. NOGRAPHIC=1 ./run.sh starts Solaris without the screen, with the console on ttya in the terminal.
 Screen: 1280x1024 with 24-bit colour (the Rage Pro has 8 MB, as Sun's PGX64). Axene Office needs 256 colours: as root, m64config -depth 8, then reboot; m64config -depth 24 goes back.

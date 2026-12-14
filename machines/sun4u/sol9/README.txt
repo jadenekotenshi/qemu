@@ -1,7 +1,7 @@
-Solaris 9 on QEMU's Ultra 5 (sun4u: UltraSPARC-IIi, 512 MB, 64-bit kernel, ATI Rage Pro graphics, IDE disk, hme network)
+Solaris 9 on QEMU's Ultra 5 (sun4u: UltraSPARC-IIi, 1 GB, 64-bit kernel, ATI Rage Pro graphics, IDE disk, hme network)
 
 Run ./run.sh (macOS 26+ arm64 or 13+ x86_64, Linux x86_64/aarch64 with glibc 2.34+ and X11/XWayland) or run.cmd (Windows 10+ x64 or arm64).
-The QEMU window shows the boot (OpenBIOS, then Solaris) and, after about a minute, the CDE login. Log in as root, no password.
+The QEMU window shows the boot (Sun's OpenBoot 3.31 and its self-test, then Solaris) and, after a minute or two, the CDE login. Log in as root, no password.
 Telnet: telnet localhost 40923, root without a password. The port listens on this computer only.
 The terminal holds ttya and the QEMU monitor: Ctrl-A c switches between them, Ctrl-A x quits QEMU at once. NOGRAPHIC=1 ./run.sh starts Solaris without the screen, with the console on ttya in the terminal.
 Screen: 1280x1024 with 256 colours (the Rage Pro has 4 MB). Programs that load their own colours (FrameMaker, Firefox, Photoshop) make the other windows show wrong colours while they have the focus.
