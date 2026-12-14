@@ -920,6 +920,9 @@ static bool coroutine_fn pointer_co_absolute(QemuPointer *p,
 #define POINTER_STILL_MAX_MS    1000    /* ... hold still, up to this long */
 #define POINTER_SYMMETRIC       0.6     /* of the image matches its mirror */
 #define POINTER_CENTRED         0.12    /* its weight off the middle, at most */
+#define POINTER_EDGE_PX         1.5     /* its margins differ from their mirror
+                                           images by this much on average */
+#define POINTER_EDGE_PART       0.12    /* or this part of its size */
 
 /* Two screens, before and after the wiggle */
 typedef struct PointerDiff {
@@ -1089,6 +1092,44 @@ static bool pointer_mask_near(const uint8_t *m, int w, int h, int x, int y)
 }
 
 /*
+ * Do the margins of mask @m (@w wide) in @mx0,@my0-@mx1,@my1 match
+ * their mirror images: for each row, the margin on the left that on the
+ * right (@rows), else for each column, the margin on top that at the
+ * bottom?  An arrow's left edge is straight and its right one slants,
+ * so it fails, even where only every other pixel of it shows, which
+ * the test of each pixel cannot tell.  On a patterned desktop a row may
+ * show only a part of the pointer: take each row with the ones next to
+ * it.
+ */
+static bool pointer_mask_mirrors(const uint8_t *m, int w, int mx0, int my0,
+                                 int mx1, int my1, bool rows)
+{
+    int a0 = rows ? my0 : mx0, a1 = rows ? my1 : mx1;
+    int b0 = rows ? mx0 : my0, b1 = rows ? mx1 : my1;
+    double off = 0;
+    int a, b, n = 0;
+
+    for (a = a0; a <= a1; a++) {
+        int lo = -1, hi = -1, c;
+
+        for (c = MAX(a0, a - 1); c <= MIN(a1, a + 1); c++) {
+            for (b = b0; b <= b1; b++) {
+                if (rows ? m[c * w + b] : m[b * w + c]) {
+                    lo = lo < 0 ? b : MIN(lo, b);
+                    hi = MAX(hi, b);
+                }
+            }
+        }
+        if (lo >= 0) {
+            off += abs((lo - b0) - (b1 - hi));
+            n++;
+        }
+    }
+    return n && off / n <= MAX(POINTER_EDGE_PX,
+                               (b1 - b0 + 1) * POINTER_EDGE_PART);
+}
+
+/*
  * Where in the old pointer image, the pixels of @x0,@y0-@x1,@y1 that
  * moved by @dx,@dy, is its hotspot?  A pointer whose weight is in the
  * middle and that matches its mirror images both ways (an X, an
@@ -1153,7 +1194,11 @@ static void pointer_hotspot(const PointerDiff *d, int x0, int y0, int x1,
               fabs(sx / n - (mx0 + mx1) / 2.0) <=
               (mx1 - mx0 + 1) * POINTER_CENTRED &&
               fabs(sy / n - (my0 + my1) / 2.0) <=
-              (my1 - my0 + 1) * POINTER_CENTRED;
+              (my1 - my0 + 1) * POINTER_CENTRED &&
+              pointer_mask_mirrors(m, w, mx0 - x0, my0 - y0, mx1 - x0,
+                                   my1 - y0, true) &&
+              pointer_mask_mirrors(m, w, mx0 - x0, my0 - y0, mx1 - x0,
+                                   my1 - y0, false);
     *hx = *middle ? (mx0 + mx1 + 1) / 2 : mx0;
     *hy = *middle ? (my0 + my1 + 1) / 2 : my0;
 }

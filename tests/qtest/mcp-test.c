@@ -549,7 +549,39 @@ typedef struct FakeGuest {
     double off_max, past_max;   /* across it, and past its end */
     double loss;                /* the right half loses this much motion */
     bool mark;                  /* a ruler mark follows the pointer's x */
+    bool arrow;                 /* an arrow on a dithered desktop */
 } FakeGuest;
+
+/*
+ * An arrow as X draws it, with its hotspot at the tip, 0,0: a white
+ * outline, black inside, the rest left as the desktop
+ */
+static const char *const arrow_img[] = {
+    "W.........",
+    "WW........",
+    "WBW.......",
+    "WBBW......",
+    "WBBBW.....",
+    "WBBBBW....",
+    "WBBBBBW...",
+    "WBBBBBBW..",
+    "WBBBBBBBW.",
+    "WBBBBBWWWW",
+    "WBBWBBW...",
+    "WBW.WBBW..",
+    "WW..WBBW..",
+    "W....WBBW.",
+    ".....WBBW.",
+    "......WW..",
+};
+#define ARROW_W 10
+#define ARROW_H 16
+
+/* the dithered desktop: every other pixel white */
+static uint32_t fake_desktop(const FakeGuest *g, int x, int y)
+{
+    return g->arrow && (x + y) % 2 ? cpu_to_le32(0xffffff) : 0;
+}
 
 #define MARK_Y  432             /* the ruler mark: 12x40 at the bottom */
 #define MARK_W  12
@@ -635,19 +667,28 @@ static void fake_blink(FakeGuest *g)
 /* Move the pointer to @nx, @ny in one write, as screen_fill() does */
 static void fake_draw(FakeGuest *g, int nx, int ny)
 {
-    int top = MAX(0, MIN(g->y, ny) - PTR_HOT);
-    int bottom = MIN(SCR_H, MAX(g->y, ny) - PTR_HOT + PTR_SIZE);
+    int hot = g->arrow ? 0 : PTR_HOT;
+    int pw = g->arrow ? ARROW_W : PTR_SIZE, ph = g->arrow ? ARROW_H : PTR_SIZE;
+    int top = MAX(0, MIN(g->y, ny) - hot);
+    int bottom = MIN(SCR_H, MAX(g->y, ny) - hot + ph);
     g_autofree uint32_t *rows = g_new0(uint32_t, SCR_W * (bottom - top));
     int i, j;
 
-    for (i = 0; i < PTR_SIZE; i++) {
-        int y = ny - PTR_HOT + i;
+    for (i = top; i < bottom; i++) {
+        for (j = 0; j < SCR_W; j++) {
+            rows[(i - top) * SCR_W + j] = fake_desktop(g, j, i);
+        }
+    }
+    for (i = 0; i < ph; i++) {
+        int y = ny - hot + i;
 
-        for (j = 0; j < PTR_SIZE; j++) {
-            int x = nx - PTR_HOT + j;
+        for (j = 0; j < pw; j++) {
+            int x = nx - hot + j;
+            char c = g->arrow ? arrow_img[i][j] : 'W';
 
-            if (x >= 0 && x < SCR_W && y >= top && y < bottom) {
-                rows[(y - top) * SCR_W + x] = cpu_to_le32(0xffffff);
+            if (c != '.' && x >= 0 && x < SCR_W && y >= top && y < bottom) {
+                rows[(y - top) * SCR_W + x] =
+                    c == 'W' ? cpu_to_le32(0xffffff) : 0;
             }
         }
     }
@@ -986,6 +1027,40 @@ static void test_pointer_ruler(void)
     summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
     g_test_message("locate: %s; the guest has %d,%d", summary, g.x, g.y);
     g_assert(strstr(summary, "middle of the pointer image"));
+    ptr = qdict_get_qdict(qdict_get_qdict(rsp, "return"), "pointer");
+    g_assert_cmpint(abs((int)qdict_get_int(ptr, "x") - g.x), <=, 1);
+    g_assert_cmpint(abs((int)qdict_get_int(ptr, "y") - g.y), <=, 1);
+    qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
+ * An arrow on a dithered desktop, as X draws it on a one-bit screen: only
+ * about half of its pixels differ from the desktop, but it is not
+ * symmetric, so pointer-locate must give its tip, not its middle
+ */
+static void test_pointer_arrow(void)
+{
+    FakeGuest g;
+    g_autofree uint32_t *rows = g_new(uint32_t, SCR_W * SCR_H);
+    QDict *rsp, *ptr;
+    const char *summary;
+    int x, y;
+
+    fake_init(&g, 1, 0);
+    g.arrow = true;
+    for (y = 0; y < SCR_H; y++) {
+        for (x = 0; x < SCR_W; x++) {
+            rows[y * SCR_W + x] = fake_desktop(&g, x, y);
+        }
+    }
+    qpci_memwrite(g.s.dev, g.s.lfb, 0, rows, SCR_W * SCR_H * 4);
+    fake_draw(&g, g.x, g.y);
+    fake_move(&g, 300, 200, 0, NULL);
+    rsp = fake_run(&g, "{'execute': 'pointer-locate'}");
+    summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+    g_test_message("locate: %s; the guest has %d,%d", summary, g.x, g.y);
+    g_assert(strstr(summary, "the tip of an arrow"));
     ptr = qdict_get_qdict(qdict_get_qdict(rsp, "return"), "pointer");
     g_assert_cmpint(abs((int)qdict_get_int(ptr, "x") - g.x), <=, 1);
     g_assert_cmpint(abs((int)qdict_get_int(ptr, "y") - g.y), <=, 1);
@@ -6231,6 +6306,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/slow", test_pointer_slow);
     qtest_add_func("/mcp/pointer/lossy", test_pointer_lossy);
     qtest_add_func("/mcp/pointer/ruler", test_pointer_ruler);
+    qtest_add_func("/mcp/pointer/arrow", test_pointer_arrow);
     qtest_add_func("/mcp/pointer/here", test_pointer_here);
     qtest_add_func("/mcp/pointer/fast", test_pointer_fast);
     qtest_add_func("/mcp/pointer/accel", test_pointer_accel);
