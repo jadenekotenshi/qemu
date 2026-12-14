@@ -741,11 +741,12 @@
 #     up to 4 times; a look that finds the pointer far off is made
 #     sure of with a short move and another look first.  It learns how
 #     far the guest takes a fast part (some speed fast moves up), and
-#     stops that part short of the target.  It looks when the move may
-#     end a few px off, from what the guest lost before, and else once
-#     in a while.  With a button held it looks only then, and the part
-#     it looks at goes sideways, past the target and back, so a menu
-#     row that lights up is not taken for the pointer.
+#     stops that part short of the target.  It looks after a click or
+#     a key (the guest may be busy then), with a button held, when the
+#     move may end a few px off, from what the guest lost before, and
+#     else once in a while.  With a button held it stops 10 px to the
+#     side of the target and looks as it goes sideways onto it, so a
+#     menu row that lights up is not taken for the pointer.
 #
 # @absolute: the mouse takes absolute positions
 #

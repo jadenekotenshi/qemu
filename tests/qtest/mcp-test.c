@@ -1262,7 +1262,8 @@ static void test_pointer_busy(void)
 /*
  * With a button held, as in a press-and-hold menu, natural moves keep
  * close to the straight line and hardly pass the target, or the menu
- * would close
+ * would close.  Their last 10 px go sideways, along the row, where they
+ * look.
  */
 static void test_pointer_natural_held(void)
 {
@@ -1291,7 +1292,7 @@ static void test_pointer_natural_held(void)
                        NULL);
         g_test_message("off the line by up to %.1f px, past the end by %.1f",
                        g.off_max, g.past_max);
-        g_assert_cmpfloat(g.off_max, <=, 8);
+        g_assert_cmpfloat(g.off_max, <=, 8 + 10);
         g_assert_cmpfloat(g.past_max, <=, 15);
     }
     g.track = false;
@@ -1367,6 +1368,44 @@ static void test_pointer_look_on_way(void)
     rsp = fake_run(&g, "{'execute': 'mouse-button', 'arguments':"
                    " {'action': 'up'}}");
     g_assert(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
+ * A click or a key can make the guest busy (a window opens), and a busy
+ * guest loses much more motion than it did before.  So the first
+ * natural move after one looks, even a short one on a guest that lost
+ * nothing so far.
+ */
+static void test_pointer_look_stirred(void)
+{
+    FakeGuest g;
+    QDict *rsp;
+    const char *summary;
+
+    fake_init(&g, 0.99, 0);
+    fake_move(&g, 380, 100, 1, "steps of 16 counts");
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments': {'x': 480,"
+                   " 'y': 100, 'motion': 'natural'}}");
+    summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+    g_test_message("quiet, the guest has %d,%d: %s", g.x, g.y, summary);
+    g_assert(!strstr(summary, "looked where the pointer was"));
+    qobject_unref(rsp);
+
+    rsp = fake_run(&g, "{'execute': 'key', 'arguments':"
+                   " {'keys': ['shift']}}");
+    g_assert(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
+    g.loss = 0.3;               /* on the right half */
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments': {'x': 480,"
+                   " 'y': 220, 'motion': 'natural'}}");
+    summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+    g_test_message("after a key, the guest has %d,%d: %s", g.x, g.y,
+                   summary);
+    g_assert(strstr(summary, "looked where the pointer was"));
+    g_assert_cmpint(abs(g.x - 480), <=, 6);
+    g_assert_cmpint(abs(g.y - 220), <=, 6);
     qobject_unref(rsp);
     screen_free(&g.s);
 }
@@ -6324,6 +6363,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/natural-fast", test_pointer_natural_fast);
     qtest_add_func("/mcp/pointer/busy", test_pointer_busy);
     qtest_add_func("/mcp/pointer/natural-held", test_pointer_natural_held);
+    qtest_add_func("/mcp/pointer/look-stirred", test_pointer_look_stirred);
     qtest_add_func("/mcp/pointer/look-on-way", test_pointer_look_on_way);
     if (qtest_has_device("ati-vga")) {
         qtest_add_func("/mcp/pointer/hw-cursor", test_pointer_hw_cursor);

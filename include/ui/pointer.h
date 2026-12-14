@@ -95,6 +95,12 @@ bool coroutine_fn qemu_pointer_co_move_by(QemuConsole *con, QemuInputCtx *ctx,
                                           QemuPointerResult *res,
                                           Error **errp);
 /*
+ * A click, a key or the wheel may have made the guest busy (a window
+ * opens, a menu closes): a busy guest loses mouse motion, so the next
+ * natural move looks where the pointer went.
+ */
+void qemu_pointer_stir(QemuConsole *con);
+/*
  * Find where the pointer really is and re-sync the model: from the
  * card's cursor if it has one, else by nudging the mouse and looking
  * for what moved.  *@how says which, for the user.

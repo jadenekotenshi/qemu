@@ -1261,6 +1261,7 @@ McpInputResult *coroutine_fn qmp_key(strList *keys, bool has_delay_ms,
     g_string_printf(summary, "sent %d key combination%s", combos,
                     combos == 1 ? "" : "s");
     mcp_key_warning(res, con);
+    qemu_pointer_stir(con);   /* the guest may be busy now */
     if (!mcp_co_input_finish(&in, res, summary, errp)) {
         qapi_free_McpInputResult(res);
         return NULL;
@@ -1533,6 +1534,7 @@ McpInputResult *coroutine_fn qmp_type_text(const char *text,
     g_string_printf(summary, "typed %ld character%s%s", count,
                     count == 1 ? "" : "s", hum ? ", like a person" : "");
     mcp_key_warning(res, con);
+    qemu_pointer_stir(con);   /* the guest may be busy now */
     if (!mcp_co_input_finish(&in, res, summary, errp)) {
         qapi_free_McpInputResult(res);
         return NULL;
@@ -1888,6 +1890,7 @@ McpInputResult *coroutine_fn qmp_mouse_click(bool has_x, int64_t x,
         res->pointer = mcp_pointer_info(con);
         mcp_check_summary(&pr, summary);
     }
+    qemu_pointer_stir(con);   /* the guest may be busy now */
     if (!mcp_co_input_finish(&in, res, summary, errp)) {
         qapi_free_McpInputResult(res);
         return NULL;
@@ -1996,6 +1999,7 @@ McpInputResult *coroutine_fn qmp_mouse_drag(McpPoint *from, McpPoint *to,
                     from->x, from->y, to->x, to->y);
     pr.steps += pr2.steps;
     mcp_pointer_result(res, con, &pr, summary);
+    qemu_pointer_stir(con);   /* the guest may be busy now */
     if (!mcp_co_input_finish(&in, res, summary, errp)) {
         qapi_free_McpInputResult(res);
         return NULL;
@@ -2035,6 +2039,7 @@ McpInputResult *coroutine_fn qmp_mouse_button(bool has_button,
                     down ? "pressed and held" : "released");
     mcp_check_summary(&pr, summary);
     res->pointer = mcp_pointer_info(con);
+    qemu_pointer_stir(con);   /* the guest may be busy now */
     if (!mcp_co_input_finish(&in, res, summary, errp)) {
         qapi_free_McpInputResult(res);
         return NULL;
@@ -2202,6 +2207,7 @@ McpInputResult *coroutine_fn qmp_mouse_wheel(bool has_x, int64_t x,
     } else {
         res->pointer = mcp_pointer_info(con);
     }
+    qemu_pointer_stir(con);   /* the guest may be busy now */
     if (!mcp_co_input_finish(&in, res, summary, errp)) {
         qapi_free_McpInputResult(res);
         return NULL;

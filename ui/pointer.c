@@ -173,6 +173,8 @@ typedef struct QemuPointer {
      * loses, or adds, while busy
      */
     double lose;
+    /* a click or a key since the last look: the guest may be busy */
+    bool stirred;
     QLIST_ENTRY(QemuPointer) node;
 } QemuPointer;
 
@@ -2269,6 +2271,7 @@ static void pointer_look_found(QemuPointer *p, const QemuPointerOpts *o,
                                int offx, int offy, int travel, bool first,
                                int wx, int wy)
 {
+    p->stirred = false;
     if (!res->checked || abs(offx) + abs(offy) >
                          abs(res->check_dx) + abs(res->check_dy)) {
         res->checked = true;
@@ -2568,28 +2571,34 @@ fail:
 
 /*
  * Should a natural move of @leg px (as the crow flies; @run px across
- * and down) look where the pointer is: may it end a few px off, from
- * what the guest lost of it and of the moves before it?  With a button
- * held (@held) only then, as such a look moves the pointer sideways;
- * else also once in a while, to learn what the guest loses.
+ * and down) look where the pointer is?  Always with a button held
+ * (@held), as down a menu, and after a click or a key; else when it may
+ * end a few px off, from what the guest lost of it and of the moves
+ * before it, and once in a while, to learn what the guest loses.
  */
 static bool pointer_way_look(QemuPointer *p, double leg, int run, bool held)
 {
     if (leg < POINTER_LOOK_MIN_LEG) {
         return false;
     }
-    if (p->lose * (p->unseen + run) >= POINTER_WAY_ERR_PX) {
+    /*
+     * a menu row is small; and a guest that a click or a key made busy
+     * loses much more than it did before
+     */
+    if (held || p->stirred ||
+        p->lose * (p->unseen + run) >= POINTER_WAY_ERR_PX) {
         return true;
     }
-    return !held && p->unseen + run >= p->check_every;
+    return p->unseen + run >= p->check_every;
 }
 
 /*
  * A natural move with a button held, as down a press-and-hold menu,
- * from @fx, @fy to @x, @y, that looks where the pointer is.  Its last
- * few px go sideways, past the target and back, so the pointer stays on
- * one row of the menu and the row that lights up does not move with it:
- * else a look could take that row for the pointer.  A look that finds
+ * from @fx, @fy to @x, @y, that looks where the pointer is.  It stops
+ * a few px to the side of the target, on the side it comes from, and
+ * the last few px go sideways onto it, so the pointer stays on one row
+ * of the menu and the row that lights up does not move with it: else a
+ * look could take that row for the pointer.  A look that finds
  * the pointer far off is made sure of first, with another few px
  * sideways.  Then it goes to the target, as a hand does, and looks
  * again if that was far.  The move aims as far as the guest took such
@@ -2624,8 +2633,8 @@ static bool coroutine_fn pointer_co_held_look(QemuPointer *p,
             }
             ty = cy;
         } else {
-            /* past the target the way the move goes, else to its right */
-            int side = x < cx - POINTER_HELD_NUDGE ? -1 : 1;
+            /* short of the target, on the side the move comes from */
+            int side = x < cx ? 1 : -1;
             int sx = x + side * POINTER_HELD_NUDGE;
             double r = i ? 1 : p->way_ratio[2];
             PointerGlide g;
@@ -3045,6 +3054,15 @@ static bool coroutine_fn pointer_co_check(QemuPointer *p, QemuInputCtx *ctx,
         p->check_every = MAX(POINTER_CHECK_MIN, p->check_every / 2);
     }
     return true;
+}
+
+void qemu_pointer_stir(QemuConsole *con)
+{
+    QemuPointer *p = pointer_find(con, false);
+
+    if (p) {
+        p->stirred = true;
+    }
 }
 
 bool coroutine_fn qemu_pointer_co_check(QemuConsole *con, QemuInputCtx *ctx,
