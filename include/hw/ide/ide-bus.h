@@ -24,6 +24,21 @@ struct IDEBus {
      * ide_bus_init().  Off: QEMU's older model.
      */
     bool strict_ata;
+    /*
+     * srst-busy: a drive stays busy (BSY) while the host holds SRST, as a
+     * real one does. Sun's OpenBoot finds the drives so. Off: the reset
+     * ends at once. The controller sets it, as strict_ata.
+     */
+    bool srst_busy;
+    /*
+     * sync-pio: a PIO read has its data ready (DRQ) when the command is
+     * written, from a buffer that reads 64 KB ahead; any other command to
+     * the drive empties it. Sun's OpenBoot reads a sector a command and
+     * waits 1 ms each time it finds the drive busy, and a millisecond of
+     * its delay loop takes several on TCG: Solaris 10's boot archive took
+     * half an hour. The controller sets it, as strict_ata.
+     */
+    bool sync_pio;
     bool irq_pending;       /* INTRQ asserted, nIEN aside (strict-ata) */
     qemu_irq irq; /* bus output */
 
