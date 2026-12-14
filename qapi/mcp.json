@@ -646,7 +646,13 @@
 #     How to move the pointer.
 #
 # @auto: absolute if the mouse is absolute, else closed-loop if the
-#     display card reports its cursor, else open-loop
+#     display card reports its cursor, else open-loop.  In the open
+#     loop, before a click, a drag or a button press, after long
+#     travel lemu looks where the pointer is (it nudges the mouse and
+#     finds what moved) and hops to the target if it is off: some
+#     guests lose motion while they are busy, such as X over a window.
+#     The hop learns how far a count goes there.  Looks that find
+#     nothing off come further apart.
 #
 # @absolute: the mouse takes absolute positions
 #
@@ -658,7 +664,7 @@
 #     cursor.
 #
 # @open-loop: push the pointer into the top-left corner, then move in
-#     small paced steps
+#     small paced steps; never look (see @auto)
 #
 # Since: 11.2
 ##
@@ -1336,8 +1342,10 @@
 # @pointer-locate:
 #     Find where the guest's mouse pointer really is and correct
 #     lemu's idea of it.  Uses the display card's cursor when there
-#     is one; otherwise nudges the mouse and looks for what moved,
-#     which gives the corner of the pointer image.  Use it when
+#     is one; otherwise nudges the mouse and looks for what moved: the
+#     middle of a symmetric pointer image (an X, an I-beam), else its
+#     top-left corner, the tip of an arrow.  A busy guest may draw the
+#     pointer late; it waits up to a second for that.  Use it when
 #     clicks land in the wrong place.
 #
 # @console: console index (a number) or device id (a string)
