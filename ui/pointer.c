@@ -21,9 +21,10 @@
  * when the screen size changes, and on reset.
  *
  * Natural motion, for videos, moves the pointer the way a hand moves a
- * mouse, on top of any of the three: it speeds up, slows down before
- * the target (minimum jerk) and bends a little on the way, in about
- * the time Fitts' law gives a person.
+ * mouse, on top of any of the three: in the time Fitts' law gives a
+ * person, along a curve, faster at first than at the end, mostly
+ * stopping a little short or past and then correcting, with a small
+ * tremor.  No two moves are alike.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -59,9 +60,6 @@
 #define POINTER_PROBES          4       /* closed loop: steps sent again */
 #define POINTER_HOT_HOMINGS     2       /* closed loop: homings in one move */
 #define POINTER_GLIDE_TICK_MS   16      /* natural: time between moves */
-#define POINTER_GLIDE_MIN_MS    150     /* natural: the shortest move */
-#define POINTER_GLIDE_MAX_MS    2500    /* natural: the longest, by default */
-#define POINTER_GLIDE_BOW       40      /* natural: px it bends at most */
 
 /* Closed loop: the hotspot of a cursor image, from its top-left corner */
 typedef struct PointerHot {
@@ -168,38 +166,362 @@ void qemu_pointer_opts_init(QemuPointerOpts *o)
     o->step_delay_ms = 20;
     o->natural = false;
     o->duration_ms = 0;
+    o->scatter_px = 0;
+    o->dragging = false;
 }
 
-/* Natural motion: how long a person takes to move @d px */
-static int pointer_glide_ms(double d, const QemuPointerOpts *o)
+/* Natural motion: random numbers, from GLib's generator, seeded at start */
+static double pointer_rand(void)
 {
-    if (o->duration_ms > 0) {
-        return o->duration_ms;
-    }
-    return MAX(POINTER_GLIDE_MIN_MS,
-               MIN(POINTER_GLIDE_MAX_MS, (int)(250 + 120 * log2(1 + d / 24))));
+    return g_random_double();
+}
+
+static double pointer_rand_in(double lo, double hi)
+{
+    return g_random_double_range(lo, hi);
+}
+
+/* A normal random number, mean 0, deviation 1, cut at 3 */
+static double pointer_gauss(void)
+{
+    double u = MAX(pointer_rand(), 1e-9), v = pointer_rand();
+
+    return MAX(-3.0, MIN(3.0, sqrt(-2 * log(u)) * cos(2 * M_PI * v)));
 }
 
 /*
- * Natural motion: where the hand is at @t (0 to 1) of its way from
- * @x0, @y0 to @x1, @y1, on a @w x @h screen.  Minimum jerk: it starts
- * and stops gently, fastest halfway.  Like a hand turning at the
- * wrist, it bends upward, by 6% of the distance at most.
+ * One submovement of a natural move: a cubic Bezier curve from @x0,@y0
+ * to @x1,@y1, run in @ms from @start_ms.  The hand speeds up faster
+ * than it slows down: minimum jerk on time warped by t^@warp puts the
+ * peak speed at 38 to 46% of the time.
  */
-static void pointer_glide_at(int x0, int y0, int x1, int y1, double t,
-                             int w, int h, int *x, int *y)
-{
-    double s = t * t * t * (10 - t * (15 - 6 * t));
-    double dx = x1 - x0, dy = y1 - y0, d = hypot(dx, dy);
-    double bow = d > 0 ? MIN(0.06 * d, POINTER_GLIDE_BOW) *
-                         4 * s * (1 - s) / d : 0;
+typedef struct PointerSub {
+    double x0, y0, c1x, c1y, c2x, c2y, x1, y1;
+    double warp;
+    double sway;                /* px it sways across its way, at most */
+    int start_ms, ms;
+} PointerSub;
 
-    if (dx < 0) {
-        bow = -bow;             /* (dy, -dx) * bow points up */
+/*
+ * A natural move, as people make them (Meyer's stochastic optimized
+ * submovement model): a fast primary submovement that mostly stops a
+ * little short of the target, sometimes past it, and a little off the
+ * line, then one or two slow corrections, with a short stop between.
+ * Long moves sometimes hesitate halfway and turn.  Every part bends, by
+ * a random amount, mostly the way a wrist turns.  A small tremor shakes
+ * the hand all the way, and dies out at the target.
+ */
+#define POINTER_SUBS            5
+
+typedef struct PointerPath {
+    PointerSub sub[POINTER_SUBS];
+    int n;
+    int ms;                     /* in all */
+    int w, h;
+    double x1, y1;              /* the target */
+    double trem_amp, trem_hz[2], trem_ph[2];
+    double wob_hz, wob_ph;      /* a slow sway across the way */
+} PointerPath;
+
+/* Fitts' law: how long a person's primary move over @d px takes */
+static int pointer_fitts_ms(double d)
+{
+    double width = pointer_rand_in(12, 32);     /* of the target, guessed */
+
+    return (int)((110 + 115 * log2(1 + d / width)) *
+                 pointer_rand_in(0.85, 1.25));
+}
+
+static bool pointer_on_screen(double x, double y, int w, int h)
+{
+    return x >= 0 && y >= 0 && x <= w - 1 && y <= h - 1;
+}
+
+/*
+ * Add a submovement to @x1,@y1 that starts @pause_ms after the last
+ * one ends and takes @ms; @bend: how far it bows out, as a part of its
+ * length, signed; @s_curve: the second half bows the other way
+ */
+static void pointer_path_add(PointerPath *pp, double x1, double y1, int ms,
+                             int pause_ms, double bend, bool s_curve)
+{
+    PointerSub *s = &pp->sub[pp->n];
+    const PointerSub *prev = pp->n ? &pp->sub[pp->n - 1] : NULL;
+    double x0 = prev ? prev->x1 : pp->x1, y0 = prev ? prev->y1 : pp->y1;
+    double dx, dy, d, nx, ny, k1, k2, f1, f2;
+    int tries;
+
+    if (pp->n == POINTER_SUBS) {
+        return;
+    }
+    x1 = MAX(0, MIN(pp->w - 1, x1));
+    y1 = MAX(0, MIN(pp->h - 1, y1));
+    dx = x1 - x0;
+    dy = y1 - y0;
+    d = hypot(dx, dy);
+    nx = d > 0 ? -dy / d : 0;   /* across the way */
+    ny = d > 0 ? dx / d : 0;
+    f1 = pointer_rand_in(0.18, 0.42);
+    f2 = pointer_rand_in(0.58, 0.85);
+    k1 = bend * d;
+    k2 = s_curve ? -k1 * pointer_rand_in(0.3, 0.9)
+                 : k1 * pointer_rand_in(0.4, 1.3);
+    /* bow inward rather than off the screen, where the guest clamps it */
+    for (tries = 0; tries < 4; tries++) {
+        s->c1x = x0 + dx * f1 + nx * k1;
+        s->c1y = y0 + dy * f1 + ny * k1;
+        s->c2x = x0 + dx * f2 + nx * k2;
+        s->c2y = y0 + dy * f2 + ny * k2;
+        if (pointer_on_screen(s->c1x, s->c1y, pp->w, pp->h) &&
+            pointer_on_screen(s->c2x, s->c2y, pp->w, pp->h)) {
+            break;
+        }
+        k1 = tries ? k1 / 2 : -k1;
+        k2 = tries ? k2 / 2 : -k2;
+    }
+    s->x0 = x0;
+    s->y0 = y0;
+    s->x1 = x1;
+    s->y1 = y1;
+    s->warp = pointer_rand_in(0.78, 0.95);
+    s->sway = d > 60 ? MIN(10, d * pointer_rand_in(0.003, 0.012)) : 0;
+    s->start_ms = (prev ? prev->start_ms + prev->ms : 0) + pause_ms;
+    s->ms = MAX(POINTER_GLIDE_TICK_MS, ms);
+    pp->ms = s->start_ms + s->ms;
+    pp->n++;
+}
+
+/* A correction: slow, short, nearly straight */
+static void pointer_path_correct(PointerPath *pp, double x1, double y1)
+{
+    const PointerSub *prev = &pp->sub[pp->n - 1];
+    double e = hypot(x1 - prev->x1, y1 - prev->y1);
+
+    if (e < 0.5) {
+        return;
+    }
+    pointer_path_add(pp, x1, y1,
+                     (int)((100 + 70 * log2(1 + e / 6)) *
+                           pointer_rand_in(0.8, 1.35)),
+                     (int)pointer_rand_in(20, 110),
+                     pointer_gauss() * 0.08, false);
+}
+
+/* Slow every part of @pp down by @k (more than 1) */
+static void pointer_path_stretch(PointerPath *pp, double k)
+{
+    int i;
+
+    for (i = 0; i < pp->n; i++) {
+        pp->sub[i].start_ms = (int)ceil(pp->sub[i].start_ms * k);
+        pp->sub[i].ms = (int)ceil(pp->sub[i].ms * k);
+    }
+    pp->ms = pp->n ? pp->sub[pp->n - 1].start_ms + pp->sub[pp->n - 1].ms : 0;
+}
+
+static void pointer_path_plan(PointerPath *pp, double x0, double y0,
+                              double x1, double y1, int w, int h,
+                              const QemuPointerOpts *o)
+{
+    double dx = x1 - x0, dy = y1 - y0, d = hypot(dx, dy);
+    double ux = d > 0 ? dx / d : 0, uy = d > 0 ? dy / d : 0;
+    double bend, r, along, across, ax, ay;
+    int i;
+
+    memset(pp, 0, sizeof(*pp));
+    pp->w = w;
+    pp->h = h;
+    pp->x1 = x0;                /* where the first part starts */
+    pp->y1 = y0;
+    pp->trem_amp = pointer_rand_in(0.3, 0.8);
+    for (i = 0; i < 2; i++) {
+        pp->trem_hz[i] = pointer_rand_in(8, 12);
+        pp->trem_ph[i] = pointer_rand_in(0, 2 * M_PI);
+    }
+    pp->wob_hz = pointer_rand_in(1.5, 3.5);
+    pp->wob_ph = pointer_rand_in(0, 2 * M_PI);
+    if (d < 0.5) {
+        pp->x1 = x1;
+        pp->y1 = y1;
+        return;
     }
 
-    *x = MAX(0, MIN(w - 1, (int)lround(x0 + dx * s + dy * bow)));
-    *y = MAX(0, MIN(h - 1, (int)lround(y0 + dy * s - dx * bow)));
+    /* mostly the way a right wrist turns: bowing up, a little */
+    bend = (0.035 + fabs(pointer_gauss()) * 0.06) *
+           (pointer_rand() < 0.7 ? 1 : -1) * (dx < 0 ? -1 : 1);
+    bend = MAX(-0.22, MIN(0.22, bend));
+    if (fabs(bend) * d > 150) {
+        bend = copysign(150 / d, bend);
+    }
+
+    if (d < 14) {
+        pointer_path_add(pp, x1, y1, (int)pointer_rand_in(90, 170), 0,
+                         bend / 2, false);
+        goto done;
+    }
+
+    r = pointer_rand();
+    if (d > 300 && r < 0.10) {
+        /* hesitate: stop off the line part of the way, then go on */
+        double f = pointer_rand_in(0.35, 0.65);
+        double off = pointer_gauss() * 0.06 * d;
+
+        pointer_path_add(pp, x0 + dx * f - uy * off, y0 + dy * f + ux * off,
+                         pointer_fitts_ms(d * f), 0, bend, false);
+        r = pointer_rand_in(0.10, 1);       /* then as any other move */
+        x0 = pp->sub[0].x1;
+        y0 = pp->sub[0].y1;
+        dx = x1 - x0;
+        dy = y1 - y0;
+        d = hypot(dx, dy);
+        ux = d > 0 ? dx / d : 0;
+        uy = d > 0 ? dy / d : 0;
+        bend = -bend * pointer_rand_in(0.2, 0.8);
+    }
+
+    /* where the primary submovement ends */
+    if (d > 150 && r < 0.28) {
+        along = MIN(45, d * pointer_rand_in(0.02, 0.07));   /* past it */
+    } else if (r < 0.48) {
+        along = 0;                                          /* on it */
+    } else {
+        along = -MIN(80, d * pointer_rand_in(0.03, 0.11));  /* short */
+    }
+    across = MAX(-25, MIN(25, pointer_gauss() * 0.025 * d));
+    if (along == 0) {
+        across = 0;
+    }
+    ax = x1 + ux * along - uy * across;
+    ay = y1 + uy * along + ux * across;
+    pointer_path_add(pp, ax, ay, pointer_fitts_ms(d), pp->n ?
+                     (int)pointer_rand_in(60, 220) : 0, bend,
+                     d > 200 && pointer_rand() < 0.12);
+
+    /* corrections: a big error may need two */
+    if (hypot(x1 - ax, y1 - ay) > 25 && pointer_rand() < 0.4) {
+        pointer_path_correct(pp, x1 + (ax - x1) * pointer_rand_in(0.1, 0.3) +
+                                 pointer_gauss() * 2,
+                             y1 + (ay - y1) * pointer_rand_in(0.1, 0.3) +
+                                 pointer_gauss() * 2);
+    }
+    pointer_path_correct(pp, x1, y1);
+
+done:
+    pp->x1 = x1;
+    pp->y1 = y1;
+    if (o->dragging) {
+        pointer_path_stretch(pp, 1.25);  /* people drag more slowly */
+    }
+    if (o->duration_ms > 0 && pp->ms > 0) {
+        double k = (double)o->duration_ms / pp->ms;
+
+        for (i = 0; i < pp->n; i++) {
+            pp->sub[i].start_ms = (int)(pp->sub[i].start_ms * k);
+            pp->sub[i].ms = MAX(1, (int)(pp->sub[i].ms * k));
+        }
+        pp->ms = o->duration_ms;
+    }
+}
+
+/* Where the hand of @pp is @t ms into the move, in px */
+static void pointer_path_at(const PointerPath *pp, int t, double *x,
+                            double *y)
+{
+    const PointerSub *s = NULL;
+    double px = pp->x1, py = pp->y1, env = 0;
+    int i;
+
+    if (t < pp->ms) {
+        for (i = 0; i < pp->n; i++) {
+            if (t < pp->sub[i].start_ms) {
+                /* stopped between two parts */
+                px = i ? pp->sub[i - 1].x1 : pp->sub[0].x0;
+                py = i ? pp->sub[i - 1].y1 : pp->sub[0].y0;
+                break;
+            }
+            if (t < pp->sub[i].start_ms + pp->sub[i].ms) {
+                s = &pp->sub[i];
+                break;
+            }
+        }
+    }
+    if (s) {
+        double f = (double)(t - s->start_ms) / s->ms;
+        double u = pow(f, s->warp);
+        double b = u * u * u * (10 - u * (15 - 6 * u));
+        double a = 1 - b;
+        double dx = s->x1 - s->x0, dy = s->y1 - s->y0, d = hypot(dx, dy);
+
+        px = a * a * a * s->x0 + 3 * a * a * b * s->c1x +
+             3 * a * b * b * s->c2x + b * b * b * s->x1;
+        py = a * a * a * s->y0 + 3 * a * a * b * s->c1y +
+             3 * a * b * b * s->c2y + b * b * b * s->y1;
+        if (d > 0 && s->sway) {
+            /* a long part sways a little across its way, not at its ends */
+            double sway = sin(M_PI * f) * s->sway *
+                          sin(2 * M_PI * pp->wob_hz * t / 1000.0 +
+                              pp->wob_ph);
+
+            px += -dy / d * sway;
+            py += dx / d * sway;
+        }
+    }
+    if (t < pp->ms && pp->ms > 0) {
+        double ts = t / 1000.0;
+
+        /* the shake fades out over the last fifth, to land exactly */
+        env = MIN(1, (1 - (double)t / pp->ms) * 5);
+        px += env * pp->trem_amp * sin(2 * M_PI * pp->trem_hz[0] * ts +
+                                       pp->trem_ph[0]);
+        py += env * pp->trem_amp * sin(2 * M_PI * pp->trem_hz[1] * ts +
+                                       pp->trem_ph[1]);
+    }
+    *x = MAX(0, MIN(pp->w - 1, px));
+    *y = MAX(0, MIN(pp->h - 1, py));
+}
+
+static void pointer_path_at_px(const PointerPath *pp, int t, int *x, int *y)
+{
+    double fx, fy;
+
+    pointer_path_at(pp, t, &fx, &fy);
+    *x = (int)lround(fx);
+    *y = (int)lround(fy);
+}
+
+/*
+ * A relative mouse moves @cap counts a @tick at most, a count @gx, @gy
+ * px: slow down each part of @pp that is faster than that, though not
+ * all the way, so the hand holds its top speed for a while.  The stops
+ * between the parts stay as they are.
+ */
+static void pointer_path_fit(PointerPath *pp, double gx, double gy,
+                             int cap, int tick)
+{
+    int i, shift = 0;
+
+    pp->ms = INT_MAX / 2;       /* while the parts move: not ended */
+    for (i = 0; i < pp->n; i++) {
+        PointerSub *s = &pp->sub[i];
+        double top = 0, lx = s->x0 / gx, ly = s->y0 / gy;
+        int t, ms;
+
+        s->start_ms += shift;
+        for (t = tick; t <= s->ms; t += tick) {
+            double x, y;
+
+            pointer_path_at(pp, s->start_ms + t, &x, &y);
+            top = MAX(top, MAX(fabs(x / gx - lx), fabs(y / gy - ly)));
+            lx = x / gx;
+            ly = y / gy;
+        }
+        ms = s->ms;
+        if (top > cap) {
+            s->ms = (int)ceil(s->ms * MAX(1.0, top / cap * 0.65));
+        }
+        shift += s->ms - ms;
+    }
+    pp->ms = pp->n ? pp->sub[pp->n - 1].start_ms + pp->sub[pp->n - 1].ms : 0;
 }
 
 const char *qemu_pointer_method_str(QemuPointerMethod m)
@@ -337,15 +659,20 @@ static bool coroutine_fn pointer_co_absolute(QemuPointer *p,
 
     /* natural: glide from where it is; from nowhere known, it jumps */
     if (o->natural && pointer_valid(p, w, h) && (p->x != x || p->y != y)) {
-        int x0 = p->x, y0 = p->y, i, n, gx, gy;
+        PointerPath pp;
+        int t, gx, gy, lx = p->x, ly = p->y;
 
-        n = DIV_ROUND_UP(pointer_glide_ms(hypot(x - x0, y - y0), o),
-                         POINTER_GLIDE_TICK_MS);
-        for (i = 1; i < n; i++) {
-            pointer_glide_at(x0, y0, x, y, (double)i / n, w, h, &gx, &gy);
-            pointer_add_abs(b, gx, gy, w, h);
+        pointer_path_plan(&pp, p->x, p->y, x, y, w, h, o);
+        for (t = POINTER_GLIDE_TICK_MS; t < pp.ms;
+             t += POINTER_GLIDE_TICK_MS) {
+            pointer_path_at_px(&pp, t, &gx, &gy);
+            if (gx != lx || gy != ly) {
+                pointer_add_abs(b, gx, gy, w, h);
+                res->steps++;
+                lx = gx;
+                ly = gy;
+            }
             qemu_input_batch_delay(b, POINTER_GLIDE_TICK_MS);
-            res->steps++;
         }
     }
     pointer_add_abs(b, x, y, w, h);
@@ -768,8 +1095,11 @@ out:
  * Natural motion with a relative mouse: @nx, @ny counts that take the
  * pointer from @fx, @fy to @x, @y, sent along the hand's path, one move
  * a tick.  A move holds @step counts at most, so the guest does not
- * speed it up; what that holds back goes with the next ones.  Returns
- * the number of moves.
+ * speed it up.  Parts of the path faster than that slow down, though
+ * not all the way (pointer_path_fit): the hand then holds its top speed
+ * for a while, with the counts it could not send coming in the next
+ * ticks, in the same direction, so the path keeps its shape.  The top
+ * speed varies a little from tick to tick.  Returns the number of moves.
  */
 static int pointer_add_glide_rel(QemuInputBatch *b, int fx, int fy,
                                  int x, int y, int nx, int ny,
@@ -778,28 +1108,35 @@ static int pointer_add_glide_rel(QemuInputBatch *b, int fx, int fy,
 {
     int tick = o->step_delay_ms > 0 ? o->step_delay_ms
                                      : POINTER_GLIDE_TICK_MS;
-    /*
-     * The hand is fastest halfway, at 1.875 times its mean speed; a bit
-     * longer than the steps need lets it keep close to its path there
-     */
-    int steps_ms = DIV_ROUND_UP(MAX(abs(nx), abs(ny)), step) * tick;
-    int ms = MAX(pointer_glide_ms(hypot(x - fx, y - fy), o),
-                 steps_ms * 5 / 4);
-    int n = MAX(1, DIV_ROUND_UP(ms, tick));
-    int sx = 0, sy = 0, moves = 0, i;
+    PointerPath pp;
+    int sx = 0, sy = 0, moves = 0, t;
 
-    for (i = 1; i <= n || sx != nx || sy != ny; i++) {
-        int cx = nx, cy = ny;
+    pointer_path_plan(&pp, fx, fy, x, y, w, h, o);
+    if (o->duration_ms <= 0) {
+        pointer_path_fit(&pp, gx, gy, step, tick);
+    }
 
-        if (i < n) {
-            int px, py;
+    for (t = tick; t < pp.ms || sx != nx || sy != ny; t += tick) {
+        int cx = nx, cy = ny, cap = step, m;
 
-            pointer_glide_at(fx, fy, x, y, (double)i / n, w, h, &px, &py);
+        if (t < pp.ms) {
+            double px, py;
+
+            pointer_path_at(&pp, t, &px, &py);
             cx = (int)lround((px - fx) / gx);
             cy = (int)lround((py - fy) / gy);
         }
-        cx = clamp_step(cx - sx, step);
-        cy = clamp_step(cy - sy, step);
+        cx -= sx;
+        cy -= sy;
+        if (step > 2 && pointer_rand() < 0.3) {
+            cap = step - 1;
+        }
+        m = MAX(abs(cx), abs(cy));
+        if (m > cap) {
+            /* both axes in proportion, so the way keeps its direction */
+            cx = (int)lround((double)cx * cap / m);
+            cy = (int)lround((double)cy * cap / m);
+        }
         if (cx || cy) {
             qemu_input_batch_move(b, INPUT_EVENT_KIND_REL, cx, cy);
             moves++;
@@ -873,7 +1210,8 @@ static bool coroutine_fn pointer_co_open_loop(QemuPointer *p,
     if (!res->homed) {
         double chained = p->drift + abs(x - p->x) * ex + abs(y - p->y) * ey;
 
-        if (o->home == QEMU_POINTER_HOME_AUTO &&
+        /* natural: a trip to the corner would show on the video */
+        if (o->home == QEMU_POINTER_HOME_AUTO && !o->natural &&
             chained > drift + POINTER_DRIFT_SLACK) {
             res->homed = true;
         } else {
@@ -1310,12 +1648,13 @@ static bool coroutine_fn pointer_co_closed_loop(QemuPointer *p,
                                                 Error **errp)
 {
     int capx = POINTER_LOOP_CAP, capy = POINTER_LOOP_CAP;
-    int stuck = 0, homings = 0, glide_ms = 0, x0 = 0, y0 = 0, limit;
+    int stuck = 0, homings = 0, glide_ms = 0, limit;
     int overshot = 0;
     int64_t glide_start = 0;
     QemuCursorState cs;
     PointerHot hot;
     bool hot_known, plan = o->natural;
+    PointerPath pp;
     int i;
 
     qemu_console_hw_cursor_state(p->con, &cs);
@@ -1330,9 +1669,8 @@ static bool coroutine_fn pointer_co_closed_loop(QemuPointer *p,
     }
     if (o->natural) {
         /* steer toward a point that moves along the hand's path */
-        x0 = cs.x + hot.x;
-        y0 = cs.y + hot.y;
-        glide_ms = pointer_glide_ms(hypot(x - x0, y - y0), o);
+        pointer_path_plan(&pp, cs.x + hot.x, cs.y + hot.y, x, y, w, h, o);
+        glide_ms = pp.ms;
         glide_start = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
     }
     limit = POINTER_LOOP_MAX + glide_ms / POINTER_GLIDE_TICK_MS;
@@ -1349,8 +1687,7 @@ static bool coroutine_fn pointer_co_closed_loop(QemuPointer *p,
             int64_t t = qemu_clock_get_ms(QEMU_CLOCK_REALTIME) - glide_start;
 
             if (t < glide_ms) {
-                pointer_glide_at(x0, y0, x, y, (double)t / glide_ms, w, h,
-                                 &tx, &ty);
+                pointer_path_at_px(&pp, t, &tx, &ty);
             } else {
                 glide_ms = 0;       /* the rest as without it */
             }
@@ -1510,6 +1847,15 @@ bool coroutine_fn qemu_pointer_co_move(QemuConsole *con, QemuInputCtx *ctx,
     if (x < 0 || y < 0 || x >= w || y >= h) {
         error_setg(errp, "%d,%d is outside the %dx%d screen", x, y, w, h);
         return false;
+    }
+    if (o->natural && o->scatter_px > 0) {
+        /* a hand never lands on the same pixel twice */
+        x += clamp_step((int)lround(pointer_gauss() * o->scatter_px / 2),
+                        o->scatter_px);
+        y += clamp_step((int)lround(pointer_gauss() * o->scatter_px / 2),
+                        o->scatter_px);
+        x = MAX(0, MIN(w - 1, x));
+        y = MAX(0, MIN(h - 1, y));
     }
 
     if (m == QEMU_POINTER_AUTO) {

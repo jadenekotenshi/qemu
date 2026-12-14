@@ -754,19 +754,44 @@ static void test_pointer_accel(void)
 }
 
 /*
- * Natural motion, for videos, lands as exactly as a direct move, in the
- * open loop on a guest that speeds up moves of 4 counts or more
+ * mouse-click at @x, @y, with the arguments @opts too, must leave the
+ * pointer exactly there
+ */
+static void fake_click_opts(FakeGuest *g, int x, int y, const char *opts)
+{
+    g_autofree char *cmd = g_strdup_printf("{'execute': 'mouse-click',"
+                                           " 'arguments': {'x': %d, 'y': %d"
+                                           "%s}}", x, y, opts);
+    QDict *rsp = fake_run(g, cmd);
+
+    g_assert(qdict_get_qdict(rsp, "return"));
+    g_test_message("click at %d,%d, the guest has %d,%d", x, y, g->x, g->y);
+    g_assert_cmpint(g->x, ==, x);
+    g_assert_cmpint(g->y, ==, y);
+    qobject_unref(rsp);
+}
+
+/*
+ * Natural motion, for videos, lands a click as exactly as a direct
+ * move, and a mouse-move up to 3 px off, in the open loop on a guest
+ * that speeds up moves of 4 counts or more
  */
 static void test_pointer_natural(void)
 {
     FakeGuest g;
     QDict *rsp;
+    int i;
 
     fake_init(&g, 1, 4);
     fake_move(&g, 150, 100, 0, "steps of 1 count");
-    fake_move_opts(&g, 400, 300, ", 'motion': 'natural'", 0, NULL);
+    fake_move_opts(&g, 400, 300, ", 'motion': 'natural'", 3, NULL);
     fake_move_opts(&g, 60, 420, ", 'motion': 'natural',"
-                   " 'duration-ms': 300", 0, NULL);
+                   " 'duration-ms': 300", 3, NULL);
+    /* every path is another: overshoots, corrections, hesitations */
+    for (i = 0; i < 6; i++) {
+        fake_click_opts(&g, i & 1 ? 600 : 30, i & 2 ? 20 : 450,
+                        ", 'motion': 'natural'");
+    }
     rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments': {'x': 1,"
                    " 'y': 1, 'motion': 'direct', 'duration-ms': 100}}");
     g_assert(strstr(qdict_get_str(qdict_get_qdict(rsp, "error"), "desc"),
@@ -782,14 +807,19 @@ static void test_pointer_natural(void)
 static void test_pointer_natural_hw(void)
 {
     FakeGuest g;
+    int i;
 
     fake_init_hw(&g, 1, 4);
     fake_move(&g, 100, 300, 0, "homed first");
-    fake_move_opts(&g, 500, 200, ", 'motion': 'natural'", 0, NULL);
-    fake_move_opts(&g, 330, 400, ", 'motion': 'natural'", 0, NULL);
-    fake_move_opts(&g, 20, 10, ", 'motion': 'natural'", 0, NULL);
+    fake_move_opts(&g, 500, 200, ", 'motion': 'natural'", 3, NULL);
+    fake_move_opts(&g, 330, 400, ", 'motion': 'natural'", 3, NULL);
+    fake_move_opts(&g, 20, 10, ", 'motion': 'natural'", 3, NULL);
     fake_move_opts(&g, 600, 450, ", 'motion': 'natural',"
-                   " 'duration-ms': 400", 0, NULL);
+                   " 'duration-ms': 400", 3, NULL);
+    for (i = 0; i < 4; i++) {
+        fake_click_opts(&g, i & 1 ? 610 : 25, i & 2 ? 15 : 460,
+                        ", 'motion': 'natural'");
+    }
     screen_free(&g.s);
 }
 
