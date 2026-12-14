@@ -100,6 +100,21 @@ too big!`).
   when `prtconf` shows a `usb` node, makes `/dev/fb` and copies an
   `Xservers.m64` to `Xservers`; otherwise it removes both, and dtlogin
   stays off as without the card.
+- Memory: 4 MB, as an Ultra 5/10 or a PGX24, by default: 8 bits a
+  pixel. `-global ati-rage-pro.vram-mb=8` fits 8 MB, as Sun's
+  PGX64: then `m64config -res 1280x1024x76 -depth 24` gives Xsun 24 bits
+  a pixel (one TrueColor visual) at 1280x1024. Programs drawn with cairo
+  (Firefox 3 and later, GNOME) need it: at 8 bits their colours are
+  wrong. Old programs that want an 8-bit visual (Axene Office) do not
+  start at 24 bits.
+- Xsun takes more than 30 s to start at 24 bits, longer than dtlogin
+  waits: `Dtlogin.openTimeout: 180` in `/etc/dt/config/Xconfig` (a copy of
+  `/usr/dt/config/Xconfig`). Without it dtlogin gives up ("Server open
+  attempt failed") and the console login comes back.
+- Solaris 10 1/13 (`SUNWm64*` is in its Entire group) works as installed:
+  dtlogin starts Xsun on `/dev/fb`, and the Java Desktop System and CDE
+  run. `m64config` needs `/dev/fbs/m640`: `devfsadm -i m64` makes it.
 - Tested: Solaris 7 11/99, 8 2/04 and 9 9/05 HW to the CDE desktop, 8 bit,
   1152x900, with the console on the card and the Sun keyboard and mouse;
-  Solaris 8 and 9 also with USB ones.
+  Solaris 8 and 9 also with USB ones. Solaris 10 1/13 at 1280x1024, 8 and
+  24 bits, with the Java Desktop System.
