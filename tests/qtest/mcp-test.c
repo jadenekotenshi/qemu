@@ -547,7 +547,12 @@ typedef struct FakeGuest {
     double lx0, ly0, lx1, ly1;
     double off_max, past_max;   /* across it, and past its end */
     double loss;                /* the right half loses this much motion */
+    bool mark;                  /* a ruler mark follows the pointer's x */
 } FakeGuest;
+
+#define MARK_Y  432             /* the ruler mark: 12x40 at the bottom */
+#define MARK_W  12
+#define MARK_H  40
 
 /*
  * A guest with a hardware cursor on an ATI card, for the closed loop.
@@ -647,6 +652,21 @@ static void fake_draw(FakeGuest *g, int nx, int ny)
     }
     qpci_memwrite(g->s.dev, g->s.lfb, top * SCR_W * 4, rows,
                   SCR_W * (bottom - top) * 4);
+    if (g->mark) {
+        g_autofree uint32_t *band = g_new0(uint32_t, SCR_W * MARK_H);
+
+        for (i = 0; i < MARK_H; i++) {
+            for (j = 0; j < MARK_W; j++) {
+                int x = nx - MARK_W / 2 + j;
+
+                if (x >= 0 && x < SCR_W) {
+                    band[i * SCR_W + x] = cpu_to_le32(0xffffff);
+                }
+            }
+        }
+        qpci_memwrite(g->s.dev, g->s.lfb, MARK_Y * SCR_W * 4, band,
+                      SCR_W * MARK_H * 4);
+    }
     g->x = nx;
     g->y = ny;
 }
@@ -936,6 +956,35 @@ static void test_pointer_lossy(void)
                    " {'dx': -100, 'dy': 0}}");
     qobject_unref(rsp);
     g_assert_cmpint(g.x, ==, 0);
+    screen_free(&g.s);
+}
+
+/*
+ * A drawing program's ruler marks the pointer's x with a mark bigger
+ * than the pointer: it moves with the mouse, but along one axis only,
+ * so a look must not take it for the pointer
+ */
+static void test_pointer_ruler(void)
+{
+    FakeGuest g;
+    QDict *rsp, *ptr;
+    const char *summary;
+
+    fake_init(&g, 1, 4);
+    g.mark = true;
+    fake_draw(&g, g.x, g.y);
+    fake_move(&g, 100, 200, 0, "steps of 1 count");
+    g.loss = 0.25;
+    fake_click_at(&g, 560, 380, "", "as the guest lost motion; corrected");
+    fake_click_at(&g, 400, 300, "", NULL);
+    rsp = fake_run(&g, "{'execute': 'pointer-locate'}");
+    summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+    g_test_message("locate: %s; the guest has %d,%d", summary, g.x, g.y);
+    g_assert(strstr(summary, "middle of the pointer image"));
+    ptr = qdict_get_qdict(qdict_get_qdict(rsp, "return"), "pointer");
+    g_assert_cmpint(abs((int)qdict_get_int(ptr, "x") - g.x), <=, 1);
+    g_assert_cmpint(abs((int)qdict_get_int(ptr, "y") - g.y), <=, 1);
+    qobject_unref(rsp);
     screen_free(&g.s);
 }
 
@@ -5973,6 +6022,7 @@ int main(int argc, char **argv)
                         test_input_quit);
     qtest_add_func("/mcp/pointer/slow", test_pointer_slow);
     qtest_add_func("/mcp/pointer/lossy", test_pointer_lossy);
+    qtest_add_func("/mcp/pointer/ruler", test_pointer_ruler);
     qtest_add_func("/mcp/pointer/fast", test_pointer_fast);
     qtest_add_func("/mcp/pointer/accel", test_pointer_accel);
     qtest_add_func("/mcp/pointer/natural", test_pointer_natural);
