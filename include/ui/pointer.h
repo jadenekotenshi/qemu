@@ -40,6 +40,11 @@ typedef struct QemuPointerOpts {
     bool dragging;              /* natural: a button is held, as in a
                                    drag or a menu: slower, and close to
                                    the straight line */
+    /*
+     * Open loop, before a click: after long travel, find the pointer on
+     * the screen and correct, since some guests lose motion
+     */
+    bool check;
 } QemuPointerOpts;
 
 typedef struct QemuPointerResult {
@@ -54,11 +59,22 @@ typedef struct QemuPointerResult {
     bool hot_guess;
     bool known;
     int x, y;
+    bool checked;               /* check: it looked where the pointer is */
+    int check_dx, check_dy;     /* checked: how far off it was, in px */
+    char check_error[160];      /* check: why it could not look */
 } QemuPointerResult;
 
 void qemu_pointer_opts_init(QemuPointerOpts *o);
 const char *qemu_pointer_method_str(QemuPointerMethod m);
 
+/*
+ * With @o->check, before a click where the pointer is: check it, as a
+ * move to there would (see QemuPointerOpts)
+ */
+bool coroutine_fn qemu_pointer_co_check(QemuConsole *con, QemuInputCtx *ctx,
+                                        const QemuPointerOpts *o,
+                                        QemuPointerResult *res,
+                                        Error **errp);
 /* Move the pointer of @con to @x, @y (framebuffer pixels) */
 bool coroutine_fn qemu_pointer_co_move(QemuConsole *con, QemuInputCtx *ctx,
                                        int x, int y,

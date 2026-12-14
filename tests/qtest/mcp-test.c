@@ -428,6 +428,7 @@ typedef struct FakeGuest {
     bool track;                 /* how far the pointer strays from a line */
     double lx0, ly0, lx1, ly1;
     double off_max, past_max;   /* across it, and past its end */
+    double loss;                /* the right half loses this much motion */
 } FakeGuest;
 
 /*
@@ -537,6 +538,10 @@ static void fake_packet(FakeGuest *g, const uint8_t *p)
     int dx = p[1] - (p[0] & 0x10 ? 256 : 0);
     int dy = p[2] - (p[0] & 0x20 ? 256 : 0);
     double k = g->gain * (g->accel && abs(dx) + abs(dy) >= g->accel ? 2 : 1);
+
+    if (g->fx >= SCR_W / 2) {
+        k *= 1 - g->loss;       /* busy there, as X over a window */
+    }
 
     g->fx = MAX(0, MIN(SCR_W - 1, g->fx + dx * k));
     g->fy = MAX(0, MIN(SCR_H - 1, g->fy - dy * k));     /* PS/2 y is up */
@@ -738,6 +743,81 @@ static void test_pointer_slow(void)
     fake_move(&g, 300, 200, 1, "a count moves 0.35 px");
     fake_move(&g, 500, 420, 2, NULL);
     fake_move(&g, 40, 30, 2, NULL);
+    screen_free(&g.s);
+}
+
+/* Click at @x, @y with @opts; it must land within 1 px */
+static void fake_click_at(FakeGuest *g, int x, int y, const char *opts,
+                          const char *want)
+{
+    g_autofree char *cmd = g_strdup_printf("{'execute': 'mouse-click',"
+                                           " 'arguments': {'x': %d, 'y': %d"
+                                           "%s}}", x, y, opts);
+    QDict *rsp = fake_run(g, cmd);
+    const char *summary;
+
+    g_assert(qdict_haskey(rsp, "return"));
+    summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+    g_test_message("click at %d,%d, the guest has %d,%d: %s", x, y, g->x,
+                   g->y, summary);
+    g_assert(!want || strstr(summary, want));
+    g_assert_cmpint(abs(g->x - x), <=, 1);
+    g_assert_cmpint(abs(g->y - y), <=, 1);
+    qobject_unref(rsp);
+}
+
+/*
+ * A guest that loses a quarter of the motion in the right half of the
+ * screen, as X does over a busy window: before a click, lemu looks
+ * where the pointer went and corrects, learning on the first hop how
+ * far a count goes there
+ */
+static void test_pointer_lossy(void)
+{
+    FakeGuest g;
+    QDict *rsp;
+
+    fake_init(&g, 1, 4);
+    fake_move(&g, 100, 200, 0, "steps of 1 count");
+    g.loss = 0.25;
+    fake_click_at(&g, 560, 400, "", "as the guest lost motion; corrected");
+    fake_click_at(&g, 420, 80, "", NULL);
+    fake_click_at(&g, 120, 300, "", NULL);
+    fake_click_at(&g, 600, 250, "", NULL);
+
+    /* a move alone does not look; a click where the pointer is does */
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
+                   " {'x': 380, 'y': 420}}");
+    qobject_unref(rsp);
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
+                   " {'x': 500, 'y': 60}}");
+    qobject_unref(rsp);
+    g_assert_cmpint(abs(g.x - 500) + abs(g.y - 60), >, 4);
+    rsp = fake_run(&g, "{'execute': 'mouse-click'}");
+    g_test_message("click: %s", qdict_get_str(qdict_get_qdict(rsp, "return"),
+                                              "summary"));
+    qobject_unref(rsp);
+    g_assert_cmpint(abs(g.x - 500), <=, 1);
+    g_assert_cmpint(abs(g.y - 60), <=, 1);
+
+    /* method open-loop, given: no looks, so it lands short */
+    rsp = fake_run(&g, "{'execute': 'mouse-click', 'arguments':"
+                   " {'x': 330, 'y': 300, 'method': 'open-loop'}}");
+    qobject_unref(rsp);
+    g_assert_cmpint(abs(g.x - 330) + abs(g.y - 300), >, 4);
+
+    /*
+     * lemu thinks the pointer is at the left edge, but it stopped short:
+     * a move further left must still go, and push it there
+     */
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
+                   " {'x': 0, 'y': 300}}");
+    qobject_unref(rsp);
+    g_assert_cmpint(g.x, >, 4);
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
+                   " {'dx': -100, 'dy': 0}}");
+    qobject_unref(rsp);
+    g_assert_cmpint(g.x, ==, 0);
     screen_free(&g.s);
 }
 
@@ -5643,6 +5723,7 @@ int main(int argc, char **argv)
                         " {\"x\": 100, \"y\": 100}}",
                         test_input_quit);
     qtest_add_func("/mcp/pointer/slow", test_pointer_slow);
+    qtest_add_func("/mcp/pointer/lossy", test_pointer_lossy);
     qtest_add_func("/mcp/pointer/fast", test_pointer_fast);
     qtest_add_func("/mcp/pointer/accel", test_pointer_accel);
     qtest_add_func("/mcp/pointer/natural", test_pointer_natural);

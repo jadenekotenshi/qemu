@@ -1626,6 +1626,19 @@ static McpPointer *mcp_pointer_info(QemuConsole *con)
     return p;
 }
 
+/* What the check before a click found (see QemuPointerOpts) */
+static void mcp_check_summary(const QemuPointerResult *pr, GString *summary)
+{
+    if (pr->checked && (abs(pr->check_dx) > 1 || abs(pr->check_dy) > 1)) {
+        g_string_append_printf(summary, " (looked where the pointer was:"
+                               " %+d,%+d px off, as the guest lost motion;"
+                               " corrected)", pr->check_dx, pr->check_dy);
+    } else if (pr->check_error[0]) {
+        g_string_append_printf(summary, " (could not look where the pointer"
+                               " is: %s; it may be off)", pr->check_error);
+    }
+}
+
 static void mcp_pointer_result(McpInputResult *res, QemuConsole *con,
                                const QemuPointerResult *pr, GString *summary)
 {
@@ -1669,6 +1682,7 @@ static void mcp_pointer_result(McpInputResult *res, QemuConsole *con,
                         " pointer may be off by up to the cursor's size:"
                         " check with a screenshot)");
     }
+    mcp_check_summary(pr, summary);
 }
 
 McpInputResult *coroutine_fn qmp_mouse_move(bool has_x, int64_t x,
@@ -1808,6 +1822,8 @@ McpInputResult *coroutine_fn qmp_mouse_click(bool has_x, int64_t x,
                     errp)) {
         return NULL;
     }
+    /* a relative mouse that may have lost motion: look before the click */
+    o.check = o.method == QEMU_POINTER_AUTO;
     if (!mcp_input_begin(&in, con, then, ctx, errp)) {
         return NULL;
     }
@@ -1815,11 +1831,10 @@ McpInputResult *coroutine_fn qmp_mouse_click(bool has_x, int64_t x,
         mcp_input_abort(&in);
         return NULL;
     }
-    if (has_x) {
-        if (!qemu_pointer_co_move(con, ctx, x, y, &o, &pr, errp)) {
-            mcp_input_abort(&in);
-            return NULL;
-        }
+    if (has_x ? !qemu_pointer_co_move(con, ctx, x, y, &o, &pr, errp)
+              : !qemu_pointer_co_check(con, ctx, &o, &pr, errp)) {
+        mcp_input_abort(&in);
+        return NULL;
     }
     b = qemu_input_batch_new(con);
     if (o.natural) {
@@ -1849,6 +1864,7 @@ McpInputResult *coroutine_fn qmp_mouse_click(bool has_x, int64_t x,
         mcp_pointer_result(res, con, &pr, summary);
     } else {
         res->pointer = mcp_pointer_info(con);
+        mcp_check_summary(&pr, summary);
     }
     if (!mcp_co_input_finish(&in, res, summary, errp)) {
         qapi_free_McpInputResult(res);
@@ -1917,6 +1933,7 @@ McpInputResult *coroutine_fn qmp_mouse_drag(McpPoint *from, McpPoint *to,
     if (!mcp_input_begin(&in, con, then, ctx, errp)) {
         return NULL;
     }
+    o.check = o.method == QEMU_POINTER_AUTO;   /* look before pressing */
     if (!mcp_co_human_react(con, ctx, &o, from->x, from->y, errp) ||
         !qemu_pointer_co_move(con, ctx, from->x, from->y, &o, &pr, errp) ||
         !mcp_co_button(con, ctx, btn, true, 0, errp)) {
@@ -1933,6 +1950,7 @@ McpInputResult *coroutine_fn qmp_mouse_drag(McpPoint *from, McpPoint *to,
     o.home = QEMU_POINTER_HOME_NEVER;
     o.duration_ms = drag_ms;
     o.dragging = true;
+    o.check = false;            /* a look would shake what is dragged */
     if (!mcp_co_sleep(ctx, wait) ||
         !qemu_pointer_co_move(con, ctx, to->x, to->y, &o, &pr2, errp) ||
         !mcp_co_button(con, ctx, btn, false, release_wait, errp)) {
@@ -1973,19 +1991,25 @@ McpInputResult *coroutine_fn qmp_mouse_button(bool has_button,
     g_autoptr(GString) summary = g_string_new(NULL);
     InputButton btn = has_button ? button : INPUT_BUTTON_LEFT;
     bool down = action == MCP_BUTTON_ACTION_DOWN;
+    QemuPointerResult pr = { 0 };
+    QemuPointerOpts o;
     McpInputResult *res;
     McpInput in;
 
     if (!con || !mcp_input_begin(&in, con, then, ctx, errp)) {
         return NULL;
     }
-    if (!mcp_co_button(con, ctx, btn, down, 0, errp)) {
+    qemu_pointer_opts_init(&o);
+    o.check = true;             /* look before pressing */
+    if ((down && !qemu_pointer_co_check(con, ctx, &o, &pr, errp)) ||
+        !mcp_co_button(con, ctx, btn, down, 0, errp)) {
         mcp_input_abort(&in);
         return NULL;
     }
     res = g_new0(McpInputResult, 1);
     g_string_printf(summary, "%s button %s", InputButton_str(btn),
                     down ? "pressed and held" : "released");
+    mcp_check_summary(&pr, summary);
     res->pointer = mcp_pointer_info(con);
     if (!mcp_co_input_finish(&in, res, summary, errp)) {
         qapi_free_McpInputResult(res);
