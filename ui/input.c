@@ -749,6 +749,18 @@ bool qemu_input_scheduler_delivering(void)
     return input_scheduler_delivering > 0;
 }
 
+bool qemu_input_button_held(QemuConsole *con)
+{
+    QemuInputHeld *h;
+
+    QTAILQ_FOREACH(h, &input_held, node) {
+        if (h->is_button && h->src == con) {
+            return true;
+        }
+    }
+    return false;
+}
+
 uint64_t qemu_input_foreign_mouse_count(void)
 {
     return input_foreign_mouse;

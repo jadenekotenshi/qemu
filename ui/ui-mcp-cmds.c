@@ -1394,8 +1394,9 @@ static bool mcp_char_layout(kbd_layout_t *k, gunichar c, McpChar *out)
 
 /*
  * Human typing, for a video: a key every 125 ms or so, unevenly, and
- * longer pauses after a word, punctuation and a line.  The same text
- * gets the same rhythm every time.
+ * longer pauses after a word, punctuation and a line, and now and then
+ * after a word, a pause to think.  @seed comes from GLib's random
+ * numbers, so no two calls type alike.
  */
 static void mcp_human_pace(gunichar c, uint32_t *seed, int *hold, int *gap)
 {
@@ -1410,6 +1411,10 @@ static void mcp_human_pace(gunichar c, uint32_t *seed, int *hold, int *gap)
         *gap += 300;
     } else if (c == ' ') {
         *gap += 60;
+        *seed = *seed * 1103515245 + 12345;
+        if ((*seed >> 16) % 100 < 6) {
+            *gap += 250 + (*seed >> 8) % 450;       /* thinking */
+        }
     } else if (g_unichar_ispunct(c)) {
         *gap += 150;
     }
@@ -1435,8 +1440,8 @@ McpInputResult *coroutine_fn qmp_type_text(const char *text,
     int lead = has_modifier_lead_ms ? modifier_lead_ms : 20;
     int hold = has_hold_ms ? hold_ms : 20;
     int delay = has_char_delay_ms ? char_delay_ms : 30;
-    bool hum = has_human ? human : qemu_record_active();
-    uint32_t seed = 1;
+    bool hum = has_human ? human : qemu_record_human();
+    uint32_t seed = g_random_int();
     kbd_layout_t *k = NULL;
     QemuInputBatch *b;
     McpInputResult *res;
@@ -1558,7 +1563,7 @@ static bool mcp_motion(QemuPointerOpts *o, bool has_motion,
                        int64_t duration_ms, Error **errp)
 {
     if (!has_motion || motion == MCP_POINTER_MOTION_AUTO) {
-        o->natural = has_duration_ms || qemu_record_active();
+        o->natural = has_duration_ms || qemu_record_human();
     } else {
         o->natural = motion == MCP_POINTER_MOTION_NATURAL;
     }
@@ -1572,6 +1577,35 @@ static bool mcp_motion(QemuPointerOpts *o, bool has_motion,
             return false;
         }
         o->duration_ms = duration_ms;
+    }
+    return true;
+}
+
+/* Natural motion: a person's time, from @lo to @hi ms */
+static int mcp_human_ms(int lo, int hi)
+{
+    return g_random_int_range(lo, hi + 1);
+}
+
+/*
+ * Natural motion: a person looks at the target before the hand moves.
+ * Only when the pointer is somewhere known and not on @x, @y already.
+ */
+static bool coroutine_fn mcp_co_human_react(QemuConsole *con,
+                                            QemuInputCtx *ctx,
+                                            const QemuPointerOpts *o,
+                                            int x, int y, Error **errp)
+{
+    QemuPointerMethod m;
+    int px, py;
+
+    if (!o->natural || !qemu_pointer_get(con, &px, &py, &m) ||
+        (abs(px - x) <= 2 && abs(py - y) <= 2)) {
+        return true;
+    }
+    if (!mcp_co_sleep(ctx, mcp_human_ms(120, 380))) {
+        error_setg(errp, "cancelled");
+        return false;
     }
     return true;
 }
@@ -1685,7 +1719,14 @@ McpInputResult *coroutine_fn qmp_mouse_move(bool has_x, int64_t x,
     if (has_step_delay_ms) {
         o.step_delay_ms = MAX(0, step_delay_ms);
     }
+    /* with a button held, as in a menu, stay on the row */
+    o.dragging = qemu_input_button_held(con);
+    o.scatter_px = o.dragging ? 1 : 3;  /* natural: a hover lands off */
     if (!mcp_input_begin(&in, con, then, ctx, errp)) {
+        return NULL;
+    }
+    if (has_x && !mcp_co_human_react(con, ctx, &o, x, y, errp)) {
+        mcp_input_abort(&in);
         return NULL;
     }
     if (has_x) {
@@ -1770,6 +1811,10 @@ McpInputResult *coroutine_fn qmp_mouse_click(bool has_x, int64_t x,
     if (!mcp_input_begin(&in, con, then, ctx, errp)) {
         return NULL;
     }
+    if (has_x && !mcp_co_human_react(con, ctx, &o, x, y, errp)) {
+        mcp_input_abort(&in);
+        return NULL;
+    }
     if (has_x) {
         if (!qemu_pointer_co_move(con, ctx, x, y, &o, &pr, errp)) {
             mcp_input_abort(&in);
@@ -1777,12 +1822,19 @@ McpInputResult *coroutine_fn qmp_mouse_click(bool has_x, int64_t x,
         }
     }
     b = qemu_input_batch_new(con);
+    if (o.natural) {
+        /* the hand stops, then the finger presses */
+        qemu_input_batch_delay(b, has_x ? mcp_human_ms(100, 300)
+                                        : mcp_human_ms(40, 140));
+    }
     for (i = 0; i < count; i++) {
         qemu_input_batch_btn(b, btn, true);
-        qemu_input_batch_delay(b, has_hold_ms ? hold_ms : 60);
+        qemu_input_batch_delay(b, has_hold_ms ? hold_ms :
+                               o.natural ? mcp_human_ms(75, 145) : 60);
         qemu_input_batch_btn(b, btn, false);
         if (i < count - 1) {
-            qemu_input_batch_delay(b, has_interval_ms ? interval_ms : 100);
+            qemu_input_batch_delay(b, has_interval_ms ? interval_ms :
+                                   o.natural ? mcp_human_ms(80, 140) : 100);
         }
     }
     if (!qemu_input_co_run(ctx, b, errp)) {
@@ -1838,7 +1890,7 @@ McpInputResult *coroutine_fn qmp_mouse_drag(McpPoint *from, McpPoint *to,
     QemuInputCtx *ctx = mcp_ctx(&local);
     g_autoptr(GString) summary = g_string_new(NULL);
     InputButton btn = has_button ? button : INPUT_BUTTON_LEFT;
-    int wait = has_press_wait_ms ? press_wait_ms : 150;
+    int wait = has_press_wait_ms ? press_wait_ms : 150, release_wait;
     QemuPointerResult pr, pr2;
     QemuPointerOpts o;
     McpInputResult *res;
@@ -1857,10 +1909,16 @@ McpInputResult *coroutine_fn qmp_mouse_drag(McpPoint *from, McpPoint *to,
     /* duration-ms is for the drag; the move to its start takes its own */
     drag_ms = o.duration_ms;
     o.duration_ms = 0;
+    release_wait = wait;
+    if (o.natural && !has_press_wait_ms) {
+        wait = mcp_human_ms(110, 260);
+        release_wait = mcp_human_ms(90, 220);
+    }
     if (!mcp_input_begin(&in, con, then, ctx, errp)) {
         return NULL;
     }
-    if (!qemu_pointer_co_move(con, ctx, from->x, from->y, &o, &pr, errp) ||
+    if (!mcp_co_human_react(con, ctx, &o, from->x, from->y, errp) ||
+        !qemu_pointer_co_move(con, ctx, from->x, from->y, &o, &pr, errp) ||
         !mcp_co_button(con, ctx, btn, true, 0, errp)) {
         mcp_input_abort(&in);
         return NULL;
@@ -1874,9 +1932,10 @@ McpInputResult *coroutine_fn qmp_mouse_drag(McpPoint *from, McpPoint *to,
     }
     o.home = QEMU_POINTER_HOME_NEVER;
     o.duration_ms = drag_ms;
+    o.dragging = true;
     if (!mcp_co_sleep(ctx, wait) ||
         !qemu_pointer_co_move(con, ctx, to->x, to->y, &o, &pr2, errp) ||
-        !mcp_co_button(con, ctx, btn, false, wait, errp)) {
+        !mcp_co_button(con, ctx, btn, false, release_wait, errp)) {
         /* never leave the button down, even for a QMP caller */
         Error *local_err = NULL;
         QemuInputCtx release = { 0 };
@@ -2067,8 +2126,9 @@ McpInputResult *coroutine_fn qmp_mouse_wheel(bool has_x, int64_t x,
 
         qemu_pointer_opts_init(&o);
         o.method = mcp_method(has_method, method);
-        o.natural = qemu_record_active();
-        if (!qemu_pointer_co_move(con, ctx, x, y, &o, &pr, errp)) {
+        o.natural = qemu_record_human();
+        if (!mcp_co_human_react(con, ctx, &o, x, y, errp) ||
+            !qemu_pointer_co_move(con, ctx, x, y, &o, &pr, errp)) {
             mcp_input_abort(&in);
             return NULL;
         }
@@ -2077,7 +2137,9 @@ McpInputResult *coroutine_fn qmp_mouse_wheel(bool has_x, int64_t x,
     for (i = 0; i < n; i++) {
         qemu_input_batch_btn(b, btn, true);
         qemu_input_batch_btn(b, btn, false);
-        qemu_input_batch_delay(b, has_step_delay_ms ? step_delay_ms : 50);
+        qemu_input_batch_delay(b, has_step_delay_ms ? step_delay_ms :
+                               qemu_record_human() ? mcp_human_ms(30, 110) :
+                               50);
     }
     if (!qemu_input_co_run(ctx, b, errp)) {
         mcp_input_abort(&in);

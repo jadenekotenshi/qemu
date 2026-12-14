@@ -425,6 +425,9 @@ typedef struct FakeGuest {
     uint8_t pkt[3];
     int npkt;
     QDict *reply;
+    bool track;                 /* how far the pointer strays from a line */
+    double lx0, ly0, lx1, ly1;
+    double off_max, past_max;   /* across it, and past its end */
 } FakeGuest;
 
 /*
@@ -537,6 +540,13 @@ static void fake_packet(FakeGuest *g, const uint8_t *p)
 
     g->fx = MAX(0, MIN(SCR_W - 1, g->fx + dx * k));
     g->fy = MAX(0, MIN(SCR_H - 1, g->fy - dy * k));     /* PS/2 y is up */
+    if (g->track) {
+        double ux = g->lx1 - g->lx0, uy = g->ly1 - g->ly0;
+        double d = hypot(ux, uy), px = g->fx - g->lx0, py = g->fy - g->ly0;
+
+        g->off_max = MAX(g->off_max, fabs(px * uy - py * ux) / d);
+        g->past_max = MAX(g->past_max, (px * ux + py * uy) / d - d);
+    }
     if (g->hw) {
         fake_hw_cursor(g);
     } else if (lround(g->fx) != g->x || lround(g->fy) != g->y) {
@@ -754,23 +764,91 @@ static void test_pointer_accel(void)
 }
 
 /*
- * Natural motion, for videos, lands as exactly as a direct move, in the
- * open loop on a guest that speeds up moves of 4 counts or more
+ * mouse-click at @x, @y, with the arguments @opts too, must leave the
+ * pointer exactly there
+ */
+static void fake_click_opts(FakeGuest *g, int x, int y, const char *opts)
+{
+    g_autofree char *cmd = g_strdup_printf("{'execute': 'mouse-click',"
+                                           " 'arguments': {'x': %d, 'y': %d"
+                                           "%s}}", x, y, opts);
+    QDict *rsp = fake_run(g, cmd);
+
+    g_assert(qdict_get_qdict(rsp, "return"));
+    g_test_message("click at %d,%d, the guest has %d,%d", x, y, g->x, g->y);
+    g_assert_cmpint(g->x, ==, x);
+    g_assert_cmpint(g->y, ==, y);
+    qobject_unref(rsp);
+}
+
+/*
+ * Natural motion, for videos, lands a click as exactly as a direct
+ * move, and a mouse-move up to 3 px off, in the open loop on a guest
+ * that speeds up moves of 4 counts or more
  */
 static void test_pointer_natural(void)
 {
     FakeGuest g;
     QDict *rsp;
+    int i;
 
     fake_init(&g, 1, 4);
     fake_move(&g, 150, 100, 0, "steps of 1 count");
-    fake_move_opts(&g, 400, 300, ", 'motion': 'natural'", 0, NULL);
+    fake_move_opts(&g, 400, 300, ", 'motion': 'natural'", 3, NULL);
     fake_move_opts(&g, 60, 420, ", 'motion': 'natural',"
-                   " 'duration-ms': 300", 0, NULL);
+                   " 'duration-ms': 300", 3, NULL);
+    /* every path is another: overshoots, corrections, hesitations */
+    for (i = 0; i < 6; i++) {
+        fake_click_opts(&g, i & 1 ? 600 : 30, i & 2 ? 20 : 450,
+                        ", 'motion': 'natural'");
+    }
     rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments': {'x': 1,"
                    " 'y': 1, 'motion': 'direct', 'duration-ms': 100}}");
     g_assert(strstr(qdict_get_str(qdict_get_qdict(rsp, "error"), "desc"),
                     "duration-ms is for natural motion"));
+    qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
+ * With a button held, as in a press-and-hold menu, natural moves keep
+ * close to the straight line and hardly pass the target, or the menu
+ * would close
+ */
+static void test_pointer_natural_held(void)
+{
+    static const int to[][2] = {
+        { 500, 200 }, { 520, 330 }, { 140, 330 }, { 140, 60 }, { 600, 60 },
+        { 330, 420 },
+    };
+    FakeGuest g;
+    QDict *rsp;
+    int i;
+
+    fake_init(&g, 1, 4);
+    fake_move(&g, 100, 200, 0, "steps of 1 count");
+    rsp = fake_run(&g, "{'execute': 'mouse-button', 'arguments':"
+                   " {'action': 'down'}}");
+    g_assert(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
+    for (i = 0; i < ARRAY_SIZE(to); i++) {
+        g.track = true;
+        g.lx0 = g.fx;
+        g.ly0 = g.fy;
+        g.lx1 = to[i][0];
+        g.ly1 = to[i][1];
+        g.off_max = g.past_max = 0;
+        fake_move_opts(&g, to[i][0], to[i][1], ", 'motion': 'natural'", 1,
+                       NULL);
+        g_test_message("off the line by up to %.1f px, past the end by %.1f",
+                       g.off_max, g.past_max);
+        g_assert_cmpfloat(g.off_max, <=, 8);
+        g_assert_cmpfloat(g.past_max, <=, 15);
+    }
+    g.track = false;
+    rsp = fake_run(&g, "{'execute': 'mouse-button', 'arguments':"
+                   " {'action': 'up'}}");
+    g_assert(qdict_haskey(rsp, "return"));
     qobject_unref(rsp);
     screen_free(&g.s);
 }
@@ -782,14 +860,19 @@ static void test_pointer_natural(void)
 static void test_pointer_natural_hw(void)
 {
     FakeGuest g;
+    int i;
 
     fake_init_hw(&g, 1, 4);
     fake_move(&g, 100, 300, 0, "homed first");
-    fake_move_opts(&g, 500, 200, ", 'motion': 'natural'", 0, NULL);
-    fake_move_opts(&g, 330, 400, ", 'motion': 'natural'", 0, NULL);
-    fake_move_opts(&g, 20, 10, ", 'motion': 'natural'", 0, NULL);
+    fake_move_opts(&g, 500, 200, ", 'motion': 'natural'", 3, NULL);
+    fake_move_opts(&g, 330, 400, ", 'motion': 'natural'", 3, NULL);
+    fake_move_opts(&g, 20, 10, ", 'motion': 'natural'", 3, NULL);
     fake_move_opts(&g, 600, 450, ", 'motion': 'natural',"
-                   " 'duration-ms': 400", 0, NULL);
+                   " 'duration-ms': 400", 3, NULL);
+    for (i = 0; i < 4; i++) {
+        fake_click_opts(&g, i & 1 ? 610 : 25, i & 2 ? 15 : 460,
+                        ", 'motion': 'natural'");
+    }
     screen_free(&g.s);
 }
 
@@ -5563,6 +5646,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/fast", test_pointer_fast);
     qtest_add_func("/mcp/pointer/accel", test_pointer_accel);
     qtest_add_func("/mcp/pointer/natural", test_pointer_natural);
+    qtest_add_func("/mcp/pointer/natural-held", test_pointer_natural_held);
     if (qtest_has_device("ati-vga")) {
         qtest_add_func("/mcp/pointer/hw-cursor", test_pointer_hw_cursor);
         qtest_add_func("/mcp/pointer/hw-cursor-clamped",

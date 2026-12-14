@@ -43,6 +43,7 @@
 #include "ui/avi.h"
 #include "ui/console.h"
 #include "ui/png.h"
+#include "ui/pointer.h"
 #include "ui/record.h"
 #include "ui/surface.h"
 #include "ui-mcp.h"
@@ -135,6 +136,7 @@ struct Recorder {
     char *base;                 /* the path, less .avi */
     int fps;
     bool freeze;
+    bool human;                 /* input tools act like a person */
     int64_t skip_still_ns;
 
     /* time */
@@ -211,6 +213,11 @@ static Recorder *recorder;
 bool qemu_record_active(void)
 {
     return recorder;
+}
+
+bool qemu_record_human(void)
+{
+    return recorder && recorder->human;
 }
 
 bool qemu_record_frozen(void)
@@ -1318,6 +1325,7 @@ static bool rec_write_sidecar(Recorder *r, const char *path, Error **errp)
         qdict_put_int(d, "audio-rate", REC_AUDIO_RATE);
     }
     qdict_put_bool(d, "freeze", r->freeze);
+    qdict_put_bool(d, "human", r->human);
     qdict_put_int(d, "skip-still-ms", r->skip_still_ns / SCALE_MS);
     qdict_put(d, "files", files);
     qdict_put(d, "marks", qobject_ref(r->marks));
@@ -1621,7 +1629,8 @@ static char *rec_default_base(void)
 
 static McpRecord *rec_start(QObject *console, int64_t head, const char *file,
                             int64_t fps, bool audio, bool freeze,
-                            int64_t skip_still_ms, Error **errp)
+                            bool human, int64_t skip_still_ms,
+                            Error **errp)
 {
     static const char *const ext[] = { ".avi", "-2.avi", ".json", ".srt",
                                        ".mp4", NULL };
@@ -1677,6 +1686,7 @@ static McpRecord *rec_start(QObject *console, int64_t head, const char *file,
     r->base = g_steal_pointer(&base);
     r->fps = fps;
     r->freeze = freeze;
+    r->human = human;
     r->skip_still_ns = skip_still_ms * SCALE_MS;
     r->files = g_ptr_array_new();
     r->ears = g_ptr_array_new();
@@ -1732,6 +1742,22 @@ static McpRecord *rec_start(QObject *console, int64_t head, const char *file,
 
     g_string_append_printf(s, " to %s.", ((RecFile *)g_ptr_array_index(
                                               r->files, 0))->path);
+    if (human) {
+        int px, py;
+        QemuPointerMethod pm;
+
+        g_string_append(s, " The input tools act like a person (human):"
+                        " the mouse moves like a hand and lands a little"
+                        " differently each time, clicks come after a short"
+                        " stop, keys at a typing pace.");
+        if (!qemu_input_is_absolute(con) &&
+            !qemu_pointer_get(con, &px, &py, &pm)) {
+            g_string_append(s, " lemu does not know where the pointer is,"
+                            " so the first mouse move pushes it into a"
+                            " corner on the video: next time, move the"
+                            " mouse once before record start.");
+        }
+    }
     if (freeze) {
         g_string_append(s, " The VM runs only during MCP calls (freeze):"
                         " a screenshot shows no progress, so wait with a"
@@ -1992,6 +2018,7 @@ McpRecord *coroutine_fn qmp_record(McpRecordAction action, const char *file,
                                    int64_t head, bool has_fps, int64_t fps,
                                    bool has_audio, bool audio,
                                    bool has_freeze, bool freeze,
+                                   bool has_human, bool human,
                                    bool has_skip_still_ms,
                                    int64_t skip_still_ms,
                                    bool has_kind, McpRecordMarkKind kind,
@@ -2004,7 +2031,7 @@ McpRecord *coroutine_fn qmp_record(McpRecordAction action, const char *file,
     case MCP_RECORD_ACTION_START:
         return rec_start(console, has_head ? head : 0, file,
                          has_fps ? fps : REC_FPS, has_audio ? audio : true,
-                         has_freeze && freeze,
+                         has_freeze && freeze, has_human ? human : true,
                          has_skip_still_ms ? skip_still_ms : 0, errp);
     case MCP_RECORD_ACTION_MARK:
         return rec_mark(has_kind ? kind : MCP_RECORD_MARK_KIND_CHAPTER, text,

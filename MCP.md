@@ -124,6 +124,9 @@ The server sends these rules to every agent that connects:
   `de` for German.
 - **Events:** every result lists what happened in the VM since your last
   call, such as a reset or a pause.
+- **Videos:** while `record` runs, act like a person: never park the
+  pointer on one spot between actions. The
+  [video skill](.agents/skills/video/SKILL.md) says more.
 - **Make it better.** These tools get better through the agents that
   use them. If a tool fails, misleads you, or a job needs a workaround
   or too many calls, fix it and open a pull request, or open an issue.
@@ -374,12 +377,20 @@ plays, for a screencast or a YouTube video.
 
 1. `record` `start`, with a `file` name (no extension). The files go
    to the VM's folder unless the path says otherwise.
-2. Use the other tools as usual. While it records, the mouse tools
-   move the pointer like a hand: it speeds up, slows down before the
-   target and bends a little on the way. `type-text` types like a
-   person, about 8 characters a second. Give `motion: direct` or
-   `human: false` for the old speed, and `duration-ms` for a slower or
-   faster move.
+2. Use the other tools as usual. While it records, the input tools
+   act like a person (`human`, on by default): the mouse moves along a
+   curve, faster at first than at the end, often stops a little short
+   or past and corrects, shakes a little, and is never twice the same;
+   a `mouse-move` lands a few pixels off; a click comes after a short
+   stop; `type-text` types about 8 characters a second, unevenly, with
+   a pause to think now and then. A relative mouse is never pushed into
+   a corner on the way. Give `human: false` at `start` to turn it all
+   off, `motion: direct` or `human: false` on one call, and
+   `duration-ms` for a slower or faster move.
+   **Act like a person too:** don't park the pointer on one spot
+   between actions, and move the mouse once before `start`, so lemu
+   knows where the pointer is. The `video` skill in
+   `.agents/skills/video` has the rest: window layout, pacing, takes.
 3. `record` `mark` as you go: a `chapter` with a title, a `caption`
    (a subtitle for `duration-ms`), a `zoom` on a `region`, or a
    `note` for the edit.

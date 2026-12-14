@@ -617,8 +617,9 @@
 #
 # @human: type like a person, for a video: about 8 characters a
 #     second, unevenly, with longer pauses after words, punctuation
-#     and lines.  @char-delay-ms and @hold-ms do not count then.
-#     (default: true while a recording runs, see @record; else false)
+#     and lines, and now and then a pause to think.  @char-delay-ms
+#     and @hold-ms do not count then.  (default: true while a
+#     recording runs with human, see @record; else false)
 #
 # @console: console index (a number) or device id (a string) to
 #     send to (default: the default console)
@@ -683,16 +684,25 @@
 # @McpPointerMotion:
 #     How the pointer travels to its target.
 #
-# @auto: natural while a recording runs (see @record), else direct
+# @auto: natural while a recording runs with human (see @record),
+#     else direct
 #
 # @direct: as fast as the method allows
 #
-# @natural: like a hand on a mouse, for a video: it speeds up, slows
-#     down before the target and bends a little on the way, in about
-#     0.3 s for a short move to 1 s across the screen.  A relative
-#     mouse is homed only when its position is unknown, not when it
-#     is old, and still moves no faster than the guest takes without
-#     speeding the steps up.
+# @natural: like a hand on a mouse, for a video, and never twice the
+#     same: after a short pause it moves along a curve, faster at
+#     first than at the end, in about 0.3 s for a short move to 1 s
+#     across the screen; it often stops a little short of the target
+#     or past it, then corrects; long moves sometimes hesitate on the
+#     way; a small tremor shakes it.  It lands exactly on a click or a
+#     drag, and up to 3 px off on a mouse-move.  With a button held,
+#     as in a press-and-hold menu or a drag, it keeps within about
+#     5 px of the straight line and hardly passes the target, so a
+#     menu stays open.  A click comes after a short stop and holds the
+#     button for a person's time.  A relative
+#     mouse is homed only when its position is unknown, never on the
+#     way, and moves no faster than the guest takes without speeding
+#     the steps up (slower, then, but in the same shape).
 #
 # Since: 11.2
 ##
@@ -1743,9 +1753,12 @@
 #     VM runs only during MCP calls, so the video has no waits while
 #     you think: let it run with a wait (a 'then', wait-screen) or a
 #     mark's @hold-ms, since screenshots then show no progress.
-#     While it records, the mouse tools move the pointer like a hand
-#     and type-text types like a person, unless their motion or human
-#     says otherwise.
+#     While it records, the input tools act like a person (see
+#     @human).  To look human, also act like one: don't park the
+#     pointer on one spot between actions, leave it where the last
+#     action left it; move the mouse once before start, so lemu knows
+#     where the pointer is and never pushes it into a corner on the
+#     video.
 #
 # @action: start, mark, status or stop
 #
@@ -1766,6 +1779,14 @@
 #     audiodevs, if it has any (default: true)
 #
 # @freeze: with start: pause the VM between MCP calls (default: false)
+#
+# @human: with start: the input tools act like a person while it
+#     records, unless their own arguments say otherwise: the mouse
+#     moves like a hand (curves, uneven speed, often a little short or
+#     past and a correction, never twice the same) and lands a few
+#     pixels off on a mouse-move; a click comes after a short stop;
+#     type-text types at a person's pace.  false: they act as without
+#     a recording (default: true)
 #
 # @skip-still-ms: with start: when the screen stands still and the
 #     sound is quiet for longer than this, leave the rest of that time
@@ -1793,7 +1814,8 @@
 { 'command': 'record',
   'data': { 'action': 'McpRecordAction', '*file': 'str',
             '*console': 'any', '*head': 'int', '*fps': 'int',
-            '*audio': 'bool', '*freeze': 'bool', '*skip-still-ms': 'int',
+            '*audio': 'bool', '*freeze': 'bool', '*human': 'bool',
+            '*skip-still-ms': 'int',
             '*kind': 'McpRecordMarkKind', '*text': 'str',
             '*region': 'ScreenRegion', '*duration-ms': 'int',
             '*hold-ms': 'int' },

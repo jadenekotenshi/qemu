@@ -30,11 +30,16 @@ typedef struct QemuPointerOpts {
     bool step_auto;             /* step_px is the default: calibrate */
     int step_delay_ms;          /* open loop: time between steps */
     /*
-     * Move like a hand: speed up, slow down before the target and bend
-     * a little on the way, so a video of it looks natural
+     * Move like a hand, so a video of it looks natural: along a curve,
+     * faster at first than at the end, often stopping short or past
+     * the target and correcting, with a small tremor; never twice alike
      */
     bool natural;
     int duration_ms;            /* natural: how long; 0: from the distance */
+    int scatter_px;             /* natural: land up to this far off */
+    bool dragging;              /* natural: a button is held, as in a
+                                   drag or a menu: slower, and close to
+                                   the straight line */
 } QemuPointerOpts;
 
 typedef struct QemuPointerResult {
