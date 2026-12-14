@@ -695,8 +695,11 @@
 #     across the screen; it often stops a little short of the target
 #     or past it, then corrects; long moves sometimes hesitate on the
 #     way; a small tremor shakes it.  It lands exactly on a click or a
-#     drag, and up to 3 px off on a mouse-move.  A click comes after a
-#     short stop and holds the button for a person's time.  A relative
+#     drag, and up to 3 px off on a mouse-move.  With a button held,
+#     as in a press-and-hold menu or a drag, it keeps within about
+#     5 px of the straight line and hardly passes the target, so a
+#     menu stays open.  A click comes after a short stop and holds the
+#     button for a person's time.  A relative
 #     mouse is homed only when its position is unknown, never on the
 #     way, and moves no faster than the guest takes without speeding
 #     the steps up (slower, then, but in the same shape).

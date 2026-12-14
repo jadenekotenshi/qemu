@@ -96,6 +96,8 @@ void qemu_input_batch_cancel(uint64_t id);
 void qemu_input_release_owner(void *owner);
 /* True while the scheduler itself is delivering an event */
 bool qemu_input_scheduler_delivering(void);
+/* True while a batch holds a mouse button of @con down */
+bool qemu_input_button_held(QemuConsole *con);
 /* Counts mouse events that did not come from the scheduler */
 uint64_t qemu_input_foreign_mouse_count(void);
 

@@ -1719,7 +1719,9 @@ McpInputResult *coroutine_fn qmp_mouse_move(bool has_x, int64_t x,
     if (has_step_delay_ms) {
         o.step_delay_ms = MAX(0, step_delay_ms);
     }
-    o.scatter_px = 3;           /* natural: a hover lands a little off */
+    /* with a button held, as in a menu, stay on the row */
+    o.dragging = qemu_input_button_held(con);
+    o.scatter_px = o.dragging ? 1 : 3;  /* natural: a hover lands off */
     if (!mcp_input_begin(&in, con, then, ctx, errp)) {
         return NULL;
     }

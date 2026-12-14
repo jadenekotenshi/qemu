@@ -425,6 +425,9 @@ typedef struct FakeGuest {
     uint8_t pkt[3];
     int npkt;
     QDict *reply;
+    bool track;                 /* how far the pointer strays from a line */
+    double lx0, ly0, lx1, ly1;
+    double off_max, past_max;   /* across it, and past its end */
 } FakeGuest;
 
 /*
@@ -537,6 +540,13 @@ static void fake_packet(FakeGuest *g, const uint8_t *p)
 
     g->fx = MAX(0, MIN(SCR_W - 1, g->fx + dx * k));
     g->fy = MAX(0, MIN(SCR_H - 1, g->fy - dy * k));     /* PS/2 y is up */
+    if (g->track) {
+        double ux = g->lx1 - g->lx0, uy = g->ly1 - g->ly0;
+        double d = hypot(ux, uy), px = g->fx - g->lx0, py = g->fy - g->ly0;
+
+        g->off_max = MAX(g->off_max, fabs(px * uy - py * ux) / d);
+        g->past_max = MAX(g->past_max, (px * ux + py * uy) / d - d);
+    }
     if (g->hw) {
         fake_hw_cursor(g);
     } else if (lround(g->fx) != g->x || lround(g->fy) != g->y) {
@@ -796,6 +806,49 @@ static void test_pointer_natural(void)
                    " 'y': 1, 'motion': 'direct', 'duration-ms': 100}}");
     g_assert(strstr(qdict_get_str(qdict_get_qdict(rsp, "error"), "desc"),
                     "duration-ms is for natural motion"));
+    qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
+ * With a button held, as in a press-and-hold menu, natural moves keep
+ * close to the straight line and hardly pass the target, or the menu
+ * would close
+ */
+static void test_pointer_natural_held(void)
+{
+    static const int to[][2] = {
+        { 500, 200 }, { 520, 330 }, { 140, 330 }, { 140, 60 }, { 600, 60 },
+        { 330, 420 },
+    };
+    FakeGuest g;
+    QDict *rsp;
+    int i;
+
+    fake_init(&g, 1, 4);
+    fake_move(&g, 100, 200, 0, "steps of 1 count");
+    rsp = fake_run(&g, "{'execute': 'mouse-button', 'arguments':"
+                   " {'action': 'down'}}");
+    g_assert(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
+    for (i = 0; i < ARRAY_SIZE(to); i++) {
+        g.track = true;
+        g.lx0 = g.fx;
+        g.ly0 = g.fy;
+        g.lx1 = to[i][0];
+        g.ly1 = to[i][1];
+        g.off_max = g.past_max = 0;
+        fake_move_opts(&g, to[i][0], to[i][1], ", 'motion': 'natural'", 1,
+                       NULL);
+        g_test_message("off the line by up to %.1f px, past the end by %.1f",
+                       g.off_max, g.past_max);
+        g_assert_cmpfloat(g.off_max, <=, 8);
+        g_assert_cmpfloat(g.past_max, <=, 15);
+    }
+    g.track = false;
+    rsp = fake_run(&g, "{'execute': 'mouse-button', 'arguments':"
+                   " {'action': 'up'}}");
+    g_assert(qdict_haskey(rsp, "return"));
     qobject_unref(rsp);
     screen_free(&g.s);
 }
@@ -5593,6 +5646,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/fast", test_pointer_fast);
     qtest_add_func("/mcp/pointer/accel", test_pointer_accel);
     qtest_add_func("/mcp/pointer/natural", test_pointer_natural);
+    qtest_add_func("/mcp/pointer/natural-held", test_pointer_natural_held);
     if (qtest_has_device("ati-vga")) {
         qtest_add_func("/mcp/pointer/hw-cursor", test_pointer_hw_cursor);
         qtest_add_func("/mcp/pointer/hw-cursor-clamped",

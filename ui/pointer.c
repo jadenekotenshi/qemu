@@ -221,6 +221,7 @@ typedef struct PointerPath {
     double x1, y1;              /* the target */
     double trem_amp, trem_hz[2], trem_ph[2];
     double wob_hz, wob_ph;      /* a slow sway across the way */
+    bool careful;               /* a button is held: keep to the line */
 } PointerPath;
 
 /* Fitts' law: how long a person's primary move over @d px takes */
@@ -231,6 +232,12 @@ static int pointer_fitts_ms(double d)
     return (int)((110 + 115 * log2(1 + d / width)) *
                  pointer_rand_in(0.85, 1.25));
 }
+
+/*
+ * With a button held, as in a press-and-hold menu, a person stays on
+ * the row: no part of the way bows out more than about this far
+ */
+#define POINTER_CAREFUL_PX      4
 
 static bool pointer_on_screen(double x, double y, int w, int h)
 {
@@ -266,6 +273,10 @@ static void pointer_path_add(PointerPath *pp, double x1, double y1, int ms,
     k1 = bend * d;
     k2 = s_curve ? -k1 * pointer_rand_in(0.3, 0.9)
                  : k1 * pointer_rand_in(0.4, 1.3);
+    if (pp->careful) {
+        k1 = MAX(-POINTER_CAREFUL_PX, MIN(POINTER_CAREFUL_PX, k1));
+        k2 = MAX(-POINTER_CAREFUL_PX, MIN(POINTER_CAREFUL_PX, k2));
+    }
     /* bow inward rather than off the screen, where the guest clamps it */
     for (tries = 0; tries < 4; tries++) {
         s->c1x = x0 + dx * f1 + nx * k1;
@@ -284,7 +295,8 @@ static void pointer_path_add(PointerPath *pp, double x1, double y1, int ms,
     s->x1 = x1;
     s->y1 = y1;
     s->warp = pointer_rand_in(0.78, 0.95);
-    s->sway = d > 60 ? MIN(10, d * pointer_rand_in(0.003, 0.012)) : 0;
+    s->sway = d > 60 && !pp->careful ?
+              MIN(10, d * pointer_rand_in(0.003, 0.012)) : 0;
     s->start_ms = (prev ? prev->start_ms + prev->ms : 0) + pause_ms;
     s->ms = MAX(POINTER_GLIDE_TICK_MS, ms);
     pp->ms = s->start_ms + s->ms;
@@ -331,6 +343,7 @@ static void pointer_path_plan(PointerPath *pp, double x0, double y0,
     memset(pp, 0, sizeof(*pp));
     pp->w = w;
     pp->h = h;
+    pp->careful = o->dragging;
     pp->x1 = x0;                /* where the first part starts */
     pp->y1 = y0;
     pp->trem_amp = pointer_rand_in(0.3, 0.8);
@@ -346,9 +359,14 @@ static void pointer_path_plan(PointerPath *pp, double x0, double y0,
         return;
     }
 
-    /* mostly the way a right wrist turns: bowing up, a little */
-    bend = (0.035 + fabs(pointer_gauss()) * 0.06) *
-           (pointer_rand() < 0.7 ? 1 : -1) * (dx < 0 ? -1 : 1);
+    /*
+     * mostly the way a right wrist turns: bowing up, a little; long
+     * moves vary more, so that trips to one place are not alike
+     */
+    bend = (d > 400 ? 0.02 + fabs(pointer_gauss()) * 0.08
+                    : 0.035 + fabs(pointer_gauss()) * 0.06) *
+           (pointer_rand() < (d > 400 ? 0.6 : 0.7) ? 1 : -1) *
+           (dx < 0 ? -1 : 1);
     bend = MAX(-0.22, MIN(0.22, bend));
     if (fabs(bend) * d > 150) {
         bend = copysign(150 / d, bend);
@@ -361,7 +379,7 @@ static void pointer_path_plan(PointerPath *pp, double x0, double y0,
     }
 
     r = pointer_rand();
-    if (d > 300 && r < 0.10) {
+    if (d > 300 && r < 0.10 && !pp->careful) {
         /* hesitate: stop off the line part of the way, then go on */
         double f = pointer_rand_in(0.35, 0.65);
         double off = pointer_gauss() * 0.06 * d;
@@ -391,11 +409,16 @@ static void pointer_path_plan(PointerPath *pp, double x0, double y0,
     if (along == 0) {
         across = 0;
     }
+    if (pp->careful) {
+        /* in a menu: off the row or past its end closes it */
+        along = MAX(-40, MIN(12, along));
+        across = MAX(-2, MIN(2, across));
+    }
     ax = x1 + ux * along - uy * across;
     ay = y1 + uy * along + ux * across;
     pointer_path_add(pp, ax, ay, pointer_fitts_ms(d), pp->n ?
                      (int)pointer_rand_in(60, 220) : 0, bend,
-                     d > 200 && pointer_rand() < 0.12);
+                     d > 200 && pointer_rand() < 0.12 && !pp->careful);
 
     /* corrections: a big error may need two */
     if (hypot(x1 - ax, y1 - ay) > 25 && pointer_rand() < 0.4) {
@@ -517,7 +540,9 @@ static void pointer_path_fit(PointerPath *pp, double gx, double gy,
         }
         ms = s->ms;
         if (top > cap) {
-            s->ms = (int)ceil(s->ms * MAX(1.0, top / cap * 0.65));
+            /* with a button held, never so fast that the hand lags */
+            s->ms = (int)ceil(s->ms * MAX(1.0, top / cap *
+                                          (pp->careful ? 1.0 : 0.65)));
         }
         shift += s->ms - ms;
     }
@@ -1098,7 +1123,9 @@ out:
  * speed it up.  Parts of the path faster than that slow down, though
  * not all the way (pointer_path_fit): the hand then holds its top speed
  * for a while, with the counts it could not send coming in the next
- * ticks, in the same direction, so the path keeps its shape.  The top
+ * ticks.  It goes straight for the point of the path it should be at,
+ * in fractions of a count that add up, so a hand that lags still keeps
+ * to the path and does not cut across in steps of 45 degrees.  The top
  * speed varies a little from tick to tick.  Returns the number of moves.
  */
 static int pointer_add_glide_rel(QemuInputBatch *b, int fx, int fy,
@@ -1109,6 +1136,7 @@ static int pointer_add_glide_rel(QemuInputBatch *b, int fx, int fy,
     int tick = o->step_delay_ms > 0 ? o->step_delay_ms
                                      : POINTER_GLIDE_TICK_MS;
     PointerPath pp;
+    double hx = 0, hy = 0;      /* where the hand is, in counts */
     int sx = 0, sy = 0, moves = 0, t;
 
     pointer_path_plan(&pp, fx, fy, x, y, w, h, o);
@@ -1117,26 +1145,31 @@ static int pointer_add_glide_rel(QemuInputBatch *b, int fx, int fy,
     }
 
     for (t = tick; t < pp.ms || sx != nx || sy != ny; t += tick) {
-        int cx = nx, cy = ny, cap = step, m;
+        double ex = nx, ey = ny, m;
+        int cx, cy, cap = step;
 
         if (t < pp.ms) {
             double px, py;
 
             pointer_path_at(&pp, t, &px, &py);
-            cx = (int)lround((px - fx) / gx);
-            cy = (int)lround((py - fy) / gy);
+            ex = (px - fx) / gx;
+            ey = (py - fy) / gy;
         }
-        cx -= sx;
-        cy -= sy;
         if (step > 2 && pointer_rand() < 0.3) {
             cap = step - 1;
         }
-        m = MAX(abs(cx), abs(cy));
+        ex -= hx;
+        ey -= hy;
+        m = MAX(fabs(ex), fabs(ey));
         if (m > cap) {
             /* both axes in proportion, so the way keeps its direction */
-            cx = (int)lround((double)cx * cap / m);
-            cy = (int)lround((double)cy * cap / m);
+            ex *= cap / m;
+            ey *= cap / m;
         }
+        hx += ex;
+        hy += ey;
+        cx = clamp_step((int)lround(hx) - sx, cap);
+        cy = clamp_step((int)lround(hy) - sy, cap);
         if (cx || cy) {
             qemu_input_batch_move(b, INPUT_EVENT_KIND_REL, cx, cy);
             moves++;

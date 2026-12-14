@@ -37,7 +37,9 @@ typedef struct QemuPointerOpts {
     bool natural;
     int duration_ms;            /* natural: how long; 0: from the distance */
     int scatter_px;             /* natural: land up to this far off */
-    bool dragging;              /* natural: a button is held: slower */
+    bool dragging;              /* natural: a button is held, as in a
+                                   drag or a menu: slower, and close to
+                                   the straight line */
 } QemuPointerOpts;
 
 typedef struct QemuPointerResult {

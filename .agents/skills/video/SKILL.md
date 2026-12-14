@@ -40,12 +40,25 @@ and pauses before clicks. Don't undo that with robot habits:
   by remembered offsets. Open it where the pointer is, take a
   screenshot, then go to the item.
 - **One move to the target,** not many small `dx`/`dy` steps.
+- **No fixed waits between moves.** The tools already pause before each
+  move for a person's time. A fixed `delay-ms` on every step makes a
+  beat a viewer sees.
+- **Press-and-hold menus** (Motif, mwm, old Mac): `mouse-button` down,
+  then move along the menu row to the item or the submenu, then down
+  to the item, then up. While a button is held the tools keep each
+  move close to the straight line, so the menu stays open; aim at the
+  middle of the row.
+- **Don't repeat a trip 40 times.** Show a menu trip once or twice;
+  after that use the keyboard shortcut, or cut the repeats in the edit.
 - **Look, then act.** After a screen change, let it show for about 1 s
   before the next action (a `then` wait, or a mark's `hold-ms`).
 - **Use the keyboard where a person would:** Enter in dialogs, typing
   commands, shortcuts the user would know.
 - **Mistakes are fine** if a person could make them: a click that misses
   and is corrected looks human. A crash or a wrong window does not.
+- **Relative mice drift** on some guests: the guest loses part of the
+  motion when it is busy, often over windows. Run `pointer-locate` on
+  bare desktop before the take, and again when a click misses.
 
 ## 3. Window layout
 
@@ -99,7 +112,8 @@ Use `record` `mark` with `hold-ms` to linger on a result.
 - **See the pointer's paths in one picture:** ffmpeg's
   `lagfun=decay=1` over the AVI keeps every pointer position. Paths
   must curve and differ; no straight lines, no star of lines from one
-  spot.
+  spot. Windows that open and close fill that picture: take a part of
+  the video without them (`-ss` and `-t`).
 - Re-take a step that went wrong rather than leave it in.
 
 ## When the tools are the problem
