@@ -130,20 +130,23 @@ static void replace_tlb_entry(SparcTLBEntry *tlb,
                               uint64_t tlb_tag, uint64_t tlb_tte,
                               CPUSPARCState *env)
 {
-    target_ulong mask, size, va, offset;
+    target_ulong mask, size, va;
 
-    /* flush page range if translation is valid */
+    /*
+     * Flush the page range if the translation is valid. One range flush,
+     * not a flush per 8K page: Solaris replaces a locked 4M entry (its
+     * TSB) at each context switch, and 512 page flushes there took a
+     * third of the CPU's time while Solaris 10 booted.
+     */
     if (TTE_IS_VALID(tlb->tte)) {
-        CPUState *cs = env_cpu(env);
-
         size = 8192ULL << 3 * TTE_PGSIZE(tlb->tte);
         mask = 1ULL + ~size;
 
         va = tlb->tag & mask;
 
-        for (offset = 0; offset < size; offset += TARGET_PAGE_SIZE) {
-            tlb_flush_page(cs, va + offset);
-        }
+        tlb_flush_range_by_mmuidx(env_cpu(env), va, size,
+                                  MAKE_64BIT_MASK(0, MMU_PHYS_IDX + 1),
+                                  TARGET_LONG_BITS);
     }
 
     tlb->tag = tlb_tag;
