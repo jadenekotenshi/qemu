@@ -59,9 +59,11 @@ and pauses before clicks. Don't undo that with robot habits:
 - **Mistakes are fine** if a person could make them: a click that misses
   and is corrected looks human. A crash or a wrong window does not.
 - **Relative mice drift** on some guests: the guest loses part of the
-  motion when it is busy, often over windows. Natural moves look where
-  the pointer is on the way and home in on the target, as a hand does;
-  nothing hops. Run `pointer-locate` before the take, and when a click
+  motion when it is busy, often over windows; others speed fast moves
+  up. Natural moves look where the pointer is on the way and home in on
+  the target, as a hand does; nothing hops. The first long moves of a
+  take may overshoot while lemu learns the guest. With a button held
+  (menus) they do not look: keep those legs short. Run `pointer-locate` before the take, and when a click
   still misses. Things that follow the pointer, such as the eyes of
   xeyes, can fool a look: keep targets away from them.
 

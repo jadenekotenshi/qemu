@@ -1649,8 +1649,11 @@ static void mcp_check_summary(const QemuPointerResult *pr, GString *summary)
     } else if (pr->checked &&
                (abs(pr->check_dx) > 1 || abs(pr->check_dy) > 1)) {
         g_string_append_printf(summary, " (looked where the pointer was:"
-                               " %+d,%+d px off, as the guest lost motion;"
-                               " corrected)", pr->check_dx, pr->check_dy);
+                               " %+d,%+d px off, as the guest %s;"
+                               " corrected)", pr->check_dx, pr->check_dy,
+                               pr->check_over ? "moved it further than"
+                               " meant, as fast moves are sped up"
+                               : "lost motion");
     } else if (pr->check_error[0]) {
         g_string_append_printf(summary, " (could not look where the pointer"
                                " is: %s; it may be off)", pr->check_error);

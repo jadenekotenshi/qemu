@@ -1121,7 +1121,7 @@ static void test_pointer_natural_fast(void)
                    qdict_get_str(ret, "summary"));
     g_assert_cmpint(qdict_get_int(ret, "step-px"), ==, 16);
     g_assert_cmpint(qdict_get_int(ret, "steps"), >=, 20);
-    g_assert_cmpint(qdict_get_int(ret, "steps"), <=, 120);
+    g_assert_cmpint(qdict_get_int(ret, "steps"), <=, 200);
     g_assert_cmpint(abs(g.x - 600), <=, 3);
     g_assert_cmpint(abs(g.y - 400), <=, 3);
     qobject_unref(rsp);
@@ -1230,9 +1230,10 @@ static void test_pointer_natural_held(void)
 /*
  * Natural moves look where the pointer is on the way, in what moved
  * with the last part of the move, with no wiggle: on the right half the
- * guest loses a quarter of the motion, and the moves still land, also
- * with a button held, as in a menu.  The first leg starts on the left
- * half, where nothing is lost.
+ * guest loses a quarter of the motion, and the moves still land.  The
+ * first leg starts on the left half, where nothing is lost.  With a
+ * button held, as in a menu, they do not stop to look: a stop may open
+ * or close a cascade.
  */
 static void test_pointer_look_on_way(void)
 {
@@ -1273,8 +1274,11 @@ static void test_pointer_look_on_way(void)
                    " {'action': 'down'}}");
     g_assert(qdict_haskey(rsp, "return"));
     qobject_unref(rsp);
-    fake_move_opts(&g, 560, 180, ", 'motion': 'natural'", 5, NULL);
-    fake_move_opts(&g, 440, 330, ", 'motion': 'natural'", 5, NULL);
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments': {'x': 560,"
+                   " 'y': 180, 'motion': 'natural'}}");
+    g_assert(!strstr(qdict_get_str(qdict_get_qdict(rsp, "return"),
+                                   "summary"), "looked"));
+    qobject_unref(rsp);
     rsp = fake_run(&g, "{'execute': 'mouse-button', 'arguments':"
                    " {'action': 'up'}}");
     g_assert(qdict_haskey(rsp, "return"));

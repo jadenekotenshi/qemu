@@ -738,7 +738,12 @@
 #     The hop learns how far a count goes there.  A natural move looks
 #     on the way instead, with no nudge to see: at the stop after its
 #     first fast part, and as it homes in on the last few px, slowly,
-#     up to 3 times.  Looks that find nothing off come further apart.
+#     up to 4 times; a look that finds the pointer far off is made
+#     sure of with a short move and another look first.  It learns how
+#     far the guest takes a fast part (some speed fast moves up), and
+#     stops that part short of the target.  With a button held it does
+#     not stop to look, as that may open or close a cascade.  Looks
+#     that find nothing off come further apart.
 #
 # @absolute: the mouse takes absolute positions
 #

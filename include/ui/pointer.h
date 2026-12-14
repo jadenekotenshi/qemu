@@ -67,6 +67,7 @@ typedef struct QemuPointerResult {
     int x, y;
     bool checked;               /* check: it looked where the pointer is */
     int check_dx, check_dy;     /* checked: how far off it was, in px */
+    bool check_over;            /* checked: further than meant, not short */
     bool check_stayed;          /* checked: and left it there */
     char check_error[160];      /* check: why it could not look */
 } QemuPointerResult;
