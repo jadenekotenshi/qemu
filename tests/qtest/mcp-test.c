@@ -531,6 +531,7 @@ typedef struct FakeGuest {
     Screen s;
     double gain;
     int accel;
+    int pkt_max;                /* counts of a packet past this are lost */
     bool caret;                 /* it blinks with every mouse packet */
     bool caret_on;
     bool hw;                    /* an ATI card's hardware cursor instead */
@@ -659,6 +660,10 @@ static void fake_packet(FakeGuest *g, const uint8_t *p)
 
     if (g->fx >= SCR_W / 2) {
         k *= 1 - g->loss;       /* busy there, as X over a window */
+    }
+    if (g->pkt_max) {           /* busy, it loses most of a big step */
+        dx = MAX(-g->pkt_max, MIN(g->pkt_max, dx));
+        dy = MAX(-g->pkt_max, MIN(g->pkt_max, dy));
     }
 
     g->fx = MAX(0, MIN(SCR_W - 1, g->fx + dx * k));
@@ -1004,6 +1009,78 @@ static void test_pointer_natural(void)
                    " 'y': 1, 'motion': 'direct', 'duration-ms': 100}}");
     g_assert(strstr(qdict_get_str(qdict_get_qdict(rsp, "error"), "desc"),
                     "duration-ms is for natural motion"));
+    qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
+ * On a guest that does not speed up big steps, natural motion goes
+ * about as fast as a hand, 16 counts each 20 ms tick, and keeps close
+ * to duration-ms.  It must not crawl a count a tick, 50 px a second.
+ */
+static void test_pointer_natural_fast(void)
+{
+    FakeGuest g;
+    QDict *rsp, *ret;
+
+    fake_init(&g, 1, 0);
+    fake_move(&g, 100, 100, 0, "steps of 16 counts");
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments': {'x': 600,"
+                   " 'y': 400, 'motion': 'natural', 'duration-ms': 600}}");
+    ret = qdict_get_qdict(rsp, "return");
+    g_test_message("580 px in %" PRId64 " moves of up to %" PRId64
+                   " counts: %s", qdict_get_int(ret, "steps"),
+                   qdict_get_int(ret, "step-px"),
+                   qdict_get_str(ret, "summary"));
+    g_assert_cmpint(qdict_get_int(ret, "step-px"), ==, 16);
+    g_assert_cmpint(qdict_get_int(ret, "steps"), >=, 20);
+    g_assert_cmpint(qdict_get_int(ret, "steps"), <=, 45);
+    g_assert_cmpint(abs(g.x - 600), <=, 3);
+    g_assert_cmpint(abs(g.y - 400), <=, 3);
+    qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
+ * A guest that turns busy after calibration and then loses most of a
+ * big step, as X does once xeyes runs: the looks before clicks find
+ * the motion lost and make the step smaller, and the clicks land close
+ * (the PS/2 mouse merges some hops into packets the guest cuts)
+ */
+static void test_pointer_busy(void)
+{
+    static const int to[][2] = {
+        { 560, 400 }, { 120, 300 }, { 600, 250 }, { 300, 100 }, { 80, 420 },
+    };
+    FakeGuest g;
+    QDict *rsp;
+    int i, step;
+
+    fake_init(&g, 1, 0);
+    fake_move(&g, 100, 100, 0, "steps of 16 counts");
+    g.pkt_max = 8;
+    for (i = 0; i < ARRAY_SIZE(to); i++) {
+        g_autofree char *cmd = g_strdup_printf("{'execute': 'mouse-click',"
+                                               " 'arguments': {'x': %d,"
+                                               " 'y': %d}}", to[i][0],
+                                               to[i][1]);
+
+        rsp = fake_run(&g, cmd);
+        g_test_message("click at %d,%d, the guest has %d,%d: %s", to[i][0],
+                       to[i][1], g.x, g.y,
+                       qdict_get_str(qdict_get_qdict(rsp, "return"),
+                                     "summary"));
+        g_assert_cmpint(abs(g.x - to[i][0]), <=, 4);
+        g_assert_cmpint(abs(g.y - to[i][1]), <=, 4);
+        qobject_unref(rsp);
+    }
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
+                   " {'x': 500, 'y': 300}}");
+    step = qdict_get_int(qdict_get_qdict(rsp, "return"), "step-px");
+    g_test_message("now steps of %d counts; the guest has %d,%d", step,
+                   g.x, g.y);
+    g_assert_cmpint(step, ==, 8);
+    g_assert_cmpint(abs(g.x - 500) + abs(g.y - 300), <=, 60);
     qobject_unref(rsp);
     screen_free(&g.s);
 }
@@ -5976,6 +6053,8 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/fast", test_pointer_fast);
     qtest_add_func("/mcp/pointer/accel", test_pointer_accel);
     qtest_add_func("/mcp/pointer/natural", test_pointer_natural);
+    qtest_add_func("/mcp/pointer/natural-fast", test_pointer_natural_fast);
+    qtest_add_func("/mcp/pointer/busy", test_pointer_busy);
     qtest_add_func("/mcp/pointer/natural-held", test_pointer_natural_held);
     if (qtest_has_device("ati-vga")) {
         qtest_add_func("/mcp/pointer/hw-cursor", test_pointer_hw_cursor);
