@@ -455,6 +455,26 @@ static void layout_check(uint32_t bg_a, uint32_t bg_b)
     screen_free(&s);
 }
 
+/* until none only takes the screenshot, at once */
+static void test_screen_none(void)
+{
+    Screen s;
+    QDict *rsp, *ret;
+
+    screen_init(&s);
+    rsp = qtest_qmp(s.qts, "{'execute': 'wait-screen', 'arguments':"
+                    " {'until': 'none'}}");
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(ret);
+    g_assert_cmpstr(qdict_get_str(ret, "summary"), ==, "no wait");
+    g_assert(qdict_get_bool(qdict_get_qdict(ret, "wait"), "matched"));
+    g_assert_cmpint(qdict_get_int(qdict_get_qdict(ret, "wait"),
+                                  "elapsed-ms"), <, 1000);
+    g_assert(qlist_size(qdict_get_qlist(ret, "images")) == 1);
+    qobject_unref(rsp);
+    screen_free(&s);
+}
+
 static void test_screen_layout(void)
 {
     layout_check(0x008080, 0x008080);
@@ -5809,6 +5829,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/screen/change", test_screen_change);
     qtest_add_func("/mcp/screen/blink", test_screen_blink);
     qtest_add_func("/mcp/screen/layout", test_screen_layout);
+    qtest_add_func("/mcp/screen/none", test_screen_none);
     if (qtest_has_device("bochs-display")) {
         qtest_add_func("/mcp/screen/text-none", test_screen_text_none);
     }

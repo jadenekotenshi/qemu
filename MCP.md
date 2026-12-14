@@ -180,6 +180,7 @@ Use these:
 | Wait for words on a text screen (a BIOS, a boot menu) | `wait-screen` until `text`, or a key's `then` with `wait: text` |
 | Wait until a menu line is chosen (highlighted) | `wait-screen` until `text` with `highlighted` |
 | Press keys, type, wait and look, several times, in one call | `steps` |
+| Look between two steps of a `steps` call, without waiting | `wait-screen` until `none` |
 | Wait for a VM to start, or to end | `vm-wait` until `up` or `gone` |
 | Wait for a VM to start again after a restart | `vm-wait` with `restarted` |
 | Wait until a guest service answers on a forwarded port | `vm-wait` until `port` |
