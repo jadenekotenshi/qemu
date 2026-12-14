@@ -550,7 +550,16 @@ typedef struct FakeGuest {
     double loss;                /* the right half loses this much motion */
     bool mark;                  /* a ruler mark follows the pointer's x */
     bool arrow;                 /* an arrow on a dithered desktop */
+    bool anim;                  /* a box that changes by itself, as ico */
+    int anim_frame;
+    int64_t anim_next;          /* us: when it changes next */
 } FakeGuest;
+
+#define ANIM_X          20      /* ... at the bottom left, away from moves */
+#define ANIM_Y          420
+#define ANIM_W          80
+#define ANIM_H          50
+#define ANIM_US         40000   /* 25 frames a second */
 
 /*
  * An arrow as X draws it, with its hotspot at the tip, 0,0: a white
@@ -853,6 +862,29 @@ static gpointer fake_reply(gpointer opaque)
  * lemu paces input on the guest's clock, which moves only when the
  * test steps it.
  */
+/* The next frame of the animation, when it is due */
+static void fake_anim(FakeGuest *g)
+{
+    uint32_t row[ANIM_W];
+    int64_t now = g_get_monotonic_time();
+    int x, y;
+
+    if (!g->anim || now < g->anim_next) {
+        return;
+    }
+    g->anim_next = now + ANIM_US;
+    g->anim_frame++;
+    for (y = 0; y < ANIM_H; y++) {
+        for (x = 0; x < ANIM_W; x++) {
+            row[x] = (x + y + g->anim_frame * 3) / 4 % 2 ?
+                     cpu_to_le32(0xffffff) : 0;
+        }
+        qpci_memwrite(g->s.dev, g->s.lfb,
+                      ((ANIM_Y + y) * SCR_W + ANIM_X) * 4, row,
+                      sizeof(row));
+    }
+}
+
 static QDict *fake_run(FakeGuest *g, const char *cmd)
 {
     GThread *t;
@@ -861,6 +893,7 @@ static QDict *fake_run(FakeGuest *g, const char *cmd)
     qtest_qmp_send_raw(g->s.qts, "%s", cmd);
     t = g_thread_new("mcp-reply", fake_reply, g);
     while (!g_atomic_pointer_get(&g->reply)) {
+        fake_anim(g);
         if (!fake_poll(g)) {
             qtest_clock_step(g->s.qts, SCALE_MS);
         }
@@ -1407,6 +1440,48 @@ static void test_pointer_look_on_way(void)
                    " {'action': 'up'}}");
     g_assert(qdict_haskey(rsp, "return"));
     qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
+ * An animation on the screen, as ico, changes while a look waits for a
+ * still screen: the looks must see it is not the pointer, and still
+ * find the pointer as the guest loses motion.  Later looks know it from
+ * the first, and wait less.
+ */
+static void test_pointer_look_anim(void)
+{
+    static const int to[][2] = {
+        { 500, 300 }, { 420, 120 }, { 600, 380 }, { 380, 260 },
+        { 560, 160 },
+    };
+    FakeGuest g;
+    int i, looked = 0;
+
+    fake_init(&g, 0.99, 0);
+    fake_move(&g, 100, 100, 1, "steps of 16 counts");
+    g.anim = true;
+    g.loss = 0.25;
+    for (i = 0; i < ARRAY_SIZE(to); i++) {
+        g_autofree char *cmd = g_strdup_printf("{'execute': 'mouse-move',"
+                                               " 'arguments': {'x': %d,"
+                                               " 'y': %d, 'motion':"
+                                               " 'natural'}}", to[i][0],
+                                               to[i][1]);
+        QDict *rsp = fake_run(&g, cmd), *ret;
+        const char *summary;
+
+        ret = qdict_get_qdict(rsp, "return");
+        summary = qdict_get_str(ret, "summary");
+        g_test_message("to %d,%d in %" PRId64 " ms, the guest has %d,%d: %s",
+                       to[i][0], to[i][1], qdict_get_int(ret, "elapsed-ms"),
+                       g.x, g.y, summary);
+        looked += !!strstr(summary, "looked where the pointer was");
+        g_assert_cmpint(abs(g.x - to[i][0]), <=, 6);
+        g_assert_cmpint(abs(g.y - to[i][1]), <=, 6);
+        qobject_unref(rsp);
+    }
+    g_assert_cmpint(looked, >=, 3);
     screen_free(&g.s);
 }
 
@@ -6403,6 +6478,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/natural-held", test_pointer_natural_held);
     qtest_add_func("/mcp/pointer/look-stirred", test_pointer_look_stirred);
     qtest_add_func("/mcp/pointer/told", test_pointer_told);
+    qtest_add_func("/mcp/pointer/look-anim", test_pointer_look_anim);
     qtest_add_func("/mcp/pointer/look-on-way", test_pointer_look_on_way);
     if (qtest_has_device("ati-vga")) {
         qtest_add_func("/mcp/pointer/hw-cursor", test_pointer_hw_cursor);

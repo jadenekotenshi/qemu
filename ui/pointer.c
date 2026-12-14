@@ -175,6 +175,12 @@ typedef struct QemuPointer {
     double lose;
     /* a click or a key since the last look: the guest may be busy */
     bool stirred;
+    /*
+     * looks: when each POINTER_CELL cell last moved by itself, as ico
+     * or a clock (0: never), so the next look knows it at once
+     */
+    int64_t *anim_ms;
+    size_t anim_cells;
     QLIST_ENTRY(QemuPointer) node;
 } QemuPointer;
 
@@ -926,6 +932,8 @@ static bool coroutine_fn pointer_co_absolute(QemuPointer *p,
 #define POINTER_SHIFT_MAX       96      /* px the wiggle may move the pointer */
 #define POINTER_MOVED_MIN       4       /* pixels that must move with it */
 #define POINTER_DRAW_MAX_MS     1000    /* a busy guest may draw this late */
+#define POINTER_DRAWN_AROUND_PX 32      /* a look waits for a change this far
+                                           past where the pointer may be */
 #define POINTER_DRAW_POLL_MS    10
 #define POINTER_DRAWN_MAX_MS    120     /* drawing the pointer takes less */
 #define POINTER_SHIFT_LO        0.2     /* of the wiggle's px: guests lose */
@@ -936,6 +944,11 @@ static bool coroutine_fn pointer_co_absolute(QemuPointer *p,
 #define POINTER_STILL_MAX_MS    1000    /* ... hold still, up to this long */
 #define POINTER_ANIM_TIMES      3       /* a part that changed in this many
                                            of the looks is an animation */
+#define POINTER_ANIM_KEEP_MS    4000    /* ... and stays one this long */
+#define POINTER_STILL_AROUND_PX 64      /* a look waits for no change further
+                                           than this past where the pointer
+                                           may be: it cannot take it for
+                                           the pointer */
 #define POINTER_SYMMETRIC       0.6     /* of the image matches its mirror */
 #define POINTER_CENTRED         0.12    /* its weight off the middle, at most */
 #define POINTER_EDGE_PX         1.5     /* its margins differ from their mirror
@@ -1475,6 +1488,41 @@ static bool pointer_same_screen(pixman_image_t *a, pixman_image_t *b)
     return true;
 }
 
+/* A part of the screen, in px: x0, y0 in it, x1, y1 not */
+typedef struct PointerBox {
+    int x0, y0, x1, y1;
+} PointerBox;
+
+/* @a and @b are the same in @box, or all over without one */
+static bool pointer_same_in(pixman_image_t *a, pixman_image_t *b,
+                            const PointerBox *box)
+{
+    int w = pixman_image_get_width(a), h = pixman_image_get_height(a);
+    int sa = pixman_image_get_stride(a) / 4;
+    int sb = pixman_image_get_stride(b) / 4;
+    uint32_t *da = pixman_image_get_data(a), *db = pixman_image_get_data(b);
+    int x, y, x0, y0, x1, y1;
+
+    if (!box) {
+        return pointer_same_screen(a, b);
+    }
+    if (w != pixman_image_get_width(b) || h != pixman_image_get_height(b)) {
+        return false;
+    }
+    x0 = MAX(0, box->x0);
+    y0 = MAX(0, box->y0);
+    x1 = MIN(w, box->x1);
+    y1 = MIN(h, box->y1);
+    for (y = y0; y < y1; y++) {
+        for (x = x0; x < x1; x++) {
+            if ((da[y * sa + x] ^ db[y * sb + x]) & 0xffffff) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 /*
  * After a move of the mouse, take the screen as soon as it
  * differs from @ref (the screen before) and holds still for a moment,
@@ -1484,11 +1532,12 @@ static bool pointer_same_screen(pixman_image_t *a, pixman_image_t *b)
  * so a little later, and its redraw could hide the pointer's move.  A
  * guest that is busy, as X can be over a window, may draw the pointer a
  * good while later.  After @max_ms without a change, the screen as it
- * is.
+ * is.  With @box, only changes in it count: where the pointer may be,
+ * as other things, as ico, change all the time.
  */
 static pixman_image_t *coroutine_fn
 pointer_co_drawn(QemuInputCtx *ctx, QemuConsole *con, pixman_image_t *ref,
-                 int max_ms, Error **errp)
+                 const PointerBox *box, int max_ms, Error **errp)
 {
     int64_t end = qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + max_ms;
 
@@ -1506,7 +1555,7 @@ pointer_co_drawn(QemuInputCtx *ctx, QemuConsole *con, pixman_image_t *ref,
         if (!img) {
             return NULL;
         }
-        changed = !pointer_same_screen(img, ref);
+        changed = !pointer_same_in(img, ref, box);
         if (!changed && qemu_clock_get_ms(QEMU_CLOCK_REALTIME) < end) {
             pixman_image_unref(img);
             continue;
@@ -1527,7 +1576,7 @@ pointer_co_drawn(QemuInputCtx *ctx, QemuConsole *con, pixman_image_t *ref,
                 return NULL;
             }
             next = qemu_console_co_capture(con, NULL, 1.0, errp);
-            if (!next || pointer_same_screen(img, next) ||
+            if (!next || pointer_same_in(img, next, box) ||
                 qemu_clock_get_ms(QEMU_CLOCK_REALTIME) >= end) {
                 pixman_image_unref(img);
                 return next;
@@ -1559,7 +1608,7 @@ pointer_co_nudge(QemuInputCtx *ctx, QemuConsole *con, int dx, int dy,
     if (!qemu_input_co_run(ctx, b, errp)) {
         return NULL;
     }
-    return pointer_co_drawn(ctx, con, ref, max_ms, errp);
+    return pointer_co_drawn(ctx, con, ref, NULL, max_ms, errp);
 }
 
 /*
@@ -1571,12 +1620,17 @@ pointer_co_nudge(QemuInputCtx *ctx, QemuConsole *con, int dx, int dy,
  * change at the end, one byte a POINTER_CELL cell (NULL if none).  The
  * pointer, which a busy guest may still be moving, slowly, is not one
  * of them: changes within @near_r px of @near_x, @near_y, where it may
- * be, never are.
+ * be, never are, and changes further than POINTER_STILL_AROUND_PX past
+ * that do not count at all: a look does not take them for the pointer.
+ * @known, if given, marks the cells that earlier looks saw move by
+ * itself: they count as animations from the start.
  */
 static pixman_image_t *coroutine_fn pointer_co_still(QemuInputCtx *ctx,
                                                      QemuConsole *con,
                                                      int max_ms,
                                                      uint8_t **busy,
+                                                     const uint8_t *known,
+                                                     size_t known_cells,
                                                      int near_x, int near_y,
                                                      int near_r,
                                                      Error **errp)
@@ -1618,6 +1672,9 @@ static pixman_image_t *coroutine_fn pointer_co_still(QemuInputCtx *ctx,
                 count = g_new0(uint8_t, n);
                 last = g_new0(uint8_t, n);
                 cells = n;
+                for (i = 0; known && known_cells == n && i < n; i++) {
+                    count[i] = known[i] ? POINTER_ANIM_TIMES : 0;
+                }
             }
             memset(last, 0, cells);
             pointer_mark_busy(last, a, b);
@@ -1626,13 +1683,18 @@ static pixman_image_t *coroutine_fn pointer_co_still(QemuInputCtx *ctx,
                 int cx = (int)(i % gw) * POINTER_CELL + POINTER_CELL / 2;
                 int cy = (int)(i / gw) * POINTER_CELL + POINTER_CELL / 2;
 
-                if (abs(cx - near_x) <= near_r + POINTER_CELL &&
-                    abs(cy - near_y) <= near_r + POINTER_CELL) {
+                int ax = abs(cx - near_x), ay = abs(cy - near_y);
+
+                if (ax <= near_r + POINTER_CELL &&
+                    ay <= near_r + POINTER_CELL) {
                     count[i] = 0;       /* the pointer may be here */
                 }
                 if (last[i]) {
                     count[i] = MIN(255, count[i] + 1);
-                    only = only && count[i] >= POINTER_ANIM_TIMES;
+                    only = only &&
+                           (count[i] >= POINTER_ANIM_TIMES ||
+                            ax > near_r + POINTER_STILL_AROUND_PX ||
+                            ay > near_r + POINTER_STILL_AROUND_PX);
                 }
             }
         }
@@ -1723,8 +1785,8 @@ static bool coroutine_fn pointer_co_find(QemuConsole *con, QemuInputCtx *ctx,
         rev = (PointerRange) { -fwd.x_hi, -fwd.x_lo, -fwd.y_hi, -fwd.y_lo,
                                fwd.ratio };
 
-        before = pointer_co_still(ctx, con, POINTER_STILL_MAX_MS, NULL, 0, 0,
-                                  0, errp);
+        before = pointer_co_still(ctx, con, POINTER_STILL_MAX_MS, NULL, NULL,
+                                  0, 0, 0, 0, errp);
         if (!before) {
             return false;
         }
@@ -2162,6 +2224,57 @@ static void pointer_look_range(double e, int *lo, int *hi)
  * *@offx, *@offy.  @g's
  * batch is sent; on success it has a new one for what comes next.
  */
+static size_t pointer_cells(QemuPointer *p)
+{
+    return (size_t)DIV_ROUND_UP(p->fb_w, POINTER_CELL) *
+           DIV_ROUND_UP(p->fb_h, POINTER_CELL);
+}
+
+/* The cells that moved by themselves lately, or NULL if none */
+static uint8_t *pointer_anim_known(QemuPointer *p)
+{
+    int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
+    uint8_t *known = NULL;
+    size_t i;
+
+    if (p->anim_cells != pointer_cells(p)) {
+        return NULL;
+    }
+    for (i = 0; i < p->anim_cells; i++) {
+        if (p->anim_ms[i] && now - p->anim_ms[i] < POINTER_ANIM_KEEP_MS) {
+            if (!known) {
+                known = g_new0(uint8_t, p->anim_cells);
+            }
+            known[i] = 1;
+        }
+    }
+    return known;
+}
+
+/* A look saw the cells in @busy move by themselves, on screen @img */
+static void pointer_anim_note(QemuPointer *p, const uint8_t *busy,
+                              pixman_image_t *img)
+{
+    int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
+    size_t i, n = (size_t)DIV_ROUND_UP(pixman_image_get_width(img),
+                                       POINTER_CELL) *
+                  DIV_ROUND_UP(pixman_image_get_height(img), POINTER_CELL);
+
+    if (!busy) {
+        return;
+    }
+    if (p->anim_cells != n) {
+        g_free(p->anim_ms);
+        p->anim_ms = g_new0(int64_t, n);
+        p->anim_cells = n;
+    }
+    for (i = 0; i < n; i++) {
+        if (busy[i]) {
+            p->anim_ms[i] = now;
+        }
+    }
+}
+
 static bool coroutine_fn pointer_co_look_part(QemuPointer *p,
                                               QemuInputCtx *ctx,
                                               PointerGlide *g, int t_stop,
@@ -2174,10 +2287,13 @@ static bool coroutine_fn pointer_co_look_part(QemuPointer *p,
     g_autoptr(pixman_image_t) after = NULL;
     g_autofree uint8_t *busy = NULL;
     g_autofree uint8_t *busy_b = NULL;
+    g_autofree uint8_t *known = pointer_anim_known(p);
+    size_t cells = pointer_cells(p);
     PointerRange r = { 0 };
+    PointerBox box;
     PointerMoved m;
     char why[160];
-    int sx, sy, bx, by;
+    int sx, sy, bx, by, around;
     double vx, vy;
 
     *found = false;
@@ -2192,8 +2308,9 @@ static bool coroutine_fn pointer_co_look_part(QemuPointer *p,
     bx = (int)lround(g->fx + sx * g->gx);
     by = (int)lround(g->fy + sy * g->gy);
     travel += abs(bx - g->fx) + abs(by - g->fy);
-    before = pointer_co_still(ctx, p->con, POINTER_LOOK_STILL_MS, &busy, bx,
-                              by, pointer_near_r(travel), errp);
+    before = pointer_co_still(ctx, p->con, POINTER_LOOK_STILL_MS, &busy,
+                              known, cells, bx, by, pointer_near_r(travel),
+                              errp);
     if (!before) {
         return false;
     }
@@ -2213,12 +2330,23 @@ static bool coroutine_fn pointer_co_look_part(QemuPointer *p,
         g->b = qemu_input_batch_new(p->con);
         return true;
     }
-    /* once the guest draws the part, and has drawn all of it */
-    after = pointer_co_drawn(ctx, p->con, before, POINTER_DRAW_MAX_MS, errp);
+    /*
+     * once the guest draws the part, and has drawn all of it, where the
+     * pointer may be: a busy guest may move it late
+     */
+    around = pointer_near_r(travel) + POINTER_DRAWN_AROUND_PX;
+    box = (PointerBox) {
+        .x0 = (int)lround(bx + MIN(0, vx)) - around,
+        .y0 = (int)lround(by + MIN(0, vy)) - around,
+        .x1 = (int)lround(bx + MAX(0, vx)) + around + 1,
+        .y1 = (int)lround(by + MAX(0, vy)) + around + 1,
+    };
+    after = pointer_co_drawn(ctx, p->con, before, &box, POINTER_DRAW_MAX_MS,
+                             errp);
     if (after) {
         pixman_image_unref(after);
         after = pointer_co_still(ctx, p->con, POINTER_LOOK_STILL_MS,
-                                 &busy_b, (int)lround(bx + vx),
+                                 &busy_b, known, cells, (int)lround(bx + vx),
                                  (int)lround(by + vy), pointer_near_r(travel),
                                  errp);
     }
@@ -2226,6 +2354,8 @@ static bool coroutine_fn pointer_co_look_part(QemuPointer *p,
         return false;
     }
     g->b = qemu_input_batch_new(p->con);
+    pointer_anim_note(p, busy, before);
+    pointer_anim_note(p, busy_b, after);
     /* what moves by itself is not the pointer */
     if (busy && busy_b &&
         pixman_image_get_width(before) == pixman_image_get_width(after) &&
