@@ -1,6 +1,9 @@
 config ESCC
     bool
 
+config SAB82532
+    bool
+
 config HTIF
     bool
 
