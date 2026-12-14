@@ -39,7 +39,7 @@ its CD as on QEMU (OpenBIOS).
   Ultra 5 with nothing plugged in: OpenBoot says `Keyboard not present.
   Using ttya for input and output.` and Solaris uses ttya too.
 - Times on an Apple M-series Mac, POST included: to the CDE login
-  Solaris 7 and 8 in about 1.5 minutes, Solaris 10 in about 5; Solaris 9
+  Solaris 7 and 8 in about 1.5 minutes, Solaris 10 in about 4; Solaris 9
   to the ttya login in about 40 s.
 
 ### The board under OpenBoot

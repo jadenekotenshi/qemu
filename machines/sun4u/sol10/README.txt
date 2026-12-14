@@ -22,6 +22,7 @@ Installed:
 /usr/local/bin, /opt/sfw/bin, /opt/SUNWspro/bin and /usr/ccs/bin are on everyone's PATH (/etc/profile, /etc/.login and CDE).
 Network is QEMU user mode NAT: hme0 gets 10.0.2.15 by DHCP, gateway 10.0.2.2, DNS 10.0.2.3.
 CD-ROM: CD=/full/path/file.iso ./run.sh puts a CD on the IDE secondary master (c0t2d0). The volume manager mounts it on /cdrom.
+Turned off so that Solaris boots faster and then idles: the Java Web Console, WBEM, Oracle Configuration Manager, service tag registration, the SNMP and DMI agents and the PPD cache update. svcadm enable NAME turns one on again (svcs -a lists them).
 Run init 5 as root: Solaris powers off and QEMU exits.
 macOS: if the binary is blocked, run xattr -cr . in this folder.
 
