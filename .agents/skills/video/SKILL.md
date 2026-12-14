@@ -61,14 +61,17 @@ People move and size windows so the screen looks tidy:
   knows where to look.
 - **Size to the content:** a terminal 80x24 or bigger, an editor tall
   enough for the code; no empty half-screen windows.
+- **Find the windows to the pixel** with `screen-layout`, if your lemu
+  has it: it lists each window, whether windows overlap, what touches
+  the screen edge, and the free areas of the desktop for the next one.
 - **Move it like a person:** drag the title bar (`mouse-drag`), resize
   from the bottom-right corner. A window manager that shows an outline
   while dragging is fine.
 - **Off camera:** if the guest can place windows itself (X
   `-geometry`, `.Xdefaults`, saved window positions), set that before
   the take.
-- After the layout, take a screenshot and check: nothing overlaps,
-  nothing cut off at an edge.
+- After the layout, check with `screen-layout` or a screenshot: nothing
+  overlaps, nothing cut off at an edge.
 
 ## 4. Pacing
 
