@@ -176,6 +176,12 @@ typedef struct QemuPointer {
     /* a click or a key since the last look: the guest may be busy */
     bool stirred;
     /*
+     * what the guest made of the part the last look saw, as a part of
+     * it (1: all), or 0 if that look saw nothing: what it makes of the
+     * next few px there
+     */
+    double look_got;
+    /*
      * looks: when each POINTER_CELL cell last moved by itself, as ico
      * or a clock (0: never), so the next look knows it at once
      */
@@ -480,9 +486,9 @@ static void pointer_path_correct(PointerPath *pp, double x1, double y1)
         return;
     }
     pointer_path_add(pp, x1, y1,
-                     (int)((100 + 70 * log2(1 + e / 6)) *
-                           pointer_rand_in(0.8, 1.35)),
-                     (int)pointer_rand_in(20, 110),
+                     (int)((80 + 55 * log2(1 + e / 6)) *
+                           pointer_rand_in(0.8, 1.25)),
+                     (int)pointer_rand_in(20, 90),
                      pointer_gauss() * 0.08, false);
 }
 
@@ -2193,6 +2199,8 @@ static void pointer_cap_step(QemuPointer *p, int travel, int off);
 #define POINTER_LOOK_DONE_PX    3       /* this near after a look: go on */
 #define POINTER_LOOK_MIN_LEG    24      /* px of a move that looks at all */
 #define POINTER_LOOK_SLACK      2       /* px off that a look takes as on */
+#define POINTER_LOOK_QUICK_PX   2.5     /* after a look, the rest goes without
+                                           another when it loses less */
 
 /*
  * The range of a move by @e px on one axis: the way it goes, less what
@@ -2297,6 +2305,7 @@ static bool coroutine_fn pointer_co_look_part(QemuPointer *p,
     double vx, vy;
 
     *found = false;
+    p->look_got = 0;
     pointer_glide_run(g, t_stop, false);
     if (!qemu_input_co_run(ctx, g->b, errp)) {
         g->b = NULL;
@@ -2382,6 +2391,7 @@ static bool coroutine_fn pointer_co_look_part(QemuPointer *p,
         return true;
     }
     *found = true;
+    p->look_got = (m.dx * vx + m.dy * vy) / (vx * vx + vy * vy);
     *fx = MAX(0, MIN(g->w - 1, m.hx + m.dx));
     *fy = MAX(0, MIN(g->h - 1, m.hy + m.dy));
     *offx = m.hx - bx;
@@ -2505,7 +2515,11 @@ static void pointer_way_learn(QemuPointer *p, int k, int fx, int fy, int tx,
  * is on the way, as a person's eyes follow it, and lands though the
  * guest loses motion; no wiggle shows.  A long one: the primary
  * submovement, a stop, then the correction, and lemu finds the pointer
- * in what moved with that.  Then it homes in, as a person does: it
+ * in what moved with that.  When that look saw it near, and the guest
+ * made almost all of that correction, the rest goes in one quick
+ * correction, with no look: it loses too little of it to miss, and a
+ * person's hand does not stop twice.  Else it homes in, as a person
+ * does: it
  * stops a few px before the target and looks at what moves with the
  * last few px, slowly, in the window the target is in, where the
  * pointer has the shape it has there; from where it saw the pointer it
@@ -2594,6 +2608,16 @@ static bool coroutine_fn pointer_co_glide_look(QemuPointer *p,
 
         d = hypot(x - cx, y - cy);
         if (!unsure && d < POINTER_LOOK_DONE_PX) {
+            break;
+        }
+        if (counted && !unsure && d < 2 * POINTER_LOOK_NUDGE &&
+            p->look_got > 0 &&
+            MAX(p->lose, fabs(1 - p->look_got)) * d <
+            POINTER_LOOK_QUICK_PX) {
+            /*
+             * a look saw it near: the rest in one quick correction, as a
+             * person's, since the guest loses too little of it to miss
+             */
             break;
         }
         if (unsure) {

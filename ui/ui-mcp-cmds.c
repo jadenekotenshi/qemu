@@ -1616,7 +1616,7 @@ static bool coroutine_fn mcp_co_human_react(QemuConsole *con,
         (abs(px - x) <= 2 && abs(py - y) <= 2)) {
         return true;
     }
-    if (!mcp_co_sleep(ctx, mcp_human_ms(120, 380))) {
+    if (!mcp_co_sleep(ctx, mcp_human_ms(100, 300))) {
         error_setg(errp, "cancelled");
         return false;
     }
