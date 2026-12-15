@@ -981,6 +981,8 @@ static bool coroutine_fn pointer_co_absolute(QemuPointer *p,
 #define POINTER_DIAG_DEG        12      /* an X's stroke runs this near 45
                                            degrees, in a box ... */
 #define POINTER_DIAG_BOX        1.5     /* ... no longer one way than this */
+#define POINTER_STROKE_ENDS     0.6     /* its ends as wide, this near */
+#define POINTER_TIP_ROWS        3       /* an arrow's tip: in its top rows */
 #define POINTER_BAR_BAND        3       /* px from its edge a bar is in */
 #define POINTER_BAR_PART        0.9     /* of that side a bar runs along */
 #define POINTER_BAR_MIN         10      /* px: the shortest side with one */
@@ -1428,6 +1430,54 @@ static bool pointer_bars(const PointerDiff *d, int ox, int oy, int ow,
 }
 
 /*
+ * Is mask @m (@w wide) in @mx0,@my0-@mx1,@my1 about as wide across its
+ * axis, at angle @t through @cx,@cy, at its two ends, the thirds of its
+ * length at either end?  A stroke is, while an arrow's head is two or
+ * three times as wide as its tail.
+ */
+static bool pointer_mask_ends_across(const uint8_t *m, int w, int mx0,
+                                     int my0, int mx1, int my1, double cx,
+                                     double cy, double t)
+{
+    double c = cos(t), s = sin(t), pmin = INFINITY, pmax = -INFINITY;
+    double qmin[2] = { INFINITY, INFINITY };
+    double qmax[2] = { -INFINITY, -INFINITY };
+    double third, wa, wb;
+    int x, y, e;
+
+    for (y = my0; y <= my1; y++) {
+        for (x = mx0; x <= mx1; x++) {
+            if (m[y * w + x]) {
+                double p = (x - cx) * c + (y - cy) * s;
+
+                pmin = MIN(pmin, p);
+                pmax = MAX(pmax, p);
+            }
+        }
+    }
+    third = (pmax - pmin) / 3;
+    for (y = my0; y <= my1; y++) {
+        for (x = mx0; x <= mx1; x++) {
+            double p = (x - cx) * c + (y - cy) * s;
+            double q = (y - cy) * c - (x - cx) * s;
+
+            if (!m[y * w + x] || (p > pmin + third && p < pmax - third)) {
+                continue;
+            }
+            e = p >= pmax - third;
+            qmin[e] = MIN(qmin[e], q);
+            qmax[e] = MAX(qmax[e], q);
+        }
+    }
+    if (qmax[0] < qmin[0] || qmax[1] < qmin[1]) {
+        return false;
+    }
+    wa = qmax[0] - qmin[0] + 1;
+    wb = qmax[1] - qmin[1] + 1;
+    return MIN(wa, wb) >= MAX(wa, wb) * POINTER_STROKE_ENDS;
+}
+
+/*
  * Where in the old pointer image, the pixels of @x0,@y0-@x1,@y1 that
  * moved by @dx,@dy, is its hotspot?  A pointer whose weight is in the
  * middle and that matches its mirror images both ways (an X, an
@@ -1439,8 +1489,9 @@ static bool pointer_bars(const PointerDiff *d, int ox, int oy, int ow,
  * else at the tip of an arrow that points straight up, down or
  * sideways, as the resize pointer at the top of a window frame whose
  * bar has the frame's colour.  Else take the top-left
- * corner, the tip of an arrow, unless it is a resize pointer (*@bar,
- * see pointer_bars()).  Pixels of the pointer that have the
+ * corner, the tip of an arrow, or the top-right one when the image's
+ * top rows lie at its right, the tip of X's own arrow, unless it is a
+ * resize pointer (*@bar, see pointer_bars()).  Pixels of the pointer that have the
  * colour of the desktop under them do not show, and a patterned
  * desktop hides them in a pattern, so a mirrored pixel may match one
  * next to it.
@@ -1522,18 +1573,21 @@ static void pointer_hotspot(const PointerDiff *d, int x0, int y0, int x1,
     if (!apart) {
         /*
          * one stroke of an X runs at 45 degrees, corner to corner of a
-         * square: the band along the steep edge of an arrow that moved
-         * sideways, which matches itself turned half round as well,
-         * does not
+         * square, and is as wide at its two ends: the band along the
+         * steep edge of an arrow that moved sideways, which matches
+         * itself turned half round as well, does not, nor X's own
+         * arrow, which points up and to the right
          */
         double mx = sx / n - x0, my = sy / n - y0;
         double cxx = sxx / n - mx * mx, cyy = syy / n - my * my;
         double cxy = sxy / n - mx * my;
-        double t = 0.5 * atan2(2 * cxy, cxx - cyy) * 180 / M_PI;
+        double t = 0.5 * atan2(2 * cxy, cxx - cyy);
         double bw = mx1 - mx0 + 1, bh = my1 - my0 + 1;
 
-        diag = fabs(fabs(t) - 45) <= POINTER_DIAG_DEG &&
-               bw <= bh * POINTER_DIAG_BOX && bh <= bw * POINTER_DIAG_BOX;
+        diag = fabs(fabs(t) * 180 / M_PI - 45) <= POINTER_DIAG_DEG &&
+               bw <= bh * POINTER_DIAG_BOX && bh <= bw * POINTER_DIAG_BOX &&
+               pointer_mask_ends_across(m, w, mx0 - x0, my0 - y0, mx1 - x0,
+                                        my1 - y0, mx, my, t);
     }
     /*
      * half round: one stroke of an X matches itself turned better than
@@ -1577,7 +1631,28 @@ static void pointer_hotspot(const PointerDiff *d, int x0, int y0, int x1,
                pointer_bars(d, ox, oy, ow, oh, dx, dy, m, w, x0, y0, lr, tb,
                             hx, hy);
     }
-    if (*bar || lr == tb) {
+    if (*bar) {
+        return;
+    }
+    if (lr == tb) {
+        /*
+         * an arrow: its tip is the top-left corner, or the top-right
+         * one of X's own arrow, which points up and to the right, as in
+         * X's menus.  Then its top rows lie at the right.
+         */
+        int tx0 = mx1, tx1 = mx0;
+
+        for (y = my0; y <= MIN(my1, my0 + POINTER_TIP_ROWS - 1); y++) {
+            for (x = mx0; x <= mx1; x++) {
+                if (m[(y - y0) * w + x - x0]) {
+                    tx0 = MIN(tx0, x);
+                    tx1 = MAX(tx1, x);
+                }
+            }
+        }
+        if (tx0 - mx0 > mx1 - tx1) {
+            *hx = tx1;
+        }
         return;
     }
     *side = true;
