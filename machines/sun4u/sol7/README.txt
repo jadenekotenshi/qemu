@@ -10,6 +10,7 @@ Keyboard and mouse: a Sun type 5 keyboard (US layout) and a Sun mouse. Click in 
 Installed:
 - Solaris 7 11/99 with the Recommended patch cluster (kernel Generic_106541-44).
 - 70 SunFreeware packages in /usr/local: GCC 3.4.6, bash 4.1, Perl 5.12.3, Vim 7.3, OpenSSH 5.6, OpenSSL, curl, wget, rsync, screen, sudo, zsh, GNU make, binutils, gdb, autoconf, automake, libtool, bison, flex, mutt, lynx and more.
+- /dev/random and /dev/urandom from ANDIrand 0.7 (Andreas Maier), which OpenSSL and OpenSSH need: Solaris 7 has none.
 - Java 2 SDK 1.4.2 in /usr/java.
 - The Supplement CD: OpenGL, Java 3D, SunForum, PC file viewer, ShowMe TV and SunVTS.
 - StarOffice 5.2 (soffice).
