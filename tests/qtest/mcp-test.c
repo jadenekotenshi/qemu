@@ -561,6 +561,7 @@ typedef struct FakeGuest {
     bool menu;                  /* a menu whose row under the pointer is
                                    shown inverted, with the arrow */
     int menu_row;               /* ... that row, or -1 */
+    int menu_flips;             /* ... how often it changed */
     bool eyes;                  /* xeyes: pupils that look at the pointer */
     int ex, ey;                 /* ... where they look */
     bool anim;                  /* a box that changes by itself, as ico */
@@ -954,6 +955,7 @@ static void fake_draw(FakeGuest *g, int nx, int ny)
             }
         }
         g->menu_row = fake_menu_row(nx, ny);
+        g->menu_flips++;
     }
     rows = g_new0(uint32_t, SCR_W * (bottom - top));
 
@@ -1623,6 +1625,49 @@ static void test_pointer_menu(void)
                        MENU_Y0 + rows[i] * MENU_ROW + MENU_ROW / 2,
                        ", 'motion': 'natural'", MENU_ROW / 2 - 2, NULL);
         g_assert_cmpint(g.menu_row, ==, rows[i]);
+    }
+    rsp = fake_run(&g, "{'execute': 'mouse-button', 'arguments':"
+                   " {'action': 'up'}}");
+    g_assert(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
+ * X's own menus show X's arrow, which points up and to the right.  A
+ * held move onto a row, then along it to open a cascade, as in mwm's
+ * root menu, on a guest that loses a quarter of each move, must never
+ * leave the row: each time the lit row changes, Motif takes the
+ * cascade down.
+ */
+static void test_pointer_rmenu(void)
+{
+    static const int rows[] = { 9, 3, 16, 21, 6, 12 };
+    FakeGuest g;
+    QDict *rsp;
+    int i, y;
+
+    fake_init(&g, 1, 0);
+    g.menu = true;
+    g.rarrow = true;
+    g.menu_row = -1;
+    fake_draw(&g, g.x, g.y);
+    fake_move(&g, 450, MENU_Y0 + MENU_ROW / 2, 0, NULL);
+    rsp = fake_run(&g, "{'execute': 'mouse-button', 'arguments':"
+                   " {'action': 'down'}}");
+    g_assert(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
+    g.loss = 0.25;
+    for (i = 0; i < ARRAY_SIZE(rows); i++) {
+        y = MENU_Y0 + rows[i] * MENU_ROW + MENU_ROW / 2;
+        fake_move_opts(&g, i % 2 ? 560 : 440, y, ", 'motion': 'natural'",
+                       MENU_ROW / 2 - 2, NULL);
+        g_assert_cmpint(g.menu_row, ==, rows[i]);
+        g.menu_flips = 0;
+        fake_move_opts(&g, i % 2 ? 440 : 560, y, ", 'motion': 'natural'",
+                       MENU_ROW / 2 - 2, NULL);
+        g_assert_cmpint(g.menu_row, ==, rows[i]);
+        g_assert_cmpint(g.menu_flips, ==, 0);
     }
     rsp = fake_run(&g, "{'execute': 'mouse-button', 'arguments':"
                    " {'action': 'up'}}");
@@ -7067,6 +7112,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/frame", test_pointer_frame);
     qtest_add_func("/mcp/pointer/eyes", test_pointer_eyes);
     qtest_add_func("/mcp/pointer/menu", test_pointer_menu);
+    qtest_add_func("/mcp/pointer/rmenu", test_pointer_rmenu);
     qtest_add_func("/mcp/pointer/here", test_pointer_here);
     qtest_add_func("/mcp/pointer/fast", test_pointer_fast);
     qtest_add_func("/mcp/pointer/accel", test_pointer_accel);
