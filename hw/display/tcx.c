@@ -924,10 +924,14 @@ static void tcx_realize(DeviceState *dev, Error **errp)
                  * board.  The FCode's own 24 bit branch does not run under
                  * the Sun ROM, so just rename the property.
                  */
-                uint8_t *q = memmem(rom, len, "tcx-8-bit", 9);
+                gsize i;
 
-                if (q) {
-                    q[8] = 'x';
+                /* No memmem(): Windows does not have it. */
+                for (i = 0; i + 9 <= len; i++) {
+                    if (!memcmp(rom + i, "tcx-8-bit", 9)) {
+                        rom[i + 8] = 'x';
+                        break;
+                    }
                 }
             }
             tcx_fix_fcode_checksum(rom, len);
