@@ -61,7 +61,9 @@ struct SunSXState {
     MemoryRegion window;
     uint32_t regs[SX_REG_SIZE / 4]; /* control registers */
     uint32_t r[SX_NREGS];           /* the SX register file */
-    unsigned ld_regs;               /* registers the last load filled */
+    uint32_t ld_regs;               /* registers the last load filled */
+    uint32_t rop_tail;              /* a ROP whose registers 16.. may be due */
+    uint32_t rop_tail_cnt;          /* how many of them */
 };
 
 static inline uint32_t *sx_reg(SunSXState *s, unsigned n)
@@ -446,9 +448,10 @@ static void sx_mem_insn(SunSXState *s, hwaddr base, uint32_t insn)
 
 /* ---- ALU instructions ----------------------------------------------- */
 
-static void sx_rop_insn(SunSXState *s, uint32_t insn)
+/* registers first .. first + cnt - 1 of a ROP instruction */
+static void sx_rop_run(SunSXState *s, uint32_t insn, unsigned first,
+                       unsigned cnt)
 {
-    unsigned cnt = ((insn >> 24) & 0xf) + 1;
     unsigned mode = (insn >> 21) & 7;
     unsigned sa = (insn >> 14) & 0x7f;
     unsigned d = (insn >> 7) & 0x7f;
@@ -456,25 +459,7 @@ static void sx_rop_insn(SunSXState *s, uint32_t insn)
     uint8_t rop = s->regs[SX_ROP_CONTROL / 4] & 0xff;
     unsigned i, bit;
 
-    trace_sun_sx_alu(insn);
-
-    /*
-     * Xsun builds these as 0x90000000 | ((n - 1) << 24), so a count of 32
-     * is encoded like 16 (the extra count bit is the class bit that is set
-     * anyway). When the load that fed the operation filled more than 16
-     * registers the count was 32; without this the XOR outline it draws
-     * while a window is dragged only inverted half of every 32 pixels.
-     */
-    if (cnt == 16 && s->ld_regs > 16) {
-        cnt = MIN(s->ld_regs, 32);
-    }
-
-    if (mode > 2) {
-        qemu_log_mask(LOG_UNIMP, "sun-sx: unimplemented select insn "
-                      "0x%08x\n", insn);
-        return;
-    }
-    for (i = 0; i < cnt; i++) {
+    for (i = first; i < first + cnt; i++) {
         uint32_t a = *sx_reg(s, sa + i);
         uint32_t b = *sx_reg(s, sb + i);
         uint32_t out = 0;
@@ -500,6 +485,69 @@ static void sx_rop_insn(SunSXState *s, uint32_t insn)
         }
         sx_setreg(s, d + i, out);
     }
+}
+
+/*
+ * Xsun builds ROPs as 0x90000000 | ((n - 1) << 24), so a count of 32 is
+ * encoded like 16 (the extra count bit is the class bit that is set anyway).
+ * The XOR outline it draws while a window is dragged sends one such ROP for
+ * a load of 32 registers and means all 32; its PutImage with GXxor sends two
+ * ROPs of 16 instead, the second for registers 16 to 31. So a 16 register ROP
+ * after a load of more does its 16 at once, and the rest only if the next
+ * thing the SX sees is not that second ROP. Doing all 32 at once inverted
+ * every second block of 16 pixels twice: images with a transparent part
+ * (StarOffice's icons) came out striped.
+ */
+static void sx_rop_insn(SunSXState *s, uint32_t insn, bool may_widen)
+{
+    unsigned cnt = ((insn >> 24) & 0xf) + 1;
+    unsigned mode = (insn >> 21) & 7;
+
+    trace_sun_sx_alu(insn);
+
+    if (mode > 2) {
+        qemu_log_mask(LOG_UNIMP, "sun-sx: unimplemented select insn "
+                      "0x%08x\n", insn);
+        return;
+    }
+    sx_rop_run(s, insn, 0, cnt);
+    if (may_widen && cnt == 16 && s->ld_regs > 16) {
+        s->rop_tail = insn;
+        s->rop_tail_cnt = MIN(s->ld_regs, 32) - 16;
+    }
+}
+
+/*
+ * the ROP for registers 16.. of the pending one, with the same mode; at the
+ * end of a row it is shorter than 16
+ */
+static bool sx_rop_second_half(uint32_t tail, uint32_t insn)
+{
+    const uint32_t fields = (0xfu << 24) | (0x7f << 14) | (0x7f << 7) | 0x7f;
+
+    return (insn & ~fields) == (tail & ~fields) &&
+           ((insn >> 14) & 0x7f) == (((tail >> 14) + 16) & 0x7f) &&
+           ((insn >> 7) & 0x7f) == (((tail >> 7) + 16) & 0x7f) &&
+           (insn & 0x7f) == ((tail + 16) & 0x7f);
+}
+
+/*
+ * Settle a pending ROP before the SX does anything else: insn is the next
+ * instruction, or 0. Returns true when insn is the ROP for the rest itself.
+ */
+static bool sx_rop_settle(SunSXState *s, uint32_t insn)
+{
+    uint32_t tail = s->rop_tail;
+
+    if (!tail) {
+        return false;
+    }
+    s->rop_tail = 0;
+    if (sx_rop_second_half(tail, insn)) {
+        return true;
+    }
+    sx_rop_run(s, tail, 16, s->rop_tail_cnt);
+    return false;
 }
 
 /* arithmetic, logic, shift and gather/scatter groups */
@@ -635,9 +683,11 @@ static void sx_gather_insn(SunSXState *s, uint32_t insn)
 
 static void sx_alu_insn(SunSXState *s, uint32_t insn)
 {
+    bool second_half = sx_rop_settle(s, insn);
+
     switch (insn >> 28) {
     case 0x9:
-        sx_rop_insn(s, insn);
+        sx_rop_insn(s, insn, !second_half);
         break;
     case 0xa ... 0xc:
         sx_vec_insn(s, insn);
@@ -671,6 +721,7 @@ static void sx_window_write(void *opaque, hwaddr addr, uint64_t val,
     hwaddr pa = addr;
 
     if (size == 4 && (val & 0x80000000) && !(val & 0x70000000)) {
+        sx_rop_settle(s, 0);
         sx_mem_insn(s, pa, val);
     } else if (size == 4 && (val & 0x80000000)) {
         /* arithmetic written through the memory window */
@@ -700,6 +751,7 @@ static uint64_t sx_read(void *opaque, hwaddr addr, unsigned size)
 
     /* the unprivileged register window at +0x1000 mirrors the first page */
     addr &= 0xfff;
+    sx_rop_settle(s, 0);
 
     if (addr >= SX_DIRECT_R0 && addr < SX_DIRECT_R0 + SX_NREGS * 4) {
         val = s->r[(addr - SX_DIRECT_R0) >> 2];
@@ -729,6 +781,9 @@ static void sx_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
     addr &= 0xfff;
 
     trace_sun_sx_write(addr, size, val);
+    if (addr != SX_INSTRUCTIONS && addr != SX_INSTRUCTIONS2) {
+        sx_rop_settle(s, 0);
+    }
     if (addr >= SX_DIRECT_R0 && addr < SX_DIRECT_R0 + SX_NREGS * 4) {
         sx_setreg(s, (addr - SX_DIRECT_R0) >> 2, val);
     } else if (addr >= SX_QUEUED_R0 && addr < SX_QUEUED_R0 + SX_NREGS * 4) {
@@ -762,6 +817,8 @@ static void sx_reset(DeviceState *dev)
 
     memset(s->regs, 0, sizeof(s->regs));
     memset(s->r, 0, sizeof(s->r));
+    s->ld_regs = 0;
+    s->rop_tail = 0;
 }
 
 static void sx_init(Object *obj)
@@ -777,11 +834,14 @@ static void sx_init(Object *obj)
 
 static const VMStateDescription vmstate_sx = {
     .name = "sun-sx",
-    .version_id = 2,
-    .minimum_version_id = 2,
+    .version_id = 3,
+    .minimum_version_id = 3,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32_ARRAY(regs, SunSXState, SX_REG_SIZE / 4),
         VMSTATE_UINT32_ARRAY(r, SunSXState, SX_NREGS),
+        VMSTATE_UINT32(ld_regs, SunSXState),
+        VMSTATE_UINT32(rop_tail, SunSXState),
+        VMSTATE_UINT32(rop_tail_cnt, SunSXState),
         VMSTATE_END_OF_LIST()
     }
 };
