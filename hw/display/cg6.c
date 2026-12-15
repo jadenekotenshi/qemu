@@ -1111,6 +1111,10 @@ static int cg6_post_load(void *opaque, int version_id)
 {
     CG6State *s = opaque;
 
+    /* they index cmap and ovl */
+    if (s->bt_cstate >= 3 || s->bt_ostate >= 3) {
+        return -EINVAL;
+    }
     s->lut_dirty = true;
     cg6_invalidate_display(s);
     return 0;
@@ -1132,6 +1136,14 @@ static const VMStateDescription vmstate_cg6 = {
         VMSTATE_UINT32_ARRAY(thc, CG6State, 0x1000 / 4),
         VMSTATE_UINT32_ARRAY(fbc, CG6State, FBC_REGS),
         VMSTATE_BOOL(intr, CG6State),
+        /* a blit, rectangle or polyline the driver is in the middle of */
+        VMSTATE_UINT32(blit_regs, CG6State),
+        VMSTATE_UINT32(rect_pts, CG6State),
+        VMSTATE_INT32(rect_x0, CG6State),
+        VMSTATE_INT32(rect_y0, CG6State),
+        VMSTATE_INT32(cur_x, CG6State),
+        VMSTATE_INT32(cur_y, CG6State),
+        VMSTATE_BOOL(line_chain, CG6State),
         VMSTATE_END_OF_LIST()
     }
 };
