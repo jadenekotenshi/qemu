@@ -23,6 +23,7 @@
  */
 
 #include "qemu/osdep.h"
+#include <math.h>
 
 #include "monitor/mcp.h"
 #include "qapi/error.h"
@@ -130,10 +131,14 @@ typedef struct RecThumb {
     pixman_image_t *img;
 } RecThumb;
 
-/* Where the pointer went, at a time in the video */
+/*
+ * Where the pointer went, at a time in the video; @seen: known there,
+ * not lemu's idea in the open loop
+ */
 typedef struct RecPoint {
     int64_t ms;
     int x, y;
+    bool seen;
 } RecPoint;
 
 struct Recorder {
@@ -173,6 +178,8 @@ struct Recorder {
     bool mouse_on;
     RecBox cursor_box;          /* where it is in @out */
     GArray *path;               /* RecPoint, each time it moved */
+    unsigned looks;             /* qemu_pointer_looks() at the last point */
+    guint anchor;               /* points before this one are corrected */
 
     /* sound */
     GPtrArray *ears;
@@ -880,6 +887,37 @@ static bool rec_new_file(Recorder *r, int w, int h, Error **errp)
  * the frame before again.
  */
 /*
+ * A look in the open loop found the pointer @dx, @dy px from where lemu
+ * thought: the guest lost motion on the way there, since the last point
+ * that was known.  Spread the error over the points since then, more
+ * the later they are, so the path ends where the look found it.
+ */
+static void rec_path_correct(Recorder *r, int dx, int dy)
+{
+    RecPoint *last, *first;
+    guint i;
+
+    if (r->anchor >= r->path->len) {
+        return;
+    }
+    first = &g_array_index(r->path, RecPoint, r->anchor);
+    last = &g_array_index(r->path, RecPoint, r->path->len - 1);
+    for (i = r->anchor; i < r->path->len; i++) {
+        RecPoint *pt = &g_array_index(r->path, RecPoint, i);
+        double f = last->ms > first->ms ?
+                   (double)(pt->ms - first->ms) / (last->ms - first->ms) : 1;
+
+        if (pt->seen) {
+            continue;
+        }
+        pt->x += (int)lround(dx * f);
+        pt->y += (int)lround(dy * f);
+    }
+    last->seen = true;
+    r->anchor = r->path->len - 1;
+}
+
+/*
  * Where is the pointer in the frame being written?  The card's cursor,
  * where the card leaves drawing it to the UI; else where lemu's mouse
  * tools put it.  Kept in @path when it moved.
@@ -887,12 +925,23 @@ static bool rec_new_file(Recorder *r, int w, int h, Error **errp)
 static void rec_pointer_sample(Recorder *r)
 {
     RecPoint pt;
+    unsigned looks;
+    int dx, dy;
 
     if (r->cursor && r->mouse_on) {
         pt.x = r->mouse_x;
         pt.y = r->mouse_y;
-    } else if (!qemu_pointer_live(r->con, &pt.x, &pt.y)) {
+        pt.seen = true;
+    } else if (!qemu_pointer_live(r->con, &pt.x, &pt.y, &pt.seen)) {
         return;
+    }
+    looks = qemu_pointer_looks(r->con, &dx, &dy);
+    if (looks != r->looks) {
+        r->looks = looks;
+        rec_path_correct(r, dx, dy);
+    }
+    if (pt.seen) {
+        r->anchor = r->path->len;
     }
     if (r->path->len) {
         RecPoint *last = &g_array_index(r->path, RecPoint, r->path->len - 1);
@@ -1386,8 +1435,10 @@ static bool rec_write_sidecar(Recorder *r, const char *path, Error **errp)
         for (i = 0; i < r->path->len; i++) {
             RecPoint *pt = &g_array_index(r->path, RecPoint, i);
 
-            g_string_append_printf(json, "%s\n        [%" PRId64 ", %d, %d]",
-                                   i ? "," : "", pt->ms, pt->x, pt->y);
+            g_string_append_printf(json,
+                                   "%s\n        [%" PRId64 ", %d, %d, %d]",
+                                   i ? "," : "", pt->ms, pt->x, pt->y,
+                                   pt->seen);
         }
         g_string_append(json, r->path->len ? "\n    ]\n}" : "]\n}");
     }
@@ -1754,6 +1805,11 @@ static McpRecord *rec_start(QObject *console, int64_t head, const char *file,
     r->calls = qlist_new();
     r->cuts = qlist_new();
     r->path = g_array_new(false, false, sizeof(RecPoint));
+    {
+        int dx, dy;
+
+        r->looks = qemu_pointer_looks(con, &dx, &dy);  /* before: no path */
+    }
     r->open_calls = g_hash_table_new(NULL, NULL);
     r->thumb_every_ms = 1000;
     qemu_mutex_init(&r->lock);

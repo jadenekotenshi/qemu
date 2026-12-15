@@ -47,7 +47,9 @@ and pauses before clicks. Don't undo that with robot habits:
   then move along the menu row to the item or the submenu, then down
   to the item, then up. While a button is held the tools keep each
   move close to the straight line, so the menu stays open; aim at the
-  middle of the row.
+  middle of the row. A submenu opens at once: wait for it with a short
+  `then` (`stable-ms` 150 to 300, a different one each time), not the
+  same long stop at every step.
 - **Don't repeat a trip 40 times.** Show a menu trip once or twice;
   after that use the keyboard shortcut, or cut the repeats in the edit.
 - **Look, then act.** After a screen change, let it show for about 1 s
@@ -57,8 +59,18 @@ and pauses before clicks. Don't undo that with robot habits:
 - **Mistakes are fine** if a person could make them: a click that misses
   and is corrected looks human. A crash or a wrong window does not.
 - **Relative mice drift** on some guests: the guest loses part of the
-  motion when it is busy, often over windows. Run `pointer-locate` on
-  bare desktop before the take, and again when a click misses.
+  motion when it is busy, often over windows; others speed fast moves
+  up. Natural moves look where the pointer is on the way and home in on
+  the target, as a hand does; nothing hops. The first long moves of a
+  take may overshoot while lemu learns the guest. With a button held
+  (menus) a move ends with a short slide along the row where lemu looks;
+  aim at the middle of a menu row, not at its edge. The first move after
+  a click or a key looks too, as the guest may be busy. Run
+  `pointer-locate` before the take, and when a click still misses. When
+  it cannot find the pointer (a shape it does not know), find the
+  pointer in a screenshot and give `pointer-locate` its x and y. Things
+  that follow the pointer, such as the eyes of
+  xeyes, can fool a look: keep targets away from them.
 
 ## 3. Window layout
 
@@ -110,7 +122,9 @@ Use `record` `mark` with `hold-ms` to linger on a result.
 
 - Watch the video, or at least the contact sheet.
 - **See the pointer's paths:** the JSON's `pointer` list has
-  `[ms, x, y]` each time the pointer moved. Plot it, or read it: paths
+  `[ms, x, y, seen]` each time the pointer moved. seen 1: lemu knew
+  the place; 0: lemu's idea, corrected after each look, but it may be
+  off by some pixels between looks. Plot it, or read it: paths
   must curve and differ; no straight lines, no star of lines from one
   spot, no stops at the same pixel. ffmpeg's `lagfun=decay=1` over the
   AVI shows the same in a picture, but windows that open and close
