@@ -740,8 +740,9 @@ static void escc_mem_write(void *opaque, hwaddr addr,
             /*
              * Disabling the transmit interrupt drops a pending one; OpenBSD's
              * zs driver relies on that instead of resetting it explicitly.
+             * Off unless the machine asks (txint-follows-ie).
              */
-            if (!(val & INTR_TXINT) && s->txint) {
+            if (serial->txint_follows_ie && !(val & INTR_TXINT) && s->txint) {
                 clr_txint(s);
             }
             break;
@@ -1335,6 +1336,7 @@ static const Property escc_properties[] = {
     DEFINE_PROP_UINT32("it_shift",  ESCCState, it_shift,    0),
     DEFINE_PROP_BOOL("bit_swap",    ESCCState, bit_swap,    false),
     DEFINE_PROP_UINT32("disabled",  ESCCState, disabled,    0),
+    DEFINE_PROP_BOOL("txint-follows-ie", ESCCState, txint_follows_ie, false),
     DEFINE_PROP_UINT32("chnBtype",  ESCCState, chn[0].type, 0),
     DEFINE_PROP_UINT32("chnAtype",  ESCCState, chn[1].type, 0),
     DEFINE_PROP_CHR("chrB", ESCCState, chn[0].chr),

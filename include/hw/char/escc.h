@@ -75,6 +75,7 @@ struct ESCCState {
     MemoryRegion mmio;
     uint32_t disabled;
     uint32_t frequency;
+    bool txint_follows_ie;      /* clearing WR1 Tx IE drops a pending one */
 };
 
 #endif

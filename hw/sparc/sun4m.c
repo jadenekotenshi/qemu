@@ -1581,6 +1581,8 @@ static GlobalProperty sun4m_compat_props[] = {
     { "scsi-hd", "quirk_mode_page_vendor_specific_empty", "on" },
     /* NetBSD waits for the keyboard's reply to its reset: 10 ms, as a real one */
     { TYPE_ESCC, "chnA-sunkbd-reply-delay-ns", "10000000" },
+    /* OpenBSD's zs driver drops a Tx interrupt by turning it off in WR1 */
+    { TYPE_ESCC, "txint-follows-ie", "on" },
     /* a faulting DVMA read is the bus master's business, not the CPU's */
     { TYPE_SUN4M_IOMMU, "read-fault-irq", "off" },
 };
