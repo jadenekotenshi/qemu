@@ -41,6 +41,7 @@
 #include "system/system.h"
 #include "net/net.h"
 #include "hw/core/boards.h"
+#include "hw/core/hotplug.h"
 #include "hw/scsi/esp.h"
 #include "hw/nvram/sun_nvram.h"
 #include "hw/core/qdev-properties.h"
@@ -52,6 +53,7 @@
 #include "system/address-spaces.h"
 #include "hw/core/irq.h"
 #include "hw/core/or-irq.h"
+#include "hw/core/split-irq.h"
 #include "hw/core/loader.h"
 #include "elf.h"
 #include "trace.h"
@@ -100,7 +102,7 @@ struct sun4m_hwdef {
     hwaddr serial_base, fd_base;
     hwaddr afx_base, idreg_base, dma_base, esp_base, le_base;
     hwaddr tcx_base, cs_base, apc_base, aux1_base, aux2_base;
-    hwaddr bpp_base, dbri_base, sx_base, cg6_base;
+    hwaddr bpp_base, dbri_base, sx_base, cg6_base, mctl_base;
     struct {
         hwaddr reg_base, vram_base;
     } vsimm[MAX_VSIMMS];
@@ -497,8 +499,8 @@ static void apc_init(hwaddr power_base, qemu_irq cpu_halt)
     sysbus_connect_irq(s, 0, cpu_halt);
 }
 
-static void tcx_init(hwaddr addr, qemu_irq irq, int vram_size, int width,
-                     int height, int depth)
+static DeviceState *tcx_init(hwaddr addr, qemu_irq irq, int vram_size,
+                             int width, int height, int depth)
 {
     DeviceState *dev;
     SysBusDevice *s;
@@ -544,9 +546,13 @@ static void tcx_init(hwaddr addr, qemu_irq irq, int vram_size, int width,
     /* 9/THC24bits : NetBSD writes here even with 8-bit display: dummy */
     if (depth == 8) {
         sysbus_mmio_map(s, 13, addr + 0x00301000ULL);
+    } else {
+        /* the 8 bit board address, which the FCode still advertises */
+        sysbus_mmio_map(s, 13, addr + 0x00300000ULL);
     }
 
     sysbus_connect_irq(s, 0, irq);
+    return dev;
 }
 
 static void cg3_init(hwaddr addr, qemu_irq irq, int vram_size, int width,
@@ -691,6 +697,31 @@ static uint64_t translate_prom_address(void *opaque, uint64_t addr)
 {
     hwaddr *base_addr = (hwaddr *)opaque;
     return addr + *base_addr - PROM_VADDR;
+}
+
+/*
+ * The SS-20 PROM (2.25) carries a 1920x1080x72 monitor description but only
+ * ever reads three monitor sense bits, so nothing selects it: its mode
+ * table is keyed on 4 bit codes and that entry sits at 11. Make sense code 7
+ * choose it instead by swapping the two selectors, if this is that PROM.
+ */
+static void sun4m_prom_select_1080(hwaddr prom_addr)
+{
+    static const uint8_t sel11[] = { 0x10, 0, 0, 0, 0x0b, 0x1c, 0, 0x0f,
+                                     0x08, 0x29 };
+    static const uint8_t sel7[] = { 0x10, 0, 0, 0, 0x07, 0x1c, 0, 0x07,
+                                    0x08, 0x23 };
+    uint8_t *a = rom_ptr(prom_addr + 0x2eca1, sizeof(sel11));
+    uint8_t *b = rom_ptr(prom_addr + 0x2ecdd, sizeof(sel7));
+
+    if (!a || !b || memcmp(a, sel11, sizeof(sel11)) ||
+        memcmp(b, sel7, sizeof(sel7))) {
+        warn_report("1920x1080 needs the SS-20 2.25 PROM; "
+                    "the PROM will pick another mode");
+        return;
+    }
+    a[4] = 0x07;
+    b[4] = 0x0b;
 }
 
 static void prom_init(hwaddr addr, const char *bios_name)
@@ -873,8 +904,8 @@ static DeviceState *cpu_devinit(const char *cpu_type, unsigned int id,
  */
 static const uint8_t dbri_fcode[] = {
     0xf1, 0x08,                     /* start1, format */
-    0x06, 0x28,                     /* checksum of the bytes after the header */
-    0x00, 0x00, 0x00, 0x38,         /* length, with the header */
+    0x0d, 0x13,                     /* checksum of the bytes after the header */
+    0x00, 0x00, 0x00, 0x59,         /* length, with the header */
     /* " SUNW,DBRIe" encode-string " name" property */
     0x12, 0x0a, 'S', 'U', 'N', 'W', ',', 'D', 'B', 'R', 'I', 'e',
     0x01, 0x14,
@@ -887,14 +918,30 @@ static const uint8_t dbri_fcode[] = {
     0x01, 0x03,
     0x10, 0x00, 0x00, 0x01, 0x00,
     0x01, 0x16,
-    /* 5 0 intr */
-    0x10, 0x00, 0x00, 0x00, 0x05,
+    /*
+     * 39 0 intr, as a plain property (the "intr" word takes an SBus level
+     * and the PROM would turn 0x39 into 0x30): OPENSTEP indexes its handler
+     * table with it. On-board
+     * devices (esp 0x24, le 0x26) sit at 0x20 + PIL, but interrupts that
+     * arrive through the SBus are dispatched from 0x30 + the PIL of the
+     * SBus level, so level 5 (PIL 9) must say 0x39
+     */
+    0x10, 0x00, 0x00, 0x00, 0x39,
+    0x01, 0x11,                     /* encode-int */
     0xa5,
-    0x01, 0x17,
+    0x01, 0x11,                     /* encode-int */
+    0x01, 0x12,                     /* encode+ */
+    0x12, 0x04, 'i', 'n', 't', 'r',
+    0x01, 0x10,                     /* property */
+    /* NetBSD and Linux read the plain level: 5 encode-int " interrupts" */
+    0x10, 0x00, 0x00, 0x00, 0x05,
+    0x01, 0x11,
+    0x12, 0x0a, 'i', 'n', 't', 'e', 'r', 'r', 'u', 'p', 't', 's',
+    0x01, 0x10,
     0x00,                           /* end0 */
 };
 
-#define DBRI_PROM_SIZE 0x40
+#define DBRI_PROM_SIZE 0x80
 
 static uint64_t dbri_prom_read(void *opaque, hwaddr addr, unsigned size)
 {
@@ -929,6 +976,60 @@ static void dummy_fdc_tc(void *opaque, int irq, int level)
 {
 }
 
+typedef struct Sun4mMctl {
+    MemoryRegion io;
+    CPUSPARCState *env;
+    uint8_t ram[0x1000];
+} Sun4mMctl;
+
+static bool sun4m_mctl_is_mxcc(hwaddr off)
+{
+    return off >= 0xa00 && off < 0x1000;
+}
+
+static uint64_t sun4m_mctl_read(void *opaque, hwaddr off, unsigned size)
+{
+    Sun4mMctl *m = opaque;
+    uint64_t v = 0;
+    unsigned i;
+
+    if (sun4m_mctl_is_mxcc(off)) {
+        return cpu_sparc_mxcc_read(m->env, off, size);
+    }
+    for (i = 0; i < size; i++) {
+        v = (v << 8) | m->ram[off + i];
+    }
+    return v;
+}
+
+static void sun4m_mctl_write(void *opaque, hwaddr off, uint64_t val,
+                             unsigned size)
+{
+    Sun4mMctl *m = opaque;
+    int i;
+
+    if (sun4m_mctl_is_mxcc(off)) {
+        cpu_sparc_mxcc_write(m->env, off, val, size);
+        return;
+    }
+    for (i = size - 1; i >= 0; i--) {
+        m->ram[off + i] = val;
+        val >>= 8;
+    }
+}
+
+static const MemoryRegionOps sun4m_mctl_ops = {
+    .read = sun4m_mctl_read,
+    .write = sun4m_mctl_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 8 },
+    .impl = { .min_access_size = 1, .max_access_size = 8 },
+};
+
+/* for the add-on SBus cards, see sun4m_machine_plug() */
+static IOMMUState *sun4m_iommu_dev;
+static qemu_irq sun4m_slavio_irq[32];
+
 static void sun4m_hw_init(MachineState *machine)
 {
     const struct sun4m_hwdef *hwdef = SUN4M_MACHINE_GET_CLASS(machine)->hwdef;
@@ -936,16 +1037,16 @@ static void sun4m_hw_init(MachineState *machine)
     unsigned int i;
     Nvram *nvram;
     qemu_irq slavio_irq[32], slavio_cpu_irq[MAX_CPUS];
+    void *iommu;
     qemu_irq fdc_tc;
     unsigned long kernel_size;
     uint32_t initrd_size;
     DriveInfo *fd[MAX_FD];
     FWCfgState *fw_cfg;
-    DeviceState *dev, *ms_kb_orgate, *serial_orgate, *sbus5_orgate = NULL;
-    qemu_irq sbus5_irq;
+    DeviceState *dev, *ms_kb_orgate, *serial_orgate, *sbus5_orgate;
+    DeviceState *sbus5_split, *tcxdev = NULL;
     DeviceState *cpus[MAX_CPUS];
     SysBusDevice *s;
-    void *iommu;
     unsigned int smp_cpus = machine->smp.cpus;
     unsigned int max_cpus = machine->smp.max_cpus;
     HostMemoryBackend *ram_memdev = machine->memdev;
@@ -994,20 +1095,6 @@ static void sun4m_hw_init(MachineState *machine)
         slavio_irq[i] = qdev_get_gpio_in(slavio_intctl, i);
     }
 
-    /*
-     * SBus level 5 (interrupt bit 11, processor level 9): the frame buffer,
-     * and on the SS-5 the CS4231 too, as on the real machine. Two devices
-     * on one level need an OR gate.
-     */
-    sbus5_irq = slavio_irq[11];
-    if (hwdef->cs_base) {
-        sbus5_orgate = qdev_new(TYPE_OR_IRQ);
-        object_property_set_int(OBJECT(sbus5_orgate), "num-lines", 2,
-                                &error_fatal);
-        qdev_realize_and_unref(sbus5_orgate, NULL, &error_fatal);
-        qdev_connect_gpio_out(sbus5_orgate, 0, slavio_irq[11]);
-        sbus5_irq = qdev_get_gpio_in(sbus5_orgate, 0);
-    }
     for (i = 0; i < MAX_CPUS; i++) {
         slavio_cpu_irq[i] = qdev_get_gpio_in(slavio_intctl, 32 + i);
     }
@@ -1022,6 +1109,8 @@ static void sun4m_hw_init(MachineState *machine)
 
     iommu = iommu_init(hwdef->iommu_base, hwdef->iommu_version,
                        slavio_irq[30]);
+    sun4m_iommu_dev = iommu;
+    memcpy(sun4m_slavio_irq, slavio_irq, sizeof(slavio_irq));
 
     if (hwdef->iommu_pad_base) {
         /* On the real hardware (SS-5, LX) the MMU is not padded, but aliased.
@@ -1036,11 +1125,23 @@ static void sun4m_hw_init(MachineState *machine)
                      hwdef->esp_base, slavio_irq[18],
                      hwdef->le_base, slavio_irq[16], &hostid);
 
+    /* SBus level 5 is shared by the framebuffer and the audio chip */
+    sbus5_orgate = qdev_new(TYPE_OR_IRQ);
+    object_property_set_int(OBJECT(sbus5_orgate), "num-lines", 2, &error_fatal);
+    qdev_realize_and_unref(sbus5_orgate, NULL, &error_fatal);
+    sbus5_split = qdev_new(TYPE_SPLIT_IRQ);
+    object_property_set_int(OBJECT(sbus5_split), "num-lines", 2, &error_fatal);
+    qdev_realize_and_unref(sbus5_split, NULL, &error_fatal);
+    qdev_connect_gpio_out(sbus5_orgate, 0, qdev_get_gpio_in(sbus5_split, 0));
+    qdev_connect_gpio_out(sbus5_split, 0, slavio_irq[11]);
+
     if (!graphic_width) {
-        graphic_width = 1024;
+        graphic_width = vga_interface_type == VGA_CG14 ? 0 :
+                        vga_interface_type == VGA_CG6 ? 1152 : 1024;
     }
     if (!graphic_height) {
-        graphic_height = 768;
+        graphic_height = vga_interface_type == VGA_CG14 ? 0 :
+                         vga_interface_type == VGA_CG6 ? 900 : 768;
     }
     if (!graphic_depth) {
         graphic_depth = 8;
@@ -1050,7 +1151,71 @@ static void sun4m_hw_init(MachineState *machine)
         exit (1);
     }
     if (vga_interface_type != VGA_NONE) {
-        if (vga_interface_type == VGA_CG3) {
+        if (vga_interface_type == VGA_CG14) {
+            DeviceState *cg14;
+
+            if (!hwdef->vsimm[0].reg_base) {
+                error_report("-vga cg14 needs a machine with a VSIMM slot");
+                exit(1);
+            }
+            cg14 = qdev_new("sun-cg14");
+            qdev_prop_set_uint16(cg14, "width", graphic_width);
+            qdev_prop_set_uint16(cg14, "height", graphic_height);
+            sysbus_realize_and_unref(SYS_BUS_DEVICE(cg14), &error_fatal);
+            /* the VSIMM's own interrupt, PIL 8 ("interrupts" 8 in the PROM) */
+            sysbus_connect_irq(SYS_BUS_DEVICE(cg14), 0, slavio_irq[20]);
+            /* the device picked the size if none was given */
+            graphic_width = object_property_get_uint(OBJECT(cg14), "width",
+                                                     &error_abort);
+            graphic_height = object_property_get_uint(OBJECT(cg14), "height",
+                                                      &error_abort);
+            if (graphic_width == 1920 && graphic_height == 1080) {
+                sun4m_prom_select_1080(hwdef->slavio_base);
+            }
+            sysbus_mmio_map(SYS_BUS_DEVICE(cg14), 0,
+                            hwdef->vsimm[0].reg_base);
+            sysbus_mmio_map(SYS_BUS_DEVICE(cg14), 1,
+                            hwdef->vsimm[0].vram_base);
+            sysbus_mmio_map(SYS_BUS_DEVICE(cg14), 2,
+                            hwdef->vsimm[0].vram_base + 0x03000000ULL);
+            sysbus_mmio_map(SYS_BUS_DEVICE(cg14), 3,
+                            hwdef->vsimm[0].vram_base + 0x02000000ULL);
+            sysbus_mmio_map(SYS_BUS_DEVICE(cg14), 4,
+                            hwdef->vsimm[0].vram_base + 0x01000000ULL);
+            if (hwdef->sx_base) {
+                DeviceState *sx = qdev_new("sun-sx");
+
+                sysbus_realize_and_unref(SYS_BUS_DEVICE(sx), &error_fatal);
+                sysbus_mmio_map(SYS_BUS_DEVICE(sx), 0, hwdef->sx_base);
+                /* memory instructions: writes to 0x8_0000_0000 + target PA */
+                sysbus_mmio_map(SYS_BUS_DEVICE(sx), 1, 0x800000000ULL);
+            }
+            vga_interface_created = true;
+        } else if (vga_interface_type == VGA_CG6) {
+            DeviceState *cg6;
+
+            if (graphic_depth != 8) {
+                error_report("Unsupported depth: %d", graphic_depth);
+                exit(1);
+            }
+            if (!(graphic_width == 1024 && graphic_height == 768) &&
+                !(graphic_width == 1152 && graphic_height == 900) &&
+                !(graphic_width == 1280 && graphic_height == 1024) &&
+                !(graphic_width == 1600 && graphic_height == 1200)) {
+                error_report("Unsupported resolution: %d x %d", graphic_width,
+                             graphic_height);
+                exit(1);
+            }
+            cg6 = qdev_new("sun-cg6");
+            qdev_prop_set_uint16(cg6, "width", graphic_width);
+            qdev_prop_set_uint16(cg6, "height", graphic_height);
+            sysbus_realize_and_unref(SYS_BUS_DEVICE(cg6), &error_fatal);
+            sysbus_mmio_map(SYS_BUS_DEVICE(cg6), 0, hwdef->tcx_base);
+            /* sbus irq 5, as the other cards in this slot */
+            sysbus_connect_irq(SYS_BUS_DEVICE(cg6), 0,
+                               qdev_get_gpio_in(sbus5_orgate, 0));
+            vga_interface_created = true;
+        } else if (vga_interface_type == VGA_CG3) {
             if (graphic_depth != 8) {
                 error_report("Unsupported depth: %d", graphic_depth);
                 exit(1);
@@ -1073,7 +1238,7 @@ static void sun4m_hw_init(MachineState *machine)
             }
 
             /* sbus irq 5 */
-            cg3_init(hwdef->tcx_base, sbus5_irq,
+            cg3_init(hwdef->tcx_base, qdev_get_gpio_in(sbus5_orgate, 0),
                      MAX(CG3_VRAM_SIZE,
                          ROUND_UP(graphic_width * graphic_height, MiB)),
                      graphic_width, graphic_height, graphic_depth);
@@ -1085,14 +1250,20 @@ static void sun4m_hw_init(MachineState *machine)
                 exit(1);
             }
 
-            if (!(graphic_width == 1024 && graphic_height == 768)) {
+            if (!(graphic_width == 1024 && graphic_height == 768) &&
+                !(graphic_width == 1152 && graphic_height == 900)) {
                 error_report("Unsupported resolution: %d x %d",
                              graphic_width, graphic_height);
                 exit(1);
             }
 
-            tcx_init(hwdef->tcx_base, sbus5_irq, 0x00100000,
-                     graphic_width, graphic_height, graphic_depth);
+            tcxdev = tcx_init(hwdef->tcx_base,
+                              qdev_get_gpio_in(sbus5_orgate, 0),
+                              0x00100000, graphic_width, graphic_height,
+                              graphic_depth);
+            qdev_connect_gpio_out(sbus5_split, 1,
+                                  qdev_get_gpio_in_named(tcxdev, "sbus-irq",
+                                                         0));
             vga_interface_created = true;
         }
     }
@@ -1108,6 +1279,23 @@ static void sun4m_hw_init(MachineState *machine)
 
     if (hwdef->sx_base) {
         create_unimplemented_device("sun-sx", hwdef->sx_base, 0x2000);
+    }
+
+    if (hwdef->mctl_base) {
+        /*
+         * The Sun ROM reads and writes a few registers here while probing
+         * memory; their meaning is unknown, so most of the window is a plain
+         * register file. The MXCC registers at 0xa00 and up are the real
+         * ones, which is how the ROM learns the module's version and cache
+         * configuration.
+         */
+        Sun4mMctl *m = g_new0(Sun4mMctl, 1);
+
+        m->env = &SPARC_CPU(cpus[0])->env;
+        memory_region_init_io(&m->io, NULL, &sun4m_mctl_ops, m, "sun4m.mctl",
+                              0x1000);
+        memory_region_add_subregion(get_system_memory(), hwdef->mctl_base,
+                                    &m->io);
     }
 
     dev = qdev_new("sysbus-m48t08");
@@ -1223,8 +1411,12 @@ static void sun4m_hw_init(MachineState *machine)
         object_property_set_link(OBJECT(dev), "iommu", OBJECT(iommu),
                                  &error_abort);
         s = SYS_BUS_DEVICE(dev);
+        if (machine->audiodev) {
+            qdev_prop_set_string(dev, "audiodev", machine->audiodev);
+        }
         sysbus_realize_and_unref(s, &error_fatal);
         sysbus_mmio_map_overlap(s, 0, hwdef->dbri_base + 0x10000, -1000);
+        sysbus_connect_irq(s, 0, qdev_get_gpio_in(sbus5_orgate, 1));
     }
 
     if (hwdef->cg6_base) {
@@ -1237,9 +1429,15 @@ static void sun4m_hw_init(MachineState *machine)
         create_unimplemented_device("sun-cgsix", hwdef->cg6_base, 0x1000000);
     }
 
+    /* -nic ...,model=sun-hme-sbus (or hme): an HME in the default slot */
+    dev = qemu_create_nic_device("sun-hme-sbus", false, "hme");
+    if (dev) {
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    }
+
     if (hwdef->bpp_base) {
         /* parallel port */
-        create_unimplemented_device("sun-bpp", hwdef->bpp_base, 0x20);
+        sysbus_create_simple("sun-bpp", hwdef->bpp_base, NULL);
     }
 
     initrd_size = 0;
@@ -1322,9 +1520,82 @@ enum {
     ss600mp_id,
 };
 
+/*
+ * Add-on SBus cards (-device sun-hme-sbus,slot=N): the machine maps them
+ * into their slot, hands them the IOMMU to DMA through and wires their
+ * interrupt level to the system interrupt controller.
+ */
+static hwaddr sun4m_sbus_slot_base(const struct sun4m_hwdef *hwdef,
+                                   unsigned slot)
+{
+    /* SS-10/20/600MP: 0xe_n000_0000; SS-5 and friends: 0x2000_0000 + n<<28 */
+    hwaddr base = hwdef->tcx_base >= 0x100000000ULL ? 0xe00000000ULL
+                                                    : 0x20000000ULL;
+
+    return base + ((hwaddr)slot << 28);
+}
+
+static const HotplugHandler *
+sun4m_get_hotplug_handler(MachineState *machine, DeviceState *dev)
+{
+    if (object_dynamic_cast(OBJECT(dev), "sun-hme-sbus")) {
+        return HOTPLUG_HANDLER(machine);
+    }
+    return NULL;
+}
+
+static void sun4m_machine_pre_plug(const HotplugHandler *hotplug_dev,
+                                   DeviceState *dev, Error **errp)
+{
+    object_property_set_link(OBJECT(dev), "iommu", OBJECT(sun4m_iommu_dev),
+                             errp);
+}
+
+static void sun4m_machine_plug(const HotplugHandler *hotplug_dev,
+                               DeviceState *dev, Error **errp)
+{
+    Sun4mMachineClass *smc = SUN4M_MACHINE_GET_CLASS(OBJECT(hotplug_dev));
+    SysBusDevice *sbd = SYS_BUS_DEVICE(dev);
+    unsigned slot = object_property_get_uint(OBJECT(dev), "slot", errp);
+    unsigned level = object_property_get_uint(OBJECT(dev), "irq-level", errp);
+
+    if (*errp) {
+        return;
+    }
+    if (slot > 3) {
+        error_setg(errp, "SBus slot must be 0..3");
+        return;
+    }
+    sysbus_mmio_map(sbd, 0, sun4m_sbus_slot_base(smc->hwdef, slot));
+    /* SBus levels 1..7 are system interrupt bits 7..13 */
+    sysbus_connect_irq(sbd, 0, sun4m_slavio_irq[6 + level]);
+}
+
+/*
+ * Behaviours of shared devices that the sun4m guests need and that are off
+ * in the devices themselves: see machines/sun4m/README.md. -global overrides
+ * them.
+ */
+static GlobalProperty sun4m_compat_props[] = {
+    /* OPENSTEP's sd driver asks for MODE SENSE page 0 */
+    { "scsi-hd", "quirk_mode_page_vendor_specific_empty", "on" },
+    /* NetBSD waits for the keyboard's reply to its reset: 10 ms, as a real one */
+    { TYPE_ESCC, "chnA-sunkbd-reply-delay-ns", "10000000" },
+    /* a faulting DVMA read is the bus master's business, not the CPU's */
+    { TYPE_SUN4M_IOMMU, "read-fault-irq", "off" },
+};
+
+static void sun4m_add_compat_props(MachineClass *mc)
+{
+    /* the machines are concrete subclasses of an abstract one */
+    compat_props_add(mc->compat_props, sun4m_compat_props,
+                     G_N_ELEMENTS(sun4m_compat_props));
+}
+
 static void sun4m_machine_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
+    HotplugHandlerClass *hc = HOTPLUG_HANDLER_CLASS(oc);
 
     mc->init = sun4m_hw_init;
     mc->block_default_type = IF_SCSI;
@@ -1351,6 +1622,10 @@ static void sun4m_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "solaris-smp-idle",
         "Halt idle CPUs of Solaris 2.5.1 to 9 with more than one CPU, "
         "instead of spinning (default: on)");
+    mc->get_hotplug_handler = sun4m_get_hotplug_handler;
+    hc->pre_plug = sun4m_machine_pre_plug;
+    hc->plug = sun4m_machine_plug;
+    machine_class_allow_dynamic_sysbus_dev(mc, "sun-hme-sbus");
 }
 
 static void ss5_class_init(ObjectClass *oc, const void *data)
@@ -1374,6 +1649,7 @@ static void ss5_class_init(ObjectClass *oc, const void *data)
         .dma_base     = 0x78400000,
         .esp_base     = 0x78800000,
         .le_base      = 0x78c00000,
+        .bpp_base     = 0x7c800000,
         .apc_base     = 0x6a000000,
         .afx_base     = 0x6e000000,
         .aux1_base    = 0x71900000,
@@ -1384,6 +1660,7 @@ static void ss5_class_init(ObjectClass *oc, const void *data)
         .max_mem = 0x10000000,
     };
 
+    sun4m_add_compat_props(mc);
     mc->desc = "Sun4m platform, SPARCstation 5";
     mc->is_default = true;
     mc->default_cpu_type = SPARC_CPU_TYPE_NAME("Fujitsu-MB86904");
@@ -1411,6 +1688,20 @@ static void ss10_class_init(ObjectClass *oc, const void *data)
         .apc_base     = 0xefa000000ULL, /* XXX should not exist */
         .aux1_base    = 0xff1800000ULL,
         .aux2_base    = 0xff1a01000ULL,
+        .mctl_base    = 0xff8c00000ULL,
+        .vsimm        = {
+            {
+                .reg_base  = 0x94000000ULL,
+                .vram_base = 0xf4000000ULL
+            }, {
+                .reg_base  = 0x90000000ULL,
+                .vram_base = 0xf0000000ULL
+            }, {
+                .reg_base  = 0x98000000ULL
+            }, {
+                .reg_base  = 0x9c000000ULL
+            }
+        },
         .ecc_base     = 0xf00000000ULL,
         .ecc_version  = 0x10000000, /* version 0, implementation 1 */
         .nvram_machine_id = 0x72,
@@ -1419,6 +1710,7 @@ static void ss10_class_init(ObjectClass *oc, const void *data)
         .max_mem = 0xf00000000ULL,
     };
 
+    sun4m_add_compat_props(mc);
     mc->desc = "Sun4m platform, SPARCstation 10";
     mc->max_cpus = 4;
     mc->default_cpu_type = SPARC_CPU_TYPE_NAME("TI-SuperSparc-II");
@@ -1458,6 +1750,7 @@ static void ss600mp_class_init(ObjectClass *oc, const void *data)
         .max_mem = 0xf00000000ULL,
     };
 
+    sun4m_add_compat_props(mc);
     mc->desc = "Sun4m platform, SPARCserver 600MP";
     mc->max_cpus = 4;
     mc->default_cpu_type = SPARC_CPU_TYPE_NAME("TI-SuperSparc-II");
@@ -1488,6 +1781,7 @@ static void ss20_class_init(ObjectClass *oc, const void *data)
         .aux2_base    = 0xff1a01000ULL,
         .dbri_base    = 0xee0000000ULL,
         .sx_base      = 0xf80000000ULL,
+        .mctl_base    = 0xff8c00000ULL,
         .vsimm        = {
             {
                 .reg_base  = 0x9c000000ULL,
@@ -1509,6 +1803,7 @@ static void ss20_class_init(ObjectClass *oc, const void *data)
         .max_mem = 0xf00000000ULL,
     };
 
+    sun4m_add_compat_props(mc);
     mc->desc = "Sun4m platform, SPARCstation 20";
     mc->max_cpus = 4;
     mc->default_cpu_type = SPARC_CPU_TYPE_NAME("TI-SuperSparc-II");
@@ -1542,6 +1837,7 @@ static void voyager_class_init(ObjectClass *oc, const void *data)
         .max_mem = 0x10000000,
     };
 
+    sun4m_add_compat_props(mc);
     mc->desc = "Sun4m platform, SPARCstation Voyager";
     mc->default_cpu_type = SPARC_CPU_TYPE_NAME("Fujitsu-MB86904");
     smc->hwdef = &voyager_hwdef;
@@ -1579,6 +1875,7 @@ static void ss_lx_class_init(ObjectClass *oc, const void *data)
         .max_ram = 0x08000000, /* microSPARC-I: 128 MB */
     };
 
+    sun4m_add_compat_props(mc);
     mc->desc = "Sun4m platform, SPARCstation LX";
     mc->default_cpu_type = SPARC_CPU_TYPE_NAME("TI-MicroSparc-I");
     smc->hwdef = &ss_lx_hwdef;
@@ -1612,6 +1909,7 @@ static void ss4_class_init(ObjectClass *oc, const void *data)
         .max_mem = 0x10000000,
     };
 
+    sun4m_add_compat_props(mc);
     mc->desc = "Sun4m platform, SPARCstation 4";
     mc->default_cpu_type = SPARC_CPU_TYPE_NAME("Fujitsu-MB86904");
     smc->hwdef = &ss4_hwdef;
@@ -1645,6 +1943,7 @@ static void scls_class_init(ObjectClass *oc, const void *data)
         .max_ram = 0x08000000, /* microSPARC-I: 128 MB */
     };
 
+    sun4m_add_compat_props(mc);
     mc->desc = "Sun4m platform, SPARCClassic";
     mc->default_cpu_type = SPARC_CPU_TYPE_NAME("TI-MicroSparc-I");
     smc->hwdef = &scls_hwdef;
@@ -1678,6 +1977,7 @@ static void sbook_class_init(ObjectClass *oc, const void *data)
         .max_ram = 0x08000000, /* microSPARC-I: 128 MB */
     };
 
+    sun4m_add_compat_props(mc);
     mc->desc = "Sun4m platform, SPARCbook";
     mc->default_cpu_type = SPARC_CPU_TYPE_NAME("TI-MicroSparc-I");
     smc->hwdef = &sbook_hwdef;
@@ -1726,6 +2026,10 @@ static const TypeInfo sun4m_machine_types[] = {
         .class_size     = sizeof(Sun4mMachineClass),
         .class_init     = sun4m_machine_class_init,
         .abstract       = true,
+        .interfaces     = (const InterfaceInfo[]) {
+            { TYPE_HOTPLUG_HANDLER },
+            { }
+        },
     }
 };
 

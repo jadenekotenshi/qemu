@@ -280,7 +280,15 @@ static void iommu_bad_addr(IOMMUState *s, hwaddr addr,
         s->regs[IOMMU_AFSR] |= IOMMU_AFSR_RD;
     }
     s->regs[IOMMU_AFAR] = addr;
-    qemu_irq_raise(s->irq);
+    /*
+     * A failed read is reported to the bus master (which gets an error
+     * acknowledge) and needs no help from the CPU; only a failed write,
+     * which the master has already completed, is reported asynchronously.
+     * read-fault-irq, on by default, keeps the interrupt for reads as well.
+     */
+    if (is_write || s->read_fault_irq) {
+        qemu_irq_raise(s->irq);
+    }
 }
 
 /* Called from RCU critical section */
@@ -371,6 +379,7 @@ static void iommu_realize(DeviceState *ds, Error **errp)
 
 static const Property iommu_properties[] = {
     DEFINE_PROP_UINT32("version", IOMMUState, version, 0),
+    DEFINE_PROP_BOOL("read-fault-irq", IOMMUState, read_fault_irq, true),
 };
 
 static void iommu_class_init(ObjectClass *klass, const void *data)

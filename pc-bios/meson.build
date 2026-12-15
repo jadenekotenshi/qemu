@@ -46,6 +46,7 @@ blobs = [
   'QEMU,tcx.bin',
   'QEMU,cgthree.bin',
   'QEMU,m64B.bin',
+  'QEMU,cgsix.bin',
   'pxe-e1000.rom',
   'pxe-eepro100.rom',
   'pxe-ne2k_pci.rom',

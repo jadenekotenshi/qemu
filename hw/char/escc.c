@@ -460,6 +460,10 @@ static void escc_reset_ext(ESCCChannelState *s)
 
 static void escc_reset_chn(ESCCChannelState *s)
 {
+    if (s->kbd_timer) {
+        timer_del(s->kbd_timer);
+    }
+    s->kbd_resp_len = 0;
     s->reg = 0;
     s->rx = s->tx = 0;
     s->rxint = s->txint = 0;
@@ -731,7 +735,17 @@ static void escc_mem_write(void *opaque, hwaddr addr,
                 s->rregs[R_STATUS] |= STATUS_SYNC;
             }
             break;
-        case W_INTR ... W_IVEC:
+        case W_INTR:
+            s->wregs[s->reg] = val;
+            /*
+             * Disabling the transmit interrupt drops a pending one; OpenBSD's
+             * zs driver relies on that instead of resetting it explicitly.
+             */
+            if (!(val & INTR_TXINT) && s->txint) {
+                clr_txint(s);
+            }
+            break;
+        case W_IVEC:
         case W_SYNC1 ... W_TXBUF:
         case W_MISC1 ... W_CLOCK:
         case W_MISC2 ... W_EXTINT:
@@ -1107,6 +1121,40 @@ static uint8_t sunkbd_layout_dip_switch(const char *kbd_layout)
     return ret;
 }
 
+/*
+ * A real keyboard answers some milliseconds after the command.  Guests such
+ * as NetBSD only start waiting for the reply once the command has gone out,
+ * so an instant answer is missed and the reset is reported as failed.
+ * The delay is a property, zero (immediate) by default.
+ */
+static void kbd_reply_cb(void *opaque)
+{
+    ESCCChannelState *s = opaque;
+    int i;
+
+    for (i = 0; i < s->kbd_resp_len; i++) {
+        put_queue(s, s->kbd_resp[i]);
+    }
+    s->kbd_resp_len = 0;
+}
+
+static void kbd_reply(ESCCChannelState *s, const uint8_t *data, int len)
+{
+    int i;
+
+    clear_queue(s);
+    if (!s->kbd_reply_delay_ns) {
+        for (i = 0; i < len; i++) {
+            put_queue(s, data[i]);
+        }
+        return;
+    }
+    memcpy(s->kbd_resp, data, len);
+    s->kbd_resp_len = len;
+    timer_mod(s->kbd_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                            s->kbd_reply_delay_ns);
+}
+
 static void handle_kbd_command(ESCCChannelState *s, int val)
 {
     trace_escc_kbd_command(val);
@@ -1116,19 +1164,15 @@ static void handle_kbd_command(ESCCChannelState *s, int val)
     }
     switch (val) {
     case 1: /* Reset, return type code */
-        clear_queue(s);
-        put_queue(s, 0xff);
-        put_queue(s, 4); /* Type 4 */
-        put_queue(s, 0x7f);
+        kbd_reply(s, (const uint8_t[]){ 0xff, 4 /* Type 4 */, 0x7f }, 3);
         break;
     case 0xe: /* Set leds */
         s->led_mode = 1;
         break;
     case 7: /* Query layout */
     case 0xf:
-        clear_queue(s);
-        put_queue(s, 0xfe);
-        put_queue(s, sunkbd_layout_dip_switch(s->sunkbd_layout));
+        kbd_reply(s, (const uint8_t[]){
+                      0xfe, sunkbd_layout_dip_switch(s->sunkbd_layout) }, 2);
         break;
     default:
         break;
@@ -1281,6 +1325,8 @@ static void escc_realize(DeviceState *dev, Error **errp)
     if (s->chn[1].type == escc_kbd) {
         s->chn[1].hs = qemu_input_handler_register((DeviceState *)(&s->chn[1]),
                                                    &sunkbd_handler);
+        s->chn[1].kbd_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, kbd_reply_cb,
+                                           &s->chn[1]);
     }
 }
 
@@ -1294,6 +1340,8 @@ static const Property escc_properties[] = {
     DEFINE_PROP_CHR("chrB", ESCCState, chn[0].chr),
     DEFINE_PROP_CHR("chrA", ESCCState, chn[1].chr),
     DEFINE_PROP_STRING("chnA-sunkbd-layout", ESCCState, chn[1].sunkbd_layout),
+    DEFINE_PROP_UINT64("chnA-sunkbd-reply-delay-ns", ESCCState,
+                       chn[1].kbd_reply_delay_ns, 0),
 };
 
 static void escc_class_init(ObjectClass *klass, const void *data)

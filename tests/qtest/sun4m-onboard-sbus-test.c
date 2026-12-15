@@ -20,7 +20,7 @@
 #include "libqtest.h"
 #include "qemu/bswap.h"
 
-#define DBRI_PROM_SIZE  0x40
+#define DBRI_PROM_SIZE  0x80
 
 typedef struct {
     const char *machine;
@@ -58,8 +58,9 @@ static void test_lx_regions(void)
 
     check_line(mtree, "0000000060000000-0000000060ffffff", "sun-cgsix");
     check_line(mtree, "0000000050010000-00000000500100ff", "sun-DBRI");
-    check_line(mtree, "0000000050001000-000000005000103f", "sun-DBRI.prom");
-    check_line(mtree, "000000007c800000-000000007c80001f", "sun-bpp");
+    check_line(mtree, "0000000050001000-000000005000107f", "sun-DBRI.prom");
+    g_assert_true(has_region(mtree, "000000007c800000-000000007c80001f",
+                             "prio 0, i/o", "sun-bpp"));
     /* the TCX that -M LX has by default stays in slot 2, above them */
     g_assert_true(has_region(mtree, "0000000050000000-000000005000ffff",
                              "prio 0, rom", "tcx.prom"));
@@ -67,14 +68,15 @@ static void test_lx_regions(void)
     qtest_quit(qts);
 }
 
-static void test_ss5_unchanged(void)
+static void test_ss5_no_lx_devices(void)
 {
     QTestState *qts = qtest_init("-machine SS-5 -m 64");
     g_autofree char *mtree = qtest_hmp(qts, "info mtree");
 
     g_assert_null(strstr(mtree, "sun-cgsix"));
     g_assert_null(strstr(mtree, "sun-DBRI"));
-    g_assert_null(strstr(mtree, "sun-bpp"));
+    /* the SS-5 PROM advertises a bpp at slot 5, which is now backed */
+    g_assert_nonnull(strstr(mtree, "sun-bpp"));
     qtest_quit(qts);
 }
 
@@ -86,14 +88,18 @@ static void test_dbri_fcode(const void *data)
     uint32_t len, sum = 0, i;
     /*
      * " SUNW,DBRIe" encode-string " name" property
-     * my-address 10000 + my-space 100 reg   5 0 intr   end0
+     * my-address 10000 + my-space 100 reg   39 0 intr   5 interrupts   end0
      */
     static const uint8_t fcode[] = {
         0x12, 0x0a, 'S', 'U', 'N', 'W', ',', 'D', 'B', 'R', 'I', 'e',
         0x01, 0x14, 0x12, 0x04, 'n', 'a', 'm', 'e', 0x01, 0x10,
         0x01, 0x02, 0x10, 0x00, 0x01, 0x00, 0x00, 0x1e,
         0x01, 0x03, 0x10, 0x00, 0x00, 0x01, 0x00, 0x01, 0x16,
-        0x10, 0x00, 0x00, 0x00, 0x05, 0xa5, 0x01, 0x17,
+        0x10, 0x00, 0x00, 0x00, 0x39, 0x01, 0x11, 0xa5, 0x01, 0x11, 0x01, 0x12,
+        0x12, 0x04, 'i', 'n', 't', 'r', 0x01, 0x10,
+        0x10, 0x00, 0x00, 0x00, 0x05, 0x01, 0x11,
+        0x12, 0x0a, 'i', 'n', 't', 'e', 'r', 'r', 'u', 'p', 't', 's',
+        0x01, 0x10,
         0x00,
     };
 
@@ -124,7 +130,7 @@ int main(int argc, char **argv)
     g_test_init(&argc, &argv, NULL);
 
     qtest_add_func("sun4m-onboard-sbus/lx/regions", test_lx_regions);
-    qtest_add_func("sun4m-onboard-sbus/ss5/unchanged", test_ss5_unchanged);
+    qtest_add_func("sun4m-onboard-sbus/ss5/no-lx-devices", test_ss5_no_lx_devices);
     qtest_add_data_func("sun4m-onboard-sbus/lx/dbri-fcode", &lx,
                         test_dbri_fcode);
     qtest_add_data_func("sun4m-onboard-sbus/ss20/dbri-fcode", &ss20,

@@ -9,7 +9,7 @@
  * "isdn-disabled", dereferenced a null pointer and panicked.
  *
  * The test checks that the registers keep what is written, that the soft
- * reset bit clears them, that the PIO pins read low, and that the chip
+ * reset bit clears them, that the PIO pins read what the board connects, and that the chip
  * walks a queue through the IOMMU (commands of one, two and three words
  * and a JUMP) to its WAIT, goes on from there when REG0's P bit is set,
  * and stops on a queue it can't read. Nothing runs on the CPU.
@@ -67,25 +67,31 @@ static void test_registers(const void *opaque)
     QTestState *qts = start(c);
     int i;
 
+    /* PIO2 (codec on the board) and PIO1 (not in reset) read high */
     for (i = 0; i < 10; i++) {
-        g_assert_cmphex(qtest_readl(qts, REG(c, i)), ==, 0);
+        /* REG9 is the interrupt queue pointer, one word in */
+        uint32_t want = (i == 2) ? 0x6 : (i == 9) ? 0x4 : 0;
+
+        g_assert_cmphex(qtest_readl(qts, REG(c, i)), ==, want);
     }
 
     /* REG0 keeps its bits; the P bit doesn't stay set */
     qtest_writel(qts, REG(c, 0), 0x00005010);
     g_assert_cmphex(qtest_readl(qts, REG(c, 0)), ==, 0x00005010);
-    qtest_writel(qts, REG(c, 9), 0x12345678);
-    g_assert_cmphex(qtest_readl(qts, REG(c, 9)), ==, 0x12345678);
+    qtest_writel(qts, REG(c, 3), 0x12345678);
+    g_assert_cmphex(qtest_readl(qts, REG(c, 3)), ==, 0x12345678);
 
-    /* the PIO pins read low, their enables as written */
-    qtest_writel(qts, REG(c, 2), 0xff);
+    /* the pins the guest drives read as driven, with their enables */
+    qtest_writel(qts, REG(c, 2), 0xf0);
     g_assert_cmphex(qtest_readl(qts, REG(c, 2)), ==, 0xf0);
+    qtest_writel(qts, REG(c, 2), 0xff);
+    g_assert_cmphex(qtest_readl(qts, REG(c, 2)), ==, 0xff);
 
     /* soft reset */
     qtest_writel(qts, REG(c, 0), R0_RESET);
     g_assert_cmphex(qtest_readl(qts, REG(c, 0)), ==, 0);
-    g_assert_cmphex(qtest_readl(qts, REG(c, 2)), ==, 0);
-    g_assert_cmphex(qtest_readl(qts, REG(c, 9)), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, REG(c, 2)), ==, 0x6);
+    g_assert_cmphex(qtest_readl(qts, REG(c, 3)), ==, 0);
 
     qtest_quit(qts);
 }

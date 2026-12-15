@@ -1422,8 +1422,14 @@ static int mode_sense_page(SCSIDiskState *s, int page, uint8_t **p_outbuf,
         }
 
     case MODE_PAGE_VENDOR_SPECIFIC:
+        /*
+         * Real disks implement a (vendor specific) page 0, and some
+         * initiators, such as OPENSTEP, ask for it and log a fatal error
+         * when it is refused.  With the quirk, return an empty one.
+         */
         if (s->qdev.type == TYPE_DISK && (s->quirks &
-            (1 << SCSI_DISK_QUIRK_MODE_PAGE_VENDOR_SPECIFIC_APPLE))) {
+            (1 << SCSI_DISK_QUIRK_MODE_PAGE_VENDOR_SPECIFIC_APPLE |
+             1 << SCSI_DISK_QUIRK_MODE_PAGE_VENDOR_SPECIFIC_EMPTY))) {
             length = 0x2;
             if (page_control == 1) { /* Changeable Values */
                 p[0] = 0xff;
@@ -3716,6 +3722,9 @@ static const Property scsi_hd_properties[] = {
     DEFINE_PROP_BIT("quirk_mode_page_vendor_specific_apple", SCSIDiskState,
                     quirks, SCSI_DISK_QUIRK_MODE_PAGE_VENDOR_SPECIFIC_APPLE,
                     0),
+    DEFINE_PROP_BIT("quirk_mode_page_vendor_specific_empty", SCSIDiskState,
+                    quirks, SCSI_DISK_QUIRK_MODE_PAGE_VENDOR_SPECIFIC_EMPTY,
+                    0),
     DEFINE_PROP_BIT("quirk_mode_page_set_block_size", SCSIDiskState,
                     quirks, SCSI_DISK_QUIRK_MODE_PAGE_SET_BLOCK_SIZE, 0),
     DEFINE_PROP_BIT("quirk_mode_select_ignore", SCSIDiskState, quirks,
@@ -3830,6 +3839,9 @@ static const Property scsi_cd_properties[] = {
                     SCSI_DISK_QUIRK_MODE_SENSE_ROM_USE_DBD, 0),
     DEFINE_PROP_BIT("quirk_mode_page_vendor_specific_apple", SCSIDiskState,
                     quirks, SCSI_DISK_QUIRK_MODE_PAGE_VENDOR_SPECIFIC_APPLE,
+                    0),
+    DEFINE_PROP_BIT("quirk_mode_page_vendor_specific_empty", SCSIDiskState,
+                    quirks, SCSI_DISK_QUIRK_MODE_PAGE_VENDOR_SPECIFIC_EMPTY,
                     0),
     DEFINE_PROP_BIT("quirk_mode_page_truncated", SCSIDiskState, quirks,
                     SCSI_DISK_QUIRK_MODE_PAGE_TRUNCATED, 0),

@@ -105,6 +105,53 @@ What changes for a guest:
 `tests/functional/sparc/test_openbios.py` checks the device tree at the
 firmware's prompt.
 
+## Sun boot ROMs: the SS-10/SS-20 and what runs on them
+
+`-bios ss5.bin` (or `ss20.bin`, `ss10_v2.25_rom` and so on) starts Sun's own
+boot ROM instead of OpenBIOS. The ROMs are Sun's and not part of LEMU. With
+one, NetBSD 10.1, OpenBSD 5.9, OPENSTEP 4.2 for SPARC and Solaris 2.6 to 9
+(the installers too) run on the SS-5 and the SS-20, and NetBSD and OpenBSD
+run X11 on the SS-20. LEMU added what they need:
+
+| Option | What it is |
+|---|---|
+| `-vga cg14` | SS-10/20: the cgfourteen frame buffer on a VSIMM, with its SX engine (`hw/display/cg14.c`, `sun-sx.c`). 24 bit colour, hardware cursor, vertical retrace interrupt. **Needs a Sun ROM**: OpenBIOS has no FCode for it. |
+| `-global sun-cg14.vram-size=4194304` | 4 MB of video RAM instead of 8 MB: the resolution follows the RAM, as on real boards (1152x900 instead of 1280x1024). `-g` picks 1024x768, 1152x900, 1280x1024, 1600x1280 or 1920x1080 |
+| `-vga cg6` | A cgsix (TGX+) with its own FCode, so OpenBIOS draws on it too: 8 bit colour, hardware cursor, the FBC blitter (`hw/display/cg6.c`). Sizes 1024x768, 1152x900 (default), 1280x1024, 1600x1200. NetBSD uses it with Xorg's `suncg6` driver; SunOS 4's and Solaris' X servers have what they draw with |
+| `-nic model=sun-hme-sbus` | An SBus Happy Meal Ethernet in slot 1 (`hme` is short for it), with the bit-banged MII that Solaris' `hme` driver uses. NetBSD and Solaris 2.6 bring it up |
+| SS-20 audio | The DBRI and its CS4215 codec (`hw/audio/sun-dbri.c`). NetBSD and OPENSTEP play through it |
+| SS-5 parallel port | A register-only SBus `bpp`, so the ROM finds it (`hw/char/sun-bpp.c`) |
+| `-vga tcx -g 1152x900x24` | The TCX at 1152x900, and 24 bit colour that works under the Sun ROM |
+
+Smaller things the ROMs and the guests needed:
+
+- **Solaris on the SS-20.** The MXCC register reads and window, and the
+  stream errors that tell the ROM a memory bank is missing, reach the error
+  register instead of trapping. Solaris spun at startup without them.
+- **SCSI.** `MODE SENSE` page 0 answers with an empty page, as OPENSTEP's
+  `sd` driver wants (`quirk_mode_page_vendor_specific_empty` of `scsi-hd`; on
+  for the sun4m machines, off elsewhere).
+- **Ethernet.** The SBus Lance does not pad internal loopback frames, and a
+  DMA bus error stops the chip (`lance_compat` in `hw/net/lance.c`; the PCI
+  chip is as before).
+- **IOMMU.** Only a faulting write interrupts the CPU. A guest that leaves a
+  DMA master running across an IOMMU rebuild (OPENSTEP's Lance after an
+  aborted network boot) took the interrupt for a read at a point where it
+  could not handle it. `-global sun4m-iommu.read-fault-irq=on` brings the old
+  behaviour back.
+- **Serial.** The chip drops a pending transmit interrupt when the driver
+  turns transmit interrupts off (OpenBSD's `zs` relies on it). The keyboard
+  answers a command 10 ms later, as a real one does: NetBSD only starts
+  waiting for the answer once the command has gone out
+  (`-global escc.chnA-sunkbd-reply-delay-ns=0` answers at once, which is what
+  other machines do).
+- **The 1600x1280 mode** on the cg14 runs at 76 Hz; Solaris 2.6's driver
+  expects 66 Hz, so the installer needs `setenv output-device
+  screen:r1600x1280x66` at the `ok` prompt (see the note in `hw/display/cg14.c`).
+
+Not in LEMU: the CS4231's capture (its registers keep what is written and the
+pipe reads as empty).
+
 ## Keyboard and mouse
 
 Both are on one serial chip (`hw/char/escc.c`): the keyboard on channel A,

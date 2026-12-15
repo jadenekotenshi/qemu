@@ -64,7 +64,7 @@ static void riebl_lance_irq(void *opaque, int n, int level)
  * core (do_bswap 0): the card's RAM is big-endian, so swap each word.
  * Frame data with BSWP set is in memory order.
  */
-static void riebl_dma_read(void *opaque, hwaddr addr, uint8_t *buf, int len,
+static bool riebl_dma_read(void *opaque, hwaddr addr, uint8_t *buf, int len,
                            int do_bswap)
 {
     AtariRieblState *s = ATARI_RIEBL(opaque);
@@ -84,9 +84,10 @@ static void riebl_dma_read(void *opaque, hwaddr addr, uint8_t *buf, int len,
             buf[i + 1] = t;
         }
     }
+    return true;
 }
 
-static void riebl_dma_write(void *opaque, hwaddr addr, uint8_t *buf, int len,
+static bool riebl_dma_write(void *opaque, hwaddr addr, uint8_t *buf, int len,
                             int do_bswap)
 {
     AtariRieblState *s = ATARI_RIEBL(opaque);
@@ -98,11 +99,12 @@ static void riebl_dma_write(void *opaque, hwaddr addr, uint8_t *buf, int len,
             s->ram[(addr + i) & (RIEBL_RAM_SIZE - 1)] = buf[i + 1];
             s->ram[(addr + i + 1) & (RIEBL_RAM_SIZE - 1)] = buf[i];
         }
-        return;
+        return true;
     }
     for (int i = 0; i < len; i++) {
         s->ram[(addr + i) & (RIEBL_RAM_SIZE - 1)] = buf[i];
     }
+    return true;
 }
 
 static void riebl_setup(AtariRieblState *s)

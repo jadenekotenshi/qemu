@@ -40,6 +40,7 @@ struct IOMMUState {
     uint32_t regs[IOMMU_NREGS];
     hwaddr iostart;
     qemu_irq irq;
+    bool read_fault_irq; /* interrupt the CPU for a faulting read too */
     uint32_t version;
 };
 typedef struct IOMMUState IOMMUState;
