@@ -1,8 +1,10 @@
-# SunOS 4.1.4 on the SPARCstation 5 (sun4m)
+# SunOS 4.1.4 and Solaris 7 to 9 on the SPARCstation 5 and 20 (sun4m)
 
 **TL;DR** `sunos414/run.sh` boots SunOS 4.1.4 on `-M SS-5` with LEMU's
 OpenBIOS. An idle guest uses 2 to 4% of a host core, the screen can be any
-size, and the keyboard and mouse behave like the real ones.
+size, and the keyboard and mouse behave like the real ones. `sol7/run.sh`,
+`sol8/run.sh` and `sol9/run.sh` boot Solaris on `-M SS-20` with Sun's
+OpenBoot 2.25 and the CG14 at 1280x1024.
 
 ## Kit
 
@@ -11,6 +13,12 @@ kit `sunos414-lemu` (see [README.txt](sunos414/README.txt));
 [release/mkrelease.sh](release/mkrelease.sh) packs it from the one build of
 [../release](../release/README.md). They use LEMU's OpenBIOS and the disk
 `sunos414.qcow2` at SCSI target 0.
+
+[sol7](sol7/README.txt), [sol8](sol8/README.txt) and [sol9](sol9/README.txt)
+are the kits `sol7-ss20-lemu`, `sol8-ss20-lemu` and `sol9-ss20-lemu`: Solaris
+with its patch cluster, GNU tools and applications on `-M SS-20 -bios
+ss20-obp-2.25.bin -m 512 -vga cg14`, the disk at SCSI target 3 and the
+firmware's settings in `nvram.bin`. The same mkrelease.sh packs them.
 
 ## Options
 
@@ -107,8 +115,9 @@ firmware's prompt.
 
 ## Sun boot ROMs: the SS-10/SS-20 and what runs on them
 
-`-bios ss5.bin` (or `ss20.bin`, `ss10_v2.25_rom` and so on) starts Sun's own
-boot ROM instead of OpenBIOS. The ROMs are Sun's and not part of LEMU. With
+`-bios ss20-obp-2.25.bin` starts Sun's own boot ROM of the SS-10 and SS-20,
+OpenBoot 2.25 with its POST, instead of OpenBIOS; it is in `pc-bios`. Other
+Sun ROMs (`-bios ss5.bin` and so on) are not part of LEMU. With
 one, NetBSD 10.1, OpenBSD 5.9, OPENSTEP 4.2 for SPARC and Solaris 2.6 to 9
 (the installers too) run on the SS-5 and the SS-20, and NetBSD and OpenBSD
 run X11 on the SS-20. LEMU added what they need:
@@ -146,12 +155,19 @@ Smaller things the ROMs and the guests needed:
   waiting for the answer once the command has gone out
   (`-global escc.chnA-sunkbd-reply-delay-ns=0` answers at once, which is what
   other machines do).
+- **SX raster operations.** Xsun encodes a ROP count of 32 like 16. After a
+  load of 32 registers one such ROP means all 32 (the XOR outline of a
+  window move), but a PutImage with `GXxor` sends two of 16. LEMU does 16 and
+  keeps the rest until it sees whether the second half follows
+  (`tests/qtest/sun4m-sx-test.c`). Without that, pictures with transparent
+  parts came out in stripes of 16 pixels.
 - **The 1600x1280 mode** on the cg14 runs at 76 Hz; Solaris 2.6's driver
   expects 66 Hz, so the installer needs `setenv output-device
   screen:r1600x1280x66` at the `ok` prompt (see the note in `hw/display/cg14.c`).
 
 Not in LEMU: the CS4231's capture (its registers keep what is written and the
-pipe reads as empty).
+pipe reads as empty). The SS-20 POST reports an I_TLB mismatch
+(`Case 0000000f`) and goes on.
 
 ## Keyboard and mouse
 
