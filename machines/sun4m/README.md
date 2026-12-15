@@ -140,7 +140,8 @@ Smaller things the ROMs and the guests needed:
   could not handle it. `-global sun4m-iommu.read-fault-irq=on` brings the old
   behaviour back.
 - **Serial.** The chip drops a pending transmit interrupt when the driver
-  turns transmit interrupts off (OpenBSD's `zs` relies on it). The keyboard
+  turns transmit interrupts off (OpenBSD's `zs` relies on it;
+  `txint-follows-ie` of `escc`, on for the sun4m machines). The keyboard
   answers a command 10 ms later, as a real one does: NetBSD only starts
   waiting for the answer once the command has gone out
   (`-global escc.chnA-sunkbd-reply-delay-ns=0` answers at once, which is what
