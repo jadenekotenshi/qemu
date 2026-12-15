@@ -41,6 +41,7 @@ blobs = [
   'openbios-sparc32',
   'openbios-sparc64',
   'ultra5-obp-3.31.bin',
+  'ss20-obp-2.25.bin',
   'openbios-sun4v',
   'openbios-ppc',
   'QEMU,tcx.bin',
