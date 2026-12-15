@@ -557,6 +557,8 @@ typedef struct FakeGuest {
     bool frame;                 /* X's pointers: the root window's X
                                    left of FRAME_X, a frame's resize
                                    pointer, then a window's arrow */
+    bool eyes;                  /* xeyes: pupils that look at the pointer */
+    int ex, ey;                 /* ... where they look */
     bool anim;                  /* a box that changes by itself, as ico */
     int anim_frame;
     int64_t anim_next;          /* us: when it changes next */
@@ -757,8 +759,26 @@ static const char *const *fake_image(const FakeGuest *g, int x, int y,
 }
 
 /* the dithered desktop: every other pixel white */
+#define EYES_X  400             /* xeyes: two eyes, their middle here */
+#define EYES_Y  240
+#define EYE_GAP 15              /* each eye's middle this far aside */
+#define EYE_R   13
+#define PUPIL_R 5
+
 static uint32_t fake_desktop(const FakeGuest *g, int x, int y)
 {
+    int i;
+
+    for (i = -1; g->eyes && i <= 1; i += 2) {
+        double cx = EYES_X + i * EYE_GAP, cy = EYES_Y;
+        double ux = g->ex - cx, uy = g->ey - cy, d = hypot(ux, uy);
+        double k = d > 0 ? MIN(d, EYE_R - PUPIL_R - 1) / d : 0;
+
+        if (hypot(x - cx, y - cy) <= EYE_R) {
+            return hypot(x - cx - ux * k, y - cy - uy * k) <= PUPIL_R ?
+                   0 : cpu_to_le32(0xffffff);
+        }
+    }
     return g->arrow && (x + y) % 2 ? cpu_to_le32(0xffffff) : 0;
 }
 
@@ -855,6 +875,12 @@ static void fake_draw(FakeGuest *g, int nx, int ny)
     img = fake_image(g, nx, ny, &pw, &ph, &hx, &hy);
     top = MAX(0, MIN(g->y - ohy, ny - hy));
     bottom = MIN(SCR_H, MAX(g->y - ohy + oh, ny - hy + ph));
+    if (g->eyes) {
+        g->ex = nx;
+        g->ey = ny;
+        top = MIN(top, EYES_Y - EYE_R);
+        bottom = MAX(bottom, EYES_Y + EYE_R + 1);
+    }
     rows = g_new0(uint32_t, SCR_W * (bottom - top));
 
     for (i = top; i < bottom; i++) {
@@ -1450,6 +1476,35 @@ static void fake_locate_at(FakeGuest *g, int x, int y, const char *how,
     g_assert_cmpint(abs((int)qdict_get_int(ptr, "x") - g->x), <=, sx);
     g_assert_cmpint(abs((int)qdict_get_int(ptr, "y") - g->y), <=, sy);
     qobject_unref(rsp);
+}
+
+/*
+ * xeyes: its pupils follow the pointer, a few px for each move of it,
+ * and a look on the way may take them for it.  Natural moves to its
+ * title, 20 px above the eyes, on a guest that loses a quarter of each,
+ * from four sides.  lemu learns where things follow the pointer and
+ * leaves them out; before that, it missed by up to 15 px.
+ */
+static void test_pointer_eyes(void)
+{
+    static const int from[][2] = {
+        { 600, 420 }, { 560, 60 }, { 200, 300 }, { 620, 240 },
+    };
+    FakeGuest g;
+    int i;
+
+    fake_init(&g, 1, 0);
+    g.eyes = true;
+    fake_draw(&g, g.x, g.y);
+    for (i = 0; i < ARRAY_SIZE(from); i++) {
+        g.loss = 0;
+        fake_move_opts(&g, from[i][0], from[i][1], ", 'motion': 'natural'",
+                       6, NULL);
+        g.loss = 0.25;
+        fake_move_opts(&g, EYES_X + 4, EYES_Y - EYE_R - 20,
+                       ", 'motion': 'natural'", 6, NULL);
+    }
+    screen_free(&g.s);
 }
 
 /*
@@ -6856,6 +6911,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/gate", test_pointer_gate);
     qtest_add_func("/mcp/pointer/first", test_pointer_first);
     qtest_add_func("/mcp/pointer/frame", test_pointer_frame);
+    qtest_add_func("/mcp/pointer/eyes", test_pointer_eyes);
     qtest_add_func("/mcp/pointer/here", test_pointer_here);
     qtest_add_func("/mcp/pointer/fast", test_pointer_fast);
     qtest_add_func("/mcp/pointer/accel", test_pointer_accel);

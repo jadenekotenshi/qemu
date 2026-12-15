@@ -190,6 +190,13 @@ typedef struct QemuPointer {
     int64_t *anim_ms;
     size_t anim_cells;
     /*
+     * looks: when each cell last held something that moved with the
+     * mouse but was not the pointer, as the eyes of xeyes (0: never):
+     * later looks leave out what changes there
+     */
+    int64_t *follow_ms;
+    size_t follow_cells;
+    /*
      * a natural move: the screen before it, and around where the
      * pointer was then, @ref_x0, @ref_y0 to @ref_x1, @ref_y1, the part
      * that does not count (see pointer_find_ref)
@@ -960,6 +967,8 @@ static bool coroutine_fn pointer_co_absolute(QemuPointer *p,
 #define POINTER_ANIM_TIMES      3       /* a part that changed in this many
                                            of the looks is an animation */
 #define POINTER_ANIM_KEEP_MS    4000    /* ... and stays one this long */
+#define POINTER_FOLLOW_KEEP_MS  30000   /* a cell where something followed
+                                           the pointer stays one this long */
 #define POINTER_STILL_AROUND_PX 64      /* a look waits for no change further
                                            than this past where the pointer
                                            may be: it cannot take it for
@@ -993,6 +1002,11 @@ typedef struct PointerRange {
     bool away;                  /* it may move further than its size */
     const uint8_t *busy;        /* cells that changed while the mouse
                                    stood still, or NULL */
+    const uint8_t *skip;        /* cells whose changes do not count, as
+                                   they follow the pointer, or NULL */
+    uint8_t *others;            /* if not NULL: set for the cells of what
+                                   else moved with the mouse, apart from
+                                   the pointer */
 } PointerRange;
 
 /* What moved with a wiggle */
@@ -1572,6 +1586,34 @@ static void pointer_mark_busy(uint8_t *busy, pixman_image_t *a,
 }
 
 /*
+ * Do cells @cx0,@cy0-@cx1,@cy1 of a grid @gw x @gh all lie next to
+ * cells that @m marks?  What follows the pointer moves a little past
+ * where it was seen.
+ */
+static bool pointer_cells_by(const uint8_t *m, int gw, int gh, int cx0,
+                             int cy0, int cx1, int cy1)
+{
+    int x, y, i, j;
+
+    for (y = cy0; y <= cy1; y++) {
+        for (x = cx0; x <= cx1; x++) {
+            bool by = false;
+
+            for (j = MAX(0, y - 1); !by && j <= MIN(gh - 1, y + 1); j++) {
+                for (i = MAX(0, x - 1); !by && i <= MIN(gw - 1, x + 1);
+                     i++) {
+                    by = m[j * gw + i];
+                }
+            }
+            if (!by) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/*
  * Find the pointer in what changed between @a and @b while the mouse
  * moved by an amount in @r.  Changes near each other make a group, and
  * the pointer's group is the one whose pixels moved with the mouse, so
@@ -1597,7 +1639,10 @@ static bool pointer_find_moved(pixman_image_t *a, pixman_image_t *b,
     g_autofree int *queue = NULL;
     int groups = 0, big = 0, moved_wrong = 0, far = 0, busy = 0, best = -1;
     int bx0 = 0, by0 = 0, bx1 = 0, by1 = 0, bdx = 0, bdy = 0, x, y, i;
-    int bdist = INT_MAX;
+    int bdist = INT_MAX, bg = 0, cands = 0;
+    /* what moved as a whole: the pointer, and what follows it */
+    struct { int id, x0, y0, x1, y1; } mg;
+    g_autoptr(GArray) moved = g_array_new(false, false, sizeof(mg));
 
     if (d.w != pixman_image_get_width(b) || d.h != pixman_image_get_height(b)) {
         g_strlcpy(why, "the screen size changed while the mouse moved",
@@ -1608,8 +1653,11 @@ static bool pointer_find_moved(pixman_image_t *a, pixman_image_t *b,
     queue = g_new(int, gw * gh);
     for (y = 0; y < d.h; y++) {
         for (x = 0; x < d.w; x++) {
-            if (pointer_old(&d, x, y) != pointer_new(&d, x, y)) {
-                cell[(y / POINTER_CELL) * gw + x / POINTER_CELL] = -1;
+            int c = (y / POINTER_CELL) * gw + x / POINTER_CELL;
+
+            if (pointer_old(&d, x, y) != pointer_new(&d, x, y) &&
+                !(r->skip && r->skip[c])) {
+                cell[c] = -1;
             }
         }
     }
@@ -1673,6 +1721,47 @@ static bool pointer_find_moved(pixman_image_t *a, pixman_image_t *b,
             big++;
             continue;
         }
+        if (r->others) {
+            mg.id = groups;
+            mg.x0 = x0;
+            mg.y0 = y0;
+            mg.x1 = x1;
+            mg.y1 = y1;
+            g_array_append_val(moved, mg);
+        }
+        if (r->skip && pointer_cells_by(r->skip, gw, gh, x0 / POINTER_CELL,
+                                        y0 / POINTER_CELL, x1 / POINTER_CELL,
+                                        y1 / POINTER_CELL)) {
+            far++;              /* what follows the pointer, a little on */
+            continue;
+        }
+        if (r->skip && r->away) {
+            /*
+             * on the way, the pointer next to what follows it: only its
+             * own part, away from there
+             */
+            int tx0 = d.w, ty0 = d.h, tx1 = -1, ty1 = -1;
+
+            for (y = y0; y <= y1; y++) {
+                for (x = x0; x <= x1; x++) {
+                    if (cell[(y / POINTER_CELL) * gw + x / POINTER_CELL] ==
+                        groups &&
+                        pointer_old(&d, x, y) != pointer_new(&d, x, y) &&
+                        !pointer_cells_by(r->skip, gw, gh, x / POINTER_CELL,
+                                          y / POINTER_CELL, x / POINTER_CELL,
+                                          y / POINTER_CELL)) {
+                        tx0 = MIN(tx0, x);
+                        ty0 = MIN(ty0, y);
+                        tx1 = MAX(tx1, x);
+                        ty1 = MAX(ty1, y);
+                    }
+                }
+            }
+            x0 = tx0;
+            y0 = ty0;
+            x1 = tx1;
+            y1 = ty1;
+        }
         score = pointer_moved_score(&d, x0, y0, x1, y1, r, &dx, &dy);
         if (score >= POINTER_MOVED_MIN &&
             !pointer_shift_ok(&d, r, x0, y0, x1, y1, dx, dy)) {
@@ -1690,6 +1779,9 @@ static bool pointer_find_moved(pixman_image_t *a, pixman_image_t *b,
             /* something else that moved the same way, as a menu's mark */
             far++;
             continue;
+        }
+        if (score >= POINTER_MOVED_MIN) {
+            cands++;
         }
         /*
          * A look on the way takes what moved nearest to where the
@@ -1709,6 +1801,7 @@ static bool pointer_find_moved(pixman_image_t *a, pixman_image_t *b,
             continue;
         }
         best = score;
+        bg = groups;
         bx0 = x0;
         by0 = y0;
         bx1 = x1;
@@ -1722,6 +1815,37 @@ static bool pointer_find_moved(pixman_image_t *a, pixman_image_t *b,
      * when only its corner is wanted (calibration on a bare desktop)
      */
     if (best >= POINTER_MOVED_MIN || (!hot && best >= 0 && groups == 1)) {
+        guint k;
+
+        /*
+         * When only it moved as the pointer would, what else changed
+         * apart from it follows it, as the eyes of xeyes
+         */
+        for (k = 0; r->others && cands == 1 && k < moved->len; k++) {
+            bool own = false;
+            int j;
+
+            mg = g_array_index(moved, typeof(mg), k);
+            /*
+             * where the pointer was, or where it went: after a long
+             * move its new image is a group of its own
+             */
+            for (j = 0; j < 2 && !own; j++) {
+                own = mg.id == bg ||
+                      (mg.x1 >= bx0 + j * bdx - POINTER_CELL &&
+                       mg.x0 <= bx1 + j * bdx + POINTER_CELL &&
+                       mg.y1 >= by0 + j * bdy - POINTER_CELL &&
+                       mg.y0 <= by1 + j * bdy + POINTER_CELL);
+            }
+            if (own) {
+                continue;
+            }
+            for (i = 0; i < gw * gh; i++) {
+                if (cell[i] == mg.id) {
+                    r->others[i] = 1;
+                }
+            }
+        }
         *m = (PointerMoved) {
             .x0 = bx0, .y0 = by0, .x1 = bx1, .y1 = by1,
             .dx = best >= POINTER_MOVED_MIN ? bdx : 0,
@@ -2055,6 +2179,7 @@ static void pointer_wiggle_range(int counts, double gain, int *lo, int *hi)
 static bool coroutine_fn pointer_co_find(QemuConsole *con, QemuInputCtx *ctx,
                                          bool hot, double gx, double gy,
                                          int near_x, int near_y, int near_r,
+                                         const uint8_t *skip,
                                          int *x, int *y, bool *sure_out,
                                          const char **how, Error **errp)
 {
@@ -2087,6 +2212,7 @@ static bool coroutine_fn pointer_co_find(QemuConsole *con, QemuInputCtx *ctx,
         PointerMoved m, mb;
         char why_back[160];
 
+        fwd = (PointerRange) { 0 };
         pointer_wiggle_range(wig, gx, &fwd.x_lo, &fwd.x_hi);
         pointer_wiggle_range(wig, gy, &fwd.y_lo, &fwd.y_hi);
         fwd.ratio = gx > 0 && gy > 0 ? gy / gx : 1;
@@ -2094,8 +2220,10 @@ static bool coroutine_fn pointer_co_find(QemuConsole *con, QemuInputCtx *ctx,
         fwd.near_y = near_y;
         fwd.near_r = near_r;
         fwd.away = false;
+        fwd.skip = skip;
         rev = (PointerRange) { -fwd.x_hi, -fwd.x_lo, -fwd.y_hi, -fwd.y_lo,
                                fwd.ratio };
+        rev.skip = skip;
 
         before = pointer_co_still(ctx, con, POINTER_STILL_MAX_MS, NULL, NULL,
                                   0, 0, 0, 0, errp);
@@ -2200,7 +2328,7 @@ static bool coroutine_fn pointer_co_cal_move(QemuPointer *p,
     }
     qemu_input_batch_delay(b, POINTER_SETTLE_MS);
     return qemu_input_co_run(ctx, b, errp) &&
-           pointer_co_find(p->con, ctx, false, 0, 0, 0, 0, 0, x, y, NULL,
+           pointer_co_find(p->con, ctx, false, 0, 0, 0, 0, 0, NULL, x, y, NULL,
                            &how, errp);
 }
 
@@ -2601,18 +2729,60 @@ static void pointer_anim_note(QemuPointer *p, const uint8_t *busy,
     }
 }
 
+/* The cells where something followed the pointer lately, or NULL */
+static uint8_t *pointer_follow_known(QemuPointer *p)
+{
+    int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
+    uint8_t *known = NULL;
+    size_t i;
+
+    if (p->follow_cells != pointer_cells(p)) {
+        return NULL;
+    }
+    for (i = 0; i < p->follow_cells; i++) {
+        if (p->follow_ms[i] && now - p->follow_ms[i] < POINTER_FOLLOW_KEEP_MS) {
+            if (!known) {
+                known = g_new0(uint8_t, p->follow_cells);
+            }
+            known[i] = 1;
+        }
+    }
+    return known;
+}
+
+/* A look saw the cells @others (@n of them) follow the pointer */
+static void pointer_follow_note(QemuPointer *p, const uint8_t *others,
+                                size_t n)
+{
+    int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
+    size_t i;
+
+    if (p->follow_cells != n) {
+        g_free(p->follow_ms);
+        p->follow_ms = g_new0(int64_t, n);
+        p->follow_cells = n;
+    }
+    for (i = 0; i < n; i++) {
+        if (others[i]) {
+            p->follow_ms[i] = now;
+        }
+    }
+}
+
 /*
  * Find the pointer in @now by what differs from @p->ref, the screen
  * before the move: within @near_r px of @near_x, @near_y, less where
- * the pointer was then and the cells @busy marks (animations).  That is the whole pointer image, whatever
+ * the pointer was then, the cells @busy marks (animations) and those
+ * next to the cells @skip marks (what follows the pointer).  That is the whole pointer image, whatever
  * its shape, as when it moves far: a look on the way sees nothing when
  * the pointer changes its shape, as at a window's frame.  True with its
  * hotspot, as pointer_hotspot() guesses it, in *@m; false when nothing,
  * or more than a pointer, changed there.
  */
 static bool pointer_find_ref(QemuPointer *p, pixman_image_t *now,
-                             const uint8_t *busy, int near_x, int near_y,
-                             int near_r, PointerMoved *m)
+                             const uint8_t *busy, const uint8_t *skip,
+                             int near_x, int near_y, int near_r,
+                             PointerMoved *m)
 {
     PointerDiff d = {
         .w = pixman_image_get_width(now),
@@ -2621,6 +2791,7 @@ static bool pointer_find_ref(QemuPointer *p, pixman_image_t *now,
         .da = pixman_image_get_data(now),
     };
     int gw = DIV_ROUND_UP(d.w, POINTER_CELL), x, y, x0, y0, x1, y1;
+    int gh = DIV_ROUND_UP(d.h, POINTER_CELL);
     int bx0 = INT_MAX, by0 = INT_MAX, bx1 = -1, by1 = -1;
 
     if (!p->ref || pixman_image_get_width(p->ref) != d.w ||
@@ -2635,7 +2806,12 @@ static bool pointer_find_ref(QemuPointer *p, pixman_image_t *now,
     y1 = MIN(d.h, near_y + near_r + POINTER_REF_MAX + 1);
     for (y = y0; y < y1; y++) {
         for (x = x0; x < x1; x++) {
-            if ((busy && busy[(y / POINTER_CELL) * gw + x / POINTER_CELL]) ||
+            int c = (y / POINTER_CELL) * gw + x / POINTER_CELL;
+
+            if ((busy && busy[c]) ||
+                (skip && pointer_cells_by(skip, gw, gh, x / POINTER_CELL,
+                                          y / POINTER_CELL, x / POINTER_CELL,
+                                          y / POINTER_CELL)) ||
                 (x >= p->ref_x0 && x < p->ref_x1 && y >= p->ref_y0 &&
                  y < p->ref_y1) ||
                 pointer_old(&d, x, y) == pointer_new(&d, x, y)) {
@@ -2652,7 +2828,8 @@ static bool pointer_find_ref(QemuPointer *p, pixman_image_t *now,
      * the edge of the screen, nor by where the pointer was
      */
     if (bx1 < 0 || bx1 - bx0 >= POINTER_REF_MAX ||
-        by1 - by0 >= POINTER_REF_MAX || (bx0 == x0 && x0 > 0) ||
+        by1 - by0 >= POINTER_REF_MAX ||
+        (bx0 == x0 && x0 > 0) ||
         (by0 == y0 && y0 > 0) || (bx1 == x1 - 1 && x1 < d.w) ||
         (by1 == y1 - 1 && y1 < d.h) ||
         (bx0 <= p->ref_x1 && bx1 >= p->ref_x0 - 1 &&
@@ -2692,6 +2869,8 @@ static bool coroutine_fn pointer_co_look_part(QemuPointer *p,
     g_autofree uint8_t *busy = NULL;
     g_autofree uint8_t *busy_b = NULL;
     g_autofree uint8_t *known = pointer_anim_known(p);
+    g_autofree uint8_t *follow = pointer_follow_known(p);
+    g_autofree uint8_t *others = NULL;
     size_t cells = pointer_cells(p);
     PointerRange r = { 0 };
     PointerBox box;
@@ -2782,12 +2961,19 @@ static bool coroutine_fn pointer_co_look_part(QemuPointer *p,
     r.near_y = by;
     r.near_r = pointer_near_r(travel);
     r.away = true;
+    r.skip = follow;
+    if (pixman_image_get_width(after) == p->fb_w &&
+        pixman_image_get_height(after) == p->fb_h) {
+        others = g_new0(uint8_t, cells);
+        r.others = others;
+    }
     if (!pointer_find_moved(before, after, true, &r, &m, why, sizeof(why))) {
         int nx = (int)lround(bx + vx), ny = (int)lround(by + vy);
 
         trace_pointer_look_on_way(bx, by, false, 0, 0);
         /* what differs from the screen before the move, near the target */
-        if (pointer_find_ref(p, after, r.busy, nx, ny, r.near_r, &m)) {
+        if (pointer_find_ref(p, after, r.busy, follow, nx, ny, r.near_r,
+                             &m)) {
             trace_pointer_look_ref(m.hx, m.hy, nx, ny);
             *found = true;
             *fx = m.hx;
@@ -2798,6 +2984,13 @@ static bool coroutine_fn pointer_co_look_part(QemuPointer *p,
         return true;
     }
     *found = true;
+    /*
+     * found where it should be: what else moved with it follows it, as
+     * the eyes of xeyes, and is not taken for it again
+     */
+    if (others && hypot(m.hx - bx, m.hy - by) <= POINTER_LOOK_TRUST_PX) {
+        pointer_follow_note(p, others, cells);
+    }
     p->look_got = (m.dx * vx + m.dy * vy) / (vx * vx + vy * vy);
     *fx = MAX(0, MIN(g->w - 1, m.hx + m.dx));
     *fy = MAX(0, MIN(g->h - 1, m.hy + m.dy));
@@ -3550,8 +3743,10 @@ static bool coroutine_fn pointer_co_check(QemuPointer *p, QemuInputCtx *ctx,
         bool sure;
         int fx, fy, nx, ny;
 
+        g_autofree uint8_t *follow = pointer_follow_known(p);
+
         if (!pointer_co_find(p->con, ctx, true, gx, gy, p->x, p->y,
-                             round ? 0 : pointer_near_r(p->unseen),
+                             round ? 0 : pointer_near_r(p->unseen), follow,
                              &fx, &fy, &sure,
                              &how, &local_err)) {
             if (ctx->cancelled) {
@@ -4429,6 +4624,7 @@ bool coroutine_fn qemu_pointer_co_locate(QemuConsole *con, QemuInputCtx *ctx,
     int w = qemu_console_get_width(con, 0);
     int h = qemu_console_get_height(con, 0);
     QemuPointer *p = pointer_find(con, true);
+    g_autofree uint8_t *follow = NULL;
     QemuCursorState cs;
     int x, y;
 
@@ -4461,11 +4657,12 @@ bool coroutine_fn qemu_pointer_co_locate(QemuConsole *con, QemuInputCtx *ctx,
         }
         goto found_model;
     }
+    follow = p->fb_w == w && p->fb_h == h ? pointer_follow_known(p) : NULL;
     if (!pointer_co_find(con, ctx, true,
                          pointer_cal_valid(p, w, h) ?
                          pointer_gain(p, w, h, false) : 0,
                          pointer_cal_valid(p, w, h) ?
-                         pointer_gain(p, w, h, true) : 0, 0, 0, 0,
+                         pointer_gain(p, w, h, true) : 0, 0, 0, 0, follow,
                          &x, &y, NULL, how, errp)) {
         return false;
     }
