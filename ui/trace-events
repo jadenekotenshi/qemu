@@ -218,6 +218,8 @@ frames_change(int con, uint64_t frame, int x, int y, int w, int h, int pixels, b
 
 # pointer.c
 pointer_move(int con, int x, int y, const char *method, bool homed, int steps, bool ok) "con %d to %d,%d method %s homed %d steps %d ok %d"
+pointer_look_on_way(int x, int y, bool found, int dx, int dy) "at %d,%d found %d off %d,%d"
+pointer_look_ref(int x, int y, int nx, int ny) "found at %d,%d by the screen before the move, near %d,%d"
 pointer_calibrate(int con, int step, int gain_x_milli, int gain_y_milli, const char *error) "con %d step %d gain %d,%d/1000 error '%s'"
 pointer_cursor(int con, int sx, int sy, int x, int y, bool visible, uint32_t shape) "con %d step %d,%d: cursor image at %d,%d visible %d shape 0x%08x"
 pointer_hotspot(int con, uint32_t shape, int x, int y, const char *how) "con %d cursor image 0x%08x: hotspot %d,%d (%s)"

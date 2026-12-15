@@ -62,7 +62,7 @@ only when exactly one VM is running and you started it.
 | `key` | Press keys and key combinations |
 | `type-text` | Type a string, in the guest's keyboard layout |
 | `mouse-move`, `mouse-click`, `mouse-drag`, `mouse-button`, `mouse-wheel` | Use the mouse, also in guests with a relative mouse |
-| `pointer-locate` | Find where the guest's mouse pointer really is. Clicks on a relative mouse look by themselves after long moves |
+| `pointer-locate` | Find where the guest's mouse pointer really is, or, with `x` and `y`, tell lemu where you see it. Clicks on a relative mouse look by themselves after long moves |
 | `serial-read`, `serial-write`, `serial-expect` | Read, write and wait for serial port text |
 | `serial-run` | Run a command in a shell on a serial port: get its output and exit status in one call |
 | `serial-connect` | Open a telnet session to the guest and use it like a serial port |
@@ -409,8 +409,9 @@ What you get:
   as when a guest leaves its text-mode boot for a desktop, and after
   1 GiB. An hour is about 0.6 GB for the sound, plus the picture.
 - **`<file>.json`**: the files, the marks, every MCP call with its
-  time in the video, the cuts, and the pointer's path (`[ms, x, y]`
-  each time it moved), for a trail or a zoom that follows it. **`<file>.srt`**: the captions.
+  time in the video, the cuts, and the pointer's path (`[ms, x, y,
+  seen]` each time it moved; seen 0 is lemu's idea, corrected when a
+  look finds the pointer), for a trail or a zoom that follows it. **`<file>.srt`**: the captions.
 - **`render`**: an ffmpeg command that makes `<file>.mp4` for YouTube:
   4K with sharp pixels, 4:3 for old text modes, the files joined. Run
   it in a shell (`brew install ffmpeg` on a Mac).

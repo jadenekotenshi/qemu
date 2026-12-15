@@ -531,6 +531,7 @@ typedef struct FakeGuest {
     Screen s;
     double gain;
     int accel;
+    int pkt_max;                /* counts of a packet past this are lost */
     bool caret;                 /* it blinks with every mouse packet */
     bool caret_on;
     bool hw;                    /* an ATI card's hardware cursor instead */
@@ -547,7 +548,305 @@ typedef struct FakeGuest {
     double lx0, ly0, lx1, ly1;
     double off_max, past_max;   /* across it, and past its end */
     double loss;                /* the right half loses this much motion */
+    bool mark;                  /* a ruler mark follows the pointer's x */
+    bool arrow;                 /* an arrow on a dithered desktop */
+    bool rarrow;                /* ... X's arrow, that points up right */
+    bool corner;                /* a resize pointer right of CORNER_X */
+    bool xcur;                  /* a big X */
+    bool side;                  /* an arrow that points up */
+    bool ibeam;                 /* an I-beam */
+    bool frame;                 /* X's pointers: the root window's X
+                                   left of FRAME_X, a frame's resize
+                                   pointer, then a window's arrow */
+    bool menu;                  /* a menu whose row under the pointer is
+                                   shown inverted, with the arrow */
+    int menu_row;               /* ... that row, or -1 */
+    bool eyes;                  /* xeyes: pupils that look at the pointer */
+    int ex, ey;                 /* ... where they look */
+    bool anim;                  /* a box that changes by itself, as ico */
+    int anim_frame;
+    int64_t anim_next;          /* us: when it changes next */
 } FakeGuest;
+
+#define ANIM_X          20      /* ... at the bottom left, away from moves */
+#define ANIM_Y          420
+#define ANIM_W          80
+#define ANIM_H          50
+#define ANIM_US         40000   /* 25 frames a second */
+
+/*
+ * An arrow as X draws it, with its hotspot at the tip, 0,0: a white
+ * outline, black inside, the rest left as the desktop
+ */
+static const char *const arrow_img[] = {
+    "W.........",
+    "WW........",
+    "WBW.......",
+    "WBBW......",
+    "WBBBW.....",
+    "WBBBBW....",
+    "WBBBBBW...",
+    "WBBBBBBW..",
+    "WBBBBBBBW.",
+    "WBBBBBWWWW",
+    "WBBWBBW...",
+    "WBW.WBBW..",
+    "WW..WBBW..",
+    "W....WBBW.",
+    ".....WBBW.",
+    "......WW..",
+};
+#define ARROW_W 10
+#define ARROW_H 16
+
+/*
+ * The arrow of X's cursor font, as in X's menus: it points up and to
+ * the right, its hotspot at the tip, 14,1
+ */
+static const char *const rarrow_img[] = {
+    "...........WW...",
+    "..........WBBW..",
+    "........WWBBBBW.",
+    "......WWBBBBBW..",
+    "....WWBBBBBBBW..",
+    "...WBBBBBBBBW...",
+    "..WBBBBBBBBBBW..",
+    "...WWWWBBBBBW...",
+    ".....WBBBBBBW...",
+    "....WBBBWBBW....",
+    "...WBBBWWBBW....",
+    "..WBBBW.WBW.....",
+    ".WBBBW...W......",
+    ".BBBW...........",
+    ".WBW............",
+    "..W.............",
+};
+#define RARROW_SIZE 16
+#define RARROW_HX 14
+#define RARROW_HY 1
+
+/*
+ * The resize pointer of a window frame's top-right corner as X draws it:
+ * an arrow that points at the corner of a bar along the top and one
+ * down the right, its hotspot there, at 14,1
+ */
+static const char *const corner_img[] = {
+    "WWWWWWWWWWWWWWWW",
+    "WBBBBBBBBBBBBBBW",
+    "WBBBBBBBBBBBBBBW",
+    "WWWWWWWWWWWWWBBW",
+    ".....WWWWWW.WBBW",
+    ".....WBBBBW.WBBW",
+    "......WBBBW.WBBW",
+    ".....WBBBBW.WBBW",
+    "....WBBBWBW.WBBW",
+    "...WBBBW.WW.WBBW",
+    "..WBBBW.....WBBW",
+    "..WBBW......WBBW",
+    "...WW.......WBBW",
+    "............WBBW",
+    "............WBBW",
+    "............WWWW",
+};
+#define CORNER_W 16
+#define CORNER_H 16
+#define CORNER_HX 14
+#define CORNER_HY 1
+#define CORNER_X 400            /* right of where calibration goes */
+
+/* The root window's X pointer as X draws it: its hotspot in the middle */
+static const char *const xcur_img[] = {
+    "WWB.............BWW",
+    "WWWB...........BWWW",
+    "BWWWB.........BWWWB",
+    ".BWWWB.......BWWWB.",
+    "..BWWWB.....BWWWB..",
+    "...BWWWB...BWWWB...",
+    "....BWWWB.BWWWB....",
+    ".....BWWWBWWWB.....",
+    "......BWWWWWB......",
+    ".......BWWWB.......",
+    "......BWWWWWB......",
+    ".....BWWWBWWWB.....",
+    "....BWWWB.BWWWB....",
+    "...BWWWB...BWWWB...",
+    "..BWWWB.....BWWWB..",
+    ".BWWWB.......BWWWB.",
+    "BWWWB.........BWWWB",
+    "WWWB...........BWWW",
+    "WWB.............BWW",
+};
+#define XCUR_SIZE 19
+#define FRAME_X 400             /* a window's frame, FRAME_W px wide */
+#define FRAME_W 6
+
+/*
+ * The resize pointer of a frame's top side as X draws it, but without
+ * the bar it points at, which has the colour of the frame: an arrow
+ * that points up, its hotspot at its tip
+ */
+static const char *const side_img[] = {
+    "........W........",
+    ".......WBW.......",
+    "......WBBBW......",
+    ".....WBBBBBW.....",
+    "....WBBBBBBBW....",
+    "...WBBBWBWBBBW...",
+    "..WBBW.WBW.WBBW..",
+    ".WBBW..WBW..WBBW.",
+    "WBBW...WBW...WBBW",
+    "WWW....WBW....WWW",
+    ".......WBW.......",
+    ".......WBW.......",
+    ".......WBW.......",
+    ".......WBW.......",
+    ".......WBW.......",
+    ".......WWW.......",
+};
+#define SIDE_W 17
+#define SIDE_H 16
+
+/* xterm's I-beam, its hotspot in the middle */
+static const char *const ibeam_img[] = {
+    "WWWWWWWWW",
+    "WWWWWWWWW",
+    "...WWW...",
+    "...WWW...",
+    "...WWW...",
+    "...WWW...",
+    "...WWW...",
+    "...WWW...",
+    "...WWW...",
+    "...WWW...",
+    "...WWW...",
+    "...WWW...",
+    "...WWW...",
+    "...WWW...",
+    "...WWW...",
+    "WWWWWWWWW",
+    "WWWWWWWWW",
+};
+#define IBEAM_W 9
+#define IBEAM_H 17
+
+/* The pointer image the guest draws at @x,@y, and its hotspot */
+static const char *const *fake_image(const FakeGuest *g, int x, int y,
+                                     int *w, int *h, int *hx, int *hy)
+{
+    if (g->frame) {
+        if (x < FRAME_X) {
+            *w = *h = XCUR_SIZE;
+            *hx = *hy = XCUR_SIZE / 2;
+            return xcur_img;
+        }
+        if (x < FRAME_X + FRAME_W) {
+            *w = CORNER_W;
+            *h = CORNER_H;
+            *hx = CORNER_HX;
+            *hy = CORNER_HY;
+            return corner_img;
+        }
+        *w = ARROW_W;
+        *h = ARROW_H;
+        *hx = *hy = 0;
+        return arrow_img;
+    }
+    if (g->side) {
+        *w = SIDE_W;
+        *h = SIDE_H;
+        *hx = SIDE_W / 2;
+        *hy = 0;
+        return side_img;
+    }
+    if (g->ibeam) {
+        *w = IBEAM_W;
+        *h = IBEAM_H;
+        *hx = IBEAM_W / 2;
+        *hy = IBEAM_H / 2;
+        return ibeam_img;
+    }
+    if (g->xcur) {
+        *w = *h = XCUR_SIZE;
+        *hx = *hy = XCUR_SIZE / 2;
+        return xcur_img;
+    }
+    if (g->corner && x >= CORNER_X) {
+        *w = CORNER_W;
+        *h = CORNER_H;
+        *hx = CORNER_HX;
+        *hy = CORNER_HY;
+        return corner_img;
+    }
+    if (g->rarrow) {
+        *w = *h = RARROW_SIZE;
+        *hx = RARROW_HX;
+        *hy = RARROW_HY;
+        return rarrow_img;
+    }
+    if (g->arrow || g->menu) {
+        *w = ARROW_W;
+        *h = ARROW_H;
+        *hx = *hy = 0;
+        return arrow_img;
+    }
+    *w = *h = PTR_SIZE;
+    *hx = *hy = PTR_HOT;
+    return NULL;
+}
+
+/* the dithered desktop: every other pixel white */
+#define EYES_X  400             /* xeyes: two eyes, their middle here */
+#define EYES_Y  240
+#define EYE_GAP 15              /* each eye's middle this far aside */
+#define EYE_R   13
+#define PUPIL_R 5
+
+#define MENU_X0 420             /* a menu: rows of MENU_ROW px */
+#define MENU_X1 580
+#define MENU_Y0 40
+#define MENU_ROW 18
+#define MENU_ROWS 24
+
+static int fake_menu_row(int x, int y)
+{
+    if (x < MENU_X0 || x >= MENU_X1 || y < MENU_Y0 ||
+        y >= MENU_Y0 + MENU_ROW * MENU_ROWS) {
+        return -1;
+    }
+    return (y - MENU_Y0) / MENU_ROW;
+}
+
+static uint32_t fake_desktop(const FakeGuest *g, int x, int y)
+{
+    int i;
+
+    if (g->menu && fake_menu_row(x, y) >= 0) {
+        int row = fake_menu_row(x, y), ry = (y - MENU_Y0) % MENU_ROW;
+        int tx = x - MENU_X0 - 8;
+        /* black text on white, a word as long as the row's number */
+        bool ink = ry >= 5 && ry < 12 && tx >= 0 &&
+                   tx < 40 + (row * 7) % 60 && (tx % 6 < 4) &&
+                   ((tx + ry) % 3 != 0);
+
+        return ink == (row == g->menu_row) ? cpu_to_le32(0xffffff) : 0;
+    }
+
+    for (i = -1; g->eyes && i <= 1; i += 2) {
+        double cx = EYES_X + i * EYE_GAP, cy = EYES_Y;
+        double ux = g->ex - cx, uy = g->ey - cy, d = hypot(ux, uy);
+        double k = d > 0 ? MIN(d, EYE_R - PUPIL_R - 1) / d : 0;
+
+        if (hypot(x - cx, y - cy) <= EYE_R) {
+            return hypot(x - cx - ux * k, y - cy - uy * k) <= PUPIL_R ?
+                   0 : cpu_to_le32(0xffffff);
+        }
+    }
+    return g->arrow && (x + y) % 2 ? cpu_to_le32(0xffffff) : 0;
+}
+
+#define MARK_Y  432             /* the ruler mark: 12x40 at the bottom */
+#define MARK_W  12
+#define MARK_H  40
 
 /*
  * A guest with a hardware cursor on an ATI card, for the closed loop.
@@ -629,24 +928,70 @@ static void fake_blink(FakeGuest *g)
 /* Move the pointer to @nx, @ny in one write, as screen_fill() does */
 static void fake_draw(FakeGuest *g, int nx, int ny)
 {
-    int top = MAX(0, MIN(g->y, ny) - PTR_HOT);
-    int bottom = MIN(SCR_H, MAX(g->y, ny) - PTR_HOT + PTR_SIZE);
-    g_autofree uint32_t *rows = g_new0(uint32_t, SCR_W * (bottom - top));
-    int i, j;
+    int ow, oh, ohx, ohy, pw, ph, hx, hy;
+    const char *const *img;
+    int top, bottom, i, j;
+    g_autofree uint32_t *rows = NULL;
 
-    for (i = 0; i < PTR_SIZE; i++) {
-        int y = ny - PTR_HOT + i;
+    fake_image(g, g->x, g->y, &ow, &oh, &ohx, &ohy);
+    img = fake_image(g, nx, ny, &pw, &ph, &hx, &hy);
+    top = MAX(0, MIN(g->y - ohy, ny - hy));
+    bottom = MIN(SCR_H, MAX(g->y - ohy + oh, ny - hy + ph));
+    if (g->eyes) {
+        g->ex = nx;
+        g->ey = ny;
+        top = MIN(top, EYES_Y - EYE_R);
+        bottom = MAX(bottom, EYES_Y + EYE_R + 1);
+    }
+    if (g->menu && fake_menu_row(nx, ny) != g->menu_row) {
+        /* the row it leaves, and the one it comes to, are drawn again */
+        for (i = 0; i < 2; i++) {
+            int row = i ? fake_menu_row(nx, ny) : g->menu_row;
 
-        for (j = 0; j < PTR_SIZE; j++) {
-            int x = nx - PTR_HOT + j;
+            if (row >= 0) {
+                top = MIN(top, MENU_Y0 + row * MENU_ROW);
+                bottom = MAX(bottom, MENU_Y0 + (row + 1) * MENU_ROW);
+            }
+        }
+        g->menu_row = fake_menu_row(nx, ny);
+    }
+    rows = g_new0(uint32_t, SCR_W * (bottom - top));
 
-            if (x >= 0 && x < SCR_W && y >= top && y < bottom) {
-                rows[(y - top) * SCR_W + x] = cpu_to_le32(0xffffff);
+    for (i = top; i < bottom; i++) {
+        for (j = 0; j < SCR_W; j++) {
+            rows[(i - top) * SCR_W + j] = fake_desktop(g, j, i);
+        }
+    }
+    for (i = 0; i < ph; i++) {
+        int y = ny - hy + i;
+
+        for (j = 0; j < pw; j++) {
+            int x = nx - hx + j;
+            char c = img ? img[i][j] : 'W';
+
+            if (c != '.' && x >= 0 && x < SCR_W && y >= top && y < bottom) {
+                rows[(y - top) * SCR_W + x] =
+                    c == 'W' ? cpu_to_le32(0xffffff) : 0;
             }
         }
     }
     qpci_memwrite(g->s.dev, g->s.lfb, top * SCR_W * 4, rows,
                   SCR_W * (bottom - top) * 4);
+    if (g->mark) {
+        g_autofree uint32_t *band = g_new0(uint32_t, SCR_W * MARK_H);
+
+        for (i = 0; i < MARK_H; i++) {
+            for (j = 0; j < MARK_W; j++) {
+                int x = nx - MARK_W / 2 + j;
+
+                if (x >= 0 && x < SCR_W) {
+                    band[i * SCR_W + x] = cpu_to_le32(0xffffff);
+                }
+            }
+        }
+        qpci_memwrite(g->s.dev, g->s.lfb, MARK_Y * SCR_W * 4, band,
+                      SCR_W * MARK_H * 4);
+    }
     g->x = nx;
     g->y = ny;
 }
@@ -659,6 +1004,10 @@ static void fake_packet(FakeGuest *g, const uint8_t *p)
 
     if (g->fx >= SCR_W / 2) {
         k *= 1 - g->loss;       /* busy there, as X over a window */
+    }
+    if (g->pkt_max) {           /* busy, it loses most of a big step */
+        dx = MAX(-g->pkt_max, MIN(g->pkt_max, dx));
+        dy = MAX(-g->pkt_max, MIN(g->pkt_max, dy));
     }
 
     g->fx = MAX(0, MIN(SCR_W - 1, g->fx + dx * k));
@@ -787,6 +1136,29 @@ static gpointer fake_reply(gpointer opaque)
  * lemu paces input on the guest's clock, which moves only when the
  * test steps it.
  */
+/* The next frame of the animation, when it is due */
+static void fake_anim(FakeGuest *g)
+{
+    uint32_t row[ANIM_W];
+    int64_t now = g_get_monotonic_time();
+    int x, y;
+
+    if (!g->anim || now < g->anim_next) {
+        return;
+    }
+    g->anim_next = now + ANIM_US;
+    g->anim_frame++;
+    for (y = 0; y < ANIM_H; y++) {
+        for (x = 0; x < ANIM_W; x++) {
+            row[x] = (x + y + g->anim_frame * 3) / 4 % 2 ?
+                     cpu_to_le32(0xffffff) : 0;
+        }
+        qpci_memwrite(g->s.dev, g->s.lfb,
+                      ((ANIM_Y + y) * SCR_W + ANIM_X) * 4, row,
+                      sizeof(row));
+    }
+}
+
 static QDict *fake_run(FakeGuest *g, const char *cmd)
 {
     GThread *t;
@@ -795,6 +1167,7 @@ static QDict *fake_run(FakeGuest *g, const char *cmd)
     qtest_qmp_send_raw(g->s.qts, "%s", cmd);
     t = g_thread_new("mcp-reply", fake_reply, g);
     while (!g_atomic_pointer_get(&g->reply)) {
+        fake_anim(g);
         if (!fake_poll(g)) {
             qtest_clock_step(g->s.qts, SCALE_MS);
         }
@@ -939,6 +1312,456 @@ static void test_pointer_lossy(void)
     screen_free(&g.s);
 }
 
+/*
+ * A drawing program's ruler marks the pointer's x with a mark bigger
+ * than the pointer: it moves with the mouse, but along one axis only,
+ * so a look must not take it for the pointer
+ */
+static void test_pointer_ruler(void)
+{
+    FakeGuest g;
+    QDict *rsp, *ptr;
+    const char *summary;
+
+    fake_init(&g, 1, 4);
+    g.mark = true;
+    fake_draw(&g, g.x, g.y);
+    fake_move(&g, 100, 200, 0, "steps of 1 count");
+    g.loss = 0.25;
+    fake_click_at(&g, 560, 380, "", "as the guest lost motion; corrected");
+    fake_click_at(&g, 400, 300, "", NULL);
+    rsp = fake_run(&g, "{'execute': 'pointer-locate'}");
+    summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+    g_test_message("locate: %s; the guest has %d,%d", summary, g.x, g.y);
+    g_assert(strstr(summary, "middle of the pointer image"));
+    ptr = qdict_get_qdict(qdict_get_qdict(rsp, "return"), "pointer");
+    g_assert_cmpint(abs((int)qdict_get_int(ptr, "x") - g.x), <=, 1);
+    g_assert_cmpint(abs((int)qdict_get_int(ptr, "y") - g.y), <=, 1);
+    qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
+ * An arrow on a dithered desktop, as X draws it on a one-bit screen: only
+ * about half of its pixels differ from the desktop, but it is not
+ * symmetric, so pointer-locate must give its tip, not its middle
+ */
+static void test_pointer_arrow(void)
+{
+    FakeGuest g;
+    g_autofree uint32_t *rows = g_new(uint32_t, SCR_W * SCR_H);
+    QDict *rsp, *ptr;
+    const char *summary;
+    int x, y;
+
+    fake_init(&g, 1, 0);
+    g.arrow = true;
+    for (y = 0; y < SCR_H; y++) {
+        for (x = 0; x < SCR_W; x++) {
+            rows[y * SCR_W + x] = fake_desktop(&g, x, y);
+        }
+    }
+    qpci_memwrite(g.s.dev, g.s.lfb, 0, rows, SCR_W * SCR_H * 4);
+    fake_draw(&g, g.x, g.y);
+    fake_move(&g, 300, 200, 0, NULL);
+    rsp = fake_run(&g, "{'execute': 'pointer-locate'}");
+    summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+    g_test_message("locate: %s; the guest has %d,%d", summary, g.x, g.y);
+    g_assert(strstr(summary, "the tip of an arrow"));
+    ptr = qdict_get_qdict(qdict_get_qdict(rsp, "return"), "pointer");
+    g_assert_cmpint(abs((int)qdict_get_int(ptr, "x") - g.x), <=, 1);
+    g_assert_cmpint(abs((int)qdict_get_int(ptr, "y") - g.y), <=, 1);
+    qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
+ * X's own arrow, in its menus, points up and to the right: its hotspot
+ * is the top-right corner of its image.  pointer-locate must find it
+ * there, on a dithered desktop, and natural moves on a guest that loses
+ * a quarter of each move must land within 10 px.
+ */
+static void test_pointer_rarrow(void)
+{
+    static const int to[][2] = {
+        { 450, 120 }, { 560, 300 }, { 380, 400 }, { 600, 90 }, { 480, 250 },
+    };
+    FakeGuest g;
+    g_autofree uint32_t *rows = g_new(uint32_t, SCR_W * SCR_H);
+    QDict *rsp, *ptr;
+    const char *summary;
+    int i, x, y;
+
+    fake_init(&g, 1, 0);
+    g.arrow = true;
+    g.rarrow = true;
+    for (y = 0; y < SCR_H; y++) {
+        for (x = 0; x < SCR_W; x++) {
+            rows[y * SCR_W + x] = fake_desktop(&g, x, y);
+        }
+    }
+    qpci_memwrite(g.s.dev, g.s.lfb, 0, rows, SCR_W * SCR_H * 4);
+    fake_draw(&g, g.x, g.y);
+    fake_move(&g, 300, 200, 0, NULL);
+    rsp = fake_run(&g, "{'execute': 'pointer-locate'}");
+    summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+    g_test_message("locate: %s; the guest has %d,%d", summary, g.x, g.y);
+    ptr = qdict_get_qdict(qdict_get_qdict(rsp, "return"), "pointer");
+    g_assert_cmpint(abs((int)qdict_get_int(ptr, "x") - g.x), <=, 2);
+    g_assert_cmpint(abs((int)qdict_get_int(ptr, "y") - g.y), <=, 2);
+    qobject_unref(rsp);
+    g.loss = 0.25;
+    for (i = 0; i < ARRAY_SIZE(to); i++) {
+        fake_move_opts(&g, to[i][0], to[i][1], ", 'motion': 'natural'", 10,
+                       NULL);
+    }
+    screen_free(&g.s);
+}
+
+/*
+ * Right of CORNER_X the guest draws the resize pointer of a frame's
+ * corner, whose hotspot is where its bars meet, not its top-left
+ * corner.  Natural moves there, on a guest that loses motion, must find
+ * the pointer there and land, and pointer-locate must say where it is.
+ * The desktop is plain: on a patterned one a bar can fit a short move
+ * along itself better than the pointer's own move, and a look then
+ * sees nothing.
+ */
+static void test_pointer_corner(void)
+{
+    static const int to[][2] = {
+        { 450, 120 }, { 560, 300 }, { 440, 400 }, { 600, 90 }, { 480, 250 },
+    };
+    FakeGuest g;
+    QDict *rsp, *ptr;
+    const char *summary;
+    int i, looked = 0;
+
+    fake_init(&g, 0.99, 0);
+    g.corner = true;
+    fake_move(&g, 120, 110, 1, NULL);
+    g.loss = 0.25;
+    for (i = 0; i < ARRAY_SIZE(to); i++) {
+        g_autofree char *cmd = g_strdup_printf("{'execute': 'mouse-move',"
+                                               " 'arguments': {'x': %d,"
+                                               " 'y': %d, 'motion':"
+                                               " 'natural'}}", to[i][0],
+                                               to[i][1]);
+
+        rsp = fake_run(&g, cmd);
+        summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+        g_test_message("to %d,%d, the guest has %d,%d: %s", to[i][0],
+                       to[i][1], g.x, g.y, summary);
+        looked += !!strstr(summary, "looked where the pointer was");
+        g_assert_cmpint(abs(g.x - to[i][0]), <=, 6);
+        g_assert_cmpint(abs(g.y - to[i][1]), <=, 6);
+        qobject_unref(rsp);
+    }
+    g_assert_cmpint(looked, >=, 3);
+
+    rsp = fake_run(&g, "{'execute': 'pointer-locate'}");
+    summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+    g_test_message("locate: %s; the guest has %d,%d", summary, g.x, g.y);
+    g_assert(strstr(summary, "resize pointer"));
+    ptr = qdict_get_qdict(qdict_get_qdict(rsp, "return"), "pointer");
+    g_assert_cmpint(abs((int)qdict_get_int(ptr, "x") - g.x), <=, 2);
+    g_assert_cmpint(abs((int)qdict_get_int(ptr, "y") - g.y), <=, 2);
+    qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
+ * A big X pointer: a wiggle or a move along one of its strokes shows
+ * only the other, which is not the same as its mirror image, but is
+ * the same turned half round.  pointer-locate must find its middle, and
+ * natural moves on a guest that loses motion must land.
+ */
+static void test_pointer_xcur(void)
+{
+    static const int to[][2] = {
+        { 450, 120 }, { 560, 300 }, { 440, 400 }, { 600, 90 }, { 480, 250 },
+    };
+    FakeGuest g;
+    QDict *rsp, *ptr;
+    const char *summary;
+    int i;
+
+    fake_init(&g, 1, 0);
+    g.xcur = true;
+    fake_draw(&g, g.x, g.y);
+    fake_move(&g, 120, 110, 0, NULL);
+    rsp = fake_run(&g, "{'execute': 'pointer-locate'}");
+    summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+    g_test_message("locate: %s; the guest has %d,%d", summary, g.x, g.y);
+    g_assert(strstr(summary, "the middle of the pointer image"));
+    ptr = qdict_get_qdict(qdict_get_qdict(rsp, "return"), "pointer");
+    g_assert_cmpint(abs((int)qdict_get_int(ptr, "x") - g.x), <=, 1);
+    g_assert_cmpint(abs((int)qdict_get_int(ptr, "y") - g.y), <=, 1);
+    qobject_unref(rsp);
+
+    g.loss = 0.25;
+    for (i = 0; i < ARRAY_SIZE(to); i++) {
+        fake_move_opts(&g, to[i][0], to[i][1], ", 'motion': 'natural'", 6,
+                       NULL);
+    }
+    screen_free(&g.s);
+}
+
+/*
+ * A guest that lost nothing for a while starts to lose a quarter of
+ * each move in its right half, as X does over a busy window: a natural
+ * move there must still look, and land
+ */
+static void test_pointer_gate(void)
+{
+    FakeGuest g;
+
+    fake_init(&g, 1, 0);
+    fake_move(&g, 120, 110, 0, NULL);
+    fake_move_opts(&g, 250, 300, ", 'motion': 'natural'", 4, NULL);
+    fake_move_opts(&g, 100, 200, ", 'motion': 'natural'", 4, NULL);
+    fake_move_opts(&g, 200, 120, ", 'motion': 'natural'", 4, NULL);
+    g.loss = 0.25;
+    fake_move_opts(&g, 360, 200, ", 'motion': 'natural'", 6, NULL);
+    screen_free(&g.s);
+}
+
+/*
+ * The first move is a natural one, as when a recording starts on a
+ * guest lemu has not moved the pointer of: it calibrates, then glides
+ * from the corner, on a screen whose size it knows only from this move.
+ */
+static void test_pointer_first(void)
+{
+    FakeGuest g;
+
+    fake_init(&g, 1, 0);
+    fake_move_opts(&g, 600, 420, ", 'motion': 'natural'", 6, NULL);
+    fake_move_opts(&g, 200, 150, ", 'motion': 'natural'", 6, NULL);
+    screen_free(&g.s);
+}
+
+/*
+ * A button just inside a window's frame, as X draws the pointer: the
+ * root window's X, the frame's resize pointer, then the window's arrow.
+ * The last look of a natural move there crosses the frame, and sees
+ * nothing move: the pointer is another image after the move.  Natural
+ * moves on a guest that loses a quarter of each must still land, from
+ * what differs from the screen before the move.
+ */
+static void test_pointer_frame(void)
+{
+    static const int from[][2] = {
+        { 120, 110 }, { 150, 400 }, { 200, 250 }, { 100, 60 },
+    };
+    FakeGuest g;
+    int i;
+
+    fake_init(&g, 1, 0);
+    g.frame = true;
+    fake_draw(&g, g.x, g.y);
+    fake_move(&g, 120, 110, 0, NULL);
+    g.loss = 0.25;
+    for (i = 0; i < ARRAY_SIZE(from); i++) {
+        g.loss = 0;
+        fake_move_opts(&g, from[i][0], from[i][1], ", 'motion': 'natural'",
+                       6, NULL);
+        g.loss = 0.25;
+        fake_move_opts(&g, FRAME_X + FRAME_W + 6, 250,
+                       ", 'motion': 'natural'", 6, NULL);
+    }
+    screen_free(&g.s);
+}
+
+/*
+ * pointer-locate on @g, which draws its pointer at @x, @y: its summary
+ * must say @how, and its x and y be within @sx and @sy px
+ */
+static void fake_locate_at(FakeGuest *g, int x, int y, const char *how,
+                           int sx, int sy)
+{
+    QDict *rsp, *ptr;
+    const char *summary;
+
+    fake_draw(g, g->x, g->y);
+    fake_move(g, x, y, 0, NULL);
+    rsp = fake_run(g, "{'execute': 'pointer-locate'}");
+    summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+    g_test_message("locate: %s; the guest has %d,%d", summary, g->x, g->y);
+    g_assert(strstr(summary, how));
+    ptr = qdict_get_qdict(qdict_get_qdict(rsp, "return"), "pointer");
+    g_assert_cmpint(abs((int)qdict_get_int(ptr, "x") - g->x), <=, sx);
+    g_assert_cmpint(abs((int)qdict_get_int(ptr, "y") - g->y), <=, sy);
+    qobject_unref(rsp);
+}
+
+/*
+ * A press-and-hold menu, as X draws one: the row under the pointer is
+ * shown inverted.  Held natural moves down its column, on a guest that
+ * loses a quarter of each move, must end on the row they aim at, or the
+ * wrong item is picked.
+ */
+static void test_pointer_menu(void)
+{
+    static const int rows[] = { 9, 2, 17, 22, 6 };
+    FakeGuest g;
+    QDict *rsp;
+    int i;
+
+    fake_init(&g, 1, 0);
+    g.menu = true;
+    g.menu_row = -1;
+    fake_draw(&g, g.x, g.y);
+    fake_move(&g, 470, MENU_Y0 + MENU_ROW / 2, 0, NULL);
+    rsp = fake_run(&g, "{'execute': 'mouse-button', 'arguments':"
+                   " {'action': 'down'}}");
+    g_assert(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
+    g.loss = 0.25;
+    for (i = 0; i < ARRAY_SIZE(rows); i++) {
+        fake_move_opts(&g, 470 + (i % 2) * 20,
+                       MENU_Y0 + rows[i] * MENU_ROW + MENU_ROW / 2,
+                       ", 'motion': 'natural'", MENU_ROW / 2 - 2, NULL);
+        g_assert_cmpint(g.menu_row, ==, rows[i]);
+    }
+    rsp = fake_run(&g, "{'execute': 'mouse-button', 'arguments':"
+                   " {'action': 'up'}}");
+    g_assert(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
+ * xeyes: its pupils follow the pointer, a few px for each move of it,
+ * and a look on the way may take them for it.  Natural moves to its
+ * title, 20 px above the eyes, on a guest that loses a quarter of each,
+ * from four sides.  lemu learns where things follow the pointer and
+ * leaves them out; before that, it missed by up to 15 px.
+ */
+static void test_pointer_eyes(void)
+{
+    static const int from[][2] = {
+        { 600, 420 }, { 560, 60 }, { 200, 300 }, { 620, 240 },
+    };
+    FakeGuest g;
+    int i;
+
+    fake_init(&g, 1, 0);
+    g.eyes = true;
+    fake_draw(&g, g.x, g.y);
+    for (i = 0; i < ARRAY_SIZE(from); i++) {
+        g.loss = 0;
+        fake_move_opts(&g, from[i][0], from[i][1], ", 'motion': 'natural'",
+                       6, NULL);
+        g.loss = 0.25;
+        fake_move_opts(&g, EYES_X + 4, EYES_Y - EYE_R - 20,
+                       ", 'motion': 'natural'", 6, NULL);
+    }
+    screen_free(&g.s);
+}
+
+/*
+ * An arrow that points straight up, as X's resize pointer at the top of
+ * a frame whose bar has the frame's colour: its hotspot is its tip, in
+ * the middle across
+ */
+static void test_pointer_side(void)
+{
+    FakeGuest g;
+
+    fake_init(&g, 1, 0);
+    g.side = true;
+    fake_locate_at(&g, 300, 200, "points straight up", 1, 1);
+    screen_free(&g.s);
+}
+
+/*
+ * xterm's I-beam with its top cut off by the top of the screen: its
+ * bottom is not a bar, and its hotspot is at the top, in the middle
+ */
+static void test_pointer_edge(void)
+{
+    FakeGuest g;
+
+    fake_init(&g, 1, 0);
+    g.ibeam = true;
+    fake_locate_at(&g, 300, 3, "the screen's edge", 1, 3);
+    screen_free(&g.s);
+}
+
+/*
+ * When the user tells where the pointer is (the guest moved it, and
+ * nothing could find it), lemu takes that, and moves from there
+ */
+static void test_pointer_told(void)
+{
+    FakeGuest g;
+    QDict *rsp, *ptr;
+    const char *summary;
+
+    fake_init(&g, 1, 0);
+    fake_move(&g, 300, 200, 0, NULL);
+    /* the guest moves the pointer by itself */
+    fake_draw(&g, 420, 260);
+    g.fx = g.x = 420;
+    g.fy = g.y = 260;
+    rsp = fake_run(&g, "{'execute': 'pointer-locate', 'arguments':"
+                   " {'x': 420, 'y': 260}}");
+    summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+    g_test_message("told: %s", summary);
+    g_assert(strstr(summary, "as you saw it"));
+    ptr = qdict_get_qdict(qdict_get_qdict(rsp, "return"), "pointer");
+    g_assert_cmpint(qdict_get_int(ptr, "x"), ==, 420);
+    g_assert_cmpint(qdict_get_int(ptr, "y"), ==, 260);
+    qobject_unref(rsp);
+    fake_move(&g, 500, 300, 1, NULL);
+
+    rsp = fake_run(&g, "{'execute': 'pointer-locate', 'arguments':"
+                   " {'x': 420}}");
+    g_assert(qdict_haskey(rsp, "error"));
+    qobject_unref(rsp);
+    rsp = fake_run(&g, "{'execute': 'pointer-locate', 'arguments':"
+                   " {'x': 420, 'y': 9999}}");
+    g_assert(qdict_haskey(rsp, "error"));
+    qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
+ * A click without x and y after a move by dx, dy goes where the pointer
+ * is, even when the guest lost motion: it must not hop to where lemu
+ * thought the pointer was
+ */
+static void test_pointer_here(void)
+{
+    FakeGuest g;
+    QDict *rsp;
+    const char *summary;
+    int x, y;
+
+    fake_init(&g, 1, 4);
+    fake_move(&g, 100, 200, 0, "steps of 1 count");
+    g.loss = 0.25;
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
+                   " {'x': 600, 'y': 300}}");
+    qobject_unref(rsp);
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
+                   " {'dx': 20, 'dy': 20}}");
+    qobject_unref(rsp);
+    x = g.x;
+    y = g.y;
+    g_assert_cmpint(abs(x - 620) + abs(y - 320), >, 8);
+    rsp = fake_run(&g, "{'execute': 'mouse-click'}");
+    summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+    g_test_message("click at %d,%d, the guest has %d,%d: %s", x, y, g.x,
+                   g.y, summary);
+    g_assert(strstr(summary, "left there, as no x and y were given"));
+    g_assert_cmpint(abs(g.x - x), <=, 1);
+    g_assert_cmpint(abs(g.y - y), <=, 1);
+    qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
 /* A guest that moves the pointer 2 px per count */
 static void test_pointer_fast(void)
 {
@@ -973,7 +1796,9 @@ static void fake_click_opts(FakeGuest *g, int x, int y, const char *opts)
     QDict *rsp = fake_run(g, cmd);
 
     g_assert(qdict_get_qdict(rsp, "return"));
-    g_test_message("click at %d,%d, the guest has %d,%d", x, y, g->x, g->y);
+    g_test_message("click at %d,%d, the guest has %d,%d: %s", x, y, g->x,
+                   g->y, qdict_get_str(qdict_get_qdict(rsp, "return"),
+                                       "summary"));
     g_assert_cmpint(g->x, ==, x);
     g_assert_cmpint(g->y, ==, y);
     qobject_unref(rsp);
@@ -1009,9 +1834,95 @@ static void test_pointer_natural(void)
 }
 
 /*
+ * On a guest that does not speed up big steps, natural motion goes
+ * about as fast as a hand, up to 16 counts each 8 ms tick, and keeps
+ * close to duration-ms.  It must not crawl a count a tick.  Without
+ * duration-ms, a long move takes about as long as a hand's.
+ */
+static void test_pointer_natural_fast(void)
+{
+    FakeGuest g;
+    QDict *rsp, *ret;
+
+    fake_init(&g, 1, 0);
+    fake_move(&g, 100, 100, 0, "steps of 16 counts");
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments': {'x': 600,"
+                   " 'y': 400, 'motion': 'natural', 'duration-ms': 600}}");
+    ret = qdict_get_qdict(rsp, "return");
+    g_test_message("580 px in %" PRId64 " moves of up to %" PRId64
+                   " counts: %s", qdict_get_int(ret, "steps"),
+                   qdict_get_int(ret, "step-px"),
+                   qdict_get_str(ret, "summary"));
+    g_assert_cmpint(qdict_get_int(ret, "step-px"), ==, 16);
+    g_assert_cmpint(qdict_get_int(ret, "steps"), >=, 20);
+    g_assert_cmpint(qdict_get_int(ret, "steps"), <=, 200);
+    g_assert_cmpint(abs(g.x - 600), <=, 3);
+    g_assert_cmpint(abs(g.y - 400), <=, 3);
+    qobject_unref(rsp);
+
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments': {'x': 60,"
+                   " 'y': 80, 'motion': 'natural'}}");
+    ret = qdict_get_qdict(rsp, "return");
+    g_test_message("640 px back in %" PRId64 " ms, %" PRId64 " moves: %s",
+                   qdict_get_int(ret, "elapsed-ms"),
+                   qdict_get_int(ret, "steps"),
+                   qdict_get_str(ret, "summary"));
+    g_assert_cmpint(qdict_get_int(ret, "elapsed-ms"), <=, 1600);
+    g_assert_cmpint(abs(g.x - 60), <=, 3);
+    g_assert_cmpint(abs(g.y - 80), <=, 3);
+    qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
+ * A guest that turns busy after calibration and then loses most of a
+ * big step, as X does once xeyes runs: the looks before clicks find
+ * the motion lost and make the step smaller, and the clicks land close
+ * (the PS/2 mouse merges some hops into packets the guest cuts)
+ */
+static void test_pointer_busy(void)
+{
+    static const int to[][2] = {
+        { 560, 400 }, { 120, 300 }, { 600, 250 }, { 300, 100 }, { 80, 420 },
+    };
+    FakeGuest g;
+    QDict *rsp;
+    int i, step;
+
+    fake_init(&g, 1, 0);
+    fake_move(&g, 100, 100, 0, "steps of 16 counts");
+    g.pkt_max = 8;
+    for (i = 0; i < ARRAY_SIZE(to); i++) {
+        g_autofree char *cmd = g_strdup_printf("{'execute': 'mouse-click',"
+                                               " 'arguments': {'x': %d,"
+                                               " 'y': %d}}", to[i][0],
+                                               to[i][1]);
+
+        rsp = fake_run(&g, cmd);
+        g_test_message("click at %d,%d, the guest has %d,%d: %s", to[i][0],
+                       to[i][1], g.x, g.y,
+                       qdict_get_str(qdict_get_qdict(rsp, "return"),
+                                     "summary"));
+        g_assert_cmpint(abs(g.x - to[i][0]), <=, 4);
+        g_assert_cmpint(abs(g.y - to[i][1]), <=, 4);
+        qobject_unref(rsp);
+    }
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
+                   " {'x': 500, 'y': 300}}");
+    step = qdict_get_int(qdict_get_qdict(rsp, "return"), "step-px");
+    g_test_message("now steps of %d counts; the guest has %d,%d", step,
+                   g.x, g.y);
+    g_assert_cmpint(step, ==, 8);
+    g_assert_cmpint(abs(g.x - 500) + abs(g.y - 300), <=, 60);
+    qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
  * With a button held, as in a press-and-hold menu, natural moves keep
  * close to the straight line and hardly pass the target, or the menu
- * would close
+ * would close.  Their last 10 px go sideways, along the row, where they
+ * look.
  */
 static void test_pointer_natural_held(void)
 {
@@ -1040,13 +1951,162 @@ static void test_pointer_natural_held(void)
                        NULL);
         g_test_message("off the line by up to %.1f px, past the end by %.1f",
                        g.off_max, g.past_max);
-        g_assert_cmpfloat(g.off_max, <=, 8);
+        g_assert_cmpfloat(g.off_max, <=, 8 + 10);
         g_assert_cmpfloat(g.past_max, <=, 15);
     }
     g.track = false;
     rsp = fake_run(&g, "{'execute': 'mouse-button', 'arguments':"
                    " {'action': 'up'}}");
     g_assert(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
+ * Natural moves look where the pointer is on the way, in what moved
+ * with the last part of the move, with no wiggle: on the right half the
+ * guest loses a quarter of the motion, and the moves still land.  The
+ * first leg starts on the left half, where nothing is lost.  With a
+ * button held, as in a menu, the part looked at goes sideways, and the
+ * held moves land too: else a menu row is missed.
+ */
+static void test_pointer_look_on_way(void)
+{
+    static const int to[][2] = {
+        { 500, 300 }, { 420, 120 }, { 600, 400 }, { 380, 260 },
+    };
+    FakeGuest g;
+    QDict *rsp;
+    int i, looked = 0;
+
+    /* a count is a little less than a px, as on many guests */
+    fake_init(&g, 0.99, 0);
+    fake_move(&g, 100, 100, 1, "steps of 16 counts");
+    g.loss = 0.25;
+    for (i = 0; i < ARRAY_SIZE(to); i++) {
+        g_autofree char *cmd = g_strdup_printf("{'execute': 'mouse-move',"
+                                               " 'arguments': {'x': %d,"
+                                               " 'y': %d, 'motion':"
+                                               " 'natural'}}", to[i][0],
+                                               to[i][1]);
+        const char *summary;
+
+        rsp = fake_run(&g, cmd);
+        summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+        g_test_message("to %d,%d, the guest has %d,%d: %s", to[i][0],
+                       to[i][1], g.x, g.y, summary);
+        looked += !!strstr(summary, "looked where the pointer was");
+        /*
+         * a hover lands up to 3 px off on purpose, and the loss of the
+         * rest is guessed from a short part
+         */
+        g_assert_cmpint(abs(g.x - to[i][0]), <=, 6);
+        g_assert_cmpint(abs(g.y - to[i][1]), <=, 6);
+        qobject_unref(rsp);
+    }
+    g_assert_cmpint(looked, >=, 3);
+
+    rsp = fake_run(&g, "{'execute': 'mouse-button', 'arguments':"
+                   " {'action': 'down'}}");
+    g_assert(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
+    for (i = 0; i < 2; i++) {
+        const char *summary;
+
+        rsp = fake_run(&g, i ? "{'execute': 'mouse-move', 'arguments':"
+                       " {'x': 560, 'y': 420, 'motion': 'natural'}}" :
+                       "{'execute': 'mouse-move', 'arguments': {'x': 560,"
+                       " 'y': 180, 'motion': 'natural'}}");
+        summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+        g_test_message("held, the guest has %d,%d: %s", g.x, g.y, summary);
+        g_assert(strstr(summary, "looked where the pointer was"));
+        g_assert_cmpint(abs(g.x - 560), <=, 6);
+        g_assert_cmpint(abs(g.y - (i ? 420 : 180)), <=, 6);
+        qobject_unref(rsp);
+    }
+    rsp = fake_run(&g, "{'execute': 'mouse-button', 'arguments':"
+                   " {'action': 'up'}}");
+    g_assert(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
+ * An animation on the screen, as ico, changes while a look waits for a
+ * still screen: the looks must see it is not the pointer, and still
+ * find the pointer as the guest loses motion.  Later looks know it from
+ * the first, and wait less.
+ */
+static void test_pointer_look_anim(void)
+{
+    static const int to[][2] = {
+        { 500, 300 }, { 420, 120 }, { 600, 380 }, { 380, 260 },
+        { 560, 160 },
+    };
+    FakeGuest g;
+    int i, looked = 0;
+
+    fake_init(&g, 0.99, 0);
+    fake_move(&g, 100, 100, 1, "steps of 16 counts");
+    g.anim = true;
+    g.loss = 0.25;
+    for (i = 0; i < ARRAY_SIZE(to); i++) {
+        g_autofree char *cmd = g_strdup_printf("{'execute': 'mouse-move',"
+                                               " 'arguments': {'x': %d,"
+                                               " 'y': %d, 'motion':"
+                                               " 'natural'}}", to[i][0],
+                                               to[i][1]);
+        QDict *rsp = fake_run(&g, cmd), *ret;
+        const char *summary;
+
+        ret = qdict_get_qdict(rsp, "return");
+        summary = qdict_get_str(ret, "summary");
+        g_test_message("to %d,%d in %" PRId64 " ms, the guest has %d,%d: %s",
+                       to[i][0], to[i][1], qdict_get_int(ret, "elapsed-ms"),
+                       g.x, g.y, summary);
+        looked += !!strstr(summary, "looked where the pointer was");
+        g_assert_cmpint(abs(g.x - to[i][0]), <=, 6);
+        g_assert_cmpint(abs(g.y - to[i][1]), <=, 6);
+        qobject_unref(rsp);
+    }
+    g_assert_cmpint(looked, >=, 3);
+    screen_free(&g.s);
+}
+
+/*
+ * A click or a key can make the guest busy (a window opens), and a busy
+ * guest loses much more motion than it did before.  So the first
+ * natural move after one looks, even a short one on a guest that lost
+ * nothing so far.
+ */
+static void test_pointer_look_stirred(void)
+{
+    FakeGuest g;
+    QDict *rsp;
+    const char *summary;
+
+    fake_init(&g, 0.99, 0);
+    fake_move(&g, 380, 100, 1, "steps of 16 counts");
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments': {'x': 480,"
+                   " 'y': 100, 'motion': 'natural'}}");
+    summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+    g_test_message("quiet, the guest has %d,%d: %s", g.x, g.y, summary);
+    g_assert(!strstr(summary, "looked where the pointer was"));
+    qobject_unref(rsp);
+
+    rsp = fake_run(&g, "{'execute': 'key', 'arguments':"
+                   " {'keys': ['shift']}}");
+    g_assert(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
+    g.loss = 0.3;               /* on the right half */
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments': {'x': 480,"
+                   " 'y': 220, 'motion': 'natural'}}");
+    summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+    g_test_message("after a key, the guest has %d,%d: %s", g.x, g.y,
+                   summary);
+    g_assert(strstr(summary, "looked where the pointer was"));
+    g_assert_cmpint(abs(g.x - 480), <=, 6);
+    g_assert_cmpint(abs(g.y - 220), <=, 6);
     qobject_unref(rsp);
     screen_free(&g.s);
 }
@@ -1886,7 +2946,7 @@ static void test_record_pointer(void)
     g_autofree char *json = NULL;
     g_autofree char *avi = NULL;
     int64_t last_ms = -1;
-    int n = 0, lx = -1, ly = -1, mid = 0;
+    int n = 0, lx = -1, ly = -1, mid = 0, seen = 0, gx0, gy0;
     FakeGuest g;
     QDict *rsp, *sc;
     QList *path;
@@ -1898,8 +2958,20 @@ static void test_record_pointer(void)
     cmd = g_strdup_printf("{'execute': 'record', 'arguments':"
                           " {'action': 'start', 'file': '%s/take'}}", dir);
     qobject_unref(fake_run(&g, cmd));
+    /* direct moves: natural ones would look on the way, and land */
     qobject_unref(fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
-                           " {'x': 500, 'y': 300}}"));
+                           " {'x': 500, 'y': 300, 'motion': 'direct'}}"));
+    /*
+     * the guest loses motion now: the path lemu thought it took is
+     * corrected when the look before the click finds where it went
+     */
+    g.loss = 0.25;
+    qobject_unref(fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
+                           " {'x': 600, 'y': 420, 'motion': 'direct'}}"));
+    gx0 = g.x;
+    gy0 = g.y;
+    g_assert_cmpint(abs(gx0 - 600) + abs(gy0 - 420), >, 6);
+    qobject_unref(fake_run(&g, "{'execute': 'mouse-click'}"));
     rsp = fake_run(&g, "{'execute': 'record', 'arguments':"
                    " {'action': 'stop'}}");
     json = g_strdup(qdict_get_str(qdict_get_qdict(rsp, "return"),
@@ -1913,19 +2985,28 @@ static void test_record_pointer(void)
     QLIST_FOREACH_ENTRY(path, e) {
         QList *pt = qobject_to(QList, qlist_entry_obj(e));
         QListEntry *f;
-        int64_t v3[3];
+        int64_t v[4];
         int i = 0;
 
-        g_assert(pt && qlist_size(pt) == 3);
+        g_assert(pt && qlist_size(pt) == 4);
         QLIST_FOREACH_ENTRY(pt, f) {
-            v3[i++] = qnum_get_int(qobject_to(QNum, qlist_entry_obj(f)));
+            v[i++] = qnum_get_int(qobject_to(QNum, qlist_entry_obj(f)));
         }
-        lx = v3[1];
-        ly = v3[2];
-        g_assert_cmpint(v3[0], >=, last_ms);
-        last_ms = v3[0];
-        if (lx > 150 && lx < 450) {
+        lx = v[1];
+        ly = v[2];
+        g_assert_cmpint(v[0], >=, last_ms);
+        last_ms = v[0];
+        if (lx > 150 && lx < 450 && ly < 300) {
             mid++;              /* on the way, not a jump */
+        }
+        /* before the look, the path does not go where it did not */
+        g_assert(seen || abs(lx - 600) + abs(ly - 420) > 2);
+        if (v[3] && !seen++) {
+            /* the look found the pointer where it was */
+            g_test_message("first seen at %d,%d, the guest had %d,%d",
+                           lx, ly, gx0, gy0);
+            g_assert_cmpint(abs(lx - gx0), <=, 2);
+            g_assert_cmpint(abs(ly - gy0), <=, 2);
         }
         n++;
     }
@@ -1933,6 +3014,7 @@ static void test_record_pointer(void)
                    ly, g.x, g.y);
     g_assert_cmpint(n, >=, 5);
     g_assert_cmpint(mid, >=, 2);
+    g_assert_cmpint(seen, >=, 1);
     g_assert_cmpint(abs(lx - g.x), <=, 1);
     g_assert_cmpint(abs(ly - g.y), <=, 1);
     qobject_unref(sc);
@@ -5973,10 +7055,29 @@ int main(int argc, char **argv)
                         test_input_quit);
     qtest_add_func("/mcp/pointer/slow", test_pointer_slow);
     qtest_add_func("/mcp/pointer/lossy", test_pointer_lossy);
+    qtest_add_func("/mcp/pointer/ruler", test_pointer_ruler);
+    qtest_add_func("/mcp/pointer/arrow", test_pointer_arrow);
+    qtest_add_func("/mcp/pointer/rarrow", test_pointer_rarrow);
+    qtest_add_func("/mcp/pointer/corner", test_pointer_corner);
+    qtest_add_func("/mcp/pointer/xcur", test_pointer_xcur);
+    qtest_add_func("/mcp/pointer/side", test_pointer_side);
+    qtest_add_func("/mcp/pointer/edge", test_pointer_edge);
+    qtest_add_func("/mcp/pointer/gate", test_pointer_gate);
+    qtest_add_func("/mcp/pointer/first", test_pointer_first);
+    qtest_add_func("/mcp/pointer/frame", test_pointer_frame);
+    qtest_add_func("/mcp/pointer/eyes", test_pointer_eyes);
+    qtest_add_func("/mcp/pointer/menu", test_pointer_menu);
+    qtest_add_func("/mcp/pointer/here", test_pointer_here);
     qtest_add_func("/mcp/pointer/fast", test_pointer_fast);
     qtest_add_func("/mcp/pointer/accel", test_pointer_accel);
     qtest_add_func("/mcp/pointer/natural", test_pointer_natural);
+    qtest_add_func("/mcp/pointer/natural-fast", test_pointer_natural_fast);
+    qtest_add_func("/mcp/pointer/busy", test_pointer_busy);
     qtest_add_func("/mcp/pointer/natural-held", test_pointer_natural_held);
+    qtest_add_func("/mcp/pointer/look-stirred", test_pointer_look_stirred);
+    qtest_add_func("/mcp/pointer/told", test_pointer_told);
+    qtest_add_func("/mcp/pointer/look-anim", test_pointer_look_anim);
+    qtest_add_func("/mcp/pointer/look-on-way", test_pointer_look_on_way);
     if (qtest_has_device("ati-vga")) {
         qtest_add_func("/mcp/pointer/hw-cursor", test_pointer_hw_cursor);
         qtest_add_func("/mcp/pointer/hw-cursor-clamped",

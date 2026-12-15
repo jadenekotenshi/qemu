@@ -735,8 +735,20 @@
 #     travel lemu looks where the pointer is (it nudges the mouse and
 #     finds what moved) and hops to the target if it is off: some
 #     guests lose motion while they are busy, such as X over a window.
-#     The hop learns how far a count goes there.  Looks that find
-#     nothing off come further apart.
+#     The hop learns how far a count goes there.  A natural move looks
+#     on the way instead, with no nudge to see: at the stop after its
+#     first fast part; when that saw the pointer near, and the guest
+#     lost little of what that look saw, the rest goes in one quick
+#     correction, else it homes in on the last few px, slowly, up to 4
+#     times; a look that finds the pointer far off is made
+#     sure of with a short move and another look first.  It learns how
+#     far the guest takes a fast part (some speed fast moves up), and
+#     stops that part short of the target.  It looks after a click or
+#     a key (the guest may be busy then), with a button held, when the
+#     move may end a few px off, from what the guest lost before, and
+#     else once in a while.  With a button held it stops 10 px to the
+#     side of the target and looks as it goes sideways onto it, so a
+#     menu row that lights up is not taken for the pointer.
 #
 # @absolute: the mouse takes absolute positions
 #
@@ -818,11 +830,15 @@
 # @home: when to home the pointer first (default: auto)
 #
 # @step-px: open loop: largest step in mouse counts, keep it below
-#     guest acceleration (default: 4, or less if the guest speeds up
-#     steps of 4; lemu measures that, and how far a count moves the
-#     pointer, on the first open loop move)
+#     guest acceleration (default: the largest of 1, 2, 4 and 16 that
+#     the guest does not speed up or lose; lemu measures that, and how
+#     far a count moves the pointer, on the first open loop move, and
+#     makes it smaller while looks before clicks find motion lost)
 #
-# @step-delay-ms: open loop: pause between steps (default: 20)
+# @step-delay-ms: open loop: pause between steps (default: 20; a
+#     natural move sends a step each 8.3 ms, 4 in each frame of a
+#     30 fps video, and each 16.7 ms once a look finds the guest lost
+#     motion, or with a button held)
 #
 # @motion: how the pointer travels (default: auto)
 #
@@ -857,6 +873,10 @@
 #     Click a mouse button, after moving to @x, @y if given.  With a
 #     relative mouse lemu homes the pointer if its position is
 #     unknown, then moves in small paced steps (see @mouse-move).
+#     Without @x and @y it clicks where the pointer is: after a
+#     mouse-move to x, y it corrects to that place if the guest lost
+#     motion; after a move by dx, dy or pointer-locate it leaves the
+#     pointer where it is.
 #
 # @x: target x in framebuffer pixels
 #
@@ -1427,10 +1447,23 @@
 #     Find where the guest's mouse pointer really is and correct
 #     lemu's idea of it.  Uses the display card's cursor when there
 #     is one; otherwise nudges the mouse and looks for what moved: the
-#     middle of a symmetric pointer image (an X, an I-beam), else its
-#     top-left corner, the tip of an arrow.  A busy guest may draw the
-#     pointer late; it waits up to a second for that.  Use it when
-#     clicks land in the wrong place.
+#     middle of a symmetric pointer image (an X, an I-beam), where the
+#     bars of a resize pointer meet (at a window frame's corner), the
+#     tip of an arrow that points straight up, down or sideways, the
+#     screen's edge for a pointer it cuts off, else its top-left
+#     corner, the tip of an arrow, or its top-right corner for X's own
+#     arrow, which points up and to the right, as in X's menus.  A
+#     busy guest may draw the pointer late; it waits up to a second
+#     for that.  Use it when clicks land in the wrong place.  When it
+#     cannot find the pointer (a shape it does not know), find the
+#     pointer in a screenshot and give its x and y: lemu then takes
+#     that, and does not look.
+#
+# @x: where you see the pointer's hotspot (the tip of an arrow, the
+#     middle of an X or an I-beam, the bar a resize pointer points
+#     at), in screen pixels; give y too
+#
+# @y: where you see the pointer's hotspot, with x
 #
 # @console: console index (a number) or device id (a string)
 #     (default: the default console)
@@ -1442,7 +1475,7 @@
 # Since: 11.2
 ##
 { 'command': 'pointer-locate',
-  'data': { '*console': 'any' },
+  'data': { '*x': 'int', '*y': 'int', '*console': 'any' },
   'returns': 'McpInputResult',
   'features': [ 'mcp' ],
   'coroutine': true,
@@ -1816,9 +1849,14 @@
 #
 # @sidecar: with stop: a JSON file with the files, the marks, every
 #     MCP call (with at-ms and end-ms, in milliseconds of the video),
-#     the cuts, and the pointer's path for the edit: [ms, x, y] each
-#     time it moved.  The path is the card's cursor where lemu draws
-#     it, else where the mouse tools moved the pointer.
+#     the cuts, and the pointer's path for the edit: [ms, x, y, seen]
+#     each time it moved.  The path is the card's cursor where lemu
+#     draws it, else where the mouse tools moved the pointer.  seen is
+#     1 where lemu knew the place: an absolute mouse, the card's
+#     cursor, or a look that found the pointer.  0 is lemu's idea in
+#     the open loop: when a look finds the guest lost motion, the
+#     points since the last known place are corrected, more the later
+#     they are, so the path ends where the look found it.
 #
 # @subtitles: with stop: an SRT file with the captions, if any
 #
