@@ -667,9 +667,8 @@ static void dbri_audio_sync(DBRIState *s)
     }
 }
 
-static void dbri_out_callback(void *opaque, int avail)
+static void dbri_out_fill(DBRIState *s, int avail)
 {
-    DBRIState *s = opaque;
     int fmt = dbri_codec_format(s);
     bool companded = fmt == CS4215_DFR_ULAW || fmt == CS4215_DFR_ALAW;
     int mult = companded ? 2 : 1;
@@ -776,9 +775,8 @@ static void dbri_out_callback(void *opaque, int avail)
 }
 
 /* Recording: the codec has no input, so hand the guest silence */
-static void dbri_rec_timer_cb(void *opaque)
+static void dbri_rec_tick(DBRIState *s)
 {
-    DBRIState *s = opaque;
     uint32_t budget;
     int descs = DBRI_MAX_CMDS;  /* descriptors per tick, so a loop ends */
     uint8_t buf[512];
@@ -824,6 +822,35 @@ static void dbri_rec_timer_cb(void *opaque)
     }
     timer_mod(s->rec_timer,
               qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + DBRI_REC_TICK_NS);
+}
+
+/*
+ * The audio callback and the recording timer move data by DMA outside an
+ * MMIO access of the chip. A descriptor that points at the chip's own
+ * registers could then reset it (REG0 D_R) and free the voice whose
+ * callback is running. Mark the device busy, as the memory core does for an
+ * MMIO access, so such a self-access is refused.
+ */
+static void dbri_out_callback(void *opaque, int avail)
+{
+    DBRIState *s = opaque;
+    MemReentrancyGuard *g = &DEVICE(s)->mem_reentrancy_guard;
+    bool busy = g->engaged_in_io;
+
+    g->engaged_in_io = true;
+    dbri_out_fill(s, avail);
+    g->engaged_in_io = busy;
+}
+
+static void dbri_rec_timer_cb(void *opaque)
+{
+    DBRIState *s = opaque;
+    MemReentrancyGuard *g = &DEVICE(s)->mem_reentrancy_guard;
+    bool busy = g->engaged_in_io;
+
+    g->engaged_in_io = true;
+    dbri_rec_tick(s);
+    g->engaged_in_io = busy;
 }
 
 /* ---- command processor ---- */
