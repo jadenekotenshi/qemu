@@ -2058,7 +2058,7 @@ static bool pointer_find_moved(pixman_image_t *a, pixman_image_t *b,
     int gh = DIV_ROUND_UP(d.h, POINTER_CELL);
     g_autofree int *cell = NULL;        /* 0: same, -1: changed, n: group */
     g_autofree int *queue = NULL;
-    int groups = 0, big = 0, moved_wrong = 0, far = 0, busy = 0, best = -1;
+    int groups = 0, big = 0, moved_wrong = 0, far_off = 0, busy = 0, best = -1;
     int bx0 = 0, by0 = 0, bx1 = 0, by1 = 0, bdx = 0, bdy = 0, x, y, i;
     int bdist = INT_MAX, bg = 0, cands = 0;
     /* what moved as a whole: the pointer, and what follows it */
@@ -2153,7 +2153,7 @@ static bool pointer_find_moved(pixman_image_t *a, pixman_image_t *b,
         if (r->skip && pointer_cells_by(r->skip, gw, gh, x0 / POINTER_CELL,
                                         y0 / POINTER_CELL, x1 / POINTER_CELL,
                                         y1 / POINTER_CELL)) {
-            far++;              /* what follows the pointer, a little on */
+            far_off++;          /* what follows the pointer, a little on */
             continue;
         }
         if (r->skip && r->away) {
@@ -2198,7 +2198,7 @@ static bool pointer_find_moved(pixman_image_t *a, pixman_image_t *b,
             (r->near_x < x0 - r->near_r || r->near_x > x1 + r->near_r ||
              r->near_y < y0 - r->near_r || r->near_y > y1 + r->near_r)) {
             /* something else that moved the same way, as a menu's mark */
-            far++;
+            far_off++;
             continue;
         }
         if (score >= POINTER_MOVED_MIN) {
@@ -2289,7 +2289,7 @@ static bool pointer_find_moved(pixman_image_t *a, pixman_image_t *b,
         g_strlcpy(why, "what moved with the mouse moved another way than"
                   " the pointer would, or the pointer changed its shape"
                   " there", why_size);
-    } else if (far) {
+    } else if (far_off) {
         g_strlcpy(why, "what moved with the mouse was further from where"
                   " the pointer should be than the guest could have lost",
                   why_size);
@@ -3079,16 +3079,16 @@ static void pointer_cap_step(QemuPointer *p, int travel, int off);
  */
 static void pointer_look_range(double e, int *lo, int *hi)
 {
-    int far = (int)ceil(fabs(e) * POINTER_SHIFT_HI) + 2;
+    int reach = (int)ceil(fabs(e) * POINTER_SHIFT_HI) + 2;
 
     if (fabs(e) < 6) {
-        *lo = -far;
-        *hi = far;
+        *lo = -reach;
+        *hi = reach;
     } else if (e > 0) {
         *lo = MAX(2, (int)(e * POINTER_SHIFT_LO));
-        *hi = MIN(POINTER_SHIFT_MAX, far);
+        *hi = MIN(POINTER_SHIFT_MAX, reach);
     } else {
-        *lo = -MIN(POINTER_SHIFT_MAX, far);
+        *lo = -MIN(POINTER_SHIFT_MAX, reach);
         *hi = -MAX(2, (int)(-e * POINTER_SHIFT_LO));
     }
 }
