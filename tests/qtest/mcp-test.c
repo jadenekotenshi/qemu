@@ -557,6 +557,9 @@ typedef struct FakeGuest {
     bool frame;                 /* X's pointers: the root window's X
                                    left of FRAME_X, a frame's resize
                                    pointer, then a window's arrow */
+    bool menu;                  /* a menu whose row under the pointer is
+                                   shown inverted, with the arrow */
+    int menu_row;               /* ... that row, or -1 */
     bool eyes;                  /* xeyes: pupils that look at the pointer */
     int ex, ey;                 /* ... where they look */
     bool anim;                  /* a box that changes by itself, as ico */
@@ -747,7 +750,7 @@ static const char *const *fake_image(const FakeGuest *g, int x, int y,
         *hy = CORNER_HY;
         return corner_img;
     }
-    if (g->arrow) {
+    if (g->arrow || g->menu) {
         *w = ARROW_W;
         *h = ARROW_H;
         *hx = *hy = 0;
@@ -765,9 +768,35 @@ static const char *const *fake_image(const FakeGuest *g, int x, int y,
 #define EYE_R   13
 #define PUPIL_R 5
 
+#define MENU_X0 420             /* a menu: rows of MENU_ROW px */
+#define MENU_X1 580
+#define MENU_Y0 40
+#define MENU_ROW 18
+#define MENU_ROWS 24
+
+static int fake_menu_row(int x, int y)
+{
+    if (x < MENU_X0 || x >= MENU_X1 || y < MENU_Y0 ||
+        y >= MENU_Y0 + MENU_ROW * MENU_ROWS) {
+        return -1;
+    }
+    return (y - MENU_Y0) / MENU_ROW;
+}
+
 static uint32_t fake_desktop(const FakeGuest *g, int x, int y)
 {
     int i;
+
+    if (g->menu && fake_menu_row(x, y) >= 0) {
+        int row = fake_menu_row(x, y), ry = (y - MENU_Y0) % MENU_ROW;
+        int tx = x - MENU_X0 - 8;
+        /* black text on white, a word as long as the row's number */
+        bool ink = ry >= 5 && ry < 12 && tx >= 0 &&
+                   tx < 40 + (row * 7) % 60 && (tx % 6 < 4) &&
+                   ((tx + ry) % 3 != 0);
+
+        return ink == (row == g->menu_row) ? cpu_to_le32(0xffffff) : 0;
+    }
 
     for (i = -1; g->eyes && i <= 1; i += 2) {
         double cx = EYES_X + i * EYE_GAP, cy = EYES_Y;
@@ -880,6 +909,18 @@ static void fake_draw(FakeGuest *g, int nx, int ny)
         g->ey = ny;
         top = MIN(top, EYES_Y - EYE_R);
         bottom = MAX(bottom, EYES_Y + EYE_R + 1);
+    }
+    if (g->menu && fake_menu_row(nx, ny) != g->menu_row) {
+        /* the row it leaves, and the one it comes to, are drawn again */
+        for (i = 0; i < 2; i++) {
+            int row = i ? fake_menu_row(nx, ny) : g->menu_row;
+
+            if (row >= 0) {
+                top = MIN(top, MENU_Y0 + row * MENU_ROW);
+                bottom = MAX(bottom, MENU_Y0 + (row + 1) * MENU_ROW);
+            }
+        }
+        g->menu_row = fake_menu_row(nx, ny);
     }
     rows = g_new0(uint32_t, SCR_W * (bottom - top));
 
@@ -1476,6 +1517,42 @@ static void fake_locate_at(FakeGuest *g, int x, int y, const char *how,
     g_assert_cmpint(abs((int)qdict_get_int(ptr, "x") - g->x), <=, sx);
     g_assert_cmpint(abs((int)qdict_get_int(ptr, "y") - g->y), <=, sy);
     qobject_unref(rsp);
+}
+
+/*
+ * A press-and-hold menu, as X draws one: the row under the pointer is
+ * shown inverted.  Held natural moves down its column, on a guest that
+ * loses a quarter of each move, must end on the row they aim at, or the
+ * wrong item is picked.
+ */
+static void test_pointer_menu(void)
+{
+    static const int rows[] = { 9, 2, 17, 22, 6 };
+    FakeGuest g;
+    QDict *rsp;
+    int i;
+
+    fake_init(&g, 1, 0);
+    g.menu = true;
+    g.menu_row = -1;
+    fake_draw(&g, g.x, g.y);
+    fake_move(&g, 470, MENU_Y0 + MENU_ROW / 2, 0, NULL);
+    rsp = fake_run(&g, "{'execute': 'mouse-button', 'arguments':"
+                   " {'action': 'down'}}");
+    g_assert(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
+    g.loss = 0.25;
+    for (i = 0; i < ARRAY_SIZE(rows); i++) {
+        fake_move_opts(&g, 470 + (i % 2) * 20,
+                       MENU_Y0 + rows[i] * MENU_ROW + MENU_ROW / 2,
+                       ", 'motion': 'natural'", MENU_ROW / 2 - 2, NULL);
+        g_assert_cmpint(g.menu_row, ==, rows[i]);
+    }
+    rsp = fake_run(&g, "{'execute': 'mouse-button', 'arguments':"
+                   " {'action': 'up'}}");
+    g_assert(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
+    screen_free(&g.s);
 }
 
 /*
@@ -6912,6 +6989,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/first", test_pointer_first);
     qtest_add_func("/mcp/pointer/frame", test_pointer_frame);
     qtest_add_func("/mcp/pointer/eyes", test_pointer_eyes);
+    qtest_add_func("/mcp/pointer/menu", test_pointer_menu);
     qtest_add_func("/mcp/pointer/here", test_pointer_here);
     qtest_add_func("/mcp/pointer/fast", test_pointer_fast);
     qtest_add_func("/mcp/pointer/accel", test_pointer_accel);

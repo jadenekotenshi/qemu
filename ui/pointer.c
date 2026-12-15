@@ -978,6 +978,9 @@ static bool coroutine_fn pointer_co_absolute(QemuPointer *p,
 #define POINTER_EDGE_PX         1.5     /* its margins differ from their mirror
                                            images by this much on average */
 #define POINTER_EDGE_PART       0.12    /* or this part of its size */
+#define POINTER_DIAG_DEG        12      /* an X's stroke runs this near 45
+                                           degrees, in a box ... */
+#define POINTER_DIAG_BOX        1.5     /* ... no longer one way than this */
 #define POINTER_BAR_BAND        3       /* px from its edge a bar is in */
 #define POINTER_BAR_PART        0.9     /* of that side a bar runs along */
 #define POINTER_BAR_MIN         10      /* px: the shortest side with one */
@@ -1341,7 +1344,7 @@ static bool pointer_mask_bar(const uint8_t *f, int w, int h, int side)
  */
 static bool pointer_bars(const PointerDiff *d, int ox, int oy, int ow,
                          int oh, int dx, int dy, const uint8_t *m, int mw,
-                         int mx, int my, int *hx, int *hy)
+                         int mx, int my, bool lr, bool tb, int *hx, int *hy)
 {
     g_autofree uint8_t *f = NULL;
     g_autofree uint8_t *t = NULL;
@@ -1396,14 +1399,23 @@ static bool pointer_bars(const PointerDiff *d, int ox, int oy, int ow,
         *hx = left ? fx0 : fx1;
         *hy = top ? fy0 : fy1;
     } else if (top != bottom) {
-        if (left || right) {
+        bool edge = ox + fx0 == 0 || ox + fx1 == d->w - 1;
+
+        /*
+         * one bar: an arrow points at its middle, so the image is its
+         * own mirror image across it, unless the screen's edge cuts it
+         */
+        if (left || right || (!lr && !edge)) {
             return false;
         }
         *hx = ox + fx0 == 0 ? fx0 : ox + fx1 == d->w - 1 ? fx1 :
               (fx0 + fx1 + 1) / 2;
         *hy = top ? fy0 : fy1;
     } else {
-        if (top || bottom) {
+        bool edge = oy + fy0 == 0 || oy + fy1 == d->h - 1;
+
+        /* the straight left edge of an arrow whose tail does not show */
+        if (top || bottom || (!tb && !edge)) {
             return false;
         }
         *hx = left ? fx0 : fx1;
@@ -1448,7 +1460,8 @@ static void pointer_hotspot(const PointerDiff *d, int x0, int y0, int x1,
      * out half of the pointer.
      */
     bool apart = abs(dx) > x1 - x0 || abs(dy) > y1 - y0;
-    double sx = 0, sy = 0;
+    double sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+    bool diag = true;
     bool lr, tb;
     int x, y;
 
@@ -1464,6 +1477,9 @@ static void pointer_hotspot(const PointerDiff *d, int x0, int y0, int x1,
                 m[(y - y0) * w + x - x0] = 1;
                 sx += x;
                 sy += y;
+                sxx += (double)(x - x0) * (x - x0);
+                syy += (double)(y - y0) * (y - y0);
+                sxy += (double)(x - x0) * (y - y0);
                 mx0 = MIN(mx0, x);
                 my0 = MIN(my0, y);
                 mx1 = MAX(mx1, x);
@@ -1503,13 +1519,29 @@ static void pointer_hotspot(const PointerDiff *d, int x0, int y0, int x1,
                               false) &&
          pointer_mask_ends_alike(m, w, mx0 - x0, my0 - y0, mx1 - x0,
                                  my1 - y0, true);
+    if (!apart) {
+        /*
+         * one stroke of an X runs at 45 degrees, corner to corner of a
+         * square: the band along the steep edge of an arrow that moved
+         * sideways, which matches itself turned half round as well,
+         * does not
+         */
+        double mx = sx / n - x0, my = sy / n - y0;
+        double cxx = sxx / n - mx * mx, cyy = syy / n - my * my;
+        double cxy = sxy / n - mx * my;
+        double t = 0.5 * atan2(2 * cxy, cxx - cyy) * 180 / M_PI;
+        double bw = mx1 - mx0 + 1, bh = my1 - my0 + 1;
+
+        diag = fabs(fabs(t) - 45) <= POINTER_DIAG_DEG &&
+               bw <= bh * POINTER_DIAG_BOX && bh <= bw * POINTER_DIAG_BOX;
+    }
     /*
      * half round: one stroke of an X matches itself turned better than
      * its mirror image, which may pass by chance; an arrow that points
      * up, or a cut I-beam, matches its mirror image better
      */
     *middle = (lr && tb) ||
-              (st > (lr ? sh : tb ? sv : 0) &&
+              (st > (lr ? sh : tb ? sv : 0) && diag &&
                fabs(sx / n - (mx0 + mx1) / 2.0) <=
                (mx1 - mx0 + 1) * POINTER_CENTRED &&
                fabs(sy / n - (my0 + my1) / 2.0) <=
@@ -1542,7 +1574,8 @@ static void pointer_hotspot(const PointerDiff *d, int x0, int y0, int x1,
         int ow = apart ? w : w - abs(dx), oh = apart ? h : h - abs(dy);
 
         *bar = ow > 0 && oh > 0 &&
-               pointer_bars(d, ox, oy, ow, oh, dx, dy, m, w, x0, y0, hx, hy);
+               pointer_bars(d, ox, oy, ow, oh, dx, dy, m, w, x0, y0, lr, tb,
+                            hx, hy);
     }
     if (*bar || lr == tb) {
         return;
