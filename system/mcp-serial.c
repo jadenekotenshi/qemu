@@ -303,7 +303,8 @@ static GString *mcp_serial_text(const uint8_t *raw, size_t len, bool strip,
 McpSerialResult *qmp_serial_read(const char *port_name, bool has_cursor,
                                  int64_t cursor, bool has_max_bytes,
                                  int64_t max_bytes, bool has_strip_ansi,
-                                 bool strip_ansi, Error **errp)
+                                 bool strip_ansi, bool has_tail, bool tail,
+                                 Error **errp)
 {
     McpSerialPort *port = mcp_serial_find(port_name, errp);
     g_autofree uint8_t *buf = NULL;
@@ -315,9 +316,16 @@ McpSerialResult *qmp_serial_read(const char *port_name, bool has_cursor,
     if (!port) {
         return NULL;
     }
+    if (has_tail && tail && has_cursor) {
+        error_setg(errp, "give cursor or tail, not both");
+        return NULL;
+    }
     max = has_max_bytes ? MIN(MAX(max_bytes, 1), SERIAL_READ_MAX) : 4096;
     from = has_cursor ? MAX(cursor, 0) : port->mark;
     qemu_chr_tap_range(port->tap, &start, &end);
+    if (has_tail && tail) {
+        from = MAX(start, end > max ? end - max : 0);
+    }
     buf = g_malloc(max);
     n = qemu_chr_tap_read(port->tap, from, buf, max, &actual);
     text = mcp_serial_text(buf, n, has_strip_ansi ? strip_ansi : true, NULL);

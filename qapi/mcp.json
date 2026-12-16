@@ -1176,6 +1176,10 @@
 #
 # @strip-ansi: remove terminal escape sequences (default: true)
 #
+# @tail: read the last max-bytes the port printed, such as the end of
+#     a log a command is still writing, instead of reading on from
+#     the cursor (default: false)
+#
 # Features:
 #
 # @mcp: offered as an MCP tool
@@ -1186,7 +1190,7 @@
 ##
 { 'command': 'serial-read',
   'data': { '*port': 'str', '*cursor': 'int', '*max-bytes': 'int',
-            '*strip-ansi': 'bool' },
+            '*strip-ansi': 'bool', '*tail': 'bool' },
   'returns': 'McpSerialResult',
   'features': [ 'mcp', 'mcp-read-only' ] }
 

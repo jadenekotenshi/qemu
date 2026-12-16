@@ -174,7 +174,7 @@ Use these:
 | Run a command in the guest, get its output and exit status | `serial-run` (log in on a serial port first) |
 | Type into a serial console | `serial-write` (old Unix wants `\r`) |
 | Wait for serial text | `serial-expect` |
-| Read what a serial port printed | `serial-read` |
+| Read what a serial port printed | `serial-read`; its last lines (a log `tail -f` still writes): `serial-read` with `tail` |
 | Log in over the network, when the console is the screen | `serial-connect`, then the serial tools on the port it names |
 | Wait for the screen | `wait-screen` |
 | Wait for words on a text screen (a BIOS, a boot menu) | `wait-screen` until `text`, or a key's `then` with `wait: text` |
