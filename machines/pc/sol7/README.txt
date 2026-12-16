@@ -13,7 +13,7 @@ Installed:
 /usr/local/bin and /usr/ccs/bin are on everyone's PATH (/etc/profile, /etc/.login and CDE).
 Network is QEMU user mode NAT: iprb0 gets 10.0.2.15 by DHCP, gateway 10.0.2.2, DNS 10.0.2.3. The card is an Intel 82557: Solaris's driver for the AMD PCnet (pcn) stops under load.
 CD-ROM: CD=/full/path/file.iso ./run.sh puts a CD on the IDE secondary master. The volume manager mounts it on /cdrom.
-Run init 5 as root: Solaris powers off and QEMU exits.
+Run init 5 as root: Solaris halts at "Type any key to continue"; then close the window, or press Ctrl-A x in the terminal.
 macOS: if the binary is blocked, run xattr -cr . in this folder.
 
 AI agents (macOS, Linux): in this folder, claude mcp add lemu -s user -- "$PWD/bin/macos-arm64/qemu-system-i386" -mcp-bridge (on an Intel Mac bin/macos-x86_64, on Linux bin/linux-x86_64 or bin/linux-aarch64) lets an agent such as Claude Code see the screen and use the keyboard, mouse and serial ports of the running VM. See MCP.md in the QEMU source.
