@@ -888,9 +888,11 @@ uint64_t HELPER(ld_asi)(CPUSPARCState *env, target_ulong addr,
                 /*
                  * Stream operations complete as soon as the register is
                  * written, so report completion (bit 63) for guests that
-                 * poll it.
+                 * poll it. The source is mxccregs[0], the destination
+                 * mxccregs[1].
                  */
-                ret = env->mxccregs[(addr >> 8) & 1] | (1ULL << 63);
+                ret = env->mxccregs[addr == 0x01c00100 ? 0 : 1] |
+                      (1ULL << 63);
             } else {
                 qemu_log_mask(LOG_UNIMP,
                               "%08x: unimplemented access size: %d\n", addr,
