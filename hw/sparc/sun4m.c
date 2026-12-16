@@ -1579,6 +1579,15 @@ static void sun4m_machine_plug(const HotplugHandler *hotplug_dev,
 static GlobalProperty sun4m_compat_props[] = {
     /* OPENSTEP's sd driver asks for MODE SENSE page 0 */
     { "scsi-hd", "quirk_mode_page_vendor_specific_empty", "on" },
+    /*
+     * Solaris 2.1 to 2.5 read the CD's block size from the block descriptor
+     * of MODE SENSE, which MMC leaves out; 2.1 to 2.3 send MODE SELECT with
+     * PF=0 (the Apple quirk lets that through); all of them set the error
+     * recovery page to values QEMU does not let change.
+     */
+    { "scsi-cd", "quirk_mode_sense_rom_use_dbd", "on" },
+    { "scsi-cd", "quirk_mode_page_vendor_specific_apple", "on" },
+    { "scsi-cd", "quirk_mode_select_ignore", "on" },
     /* NetBSD waits for the keyboard's reply to its reset: 10 ms, as a real one */
     { TYPE_ESCC, "chnA-sunkbd-reply-delay-ns", "10000000" },
     /* OpenBSD's zs driver drops a Tx interrupt by turning it off in WR1 */

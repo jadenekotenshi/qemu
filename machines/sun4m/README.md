@@ -140,6 +140,14 @@ Smaller things the ROMs and the guests needed:
 - **SCSI.** `MODE SENSE` page 0 answers with an empty page, as OPENSTEP's
   `sd` driver wants (`quirk_mode_page_vendor_specific_empty` of `scsi-hd`; on
   for the sun4m machines, off elsewhere).
+- **CD-ROM for Solaris 2.1 to 2.5.** Their `sd` driver reads the CD's
+  block size from the block descriptor of MODE SENSE, which MMC drives leave
+  out; 2.1 to 2.3 send MODE SELECT without the PF bit; all of them set the
+  error recovery page. QEMU refused each, and the installer panicked with
+  `Cannot mount root on .../sd@6,0`. The sun4m machines turn on the `scsi-cd`
+  quirks `quirk_mode_sense_rom_use_dbd`, `quirk_mode_page_vendor_specific_apple`
+  (it lets PF=0 through) and `quirk_mode_select_ignore`. Solaris 2.0 runs
+  only on the sun4c, which QEMU does not have.
 - **Ethernet.** The SBus Lance does not pad internal loopback frames, and a
   DMA bus error stops the chip (`lance_compat` in `hw/net/lance.c`; the PCI
   chip is as before).
