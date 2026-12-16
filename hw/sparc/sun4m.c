@@ -1624,7 +1624,7 @@ static void sun4m_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_bool(oc, "solaris-idle", sun4m_get_solaris_idle,
                                    sun4m_set_solaris_idle);
     object_class_property_set_description(oc, "solaris-idle",
-        "Halt the CPU while Solaris 2.5.1 to 9 is idle, instead of spinning "
+        "Halt the CPU while Solaris 2.1 to 9 is idle, instead of spinning "
         "(default: on)");
 
     object_class_property_add_bool(oc, "solaris-smp-idle",
