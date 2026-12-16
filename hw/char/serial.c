@@ -444,6 +444,10 @@ static void serial_ioport_write(void *opaque, hwaddr addr, uint64_t val,
         }
         break;
     case 2:
+        if (!s->fifo) {
+            /* A 16450 has no FCR: the write goes nowhere. */
+            break;
+        }
         /* Did the enable/disable flag change? If so, make sure FIFOs get flushed */
         if ((val ^ s->fcr) & UART_FCR_FE) {
             val |= UART_FCR_XFR | UART_FCR_RFR;
@@ -1020,6 +1024,7 @@ static const Property serial_properties[] = {
                       UART_MSR_DCD | UART_MSR_DSR | UART_MSR_CTS),
     DEFINE_PROP_BOOL("loopback-msr", SerialState, loopback_msr, false),
     DEFINE_PROP_BOOL("thre-defer", SerialState, thre_defer, false),
+    DEFINE_PROP_BOOL("fifo", SerialState, fifo, true),
 };
 
 static void serial_class_init(ObjectClass *klass, const void *data)

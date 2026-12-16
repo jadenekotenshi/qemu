@@ -13,9 +13,11 @@ release tools.
 
     sh release/mkrelease.sh aux311 VMDIR STAGE/m68k aux311q800-lemu.tar.lz
 
-`VMDIR` holds the disk `root.img` (raw), the PRAM `pram-aux.img` and
-`Quadra800.rom`. The kit gets them as `aux311.qcow2`, `pram.img` and
-`Quadra800.rom`.
+`VMDIR` holds the disk `root.img` (raw), the PRAM `pram-aux.img`, the
+Portrait PRAM `pram-portrait.img` and `Quadra800.rom`. The kit gets them as
+`aux311.qcow2`, `pram.img`, `pram-portrait.img` and `Quadra800.rom`.
+`run-portrait.sh` and `run-portrait.cmd` start the kit on the Portrait
+Display.
 
 ## Files
 
@@ -23,6 +25,7 @@ release tools.
 |---|---|---|
 | `Quadra800.rom` | `-bios` | Apple's ROM of the Quadra 800, 1 MB. Not in this source tree: the kit carries it. |
 | `pram.img` | `-drive if=mtd` | The PRAM, 512 bytes. It keeps the Mac's settings, such as the start-up disk. |
+| `pram-portrait.img` | `-drive if=mtd` | The PRAM for `run-portrait.sh`: the same, set to the Portrait Display with 256 grays |
 | `aux311.qcow2` | `scsi-hd,scsi-id=0` | The disk, 2 GB, with an Apple partition map |
 
 The disk holds three partitions:
@@ -32,6 +35,34 @@ The disk holds three partitions:
 | MacOS | Apple_HFS | 488 MB | Mac OS 7 with A/UX Startup, which boots A/UX |
 | Swap | Apple_UNIX_SVR2 | 133 MB | A/UX swap |
 | UNIX Root&Usr slice 0 | Apple_UNIX_SVR2 | 1427 MB | `/`, a 4.2 BSD file system: 8 KB blocks, 1 KB fragments |
+
+## Screen
+
+- `-g 1152x870x8`: the Apple 21" Color Display, 256 colours (the kit's).
+- `-g 640x870xN`, N = 1, 2, 4 or 8: the Apple Portrait Display, an upright
+  gray monitor. The Monitors control panel offers Black & White, 4, 16 and
+  256 grays. A/UX runs on it as it is.
+- After a change of monitor, the Mac starts in Black & White: set the
+  depth in Monitors. The video record of the built-in screen is PRAM
+  bytes 72-75: `83 CF CF 00` for the 21" display with 256 colours,
+  `83 C1 C1 01` for the Portrait Display with 256 grays (byte 72 is the
+  depth, 0x80 to 0x83). Windows placed on the wide screen can open past the
+  right edge of the Portrait screen: drag them in by the title bar.
+- `-M q800,builtin-video=off -device nubus-lemufb,width=W,height=H`: LEMU's
+  own NuBus video card in slot C (hw/display/nubus-lemufb.c), W and H 64 to
+  4096 (W a multiple of 8). It offers 1, 2, 4 and 8 bits with a colour table
+  and 16 and 32 bits direct, as far as its 15 MB of VRAM and QuickDraw's row
+  limit (16 KB) allow. builtin-video=off leaves the built-in video with no
+  monitor (it senses none), so the card is the only screen. Mac OS 7.5.3
+  and A/UX 3.1.1 run on it. The kit's run-hires.sh starts it at 1600x1200
+  with millions of colours.
+- The card keeps its depth in slot C's PRAM, bytes 94-96: `4C 46` (its
+  board id, 'LF') and the depth, 0x80 (1 bit) to 0x85 (32 bits). With no
+  monitor on the built-in video, bytes 72-75 are `00 A0 A0 07`.
+- With the built-in video on, the card is a second screen. Mac OS uses
+  both. A/UX draws windows on it but not the pointer: in Monitors, drag the
+  menu bar to the card, then Special > Logout, and A/UX runs on the card.
+  In A/UX a change in Monitors takes effect after Logout.
 
 ## Network
 
@@ -145,3 +176,78 @@ Software for Macintosh" 1.81 mounts, reads, writes and formats its discs:
   `change md0 disc.img raw`. A reset puts the last disc back.
 - **A read-only image** is a write-protected disc.
 - **Trace:** `-trace "scsi_md_*"` logs every command and its sense.
+
+## Floppy drive
+
+The q800 has its SWIM2 and an internal Apple SuperDrive (Sony MFD-75W).
+The drive is always there; it starts empty unless a disk is given:
+
+    -drive if=floppy,format=raw,file=disk.img
+
+`index=1`, or `-device swim-drive`, adds a second, external SuperDrive.
+`-device swim-drive,unit=0` fails: unit 0 is the internal drive, made
+with the machine, and takes its disk from `-drive if=floppy`.
+
+Change disks with the `media` tool or the monitor
+(`change floppy0 disk.img raw`). Eject from the guest first (Put Away, or `eject /dev/rfloppy0` in A/UX): a Mac
+only looks for a new disk once its driver has ejected the old one.
+
+- **The images are raw.** Their size tells the drive what is on them:
+
+  | Size | Media | Layout |
+  |---|---|---|
+  | 409600 | MF1DD | Mac 400K, GCR, one side |
+  | 819200 | MF2DD | Mac 800K, GCR |
+  | 368640 | MF1DD | DOS 360K, MFM, one side, 80 tracks |
+  | 737280 | MF2DD | DOS 720K, MFM |
+  | 1474560 | MF2HD | Mac 1.4 MB or DOS 1.44 MB, MFM |
+
+  Any other size is an unformatted disk: DD up to 819200 bytes, HD
+  above. A blank disk is a file of zeros of one of these sizes, which
+  the Mac offers to initialize.
+- **Formatting resizes the image.** Erasing an 800K disk as DOS 720K
+  makes the file 737280 bytes; a One-Sided format makes it 409600. The
+  SuperDrive, like the real one, does no GCR on HD media.
+- **A read-only image** is a locked disk.
+- **The GCR tag bytes** of 400K and 800K sectors are not kept; they read
+  back as zeros.
+- **Speed** is that of the real drive: data moves at the disk's bit rate.
+- **Trace:** `-trace "swim_*"` logs register access, drive commands,
+  tracks and layout changes.
+
+### Tested
+
+Copies of the VMs of 2026-11-28, with images made on the host by
+hfsutils and mtools. "Copy" is a Finder duplicate of a 300 KB file on
+the disk, checked by MD5 on the host afterwards.
+
+| Guest | 1.44M HFS | 800K HFS | 400K HFS | 720K DOS | 1.44M DOS | Format |
+|---|---|---|---|---|---|---|
+| System 7.1 | | | read, copy | | | 400K→800K erase |
+| System 7.1.1 Pro | read, copy | read, copy | | read, copy | | |
+| System 7.5 | read, copy | read, copy | | read, copy | | |
+| System 7.5.1 | read, copy | read, copy | | read, copy | | |
+| System 7.5.3 | read, copy | read, copy | | read, copy | | |
+| System 7.5.5 | read, copy, locked | read, copy | | read, copy | read, copy | 1.4 MB, 800K, DOS 720K, DOS 1.44 MB |
+| Mac OS 7.6 | read, copy | read, copy | | read, copy | | |
+| Mac OS 7.6.1 | read, copy | read, copy | | read, copy | | |
+| Mac OS 8.0 | read, copy | read, copy | | read, copy | | |
+| Mac OS 8.1 | read, copy | read, copy | | read, copy | | |
+| A/UX 3.0.1 | read, copy | read, copy | | | | |
+| A/UX 3.1 | read, copy | read, copy | | raw `dd`, `tar` | raw `dd` | One-Sided (400K, MFS) |
+| A/UX 3.1.1 | read, copy | read, copy | | | | |
+
+- Swapping disks when the Finder asks for another one works.
+- Mac OS can't read a single-sided DOS disk: its driver treats every
+  MFM DD disk as two-sided, as on a real Mac. The Finders of System 7.1
+  to 8.1 with PC Exchange offer no 400K format for a SuperDrive; the
+  A/UX Finder does (One-Sided).
+- **Booting from a floppy** works: System 7.5.3 starts from its
+  Install Disk 1 and from Disk Tools 1, and installs from all 16
+  install floppies onto an empty SCSI disk (Apple HD SC Setup on Disk
+  Tools 1 initializes it). Give the install disks as read-only, as real
+  ones are locked. A floppy that is not a start-up disk is ejected by
+  the ROM at start-up.
+- Apple HD SC Setup sizes its partition for the 20 MB drive the q800
+  SCSI disk claims to be (a Seagate ST225N). Grow the partition and its
+  HFS volume afterwards, or use a disk made elsewhere.

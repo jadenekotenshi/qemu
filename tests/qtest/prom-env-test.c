@@ -57,6 +57,10 @@ static void test_machine(const void *machine)
         extra_args = "-nodefaults"
             " -machine " PSERIES_DEFAULT_CAPABILITIES;
     }
+    /* sun4u starts Sun's OpenBoot by default; this tests OpenBIOS */
+    if (strcmp(machine, "sun4u") == 0) {
+        extra_args = "-bios openbios-sparc64";
+    }
 
     qts = qtest_initf("-M %s -accel tcg %s -prom-env \"use-nvramrc?=true\" "
                       "-prom-env \"nvramrc=%x %x l!\" ", (const char *)machine,

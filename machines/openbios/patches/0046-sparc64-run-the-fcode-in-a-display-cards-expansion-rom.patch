@@ -1,0 +1,456 @@
+From d9ebcaf3f592cbb66ebef3ebee093538212ee448 Mon Sep 17 00:00:00 2001
+From: Antoni Sawicki <as@tenoware.com>
+Date: Fri, 11 Dec 2026 16:25:16 -0800
+Subject: [PATCH] sparc64: run the FCode in a display card's expansion ROM
+
+A display card with an FCode program in its expansion ROM (an image of
+code type 1) gets that program run in place of OpenBIOS's own VGA
+FCode, as OpenBoot does. The ATI Rage Pro of the Ultra 5/10
+(1002:4750) is in the list of display devices: QEMU's ati-rage-pro
+carries its FCode in its ROM.
+
+What such FCode needs, and did not have:
+
+- The PCI bus nodes get the IEEE 1275 PCI binding's config-b@ to
+  config-l!, map-in (relative to a BAR, or absolute) and map-out.
+- rb@ to rl! were empty words. They now read and write device
+  registers; rw and rl swap bytes, since PCI is little-endian, as
+  OpenBoot's PCI mappings give the card's values as they are.
+- A bridge's memory window is open during the scan of its bus, so the
+  FCode reaches its card's BARs and ROM.
+- decode-unit, called by set-args with $call-parent, took the bus
+  number from the new child node, so every device behind a bridge had
+  bus 0 in its my-space. It now takes it from the bus node.
+- my-address read the cells set-args stores with l@, so on 64-bit it
+  gave halves of them, and a "reg" made from it did not match its unit
+  address.
+- fb8-install takes the console's size from the screen it is given,
+  8 bits a pixel, when the card's FCode set its own mode. Without a
+  color! word (the card set its own palette) it left r g b and the
+  index on the stack.
+---
+ drivers/pci.c           | 224 ++++++++++++++++++++++++++++++++++++++++
+ drivers/pci_database.c  |   7 ++
+ forth/device/display.fs |  15 ++-
+ forth/device/other.fs   |  28 +++++
+ forth/device/package.fs |   6 +-
+ include/drivers/pci.h   |   1 +
+ 6 files changed, 277 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/pci.c b/drivers/pci.c
+index 17952ff..655c9e3 100644
+--- a/drivers/pci.c
++++ b/drivers/pci.c
+@@ -288,6 +288,18 @@ ob_pci_decode_unit(int *idx)
+ 	free((char*)arg);
+ 
+ 	bus = get_int_property(get_cur_dev(), "bus-range", &len);
++#ifdef CONFIG_SPARC64
++	/*
++	 * Called with $call-parent, as set-args does for a new device, the
++	 * active package is the child: the bus is the one of the instance
++	 * whose method this is. Without this, every device behind a bridge
++	 * had bus 0 in its my-space.
++	 */
++	if (!get_property(get_cur_dev(), "bus-range", &len) && my_self() &&
++	    get_property(ih_to_phandle(my_self()), "bus-range", &len)) {
++		bus = get_int_property(ih_to_phandle(my_self()), "bus-range", &len);
++	}
++#endif
+ 
+ 	hi = n | p | t | (ss << 24) | (bus << 16) | (dev << 11) | (fn << 8) | reg;
+ 
+@@ -424,6 +436,94 @@ ob_pci_bus_map_in(int *idx)
+ 	PUSH(virt);
+ }
+ 
++#ifdef CONFIG_SPARC64
++/*
++ * The IEEE 1275 PCI binding's methods of a bus node that a card's own
++ * FCode calls, as OpenBoot has them: configuration space by a phys.hi
++ * address (bus, device, function and register), and map-in of a
++ * relative address (a BAR and an offset into it) or an absolute one.
++ */
++static pci_addr ob_pci_cfg_dev(ucell cfg)
++{
++	return PCI_ADDR((cfg >> 16) & 0xff, (cfg >> 11) & 0x1f, (cfg >> 8) & 7);
++}
++
++static void
++ob_pci_config_b_fetch(int *idx)
++{
++	ucell cfg = POP();
++	PUSH(pci_config_read8(ob_pci_cfg_dev(cfg), cfg & 0xff));
++}
++
++static void
++ob_pci_config_w_fetch(int *idx)
++{
++	ucell cfg = POP();
++	PUSH(pci_config_read16(ob_pci_cfg_dev(cfg), cfg & 0xff));
++}
++
++static void
++ob_pci_config_l_fetch(int *idx)
++{
++	ucell cfg = POP();
++	PUSH(pci_config_read32(ob_pci_cfg_dev(cfg), cfg & 0xff));
++}
++
++static void
++ob_pci_config_b_store(int *idx)
++{
++	ucell cfg = POP();
++	pci_config_write8(ob_pci_cfg_dev(cfg), cfg & 0xff, POP());
++}
++
++static void
++ob_pci_config_w_store(int *idx)
++{
++	ucell cfg = POP();
++	pci_config_write16(ob_pci_cfg_dev(cfg), cfg & 0xff, POP());
++}
++
++static void
++ob_pci_config_l_store(int *idx)
++{
++	ucell cfg = POP();
++	pci_config_write32(ob_pci_cfg_dev(cfg), cfg & 0xff, POP());
++}
++
++/* ( phys.lo phys.mid phys.hi size -- virt ) */
++static void
++ob_pci_map_in(int *idx)
++{
++	ucell size = POP();
++	uint32_t hi = POP();
++	uint32_t lo, bar, reg = hi & 0xff;
++
++	POP();
++	lo = POP();
++	if (!(hi & 0x80000000) && reg >= PCI_BASE_ADDR_0 &&
++	    reg <= PCI_ROM_ADDRESS) {
++		bar = pci_config_read32(ob_pci_cfg_dev(hi), reg);
++		if (reg == PCI_ROM_ADDRESS) {
++			bar &= ~0x7ff;
++		} else {
++			bar &= (bar & 1) ? ~3 : ~0xf;
++		}
++		lo += bar;
++	}
++	PUSH(ob_pci_map(lo, size));
++}
++
++/* ( virt size -- ) */
++static void
++ob_pci_map_out(int *idx)
++{
++	ucell size = POP();
++	ucell virt = POP();
++
++	ob_pci_unmap(virt, size);
++}
++#endif
++
+ static void
+ ob_pci_dma_alloc(int *idx)
+ {
+@@ -460,6 +560,16 @@ NODE_METHODS(ob_pci_bus_node) = {
+ 	{ "decode-unit",	ob_pci_decode_unit	},
+ 	{ "encode-unit",	ob_pci_encode_unit	},
+ 	{ "pci-map-in",		ob_pci_bus_map_in	},
++#ifdef CONFIG_SPARC64
++	{ "config-b@",		ob_pci_config_b_fetch	},
++	{ "config-w@",		ob_pci_config_w_fetch	},
++	{ "config-l@",		ob_pci_config_l_fetch	},
++	{ "config-b!",		ob_pci_config_b_store	},
++	{ "config-w!",		ob_pci_config_w_store	},
++	{ "config-l!",		ob_pci_config_l_store	},
++	{ "map-in",		ob_pci_map_in		},
++	{ "map-out",		ob_pci_map_out		},
++#endif
+ 	{ "dma-alloc",		ob_pci_dma_alloc	},
+ 	{ "dma-free",		ob_pci_dma_free		},
+ 	{ "dma-map-in",		ob_pci_dma_map_in	},
+@@ -482,6 +592,16 @@ NODE_METHODS(ob_pci_bridge_node) = {
+ 	{ "decode-unit",	ob_pci_decode_unit	},
+ 	{ "encode-unit",	ob_pci_encode_unit	},
+ 	{ "pci-map-in",		ob_pci_bridge_map_in	},
++#ifdef CONFIG_SPARC64
++	{ "config-b@",		ob_pci_config_b_fetch	},
++	{ "config-w@",		ob_pci_config_w_fetch	},
++	{ "config-l@",		ob_pci_config_l_fetch	},
++	{ "config-b!",		ob_pci_config_b_store	},
++	{ "config-w!",		ob_pci_config_w_store	},
++	{ "config-l!",		ob_pci_config_l_store	},
++	{ "map-in",		ob_pci_map_in		},
++	{ "map-out",		ob_pci_map_out		},
++#endif
+ 	{ "dma-alloc",		ob_pci_dma_alloc	},
+ 	{ "dma-free",		ob_pci_dma_free		},
+ 	{ "dma-map-in",		ob_pci_dma_map_in	},
+@@ -661,6 +781,13 @@ int simba_config_cb(const pci_config_t *config)
+         props[ncells++] = find_dev("/pci");
+         props[ncells++] = 0x21;
+ 
++        /* Onboard graphics (the Rage Pro, -vga ati): slot 2, INTA, the
++           intno QEMU's sabre gives slot 2 of bus A */
++        ncells += pci_encode_phys_addr(props + ncells, 0, 0, PCI_ADDR(1, 2, 0), 0, 0);
++        props[ncells++] = 0x1;
++        props[ncells++] = find_dev("/pci");
++        props[ncells++] = 0x08;
++
+         /* Onboard IDE: slot 3, intno 0x20 */
+         ncells += pci_encode_phys_addr(props + ncells, 0, 0, PCI_ADDR(1, 3, 0), 0, 0);
+         props[ncells++] = 0x1;
+@@ -1002,16 +1129,106 @@ int macio_keylargo_config_cb (const pci_config_t *config)
+         return 0;
+ }
+ 
++#ifdef CONFIG_SPARC64
++static uint8_t pci_rom_byte(unsigned long rom, uint32_t offset)
++{
++        return in_8((volatile unsigned char *)(rom + offset));
++}
++
++static uint16_t pci_rom_word(unsigned long rom, uint32_t offset)
++{
++        return pci_rom_byte(rom, offset) | pci_rom_byte(rom, offset + 1) << 8;
++}
++
++/*
++ * The FCode program in the device's expansion ROM, as OpenBoot runs it:
++ * the first image of code type 1 (Open Firmware), whose FCode starts at
++ * the offset its ROM header holds at byte 2 (IEEE 1275 PCI binding).
++ * Copied out, with the ROM turned off again; NULL if there is none, as in
++ * a ROM with only PC BIOS code.
++ */
++static uint8_t *ob_pci_rom_fcode(const pci_config_t *config)
++{
++        unsigned long rom;
++        uint32_t size, bar, img, pcir, len, start, end, i;
++        uint8_t *fcode = NULL;
++
++        if (!config->assigned[6] || config->sizes[6] < 0x20) {
++                return NULL;
++        }
++        rom = pci_bus_addr_to_host_addr(MEMORY_SPACE_32,
++                                        config->assigned[6] & ~0x0000000F);
++        size = config->sizes[6];
++        bar = pci_config_read32(config->dev, PCI_ROM_ADDRESS);
++        pci_config_write32(config->dev, PCI_ROM_ADDRESS,
++                           bar | PCI_ROM_ADDRESS_ENABLE);
++
++        for (img = 0; img + 0x1c <= size; img += len) {
++                if (pci_rom_byte(rom, img) != 0x55 ||
++                    pci_rom_byte(rom, img + 1) != 0xaa) {
++                        break;
++                }
++                pcir = img + pci_rom_word(rom, img + 0x18);
++                if (pcir + 0x18 > size || pci_rom_byte(rom, pcir) != 'P' ||
++                    pci_rom_byte(rom, pcir + 1) != 'C' ||
++                    pci_rom_byte(rom, pcir + 2) != 'I' ||
++                    pci_rom_byte(rom, pcir + 3) != 'R') {
++                        break;
++                }
++                len = pci_rom_word(rom, pcir + 0x10) * 512;
++                if (pci_rom_byte(rom, pcir + 0x14) == 1) {
++                        start = img + pci_rom_word(rom, img + 2);
++                        end = len && img + len <= size ? img + len : size;
++                        if (start < end) {
++                                fcode = malloc(end - start);
++                        }
++                        if (fcode) {
++                                for (i = 0; i < end - start; i++) {
++                                        fcode[i] = pci_rom_byte(rom, start + i);
++                                }
++                        }
++                        break;
++                }
++                if ((pci_rom_byte(rom, pcir + 0x15) & 0x80) || !len) {
++                        break;
++                }
++        }
++
++        pci_config_write32(config->dev, PCI_ROM_ADDRESS, bar);
++        return fcode;
++}
++#endif
++
+ int vga_config_cb (const pci_config_t *config)
+ {
+ #ifdef CONFIG_PPC
+         unsigned long rom;
+         uint32_t rom_size, size, bar;
+         phandle_t ph;
++#endif
++#ifdef CONFIG_SPARC64
++        uint8_t *fcode;
+ #endif
+         if (config->assigned[0] != 0x00000000) {
+             setup_video();
+ 
++#ifdef CONFIG_SPARC64
++            /*
++             * A card with FCode of its own (the Ultra 5/10's Rage Pro): it
++             * sets its own mode, which fb8-install then takes for the
++             * console in place of QEMU's width, height and depth.
++             */
++            fcode = ob_pci_rom_fcode(config);
++            if (fcode) {
++                feval("0 to openbios-video-width 0 to openbios-video-height");
++                PUSH(pointer2cell(fcode));
++                PUSH(1);
++                fword("byte-load");
++                free(fcode);
++                return 0;
++            }
++#endif
++
+ #ifdef CONFIG_PPC
+             if (config->assigned[6]) {
+                     rom = pci_bus_addr_to_host_addr(MEMORY_SPACE_32,
+@@ -1673,6 +1890,13 @@ static void ob_configure_pci_bridge(pci_addr addr,
+     pci_config_write16(addr, PCI_IO_LIMIT_UPPER, (io_scan_limit >> 16));
+     pci_config_write8(addr, PCI_IO_LIMIT, (io_scan_limit >> 8) & ~(0xf));
+ 
++#if defined(CONFIG_SPARC64)
++    /* Memory too, up to the top: a card's FCode, run from its config_cb
++       during the scan, reaches its BARs and its expansion ROM. The limit
++       is set below once the scan has assigned them. */
++    pci_config_write16(addr, PCI_MEMORY_LIMIT, 0xfff0);
++#endif
++
+     /* make pci bridge parent device, prepare for recursion */
+     
+ #if defined(CONFIG_SPARC64)
+diff --git a/drivers/pci_database.c b/drivers/pci_database.c
+index 1cb0727..1e59364 100644
+--- a/drivers/pci_database.c
++++ b/drivers/pci_database.c
+@@ -251,6 +251,13 @@ static const pci_dev_t vga_devices[] = {
+         0, 0, 0,
+         NULL, NULL,
+     },
++    {
++        /* The Rage Pro of the Ultra 5/10; its FCode, in its ROM, names it */
++        PCI_VENDOR_ID_ATI, PCI_DEVICE_ID_ATI_RAGE_PRO,
++        NULL, "display", NULL, "pci1002,4750\0",
++        0, 0, 0,
++        NULL, NULL,
++    },
+     {
+         0xFFFF, 0xFFFF,
+         NULL, NULL, NULL, NULL,
+diff --git a/forth/device/display.fs b/forth/device/display.fs
+index 96432e3..8e9ebe9 100644
+--- a/forth/device/display.fs
++++ b/forth/device/display.fs
+@@ -357,7 +357,16 @@ defer fb8-invertrect
+ 
+   screen-width #columns char-width * - 2/ to window-left
+   screen-height #lines char-height * - 2/ to window-top
+-  
++
++  \ A card's own FCode (from its expansion ROM) sets its mode: the
++  \ frame buffer routines take its size, 8 bits a pixel (sparc64)
++  openbios-video-width 0= if
++    screen-width to openbios-video-width
++    screen-height to openbios-video-height
++    8 to depth-bits
++    screen-width to line-bytes
++  then
++
+   0 to column#
+   0 to line#
+   0 to inverse? 
+@@ -413,7 +422,9 @@ defer fb8-invertrect
+     s" color!" $find if
+       execute
+     else
+-      2drop
++      \ no color! (a card's FCode that set its own palette): r g b
++      \ index too
++      2drop 2drop 2drop
+     then
+     cell+
+   loop drop
+diff --git a/forth/device/other.fs b/forth/device/other.fs
+index 1bed9b8..d576eb9 100644
+--- a/forth/device/other.fs
++++ b/forth/device/other.fs
+@@ -57,6 +57,33 @@ defer (poke)
+ 
+ \ 5.3.7.2 Device-register access
+ 
++[IFDEF] CONFIG_SPARC64
++\ A card's registers, mapped in from little-endian PCI space: a value
++\ read or written as the card has it (as OpenBoot's PCI mappings do)
++: rb@    ( addr -- byte )
++  c@
++  ;
++
++: rw@    ( waddr -- w )
++  w@ wbflip
++  ;
++
++: rl@    ( qaddr -- quad )
++  l@ lbflip
++  ;
++
++: rb!    ( byte addr -- )
++  c!
++  ;
++
++: rw!    ( w waddr -- )
++  >r wbflip r> w!
++  ;
++
++: rl!    ( quad qaddr -- )
++  >r lbflip r> l!
++  ;
++[ELSE]
+ : rb@    ( addr -- byte )
+   ;
+   
+@@ -74,6 +101,7 @@ defer (poke)
+   
+ : rl!    ( quad qaddr -- )
+   ;
++[THEN]
+ 
+ : rx@ ( oaddr - o )
+   state @ if
+diff --git a/forth/device/package.fs b/forth/device/package.fs
+index f83ef7a..5032964 100644
+--- a/forth/device/package.fs
++++ b/forth/device/package.fs
+@@ -183,9 +183,11 @@ defer find-dev
+ : my-address ( -- phys.lo ... )
+   ?my-self >in.device-node @
+   >dn.probe-addr
+-  my-#acells tuck /l* + swap 1- 0
++  \ set-args stores whole cells: read them so (on 64-bit, l@ read
++  \ halves of them)
++  my-#acells tuck cells + swap 1- 0
+   ?do
+-    /l - dup l@ swap
++    /n - dup @ swap
+   loop
+   drop
+   ;
+diff --git a/include/drivers/pci.h b/include/drivers/pci.h
+index 990d071..7e471f7 100644
+--- a/include/drivers/pci.h
++++ b/include/drivers/pci.h
+@@ -193,6 +193,7 @@ extern const pci_arch_t *arch;
+ 
+ #define PCI_VENDOR_ID_ATI                0x1002
+ #define PCI_DEVICE_ID_ATI_RAGE128_PF     0x5046
++#define PCI_DEVICE_ID_ATI_RAGE_PRO       0x4750
+ 
+ #define PCI_VENDOR_ID_DEC                0x1011
+ #define PCI_DEVICE_ID_DEC_21154          0x0026
+-- 
+2.54.0 (Apple Git-157)
+

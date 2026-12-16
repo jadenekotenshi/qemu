@@ -226,6 +226,7 @@ qtests_loongarch64 = qtests_filter + \
 
 qtests_m68k = ['boot-serial-test'] + \
   (config_all_devices.has_key('CONFIG_NEXTCUBE') ? ['next-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_Q800') ? ['q800-swim-test'] : []) + \
   qtests_filter
 
 qtests_microblaze = ['boot-serial-test'] + \
@@ -287,6 +288,7 @@ qtests_sparc = ['prom-env-test', 'm48t59-test', 'boot-serial-test',
                 'sun4m-onboard-sbus-test',
                 'sun4m-ledma-test',
                 'sun4m-dbri-test',
+                'sun4m-sx-test',
                 'sun4m-nvram-test',
                 'sun4m-escc-break-test',
                 'sun4m-ecc-test',

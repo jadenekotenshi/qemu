@@ -58,3 +58,22 @@ config M68K_VIRT
     select GOLDFISH_TTY
     select GOLDFISH_RTC
     select VIRTIO_MMIO
+
+config HP300
+    bool
+    default y
+    depends on M68K
+    select SERIAL
+    select FRAMEBUFFER
+    select SCSI
+    select MC6840
+    select PCNET_COMMON
+
+config ATARI_TT
+    bool
+    default y
+    depends on M68K
+    select FRAMEBUFFER
+    select ESCC
+    select SCSI
+    select PCNET_COMMON

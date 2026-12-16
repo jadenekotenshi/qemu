@@ -8,10 +8,11 @@ Linux-x86_64) q=bin/linux-x86_64/qemu-system-i386 ;;
 Linux-aarch64) q=bin/linux-aarch64/qemu-system-i386 ;;
 *) echo "No QEMU binary for $(uname -sm)" >&2; exit 1 ;;
 esac
-# A 486 PC AT: 16 MB, an ET3000 Super VGA and a Sigma Designs LaserView
-# Plus (1664x1200 black and white: it takes the window while its X server
-# runs), a 504 MB IDE disk, a 1.2 MB 5.25" floppy drive and a WD8003E
-# Ethernet card (IRQ 3, 0x280, 0xd0000) on QEMU's user network.
+# A 486 PC AT: 16 MB, an ET3000 Super VGA (1024x768 in 16 colours), a
+# Sigma Designs LaserView Plus (1664x1200 black and white: it takes the
+# window while its X server runs), a 504 MB IDE disk, a 1.2 MB 5.25"
+# floppy drive and a WD8003E Ethernet card (IRQ 3, 0x280, 0xd0000) on
+# QEMU's user network.
 # cmd-during-drq: the IDE driver sends the next command before it reads
 # IDENTIFY's data. kbd-reply-us: the keyboard answers 1 ms after a command,
 # as a real one does.

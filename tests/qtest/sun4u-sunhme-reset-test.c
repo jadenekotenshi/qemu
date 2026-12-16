@@ -157,7 +157,8 @@ static QTestState *setup(void)
 
     /* Not qemu_socketpair(): QEMU inherits sock[1], so no close-on-exec */
     g_assert_cmpint(socketpair(AF_UNIX, SOCK_STREAM, 0, sock), ==, 0);
-    qts = qtest_initf("-machine sun4u -nodefaults "
+    /* OpenBIOS's interrupt numbers: Sun's OpenBoot has no slot 0 on pciB */
+    qts = qtest_initf("-machine sun4u -nodefaults -bios openbios-sparc64 "
                       "-netdev socket,fd=%d,id=n0 "
                       "-device sunhme,netdev=n0,bus=pciB,addr=0", sock[1]);
     qtest_irq_intercept_out_named(qts, find_sabre(qts), "ivec-irq");

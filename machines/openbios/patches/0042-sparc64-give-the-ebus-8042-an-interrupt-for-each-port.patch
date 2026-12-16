@@ -1,0 +1,151 @@
+From: Hans Christian Winther-Sorensen <hc@wsh.no>
+Subject: [PATCH] sparc64: give the ebus 8042 an interrupt for each port
+
+The ebus "8042" node had one interrupt (1, the keyboard). NetBSD's
+pckbc_ebus (sys/arch/sparc64/dev/pckbc_ebus.c) wants one per port.
+With fewer it prints "no intr 1" and attaches only when the root node
+is named OpenBiosTeam,OpenBIOS, taking QEMU's INOs (0x29, 0x2a)
+instead; on any other machine it returns without attaching. Since
+0039 names the root node SUNW,Ultra-5_10, NetBSD 11.1 on sun4u with a
+VGA console attached no keyboard at all ("pckbc0 at ebus0 addr 60-67
+ipl 29: no intr 1"), and keys typed on the PS/2 keyboard went nowhere:
+the i8042 command byte stayed at the firmware's 0x40 (interrupts off)
+and nothing polled it.
+
+Give the 8042 interrupts 1 and 2 always, and the ebus an interrupt-map
+entry for interrupt 2 at the 8042's reg to the sabre's INO 0x2a, where
+QEMU wires the mouse (ISA IRQ 12): what 0035 did only with ps2-mouse?
+true, split out of ob_pc_kbd_add_mouse() as ob_pc_kbd_add_aux_intr().
+ps2-mouse? true still adds the kdmouse child, the children's
+interrupts and reg, #size-cells and ranges (Linux's probe); the
+interrupt-map entry is added once.
+
+Linux's sparc i8042 probe reads the children's interrupts, not the
+8042's, so with ps2-mouse? false Linux sees the tree as before.
+---
+ arch/sparc64/openbios.c   |  9 +++++++--
+ drivers/pc_kbd.c          | 41 +++++++++++++++++++++++++++++++++--------
+ include/drivers/drivers.h |  1 +
+ 3 files changed, 41 insertions(+), 10 deletions(-)
+
+diff --git a/arch/sparc64/openbios.c b/arch/sparc64/openbios.c
+index 4b97a71..de0e2a2 100644
+--- a/arch/sparc64/openbios.c
++++ b/arch/sparc64/openbios.c
+@@ -977,11 +977,16 @@ arch_init( void )
+         device_end();
+ 
+ #ifdef CONFIG_DRIVER_PC_KBD
++        /* The ebus 8042 has an interrupt for each port, as on an Ultra 5/10:
++           NetBSD's pckbc_ebus attaches only with both. QEMU wires the
++           mouse, ISA IRQ 12, to the sabre's INO 0x2a. Linux's sparc i8042
++           probe reads the children's interrupts, not these. */
++        ob_pc_kbd_add_aux_intr(2, find_dev("/pci"), 0x2a);
++
+         /* ps2-mouse? true: the ebus 8042 gets the mouse child that Linux's
+            sparc i8042 probe needs. Off by default: Linux kernels that bind
+            the 8042 through platform_create_bundle() (Debian 7's 3.2) panic
+-           in sparc_i8042_probe() once that probe succeeds. QEMU wires the
+-           mouse, ISA IRQ 12, to the sabre's INO 0x2a. */
++           in sparc_i8042_probe() once that probe succeeds. */
+         fword("ps2-mouse?");
+         if (POP()) {
+             ob_pc_kbd_add_mouse("kdmouse", 2, find_dev("/pci"), 0x2a);
+diff --git a/drivers/pc_kbd.c b/drivers/pc_kbd.c
+index d565370..3b3a3dd 100644
+--- a/drivers/pc_kbd.c
++++ b/drivers/pc_kbd.c
+@@ -202,7 +202,7 @@ NODE_METHODS(pc_kbd) = {
+ /* What ob_pc_kbd_add_mouse() needs from ob_pc_kbd_init() */
+ static phandle_t pc_kbd_bus, pc_kbd_ctrl, pc_kbd_kbd;
+ static uint64_t pc_kbd_base, pc_kbd_offset;
+-static int pc_kbd_kintr;
++static int pc_kbd_kintr, pc_kbd_mintr;
+ 
+ static void
+ set_cells_property(phandle_t ph, const char *name, const uint32_t *cells, int n)
+@@ -354,6 +354,16 @@ ob_pc_kbd_init(const char *path, const char *kdev_name, const char *mdev_name,
+     fword("finish-device");
+ }
+ 
++/*
++ * Give the 8042 that ob_pc_kbd_init() made (with mdev_name NULL) its
++ * second interrupt, mintr, for the mouse port: the 8042 gets interrupts
++ * kintr and mintr, and its bus an interrupt-map entry for mintr at the
++ * 8042's reg, to imap_node:imap_intr. A real Ultra 5/10's 8042 has an
++ * interrupt for each port, and NetBSD's pckbc_ebus wants both: with one
++ * it attaches only when the root node is named OpenBiosTeam,OpenBIOS
++ * (it then takes QEMU's INOs), which sparc64 no longer is (0039).
++ */
++
+ /*
+  * Give the 8042 that ob_pc_kbd_init() made (with mdev_name NULL) a mouse
+  * child in the layout Linux's sparc i8042 probe (i8042-sparcio.h) reads:
+@@ -362,22 +372,22 @@ ob_pc_kbd_init(const char *path, const char *kdev_name, const char *mdev_name,
+  * ports (data at + 0x60, command at + 0x64). The 8042 gets interrupts
+  * kintr and mintr, #size-cells 1 and ranges mapping child address 0 to
+  * the bus address of that base; the children keep their port numbers as
+- * reg (keyboard 0, mouse 1) with a size. Its bus gets an interrupt-map
+- * entry for mintr at the 8042's reg, to imap_node:imap_intr.
++ * reg (keyboard 0, mouse 1) with a size. The interrupts as
++ * ob_pc_kbd_add_aux_intr() gives them.
+  */
+ void
+-ob_pc_kbd_add_mouse(const char *mdev_name, int mintr, uint32_t imap_node,
+-                    uint32_t imap_intr)
++ob_pc_kbd_add_aux_intr(int mintr, uint32_t imap_node, uint32_t imap_intr)
+ {
+     uint64_t addr = pc_kbd_base + pc_kbd_offset;
+-    uint32_t cells[5];
++    uint32_t cells[2];
+     uint32_t *imap;
+     char *prop;
+     int len;
+ 
+-    if (!pc_kbd_ctrl) {
++    if (!pc_kbd_ctrl || pc_kbd_mintr) {
+         return;
+     }
++    pc_kbd_mintr = mintr;
+ 
+     /* The bus: the mouse interrupt at the 8042's reg */
+     prop = get_property(pc_kbd_bus, "interrupt-map", &len);
+@@ -394,10 +404,25 @@ ob_pc_kbd_add_mouse(const char *mdev_name, int mintr, uint32_t imap_node,
+         free(imap);
+     }
+ 
+-    /* The controller */
++    /* The controller: one interrupt per port */
+     cells[0] = pc_kbd_kintr;
+     cells[1] = mintr;
+     set_cells_property(pc_kbd_ctrl, "interrupts", cells, 2);
++}
++
++void
++ob_pc_kbd_add_mouse(const char *mdev_name, int mintr, uint32_t imap_node,
++                    uint32_t imap_intr)
++{
++    uint32_t cells[4];
++
++    if (!pc_kbd_ctrl) {
++        return;
++    }
++
++    ob_pc_kbd_add_aux_intr(mintr, imap_node, imap_intr);
++
++    /* The controller */
+     set_int_property(pc_kbd_ctrl, "#size-cells", 1);
+     cells[0] = 0;
+     cells[1] = pc_kbd_base >> 32;
+diff --git a/include/drivers/drivers.h b/include/drivers/drivers.h
+index db25faa..bb92419 100644
+--- a/include/drivers/drivers.h
++++ b/include/drivers/drivers.h
+@@ -119,6 +119,7 @@ int ob_floppy_init(const char *path, const char *dev_name,
+ #ifdef CONFIG_DRIVER_PC_KBD
+ void ob_pc_kbd_init(const char *path, const char *kdev_name, const char *mdev_name,
+                     uint64_t base, uint64_t offset, int kintr, int mintr);
++void ob_pc_kbd_add_aux_intr(int mintr, uint32_t imap_node, uint32_t imap_intr);
+ void ob_pc_kbd_add_mouse(const char *mdev_name, int mintr, uint32_t imap_node,
+                          uint32_t imap_intr);
+ int pc_kbd_dataready(void);

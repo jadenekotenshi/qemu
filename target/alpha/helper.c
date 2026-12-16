@@ -566,6 +566,23 @@ static uint64_t ev4_unmasked_va(CPUAlphaState *env, uint32_t insn,
     return (ea & ~7ULL) == (va & ~7ULL) ? ea : va;
 }
 
+/*
+ * The register an arithmetic trap's trigger instruction writes, as a bit
+ * of the register write mask: R0-R31 are bits 0-31, F0-F31 bits 32-63.
+ */
+static uint64_t ev4_arith_write_mask(uint32_t insn)
+{
+    switch (get_opc(insn)) {
+    case OPC_ITFP:
+    case OPC_FLTV:
+    case OPC_FLTI:
+    case OPC_FLTL:
+        return BIT_ULL(32 + get_rc(insn));
+    default:
+        return BIT_ULL(get_rc(insn));        /* ADDL/V and the like */
+    }
+}
+
 static void alpha_update_exception_state_ev4(CPUAlphaState *env,
                                              UpdateExceptionFlags flags,
                                              target_long diff)
@@ -574,6 +591,7 @@ static void alpha_update_exception_state_ev4(CPUAlphaState *env,
     uint64_t exc_sum = 0;
     uint64_t mm_stat = 0;
     uint32_t syndrome, iss;
+    bool arith = false;
 
     /* Handle flag specific updates. */
     syndrome = env->exception.syndrome;
@@ -593,15 +611,40 @@ static void alpha_update_exception_state_ev4(CPUAlphaState *env,
         COPY_FIELD(exc_sum, EV4_EXC_SUM, UNF, iss, ARITH_ISS, UNF);
         COPY_FIELD(exc_sum, EV4_EXC_SUM, INE, iss, ARITH_ISS, INE);
         COPY_FIELD(exc_sum, EV4_EXC_SUM, IOV, iss, ARITH_ISS, IOV);
+        arith = true;
         break;
     default:
         break;
     }
 
-    if (flags.load_insn) {
+    if (arith && env->arith_pend_iss) {
+        /*
+         * A trap that waited for the end of its trap shadow (fpu_helper.c):
+         * EXC_ADDR is the next instruction that has not run, and the mask
+         * has the registers of every trigger in the shadow. The PALcode
+         * passes EXC_ADDR - 4 to the OS, which walks back from there to
+         * the triggers. The mask is read one bit at a time.
+         */
+        env->ipr.exc_mask = env->arith_pend_mask;
+        env->ipr.exc_mask_bit = 63;
+        exc_addr += env->arith_pend_adj;
+        env->arith_pend_iss = 0;
+        env->arith_pend_mask = 0;
+        env->arith_pend_adj = 0;
+        cpu_reset_interrupt(env_cpu(env), CPU_INTERRUPT_ARITH);
+    } else if (flags.load_insn) {
         MemOpIdx oi = make_memop_idx(MO_LEUL, cpu_mmu_index(env_cpu(env), true));
         uint32_t insn = cpu_ldl_code_mmu(env, env->pc + diff, oi, 0);
 
+        if (arith) {
+            /*
+             * An arithmetic trap taken at once (integer /V, PAL mode):
+             * EXC_ADDR points past the trigger.
+             */
+            env->ipr.exc_mask = ev4_arith_write_mask(insn);
+            env->ipr.exc_mask_bit = 63;
+            exc_addr += 4;
+        }
         SET_FIELD(mm_stat, EV4_MMCSR, RA, get_ra(insn));
         SET_FIELD(mm_stat, EV4_MMCSR, OPCODE, get_opc(insn));
         if (flags.data_fault && !alpha_is_pal(env)) {
@@ -611,8 +654,13 @@ static void alpha_update_exception_state_ev4(CPUAlphaState *env,
     }
 
     env->ipr.exc_addr = exc_addr | alpha_is_pal(env);
-    if (flags.update_exc_sum) {
-        env->ipr.exc_sum = exc_sum;
+    /*
+     * The 21064's EXC_SUM records arithmetic traps only, and keeps them
+     * until PALcode writes it: a DTB miss while the ARITH PALcode saves
+     * its state must not clear them.
+     */
+    if (arith) {
+        env->ipr.exc_sum |= exc_sum;
     }
     if (flags.update_mm_stat) {
         env->ipr.mm_stat = mm_stat;
@@ -858,6 +906,21 @@ void alpha_cpu_do_interrupt(CPUState *cs)
     UpdateExceptionFlags flags = {};
     int excp = map_exception_type(cs->exception_index);
     uint64_t new_pc, vector;
+
+    /*
+     * A 21064 arithmetic trap that waits for the end of its trap shadow
+     * (fpu_helper.c) comes before any other exception or interrupt
+     * outside PALmode. EXC_ADDR is then the instruction that has not
+     * run: a fault there happens again when the OS returns to it.
+     */
+    if (unlikely(env->arith_pend_iss) && !alpha_is_pal(env) &&
+        excp != EXCP_ARITH && excp != EXCP_RESET && excp != EXCP_MCHK &&
+        excp != EXCP_MT_FPCR && excp != EXCP_CALL_PAL &&
+        excp != EXCP_HW_REI) {
+        cs->exception_index = excp = EXCP_ARITH;
+        env->exception.syndrome = syn_arith(env->arith_pend_iss);
+        env->arith_pend_adj = 0;
+    }
 
     alpha_log_exception(cs);
     alpha_clear_llsc_addr(env);
@@ -1304,6 +1367,25 @@ static void ev4_astrr_write(CPUAlphaState *env, const AlphaIPRegInfo *ri,
     env->ipr.astrr = value & R_EV4_ASTER_ASTER_MASK;
 }
 
+/*
+ * 21064 EXC_SUM: bits 8:2 are the exception summary and bit 33 shows the
+ * register write mask, one bit a read, from bit 63 (F31) down to bit 0
+ * (R0). The OSF PALcode reads it 31 times for F30..F0, and 32 more for
+ * R30..R0 after an integer overflow. A write clears the summary only.
+ */
+static uint64_t ev4_exc_sum_read(CPUAlphaState *env, const AlphaIPRegInfo *ri)
+{
+    uint64_t value = env->ipr.exc_sum & ~R_EV4_EXC_SUM_MSK_MASK;
+
+    if (env->ipr.exc_mask_bit >= 0) {
+        value = FIELD_DP64(value, EV4_EXC_SUM, MSK,
+                           extract64(env->ipr.exc_mask,
+                                     env->ipr.exc_mask_bit, 1));
+        env->ipr.exc_mask_bit--;
+    }
+    return value;
+}
+
 static const AlphaIPRegInfo ev4_ibox_ip_reginfo[] = {
     { .name = "STALL", .ipr = EV4_IPR_STALL,
       .type = ALPHA_IP_CONST, .access = IPR_RW,
@@ -1354,7 +1436,8 @@ static const AlphaIPRegInfo ev4_ibox_ip_reginfo[] = {
     { .name = "EXC_SUM", .ipr = EV4_IPR_EXC_SUM,
       .access = IPR_RW,
       .resetvalue = 0,
-      .fieldoffset = offsetof(CPUAlphaState, ipr.exc_sum) },
+      .fieldoffset = offsetof(CPUAlphaState, ipr.exc_sum),
+      .readfn = ev4_exc_sum_read, .raw_readfn = raw_read },
     { .name = "PAL_BASE", .ipr = EV4_IPR_PAL_BASE,
       .access = IPR_RW,
       .resetvalue = 0,
@@ -2916,6 +2999,22 @@ bool alpha_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
      * IRQs take highest priority, followed by software interrupts, finally
      * followed by ASTs.
      */
+    if (interrupt_request & CPU_INTERRUPT_ARITH) {
+        CPUAlphaState *env = cpu_env(cs);
+
+        /*
+         * The trap shadow of a 21064 arithmetic trap went past the end
+         * of a translation block (no TRAPB): take the trap here.
+         */
+        if (!env->arith_pend_iss) {
+            cpu_reset_interrupt(cs, CPU_INTERRUPT_ARITH);
+        } else if (!alpha_is_pal(env)) {
+            excp_idx = EXCP_ARITH;
+            env->exception.syndrome = syn_arith(env->arith_pend_iss);
+            env->arith_pend_adj = 0;
+            goto found;
+        }
+    }
     if (interrupt_request & CPU_INTERRUPT_HARD) {
         excp_idx = EXCP_IRQ;
         if (alpha_exception_unmasked(cs, excp_idx)) {

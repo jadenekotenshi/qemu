@@ -4,11 +4,6 @@
 sun4m_cpu_set_irq_raise(int level) "Raise CPU IRQ %d"
 sun4m_cpu_set_irq_lower(int level) "Lower CPU IRQ %d"
 
-# sun4m_dbri.c
-sun4m_dbri_read(uint64_t addr, uint32_t val) "read reg[0x%"PRIx64"] = 0x%08x"
-sun4m_dbri_write(uint64_t addr, uint64_t val) "write reg[0x%"PRIx64"] = 0x%08"PRIx64
-sun4m_dbri_command(uint32_t addr, uint32_t cmd) "command at 0x%08x: 0x%08x"
-sun4m_dbri_dma_error(uint32_t addr) "DMA error at 0x%08x"
 
 # sun4m_iommu.c
 sun4m_iommu_mem_readl(uint64_t addr, uint32_t ret) "read reg[0x%"PRIx64"] = 0x%x"

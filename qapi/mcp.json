@@ -89,7 +89,8 @@
 # @McpWaitUntil:
 #     What to wait for.
 #
-# @none: do not wait
+# @none: do not wait; wait-screen only takes the screenshot, for a
+#     look between the steps of a steps call
 #
 # @change: the screen changes
 #
@@ -455,6 +456,89 @@
   'if': 'CONFIG_PIXMAN' }
 
 ##
+# @McpLayoutItem:
+#     Something on the desktop that @screen-layout found.
+#
+# @x: left edge
+#
+# @y: top edge
+#
+# @w: width
+#
+# @h: height
+#
+# @kind: "window"; "small", smaller than 64x64 pixels (an icon, a
+#     small window); or "bar", a panel or menu bar along a screen edge
+#
+# @rectangular: false when desktop shows at a corner of its box:
+#     windows that overlap, or a window that touches an icon or
+#     another window
+#
+# @at-edge: it touches the screen edge, so it may be cut off
+#
+# Since: 11.2
+##
+{ 'struct': 'McpLayoutItem',
+  'data': { 'x': 'int', 'y': 'int', 'w': 'int', 'h': 'int',
+            'kind': 'str', 'rectangular': 'bool', 'at-edge': 'bool' },
+  'if': 'CONFIG_PIXMAN' }
+
+##
+# @McpLayout:
+#     What @screen-layout returns.
+#
+# @width: screen width
+#
+# @height: screen height
+#
+# @desktop: whether a plain desktop was found
+#
+# @items: what is on the desktop, biggest first
+#
+# @free: the biggest free areas of the desktop, biggest first
+#
+# Since: 11.2
+##
+{ 'struct': 'McpLayout',
+  'base': 'McpResult',
+  'data': { 'width': 'int', 'height': 'int', 'desktop': 'bool',
+            '*items': [ 'McpLayoutItem' ], '*free': [ 'ScreenRegion' ] },
+  'if': 'CONFIG_PIXMAN' }
+
+##
+# @screen-layout:
+#     Find the windows on the screen and the free desktop around them,
+#     to lay windows out as a person would for a video: no overlap,
+#     margins, nothing cut off at an edge, a new window in a free
+#     area.  It takes the desktop's plain colour or small repeating
+#     pattern from the screen edges; everything else becomes
+#     rectangles, to the pixel.  Windows that overlap merge into one
+#     item that is not rectangular, and so do windows that touch.
+#     Items less than 16 pixels apart are split where a row or column
+#     of desktop runs between them.  A desktop picture or a window
+#     that fills the screen leaves no desktop to find.  The pointer is
+#     left out where lemu put it.  Move a window by its title bar with
+#     mouse-drag; resize it from a corner.
+#
+# @console: console index (a number) or device id (a string)
+#     (default: the default console)
+#
+# Features:
+#
+# @mcp: offered as an MCP tool
+#
+# @mcp-read-only: does not change the VM
+#
+# Since: 11.2
+##
+{ 'command': 'screen-layout',
+  'data': { '*console': 'any' },
+  'returns': 'McpLayout',
+  'features': [ 'mcp', 'mcp-read-only' ],
+  'coroutine': true,
+  'if': 'CONFIG_PIXMAN' }
+
+##
 # @McpPixel:
 #     A pixel colour to wait for.
 #
@@ -617,8 +701,9 @@
 #
 # @human: type like a person, for a video: about 8 characters a
 #     second, unevenly, with longer pauses after words, punctuation
-#     and lines.  @char-delay-ms and @hold-ms do not count then.
-#     (default: true while a recording runs, see @record; else false)
+#     and lines, and now and then a pause to think.  @char-delay-ms
+#     and @hold-ms do not count then.  (default: true while a
+#     recording runs with human, see @record; else false)
 #
 # @console: console index (a number) or device id (a string) to
 #     send to (default: the default console)
@@ -645,7 +730,32 @@
 #     How to move the pointer.
 #
 # @auto: absolute if the mouse is absolute, else closed-loop if the
-#     display card reports its cursor, else open-loop
+#     display card reports its cursor, else open-loop.  In the open
+#     loop, before a click, a drag or a button press, after long
+#     travel lemu looks where the pointer is (it nudges the mouse and
+#     finds what moved) and hops to the target if it is off: some
+#     guests lose motion while they are busy, such as X over a window.
+#     The hop learns how far a count goes there.  A natural move looks
+#     on the way instead, with no nudge to see: at the stop after its
+#     first fast part; when that saw the pointer near, and the guest
+#     lost little of what that look saw, the rest goes in one quick
+#     correction, else it homes in on the last few px, slowly, up to 6
+#     times, each correction bigger by what the guest lost of the part
+#     the last look saw (at most twice); a look that finds the pointer
+#     far off is made sure of with a short move and another look
+#     first.  A pointer that takes another shape on the way, as into a
+#     window, it finds by the pointer images it saw whole before; when
+#     a look sees nothing, and no look of the move saw the pointer or
+#     the guest may have lost a few px since one did, it looks again
+#     after a short move on.  It learns
+#     how far the guest takes a fast part (some speed fast moves up),
+#     and stops that part short of the target.  It looks after a
+#     click or a key (the guest may be busy then), with a button
+#     held, when the move may end a few px off, from what the guest
+#     lost before, and else once in a while.  With a button held it
+#     stops 10 px to the side of the target and looks as it goes
+#     sideways onto it, so a menu row that lights up is not taken for
+#     the pointer.
 #
 # @absolute: the mouse takes absolute positions
 #
@@ -657,7 +767,7 @@
 #     cursor.
 #
 # @open-loop: push the pointer into the top-left corner, then move in
-#     small paced steps
+#     small paced steps; never look (see @auto)
 #
 # Since: 11.2
 ##
@@ -683,16 +793,25 @@
 # @McpPointerMotion:
 #     How the pointer travels to its target.
 #
-# @auto: natural while a recording runs (see @record), else direct
+# @auto: natural while a recording runs with human (see @record),
+#     else direct
 #
 # @direct: as fast as the method allows
 #
-# @natural: like a hand on a mouse, for a video: it speeds up, slows
-#     down before the target and bends a little on the way, in about
-#     0.3 s for a short move to 1 s across the screen.  A relative
-#     mouse is homed only when its position is unknown, not when it
-#     is old, and still moves no faster than the guest takes without
-#     speeding the steps up.
+# @natural: like a hand on a mouse, for a video, and never twice the
+#     same: after a short pause it moves along a curve, faster at
+#     first than at the end, in about 0.3 s for a short move to 1 s
+#     across the screen; it often stops a little short of the target
+#     or past it, then corrects; long moves sometimes hesitate on the
+#     way; a small tremor shakes it.  It lands exactly on a click or a
+#     drag, and up to 3 px off on a mouse-move.  With a button held,
+#     as in a press-and-hold menu or a drag, it keeps within about
+#     5 px of the straight line and hardly passes the target, so a
+#     menu stays open.  A click comes after a short stop and holds the
+#     button for a person's time.  A relative
+#     mouse is homed only when its position is unknown, never on the
+#     way, and moves no faster than the guest takes without speeding
+#     the steps up (slower, then, but in the same shape).
 #
 # Since: 11.2
 ##
@@ -718,11 +837,15 @@
 # @home: when to home the pointer first (default: auto)
 #
 # @step-px: open loop: largest step in mouse counts, keep it below
-#     guest acceleration (default: 4, or less if the guest speeds up
-#     steps of 4; lemu measures that, and how far a count moves the
-#     pointer, on the first open loop move)
+#     guest acceleration (default: the largest of 1, 2, 4 and 16 that
+#     the guest does not speed up or lose; lemu measures that, and how
+#     far a count moves the pointer, on the first open loop move, and
+#     makes it smaller while looks before clicks find motion lost)
 #
-# @step-delay-ms: open loop: pause between steps (default: 20)
+# @step-delay-ms: open loop: pause between steps (default: 20; a
+#     natural move sends a step each 8.3 ms, 4 in each frame of a
+#     30 fps video, and each 16.7 ms once a look finds the guest lost
+#     motion, or with a button held)
 #
 # @motion: how the pointer travels (default: auto)
 #
@@ -757,6 +880,10 @@
 #     Click a mouse button, after moving to @x, @y if given.  With a
 #     relative mouse lemu homes the pointer if its position is
 #     unknown, then moves in small paced steps (see @mouse-move).
+#     Without @x and @y it clicks where the pointer is: after a
+#     mouse-move to x, y it corrects to that place if the guest lost
+#     motion; after a move by dx, dy or pointer-locate it leaves the
+#     pointer where it is.
 #
 # @x: target x in framebuffer pixels
 #
@@ -1326,9 +1453,26 @@
 # @pointer-locate:
 #     Find where the guest's mouse pointer really is and correct
 #     lemu's idea of it.  Uses the display card's cursor when there
-#     is one; otherwise nudges the mouse and looks for what moved,
-#     which gives the corner of the pointer image.  Use it when
-#     clicks land in the wrong place.
+#     is one; otherwise nudges the mouse and looks for what moved: the
+#     middle of a symmetric pointer image (an X, an I-beam), where the
+#     bars of a resize pointer meet (at a window frame's corner), the
+#     tip of an arrow that points straight up, down or sideways, the
+#     screen's edge for a pointer it cuts off, else its top-left
+#     corner, the tip of an arrow, or its top-right corner for X's own
+#     arrow, which points up and to the right, as in X's menus.
+#     When it sees only a part of the pointer, it fits the image it
+#     last saw whole to the screen.  A busy guest may draw the
+#     pointer late; it waits up to a second
+#     for that.  Use it when clicks land in the wrong place.  When it
+#     cannot find the pointer (a shape it does not know), find the
+#     pointer in a screenshot and give its x and y: lemu then takes
+#     that, and does not look.
+#
+# @x: where you see the pointer's hotspot (the tip of an arrow, the
+#     middle of an X or an I-beam, the bar a resize pointer points
+#     at), in screen pixels; give y too
+#
+# @y: where you see the pointer's hotspot, with x
 #
 # @console: console index (a number) or device id (a string)
 #     (default: the default console)
@@ -1340,7 +1484,7 @@
 # Since: 11.2
 ##
 { 'command': 'pointer-locate',
-  'data': { '*console': 'any' },
+  'data': { '*x': 'int', '*y': 'int', '*console': 'any' },
   'returns': 'McpInputResult',
   'features': [ 'mcp' ],
   'coroutine': true,
@@ -1713,7 +1857,15 @@
 #     and the files joined
 #
 # @sidecar: with stop: a JSON file with the files, the marks, every
-#     MCP call and the cuts, for the edit
+#     MCP call (with at-ms and end-ms, in milliseconds of the video),
+#     the cuts, and the pointer's path for the edit: [ms, x, y, seen]
+#     each time it moved.  The path is the card's cursor where lemu
+#     draws it, else where the mouse tools moved the pointer.  seen is
+#     1 where lemu knew the place: an absolute mouse, the card's
+#     cursor, or a look that found the pointer.  0 is lemu's idea in
+#     the open loop: when a look finds the guest lost motion, the
+#     points since the last known place are corrected, more the later
+#     they are, so the path ends where the look found it.
 #
 # @subtitles: with stop: an SRT file with the captions, if any
 #
@@ -1743,9 +1895,12 @@
 #     VM runs only during MCP calls, so the video has no waits while
 #     you think: let it run with a wait (a 'then', wait-screen) or a
 #     mark's @hold-ms, since screenshots then show no progress.
-#     While it records, the mouse tools move the pointer like a hand
-#     and type-text types like a person, unless their motion or human
-#     says otherwise.
+#     While it records, the input tools act like a person (see
+#     @human).  To look human, also act like one: don't park the
+#     pointer on one spot between actions, leave it where the last
+#     action left it; move the mouse once before start, so lemu knows
+#     where the pointer is and never pushes it into a corner on the
+#     video.
 #
 # @action: start, mark, status or stop
 #
@@ -1766,6 +1921,14 @@
 #     audiodevs, if it has any (default: true)
 #
 # @freeze: with start: pause the VM between MCP calls (default: false)
+#
+# @human: with start: the input tools act like a person while it
+#     records, unless their own arguments say otherwise: the mouse
+#     moves like a hand (curves, uneven speed, often a little short or
+#     past and a correction, never twice the same) and lands a few
+#     pixels off on a mouse-move; a click comes after a short stop;
+#     type-text types at a person's pace.  false: they act as without
+#     a recording (default: true)
 #
 # @skip-still-ms: with start: when the screen stands still and the
 #     sound is quiet for longer than this, leave the rest of that time
@@ -1793,7 +1956,8 @@
 { 'command': 'record',
   'data': { 'action': 'McpRecordAction', '*file': 'str',
             '*console': 'any', '*head': 'int', '*fps': 'int',
-            '*audio': 'bool', '*freeze': 'bool', '*skip-still-ms': 'int',
+            '*audio': 'bool', '*freeze': 'bool', '*human': 'bool',
+            '*skip-still-ms': 'int',
             '*kind': 'McpRecordMarkKind', '*text': 'str',
             '*region': 'ScreenRegion', '*duration-ms': 'int',
             '*hold-ms': 'int' },

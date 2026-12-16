@@ -67,6 +67,10 @@ typedef struct ESCCChannelState {
     bool brk_wait;
     bool ext_ip;
     QEMUTimer *brk_timer;
+    QEMUTimer *kbd_timer;
+    uint64_t kbd_reply_delay_ns; /* 0: answer at once */
+    uint8_t kbd_resp[4];
+    int kbd_resp_len;
 } ESCCChannelState;
 
 struct ESCCState {
@@ -79,6 +83,7 @@ struct ESCCState {
     MemoryRegion mmio;
     uint32_t disabled;
     uint32_t frequency;
+    bool txint_follows_ie;      /* clearing WR1 Tx IE drops a pending one */
 };
 
 #endif

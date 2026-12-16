@@ -10,6 +10,7 @@ tests_sparc64_system_quick = [
 
 tests_sparc64_system_thorough = [
   'netbsd',
+  'openbios',
   'sun4u',
   'tuxrun',
 ]

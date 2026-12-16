@@ -37,7 +37,9 @@ system_ss.add(when: 'CONFIG_SM501', if_true: files('sm501.c'))
 system_ss.add(when: 'CONFIG_TCX', if_true: files('tcx.c'))
 system_ss.add(when: 'CONFIG_CG3', if_true: files('cg3.c'))
 system_ss.add(when: 'CONFIG_P9100', if_true: files('p9100.c'))
-system_ss.add(when: 'CONFIG_MACFB', if_true: files('macfb.c'))
+system_ss.add(when: 'CONFIG_CG14', if_true: files('cg14.c', 'sun-sx.c'))
+system_ss.add(when: 'CONFIG_CG6', if_true: files('cg6.c'))
+system_ss.add(when: 'CONFIG_MACFB', if_true: files('macfb.c', 'nubus-lemufb.c'))
 system_ss.add(when: 'CONFIG_NEXTCUBE', if_true: files('next-fb.c', 'bt463.c'))
 system_ss.add(when: 'CONFIG_LISA', if_true: files('lisa_video.c'))
 
@@ -80,6 +82,7 @@ system_ss.add(when: 'CONFIG_ATI_VGA', if_true: [files('radeon.c', 'radeon_2d.c',
                                                      'radeon_3d.c',
                                                      'radeon_cp.c'),
                                                pixman])
+system_ss.add(when: 'CONFIG_ATI_RAGE_PRO', if_true: files('ati_rage_pro.c'))
 system_ss.add(when: 'CONFIG_S3_VGA', if_true: [files('s3_vga.c'), pixman])
 system_ss.add(when: 'CONFIG_NVIDIA_QUADRO2', if_true: files('nvidia_quadro2.c'))
 

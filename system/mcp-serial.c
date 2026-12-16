@@ -127,7 +127,21 @@ static int mcp_serial_scan(Object *obj, void *opaque)
 
 static void mcp_serial_machine_done(Notifier *n, void *data)
 {
+    int i;
+
     object_child_foreach_recursive(object_get_root(), mcp_serial_scan, NULL);
+    /*
+     * A board can drive a serial port without a device of its own, such
+     * as the hypervisor console of sun4v-ldom (qemu_chr_fe_init() on
+     * serial_hd(0) in the machine): take those too.
+     */
+    for (i = 0; serial_hd(i); i++) {
+        CharFrontend *fe = serial_hd(i)->fe;
+
+        if (fe && !fe->tap) {
+            mcp_serial_add(fe);
+        }
+    }
     g_ptr_array_sort(serial_ports, mcp_serial_cmp);
 }
 

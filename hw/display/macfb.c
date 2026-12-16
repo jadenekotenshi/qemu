@@ -98,6 +98,8 @@ static const MacFbSense macfb_sense_table[] = {
     { MACFB_DISPLAY_PAL2_OVERSCAN, 0x7, 0x6 },
     { MACFB_DISPLAY_VGA, 0x7, 0x5 },
     { MACFB_DISPLAY_SVGA, 0x7, 0x5 },
+    /* No monitor: no pin is tied to ground or to another pin */
+    { MACFB_DISPLAY_NONE, 0x7, 0x7 },
 };
 
 static const MacFbMode macfb_mode_table[] = {
@@ -115,6 +117,11 @@ static const MacFbMode macfb_mode_table[] = {
     { MACFB_DISPLAY_APPLE_21_COLOR, 2, 0x90, 0x502, 1152, 870, 0x240, 0x80 },
     { MACFB_DISPLAY_APPLE_21_COLOR, 4, 0x90, 0x500, 1152, 870, 0x240, 0x80 },
     { MACFB_DISPLAY_APPLE_21_COLOR, 8, 0x120, 0x5ff, 1152, 870, 0x480, 0x80 },
+    /* Apple Portrait Display, values from the Quadra 800 ROM */
+    { MACFB_DISPLAY_APPLE_PORTRAIT, 1, 0x80, 0x70e, 640, 870, 0x200, 0x1000 },
+    { MACFB_DISPLAY_APPLE_PORTRAIT, 2, 0x80, 0x706, 640, 870, 0x200, 0x1000 },
+    { MACFB_DISPLAY_APPLE_PORTRAIT, 4, 0x80, 0x702, 640, 870, 0x200, 0x1000 },
+    { MACFB_DISPLAY_APPLE_PORTRAIT, 8, 0x100, 0x700, 640, 870, 0x400, 0x1000 },
 };
 
 typedef void macfb_draw_line_func(MacfbState *s, uint8_t *d, uint32_t addr,
@@ -594,6 +601,15 @@ static void macfb_ctrl_write(void *opaque,
         break;
     case DAFB_LUT ... DAFB_LUT + 3:
         s->color_palette[s->palette_current] = val & 0xff;
+        if (s->type == MACFB_DISPLAY_APPLE_PORTRAIT &&
+            s->palette_current % 3 == 2) {
+            /*
+             * The Portrait Display is a gray monitor on the blue signal:
+             * the ROM writes white as 0x00 0x00 0xff. Show blue as gray.
+             */
+            s->color_palette[s->palette_current - 2] = val & 0xff;
+            s->color_palette[s->palette_current - 1] = val & 0xff;
+        }
         s->palette_current = (s->palette_current + 1) %
                              ARRAY_SIZE(s->color_palette);
         if (s->palette_current % 3) {
@@ -647,37 +663,47 @@ static bool macfb_common_realize(DeviceState *dev, MacfbState *s, Error **errp)
 {
     DisplaySurface *surface;
 
-    if (s->width == 1152 && s->height == 870) {
-        s->type = MACFB_DISPLAY_APPLE_21_COLOR;
-    }
-
-    s->mode = macfb_find_mode(s->type, s->width, s->height, s->depth);
-    if (!s->mode) {
-        gchar *list;
-        error_setg(errp, "unknown display mode: width %d, height %d, depth %d",
-                   s->width, s->height, s->depth);
-        list = macfb_mode_list();
-        error_append_hint(errp, "Available modes:\n%s", list);
-        g_free(list);
-
-        return false;
-    }
-
     /*
-     * Set mode control registers to match the mode found above so that
-     * macfb_mode_write() does the right thing if no MacOS toolbox ROM
-     * is present to initialise them
+     * With no monitor, the ROM finds nothing on the sense lines and leaves
+     * built-in video off: no mode and no console.
      */
-    s->regs[DAFB_MODE_CTRL1 >> 2] = s->mode->mode_ctrl1;
-    s->regs[DAFB_MODE_CTRL2 >> 2] = s->mode->mode_ctrl2;
+    if (s->type != MACFB_DISPLAY_NONE) {
+        if (s->width == 1152 && s->height == 870) {
+            s->type = MACFB_DISPLAY_APPLE_21_COLOR;
+        }
+        if (s->width == 640 && s->height == 870) {
+            s->type = MACFB_DISPLAY_APPLE_PORTRAIT;
+        }
 
-    s->con = qemu_graphic_console_create(dev, 0, &macfb_ops, s);
-    surface = qemu_console_surface(s->con);
+        s->mode = macfb_find_mode(s->type, s->width, s->height, s->depth);
+        if (!s->mode) {
+            gchar *list;
+            error_setg(errp,
+                       "unknown display mode: width %d, height %d, depth %d",
+                       s->width, s->height, s->depth);
+            list = macfb_mode_list();
+            error_append_hint(errp, "Available modes:\n%s", list);
+            g_free(list);
 
-    if (surface_bits_per_pixel(surface) != 32) {
-        error_setg(errp, "unknown host depth %d",
-                   surface_bits_per_pixel(surface));
-        return false;
+            return false;
+        }
+
+        /*
+         * Set mode control registers to match the mode found above so that
+         * macfb_mode_write() does the right thing if no MacOS toolbox ROM
+         * is present to initialise them
+         */
+        s->regs[DAFB_MODE_CTRL1 >> 2] = s->mode->mode_ctrl1;
+        s->regs[DAFB_MODE_CTRL2 >> 2] = s->mode->mode_ctrl2;
+
+        s->con = qemu_graphic_console_create(dev, 0, &macfb_ops, s);
+        surface = qemu_console_surface(s->con);
+
+        if (surface_bits_per_pixel(surface) != 32) {
+            error_setg(errp, "unknown host depth %d",
+                       surface_bits_per_pixel(surface));
+            return false;
+        }
     }
 
     memory_region_init_io(&s->mem_ctrl, OBJECT(dev), &macfb_ctrl_ops, s,
@@ -690,7 +716,9 @@ static bool macfb_common_realize(DeviceState *dev, MacfbState *s, Error **errp)
     s->vram_bit_mask = MACFB_VRAM_SIZE - 1;
 
     s->vbl_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, macfb_vbl_timer, s);
-    macfb_update_mode(s);
+    if (s->mode) {
+        macfb_update_mode(s);
+    }
     return true;
 }
 

@@ -117,6 +117,7 @@ static void lance_realize(DeviceState *dev, Error **errp)
 
     s->phys_mem_read = ledma_memory_read;
     s->phys_mem_write = ledma_memory_write;
+    s->lance_compat = true;
     pcnet_common_init(dev, s, &net_lance_info);
 }
 

@@ -1,0 +1,399 @@
+From 6b5e951695189472bea14efb477a027f1b7b7187 Mon Sep 17 00:00:00 2001
+From: Antoni Sawicki <as@tenoware.com>
+Date: Fri, 11 Dec 2026 22:52:18 -0800
+Subject: [PATCH] sparc64: a Sun keyboard and mouse on two su ports of the ebus
+
+An Ultra 5/10 has no 8042: its Sun type 5 keyboard and Sun mouse are
+on two 16550 UARTs of the ebus, nodes named "su" with a "keyboard" or a
+"mouse" property, and the aliases keyboard and mouse point to them.
+LEMU's QEMU puts such ports at I/O 0x3e8 and 0x2e8 with
+-M sun4u,sun-keyboard=on, instead of the 8042, and sets fw_cfg key
+FW_CFG_ARCH_LOCAL + 3 to 1. OpenBIOS reads that key: a probe of an I/O
+port with no device behind it is a data access error on sun4u, so the
+ports are not probed.
+
+With the key set, the ebus gets these two nodes, interrupt-map entries
+for the INOs of an Ultra 5/10's keyboard and mouse (0x29, 0x2a), the
+keyboard and mouse aliases, and no 8042 node. ttya then points to
+su@14,3f8 by its unit address, since three nodes are named su. The
+keyboard node reads the Sun key codes (US layout, Shift, Control, Caps
+Lock), so the ok prompt and the boot take input from the screen's
+keyboard.
+
+With input-device=keyboard on the 8042, Solaris 8 found no driver for
+it (consconfig_util_openvp failed: err 6) and panicked when a USB
+keyboard attached later. Solaris's su driver drives a port with the
+keyboard property as the console keyboard.
+---
+ config/examples/sparc64_config.xml |   1 +
+ drivers/build.xml                  |   1 +
+ drivers/pci.c                      |  46 +++++-
+ drivers/su_kbd.c                   | 222 +++++++++++++++++++++++++++++
+ include/arch/common/fw_cfg.h       |   3 +
+ include/drivers/drivers.h          |   3 +
+ 6 files changed, 273 insertions(+), 3 deletions(-)
+ create mode 100644 drivers/su_kbd.c
+
+diff --git a/config/examples/sparc64_config.xml b/config/examples/sparc64_config.xml
+index a4172df..304b06b 100644
+--- a/config/examples/sparc64_config.xml
++++ b/config/examples/sparc64_config.xml
+@@ -70,6 +70,7 @@
+   <option name="CONFIG_DRIVER_EBUS" type="boolean" value="true"/>
+   <option name="CONFIG_DRIVER_PC_KBD" type="boolean" value="true"/>
+   <option name="CONFIG_DRIVER_PC_SERIAL" type="boolean" value="true"/>
++  <option name="CONFIG_DRIVER_SU_KBD" type="boolean" value="true"/>
+   <option name="CONFIG_DRIVER_FW_CFG" type="boolean" value="true"/>
+   <option name="CONFIG_DRIVER_VIRTIO_BLK" type="boolean" value="true"/>
+   <option name="CONFIG_FW_CFG_ADDR" type="integer" value="0x510"/>
+diff --git a/drivers/build.xml b/drivers/build.xml
+index 5a28bc2..3d9242c 100644
+--- a/drivers/build.xml
++++ b/drivers/build.xml
+@@ -21,6 +21,7 @@
+   <object source="macio.c" condition="DRIVER_MACIO"/>
+   <object source="pc_kbd.c" condition="DRIVER_PC_KBD"/>
+   <object source="pc_serial.c" condition="DRIVER_PC_SERIAL"/>
++  <object source="su_kbd.c" condition="DRIVER_SU_KBD"/>
+   <object source="escc.c" condition="DRIVER_ESCC"/>
+   <object source="fw_cfg.c" condition="DRIVER_FW_CFG"/>
+   <object source="usb.c" condition="DRIVER_USB"/>
+diff --git a/drivers/pci.c b/drivers/pci.c
+index 655c9e3..5a37777 100644
+--- a/drivers/pci.c
++++ b/drivers/pci.c
+@@ -25,6 +25,7 @@
+ 
+ #include "drivers/drivers.h"
+ #include "drivers/vga.h"
++#include "arch/common/fw_cfg.h"
+ #include "packages/video.h"
+ #include "libopenbios/video.h"
+ #include "timer.h"
+@@ -1281,8 +1282,9 @@ int ebus_config_cb(const pci_config_t *config)
+     int flags, space_code;
+     ucell virt;
+     phys_addr_t io_phys_base = 0;
++    int su_kbd = 0;
+ 
+-    uint32_t imap[15];
++    uint32_t imap[25];
+ 
+     /* Serial */
+     imap[0] = 0x14;
+@@ -1309,7 +1311,30 @@ int ebus_config_cb(const pci_config_t *config)
+     imap[13] = find_dev("/pci");
+     imap[14] = 0x25;
+ 
+-    set_property(dev, "interrupt-map", (char *)imap, sizeof(imap));
++#ifdef CONFIG_DRIVER_SU_KBD
++    /* A Sun keyboard and mouse on two 16550s, instead of the 8042
++       (QEMU's -M sun4u,sun-keyboard=on): the INOs of an Ultra 5/10's
++       keyboard and mouse, which QEMU gives them. QEMU says so in
++       fw_cfg: a probe of a port with no device behind it is a data
++       access error on sun4u. */
++    su_kbd = fw_cfg_read_i16(FW_CFG_SPARC64_SUN_KEYBOARD) == 1;
++    if (su_kbd) {
++        imap[15] = 0x14;
++        imap[16] = 0x3e8;
++        imap[17] = 1;
++        imap[18] = find_dev("/pci");
++        imap[19] = 0x29;
++
++        imap[20] = 0x14;
++        imap[21] = 0x2e8;
++        imap[22] = 1;
++        imap[23] = find_dev("/pci");
++        imap[24] = 0x2a;
++    }
++#endif
++
++    set_property(dev, "interrupt-map", (char *)imap,
++                 (su_kbd ? 25 : 15) * sizeof(imap[0]));
+ 
+     props[0] = 0x000001ff;
+     props[1] = 0xffffffff;
+@@ -1423,8 +1448,23 @@ int ebus_config_cb(const pci_config_t *config)
+ #ifdef CONFIG_DRIVER_PC_SERIAL
+     ob_pc_serial_init(config->path, "su", (PCI_BASE_ADDR_1 | 0ULL) << 32, 0x3f8ULL, 0);
+ #endif
++#ifdef CONFIG_DRIVER_SU_KBD
++    if (su_kbd) {
++        char nodebuff[128];
++
++        ob_su_kbd_init(config->path, (PCI_BASE_ADDR_1 | 0ULL) << 32,
++                       0x3e8, 0x2e8);
++
++        /* Three "su" now: ttya by its unit address */
++        snprintf(nodebuff, sizeof(nodebuff), "%s/su@14,3f8", config->path);
++        set_property(find_dev("/aliases"), "ttya", nodebuff,
++                     strlen(nodebuff) + 1);
++    }
++#endif
+ #ifdef CONFIG_DRIVER_PC_KBD
+-    ob_pc_kbd_init(config->path, "kb_ps2", NULL, (PCI_BASE_ADDR_1 | 0ULL) << 32, 0x60ULL, 1, 0);
++    if (!su_kbd) {
++        ob_pc_kbd_init(config->path, "kb_ps2", NULL, (PCI_BASE_ADDR_1 | 0ULL) << 32, 0x60ULL, 1, 0);
++    }
+ #endif
+ #endif
+     return 0;
+diff --git a/drivers/su_kbd.c b/drivers/su_kbd.c
+new file mode 100644
+index 0000000..e28a880
+--- /dev/null
++++ b/drivers/su_kbd.c
+@@ -0,0 +1,222 @@
++/*
++ * Sun keyboard and mouse on two 16550s of the sparc64 ebus ("su")
++ *
++ * An Ultra 5/10 has no 8042: its Sun type 5 keyboard and Sun mouse are on
++ * two 16550 UARTs of the ebus, at 1200 baud, nodes named "su" with a
++ * "keyboard" or a "mouse" property, and the aliases keyboard and mouse
++ * point to them. Solaris takes its console keyboard and mouse from these
++ * aliases, and its su driver drives the ports. QEMU's sun4u puts them at
++ * I/O ports 0x3e8 and 0x2e8 with -M sun4u,sun-keyboard=on, instead of the
++ * 8042, and says so in fw_cfg.
++ *
++ * See the file "COPYING" for further information about
++ * the copyright and warranty status of this work.
++ */
++
++#include "config.h"
++#include "libopenbios/bindings.h"
++#include "kernel/kernel.h"
++#include "drivers/drivers.h"
++#include "libc/vsprintf.h"
++#include "libc/string.h"
++
++#define SU_SIZE 8
++
++#define SU_RBR  0
++#define SU_LSR  5
++
++/* From the keyboard */
++#define SUN_KEY_UP      0x80
++#define SUN_IDLE        0x7f
++#define SUN_LAYOUT      0xfe    /* the layout byte follows */
++#define SUN_RESET       0xff    /* the keyboard type follows */
++
++/* Key codes of the Sun type 4 and 5 keyboards */
++#define SUN_CTRL        0x4c
++#define SUN_LSHIFT      0x63
++#define SUN_RSHIFT      0x6e
++#define SUN_CAPS        0x77
++
++/* US layout */
++static const unsigned char sun_kbd_normal[128] = {
++    [0x1d] = 0x1b,
++    [0x1e] = '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=',
++    '`', '\b',
++    [0x2e] = '/', '*',
++    [0x32] = '.',
++    [0x35] = '\t', 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p',
++    '[', ']', 0x7f,
++    [0x44] = '7', '8', '9', '-',
++    [0x4d] = 'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', '\\',
++    '\r', '\r', '4', '5', '6', '0',
++    [0x64] = 'z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '/',
++    [0x70] = '1', '2', '3',
++    [0x79] = ' ',
++    [0x7d] = '+',
++};
++
++static const unsigned char sun_kbd_shifted[128] = {
++    [0x1d] = 0x1b,
++    [0x1e] = '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_', '+',
++    '~', '\b',
++    [0x2e] = '/', '*',
++    [0x32] = '.',
++    [0x35] = '\t', 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P',
++    '{', '}', 0x7f,
++    [0x44] = '7', '8', '9', '-',
++    [0x4d] = 'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', ':', '"', '|',
++    '\r', '\r', '4', '5', '6', '0',
++    [0x64] = 'Z', 'X', 'C', 'V', 'B', 'N', 'M', '<', '>', '?',
++    [0x70] = '1', '2', '3',
++    [0x79] = ' ',
++    [0x7d] = '+',
++};
++
++static int su_kbd_port;
++static int shift, ctrl, caps, skip;
++
++/* The next character the keyboard types, or 0 */
++static int
++su_kbd_poll(void)
++{
++    int code, up, c;
++
++    while (inb(su_kbd_port + SU_LSR) & 1) {
++        code = inb(su_kbd_port + SU_RBR);
++        if (skip) {
++            skip = 0;
++            continue;
++        }
++        if (code == SUN_RESET || code == SUN_LAYOUT) {
++            skip = 1;
++            continue;
++        }
++        if (code == SUN_IDLE) {
++            continue;
++        }
++        up = code & SUN_KEY_UP;
++        code &= ~SUN_KEY_UP;
++        switch (code) {
++        case SUN_LSHIFT:
++        case SUN_RSHIFT:
++            shift = !up;
++            continue;
++        case SUN_CTRL:
++            ctrl = !up;
++            continue;
++        case SUN_CAPS:
++            if (!up) {
++                caps = !caps;
++            }
++            continue;
++        }
++        if (up) {
++            continue;
++        }
++        c = shift ? sun_kbd_shifted[code] : sun_kbd_normal[code];
++        if (caps && c >= 'a' && c <= 'z') {
++            c -= 'a' - 'A';
++        } else if (caps && c >= 'A' && c <= 'Z') {
++            c += 'a' - 'A';
++        }
++        if (ctrl && c >= '@' && c <= 0x7e) {
++            c &= 0x1f;
++        }
++        if (c) {
++            return c;
++        }
++    }
++    return 0;
++}
++
++/* ( addr len -- actual ) */
++static void
++su_kbd_read(void)
++{
++    unsigned char *addr;
++    int len, c;
++
++    len = POP();
++    addr = (unsigned char *)POP();
++
++    c = len > 0 ? su_kbd_poll() : 0;
++    if (c) {
++        *addr = c;
++        PUSH(1);
++    } else {
++        PUSH(0);
++    }
++}
++
++static void
++su_kbd_open(void)
++{
++    RET(-1);
++}
++
++static void
++su_kbd_close(void)
++{
++}
++
++DECLARE_UNNAMED_NODE(su_kbd, 0, sizeof(int));
++
++NODE_METHODS(su_kbd) = {
++    { "open",               su_kbd_open              },
++    { "close",              su_kbd_close             },
++    { "read",               su_kbd_read              },
++};
++
++static void
++su_kbd_node(const char *path, uint64_t base, int port, const char *what)
++{
++    char nodebuff[128];
++    phandle_t aliases;
++
++    fword("new-device");
++
++    push_str("su");
++    fword("device-name");
++
++    push_str("serial");
++    fword("device-type");
++
++    PUSH((base + port) >> 32);
++    fword("encode-int");
++    PUSH((base + port) & 0xffffffff);
++    fword("encode-int");
++    fword("encode+");
++    PUSH(SU_SIZE);
++    fword("encode-int");
++    fword("encode+");
++    push_str("reg");
++    fword("property");
++
++    set_int_property(get_cur_dev(), "interrupts", 1);
++
++    /* An empty "keyboard" or "mouse" property, as on OBP */
++    PUSH(0);
++    PUSH(0);
++    push_str(what);
++    fword("property");
++
++    if (!strcmp(what, "keyboard")) {
++        BIND_NODE_METHODS(get_cur_dev(), su_kbd);
++    }
++
++    fword("finish-device");
++
++    snprintf(nodebuff, sizeof(nodebuff), "%s/su@%x,%x", path,
++             (unsigned int)((base + port) >> 32),
++             (unsigned int)((base + port) & 0xffffffff));
++    aliases = find_dev("/aliases");
++    set_property(aliases, what, nodebuff, strlen(nodebuff) + 1);
++}
++
++void
++ob_su_kbd_init(const char *path, uint64_t base, int kbd_port, int ms_port)
++{
++    su_kbd_port = kbd_port;
++    su_kbd_node(path, base, kbd_port, "keyboard");
++    su_kbd_node(path, base, ms_port, "mouse");
++}
+diff --git a/include/arch/common/fw_cfg.h b/include/arch/common/fw_cfg.h
+index 8460ad4..b1ff5df 100644
+--- a/include/arch/common/fw_cfg.h
++++ b/include/arch/common/fw_cfg.h
+@@ -49,6 +49,9 @@
+ #define FW_CFG_PPC_NVRAM_FLAT   (FW_CFG_ARCH_LOCAL + 0x0a)
+ #define FW_CFG_PPC_VIACONFIG    (FW_CFG_ARCH_LOCAL + 0x0b)
+ 
++/* LEMU: 1 if QEMU's sun4u has a Sun keyboard and mouse on the ebus */
++#define FW_CFG_SPARC64_SUN_KEYBOARD (FW_CFG_ARCH_LOCAL + 0x03)
++
+ #define FW_CFG_INVALID          0xffff
+ 
+ #ifndef NO_QEMU_PROTOS
+diff --git a/include/drivers/drivers.h b/include/drivers/drivers.h
+index 9de9f5f..8c4eb71 100644
+--- a/include/drivers/drivers.h
++++ b/include/drivers/drivers.h
+@@ -133,6 +133,9 @@ int uart_charav(int port);
+ char uart_getchar(int port);
+ void uart_putchar(int c);
+ #endif
++#ifdef CONFIG_DRIVER_SU_KBD
++void ob_su_kbd_init(const char *path, uint64_t base, int kbd_port, int ms_port);
++#endif
+ #ifdef CONFIG_DRIVER_ESCC
+ int escc_uart_init(phys_addr_t port, unsigned long speed);
+ int escc_uart_charav(uintptr_t port);
+-- 
+2.54.0 (Apple Git-157)
+

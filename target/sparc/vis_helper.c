@@ -22,6 +22,25 @@
 #include "exec/helper-proto.h"
 #include "crypto/clmul.h"
 
+/*
+ * Byte mask of a VIS partial store (STDFA with an ASI_PST* ASI).
+ * Mask bit k selects element k of the register, counted from its least
+ * significant end, so the top mask bit is the element at the lowest
+ * address of a big-endian store.  esize is the element size in bytes.
+ */
+uint64_t HELPER(pst_mask)(target_ulong mask, uint32_t esize)
+{
+    uint64_t elem = esize == 8 ? ~0ull : (1ull << (esize * 8)) - 1;
+    uint64_t r = 0;
+
+    for (int k = 0; k < 8 / esize; k++) {
+        if (mask & (1u << k)) {
+            r |= elem << (k * esize * 8);
+        }
+    }
+    return r;
+}
+
 target_ulong HELPER(array8)(target_ulong rs1, target_ulong rs2)
 {
     /*

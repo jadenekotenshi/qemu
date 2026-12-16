@@ -1,6 +1,9 @@
 config ESCC
     bool
 
+config SAB82532
+    bool
+
 config HTIF
     bool
 
@@ -102,3 +105,6 @@ config IP_OCTAL_232
 config DW8250
     bool
     select SERIAL_MM
+
+config SUN_BPP
+    bool

@@ -52,10 +52,49 @@ const char *mcp_meta_protocol(QDict *params);
 GString *mcp_unescape(const char *text);
 
 /*
+ * The client side of telnet, for serial-connect and vm-wait.  It takes
+ * the telnet commands out of what a server sends and answers its option
+ * requests: it sends terminal type VT100 and lets the server echo and
+ * drop go-aheads; everything else it turns down, so the server needs no
+ * reply it waits for (RFC 854).
+ */
+#define MCP_TELNET_IAC          255
+#define MCP_TELNET_SB_MAX       64      /* longest subnegotiation kept */
+
+typedef struct McpTelnetRx {
+    int state;
+    uint8_t cmd;                /* WILL, WONT, DO or DONT before an option */
+    uint8_t sb[MCP_TELNET_SB_MAX];
+    size_t sb_len;
+    bool us[256];               /* options we do */
+    bool him[256];              /* options the server does */
+} McpTelnetRx;
+
+/* Start over, for a new connection */
+void mcp_telnet_rx_reset(McpTelnetRx *rx);
+
+/*
+ * Take the telnet commands out of the @len bytes in @buf.  The text goes
+ * to @text, which has room for @len bytes; the answers for the server
+ * are appended to @reply.  Returns the length of the text.
+ */
+size_t mcp_telnet_rx(McpTelnetRx *rx, const uint8_t *buf, size_t len,
+                     uint8_t *text, GByteArray *reply);
+
+/*
+ * The folder where VMs register, for VMs and the bridge alike:
+ * /tmp/lemu-$UID, or %LOCALAPPDATA%\lemu on Windows.  Free it.
+ */
+char *mcp_registry_dir(void);
+
+/* Whether process @pid exists (on POSIX it may be a zombie) */
+bool mcp_pid_exists(int64_t pid);
+
+/*
  * The lemu-mcp bridge: an MCP server on stdin and stdout for all running
  * VMs.  It is its own program, and every system emulator also runs it
  * when its first option is -mcp-bridge, so the kits need no extra file.
- * @cmd is how to start the bridge, for the usage text.  Not on Windows.
+ * @cmd is how to start the bridge, for the usage text.
  */
 int lemu_mcp_main(int argc, char **argv, const char *cmd);
 

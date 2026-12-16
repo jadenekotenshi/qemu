@@ -34,29 +34,42 @@ It emulates **old computers**, and it is made to be used **with AI agents**.
 ## Machines
 
 Each guest links to its `run.sh`, which shows the QEMU options it needs.
-Windows NT 3.1 on the PC has no kit, so its `run.sh` is an example.
+Windows NT 3.1 on the PC and HP-UX 11i v1 on the C3700 have no kit, so
+their `run.sh` is an example.
 
 | Machine | Guests |
 |---|---|
 | Siemens Nixdorf RM200 and RM300 (MIPS) | [Windows NT 3.51](machines/rm200/nt351/run.sh), [Windows NT 4.0](machines/rm200/nt40/run.sh) ([2 CPUs](machines/rm200/nt40smp/run.sh), [Server with 4 CPUs](machines/rm200/nt40srv/run.sh)), [SINIX-N 5.45](machines/rm200/sinix545/run.sh) |
 | MIPS Magnum (Jazz) | [Windows NT 3.1](machines/jazz/nt31/run.sh), [Windows NT 3.51](machines/jazz/nt351/run.sh), [Windows NT 4.0](machines/jazz/nt40/run.sh) |
-| DEC Jensen (DECpc AXP 150, Alpha) | [Windows NT 3.1](machines/jensen/nt31/run.sh), [Windows NT 3.51](machines/jensen/nt351/run.sh), [Windows NT 4.0](machines/jensen/nt40/run.sh), [OpenVMS AXP 1.5-1H1](machines/jensen/vms15/run.sh) |
-| Intel PC (S3 86C928 or Cirrus card) | [Windows NT 3.1](machines/pc/nt31/run.sh), [Windows NT 3.51](machines/pc/nt351/run.sh), [AIX PS/2 1.3](machines/pc/aix13/run.sh) ([TCF cluster of 2](machines/pc/aix13tcf/run.sh)), [Dell UNIX SVR4 2.2](machines/pc/dellunix/run.sh) |
+| DEC Jensen (DECpc AXP 150, Alpha) | [Windows NT 3.1](machines/jensen/nt31/run.sh), [Windows NT 3.51](machines/jensen/nt351/run.sh), [Windows NT 4.0](machines/jensen/nt40/run.sh), [OpenVMS AXP 1.5-1H1](machines/jensen/vms15/run.sh), [DEC OSF/1 2.0](machines/jensen/osf20/run.sh), [DEC OSF/1 3.0](machines/jensen/osf30/run.sh), [DEC OSF/1 3.2B](machines/jensen/osf32b/run.sh), [Digital UNIX 3.2C](machines/jensen/osf32c/run.sh), [Digital UNIX 3.2G](machines/jensen/osf32g/run.sh) |
+| Intel PC (PCI) | [Windows NT 3.1](machines/pc/nt31/run.sh), [Windows NT 3.51](machines/pc/nt351/run.sh), [Windows NT 4.0](machines/pc/nt40/run.sh), [AIX PS/2 1.3](machines/pc/aix13/run.sh) ([TCF cluster of 2](machines/pc/aix13tcf/run.sh)), [Dell UNIX SVR4 2.2](machines/pc/dellunix/run.sh), [2.2.1](machines/pc/dellunix221/run.sh) ([with apps](machines/pc/dellunix221apps/run.sh)), [DG/UX R4.20](machines/pc/dgux/run.sh), [SINIX-Z 5.42](machines/pc/sinixz/run.sh), [UnixWare 1.0](machines/pc/unixware10/run.sh) |
+| Intel 486 PC AT (ISA) | [386/ix 2.0](machines/pc/ix20/run.sh), [INTERACTIVE UNIX 2.2](machines/pc/isc22/run.sh), [3.0](machines/pc/isc30/run.sh), [4.0](machines/pc/isc40/run.sh), [4.1](machines/pc/isc41/run.sh), [SCO XENIX 386 2.3.4](machines/pc/xenix234/run.sh) |
+| IBM PC XT (5160) | [PC/IX 1.0](machines/xt/pcix10/run.sh) |
 | IBM 40P (7020-40P, PReP, PowerPC 601/604) | [AIX 4.1.5](machines/40p/aix41/run.sh), [AIX 4.3.3](machines/40p/aix43/run.sh), [AIX 5.1](machines/40p/aix51/run.sh), [Windows NT 3.51](machines/40p/nt351/run.sh), [Windows NT 4.0](machines/40p/nt/run.sh), [OS/2 Warp](machines/40p/os2/run.sh), [Solaris 2.5.1](machines/40p/solaris/run.sh) |
 | IBM RS/6000 7006-41T (PowerPC 601) | [AIX 3.2.5](machines/7006/aix325/run.sh) |
 | Be Inc. BeBox (2 PowerPC 603e) | [BeOS 1.1d7](machines/bebox/1.1d7/run.sh), [BeOS 1.1d7.1](machines/bebox/1.1d7.1/run.sh), [BeOS DR8](machines/bebox/dr8/run.sh), [BeOS Preview Release](machines/bebox/pr/run.sh), [BeOS Preview Release 2](machines/bebox/pr2/run.sh), [BeOS R3](machines/bebox/r3/run.sh), [BeOS R4](machines/bebox/r4/run.sh), [BeOS R4.5](machines/bebox/r45/run.sh), [BeOS R5](machines/bebox/r5/run.sh) |
-| IBM pSeries (POWER7, POWER8) | [AIX 5.3](machines/pseries/aix53/run.sh), [AIX 6.1](machines/pseries/aix61/run.sh), [AIX 7.1](machines/pseries/aix71/run.sh), [AIX 7.2](machines/pseries/aix72/run.sh) |
+| AmigaOne (PowerPC 7457 G4) | [AmigaOS 4.0](machines/amigaone/aos40/run.sh) |
+| Genesi/bPlan Pegasos II (PowerPC 7457 G4) | [MorphOS 3.21](machines/pegasos2/morphos/run.sh), [AmigaOS 4.1 Final Edition Update 1](machines/pegasos2/aos41feu1/run.sh) |
+| ACube Sam440ep (PowerPC 440EP) | [AmigaOS 4.1](machines/sam440ep/aos41/run.sh) |
+| IBM pSeries (POWER7 to POWER9) | [AIX 5.3](machines/pseries/aix53/run.sh), [AIX 6.1](machines/pseries/aix61/run.sh), [AIX 7.1](machines/pseries/aix71/run.sh), [AIX 7.2](machines/pseries/aix72/run.sh), [AIX 7.3](machines/pseries/aix73/run.sh) |
 | HP B160L (PA-RISC 1.1, PA-7300LC, 4 CPUs) | [HP-UX 10.20](machines/hppa/hpux1020/run.sh) ([with OpenView NNM](machines/hppa/hpux1020nnm/run.sh)), [HP-UX 11.00](machines/hppa/hpux1100/run.sh), [HP-UX 11i v1](machines/hppa/hpux11v1/run.sh) |
-| HP C3700 (PA-RISC 2.0, PA-8700, 64-bit) | [HP-UX 11i v1 and 11i v2](machines/hppa/hpux64/run.sh) |
+| HP C3700 (PA-RISC 2.0, PA-8700, 64-bit) | [HP-UX 11i v1](machines/hppa/hpux64/run.sh), [HP-UX 11i v2](machines/hppa/hpux11v2/run.sh) |
+| HP A400 (PA-RISC 2.0, PA-8700, 64-bit) | [HP-UX 11i v3](machines/hppa/hpux11v3/run.sh) |
 | HP 9000/715 (PA-RISC 1.1, PA-7100LC) | [HP-UX 9.05](machines/hppa/hpux905/run.sh), [HP-UX 9.07](machines/hppa/hpux907/run.sh) ([with OpenView NNM](machines/hppa/hpux907nnm/run.sh)) |
-| Apple Quadra 800 (68040) | [A/UX 3.1.1](machines/q800/aux311/run.sh) |
+| HP 9000/370 (68030) | [HP-UX 9.10](machines/hp300/hpux910/run.sh) |
+| HP i2000 (Itanium) | [AIX 5.1](machines/ia64/aix51/run.sh), [HP-UX 11.20](machines/ia64/hpux1120/run.sh) |
+| HP Integrity rx2660 (Itanium 2) | [HP-UX 11i v3](machines/ia64/hpux1131/run.sh), [OpenVMS 8.4](machines/ia64/vms84/run.sh) |
+| Itanium 2 virtual PC (itanium2-vpc) | [Windows Server 2003](machines/ia64/w2k3/run.sh), [Windows Server 2008](machines/ia64/w2k8/run.sh) |
+| Atari TT030 (68030) | [Atari System V 1.1-06](machines/ataritt/asv/run.sh) |
+| Apple Quadra 800 (68040) | [A/UX 3.1.1](machines/q800/aux311/run.sh), [MachTen 2.3](machines/q800/machten23/run.sh) |
+| Apple Power Mac G4 (mac99) | [Power MachTen 4.1.4](machines/mac99/machten414/run.sh) |
 | NeXT Computer (68030) | [NeXTSTEP 0.8](machines/next/ns08computer/run.sh), [0.9](machines/next/ns09computer/run.sh), [1.0](machines/next/ns10computer/run.sh), [1.0a](machines/next/ns10acomputer/run.sh), [2.2](machines/next/ns22computer/run.sh) |
 | NeXTcube, NeXTcube Turbo, NeXTstation, NeXTstation Color, NeXTstation Turbo, NeXTstation Turbo Color (68040) | [NeXTSTEP 2.0](machines/next/ns20cube/run.sh), [2.1](machines/next/ns21color/run.sh), [3.0](machines/next/ns30station/run.sh), [3.1](machines/next/ns31turbo/run.sh), [3.2](machines/next/ns32cube/run.sh), [3.3](machines/next/ns33station/run.sh) ([Turbo Color](machines/next/ns33turbocolor/run.sh)), [OPENSTEP 4.0](machines/next/os40cubeturbo/run.sh), [4.2](machines/next/os42color/run.sh) |
 | Sun SPARCstation 5 (sun4m, microSPARC II) | [SunOS 4.1.4](machines/sun4m/sunos414/run.sh) |
 
 ## Build
 
-    ./configure --target-list=mips64el-softmmu,mips64-softmmu,alpha-softmmu,i386-softmmu,ppc-softmmu,ppc64-softmmu,hppa-softmmu,sparc-softmmu
+    ./configure --target-list=mips64el-softmmu,mips64-softmmu,alpha-softmmu,i386-softmmu,ppc-softmmu,ppc64-softmmu,hppa-softmmu,sparc-softmmu,m68k-softmmu,ia64-softmmu
     make
 
 - You need the same tools as for QEMU, and Python 3.12 or newer.

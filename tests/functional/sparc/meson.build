@@ -10,6 +10,7 @@ tests_sparc_system_quick = [
 
 tests_sparc_system_thorough = [
   'netbsd',
+  'openbios',
   'replay',
   'sun4m',
 ]

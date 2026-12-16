@@ -62,17 +62,28 @@ struct PCNetState_st {
     MemoryRegion mmio;
     uint8_t buffer[4096];
     qemu_irq irq;
-    void (*phys_mem_read)(void *dma_opaque, hwaddr addr,
-                         uint8_t *buf, int len, int do_bswap);
-    void (*phys_mem_write)(void *dma_opaque, hwaddr addr,
+    /* DMA accessors; they return false if the bus access failed */
+    bool (*phys_mem_read)(void *dma_opaque, hwaddr addr,
                           uint8_t *buf, int len, int do_bswap);
+    bool (*phys_mem_write)(void *dma_opaque, hwaddr addr,
+                           uint8_t *buf, int len, int do_bswap);
     DeviceState *dma_opaque;
+    /* SBus Lance: stop on DMA errors, return loopback frames unpadded */
+    bool lance_compat;
     int tx_busy;
     int looptest;
     /* decode only A31:2, as the chip does, so narrow reads see the DWord */
     bool dword_decode;
     /* STOP clears TXON, as on the chip; the DE422 self-test checks it */
     bool stop_clears_txon;
+    /*
+     * Loopback as the LANCE does it: the FCS is added unless DXMTFCS is
+     * set (with SWSTYLE 0 QEMU otherwise adds it only for ADD_FCS), as
+     * it goes on the wire, and a short frame comes back as short as it
+     * went; COLL (forced collision) ends in a retry error. HP's 98643
+     * self-test checks all three.
+     */
+    bool lance_loop;
     /*
      * Am79C971 (PCnet-FAST) instead of the Am79C970A: its part ID, a
      * serial EEPROM the driver can read through BCR19, and an MII PHY

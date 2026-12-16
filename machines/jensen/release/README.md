@@ -2,7 +2,7 @@
 
 Scripts that build the portable QEMU for the Jensen kits on macOS, Linux
 and Windows, check that nothing is missing, and pack the kits. One build
-serves all four kits:
+serves all the kits:
 
 | Kit | Guest | Disk |
 |---|---|---|
@@ -10,8 +10,13 @@ serves all four kits:
 | nt40axp-lemu | Windows NT 4.0 Workstation (build 1381, SP6a) | nt40.qcow2 |
 | nt351axp-lemu | Windows NT 3.51 Workstation (build 1057, SP5) | nt351.qcow2 |
 | vms15axp-lemu | OpenVMS AXP V1.5-1H1, UCX V3.0, DECwindows Motif V1.1 | vms15.qcow2 |
+| osf20axp-lemu | DEC OSF/1 AXP V2.0 (Rev. 240), patches, GNU tools | osf20.qcow2 |
+| osf30axp-lemu | DEC OSF/1 AXP V3.0 (Rev. 347), patches, GNU tools | osf30.qcow2 |
+| osf32baxp-lemu | DEC OSF/1 V3.2B (Rev. 214.61), CDE, patches, GNU tools | osf32b.qcow2 |
+| osf32caxp-lemu | Digital UNIX V3.2C, CDE, all patches of DUV32CAS00004, GNU tools | osf32c.qcow2 |
+| osf32gaxp-lemu | Digital UNIX V3.2G (Rev. 62), all patches of DUV32GAS00005, GNU tools | osf32g.qcow2 |
 
-A kit has run.sh, run.cmd and README.txt from `../nt31`, `../nt40`, `../nt351` or `../vms15`, the
+A kit has run.sh, run.cmd and README.txt from `../nt31`, `../nt40`, `../nt351`, `../vms15`, `../osf20`, `../osf30`, `../osf32b`, `../osf32c` or `../osf32g`, the
 disk, the flash (feprom0.bin, feprom1.bin), the NVRAM (rtc.bin), the
 firmware (fw/: the V2.2 firmware, and for NT the S3 card's BIOS) and the binaries in bin/.
 
@@ -64,6 +69,11 @@ What each platform gets:
     sh pack.sh nt40 VMDIR STAGE/alpha nt40axp-lemu.tar.lz
     sh pack.sh nt351 VMDIR STAGE/alpha nt351axp-lemu.tar.lz
     sh pack.sh vms15 VMDIR STAGE/alpha vms15axp-lemu.tar.lz
+    sh pack.sh osf20 VMDIR STAGE/alpha osf20axp-lemu.tar.lz
+    sh pack.sh osf30 VMDIR STAGE/alpha osf30axp-lemu.tar.lz
+    sh pack.sh osf32b VMDIR STAGE/alpha osf32baxp-lemu.tar.lz
+    sh pack.sh osf32c VMDIR STAGE/alpha osf32caxp-lemu.tar.lz
+    sh pack.sh osf32g VMDIR STAGE/alpha osf32gaxp-lemu.tar.lz
     sh verify.sh WORKDIR nt31axp-lemu.tar.lz nt40axp-lemu.tar.lz
     sh ltest.sh amd64 ubuntu:24.04 KITCOPY
 

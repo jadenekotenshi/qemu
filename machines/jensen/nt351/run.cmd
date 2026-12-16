@@ -7,7 +7,7 @@ if /i "%PROCESSOR_ARCHITEW6432%"=="ARM64" set arch=arm64
 for /f "usebackq delims=" %%t in (`powershell -NoProfile -Command "(Get-Date).AddYears(-28).ToString('s')"`) do set rtc=%%t
 bin\windows-%arch%\qemu-system-alpha.exe ^
  -name "Windows NT 3.51 ALPHA JENSEN" ^
- -M jensen,rtc-ram-file=rtc.bin,s3-928=on,s3-vram-mb=4,s3-romfile=fw/928-n9.bin -m 128 ^
+ -M jensen,rtc-ram-file=rtc.bin,s3-928=on,s3-vram-mb=4,s3-romfile=fw/9gxe-dec.bin -m 128 ^
  -rtc base=%rtc% ^
  -drive if=pflash,index=0,format=raw,file=feprom0.bin ^
  -drive if=pflash,index=1,format=raw,file=feprom1.bin ^

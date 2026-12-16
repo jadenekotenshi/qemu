@@ -2601,7 +2601,7 @@ SRST
 ERST
 
 DEF("vga", HAS_ARG, QEMU_OPTION_vga,
-    "-vga [std|cirrus|vmware|qxl|xenfb|tcx|cg3|virtio|ati|quadro2|none]\n"
+    "-vga [std|cirrus|vmware|qxl|xenfb|tcx|cg3|cg14|cg6|virtio|ati|quadro2|none]\n"
     "                select video card type\n", QEMU_ARCH_ALL)
 SRST
 ``-vga type``
@@ -2647,6 +2647,21 @@ SRST
         framebuffer for sun4m machines, aimed at people wishing to run
         SunOS 4 and older Solaris versions. Its resolution is 1024x768
         unless ``-g`` gives another one.
+
+    ``cg14``
+        (SS-10/20 only) Sun cgfourteen framebuffer on a VSIMM, with a
+        register-level SX accelerator. The resolution follows the size
+        of the video RAM, as it does on real boards: 1280x1024 with the
+        default 8 MB and 1152x900 with ``-global sun-cg14.vram-size=4194304``.
+        ``-g`` can select 1024x768, 1152x900, 1280x1024 or 1600x1280.
+        It needs a Sun boot ROM (``-bios``): OpenBIOS has no FCode for it.
+
+    ``cg6``
+        (sun4m only) Sun cgsix (GX) SBus framebuffer: 8-bit colour with a
+        hardware cursor and the FBC blitter, rectangle fill and glyph
+        operations, for guests such as SunOS 4 that know neither the TCX
+        nor the cg14. 1152x900 by default; ``-g`` can select 1024x768,
+        1152x900, 1280x1024 or 1600x1200.
 
     ``virtio``
         Virtio VGA card.
@@ -5127,7 +5142,8 @@ SRST
     look at the screen and drive the keyboard and mouse.  By default
     lemu opens ``/tmp/lemu-$UID/<pid>.sock`` and describes the VM in
     ``/tmp/lemu-$UID/<pid>.json``; the directory is only open to the
-    user.  ``-mcp off`` turns this off.  ``-mcp dev`` uses the given
+    user.  On Windows the directory is ``%LOCALAPPDATA%\lemu``.
+    ``-mcp off`` turns this off.  ``-mcp dev`` uses the given
     character device instead of the default socket, for example::
 
         -mcp unix:vm.mcp,server=on,wait=off
@@ -5137,7 +5153,7 @@ SRST
 ``-mcp-bridge``
     As the first option, this runs the ``lemu-mcp`` bridge instead of a
     VM: one MCP server on stdin and stdout for all running VMs, the
-    program an agent starts.  Not on Windows.
+    program an agent starts.
 ERST
 
 DEF("mon", HAS_ARG, QEMU_OPTION_mon, \

@@ -808,6 +808,26 @@ static int get_physical_address(CPUSPARCState *env, CPUTLBEntryFull *full,
        everything when an entry is evicted.  */
     full->lg_page_size = TARGET_PAGE_BITS;
 
+#if !defined(CONFIG_USER_ONLY)
+    if (env->hv_native) {
+        /* debugger / non-faulting lookups: no fault area, no trap */
+        SparcHvFault f;
+        hwaddr pa;
+        int prot;
+        bool bswap;
+
+        if (!sparc_hv_mmu_translate(env, address,
+                                    rw == 2 ? MMU_INST_FETCH :
+                                    rw == 1 ? MMU_DATA_STORE : MMU_DATA_LOAD,
+                                    mmu_idx, &pa, &prot, &bswap, &f)) {
+            return 1;
+        }
+        full->phys_addr = pa;
+        full->prot = prot;
+        return 0;
+    }
+#endif
+
     /* safety net to catch wrong softmmu index use from dynamic code */
     if (env->tl > 0 && mmu_idx != MMU_NUCLEUS_IDX) {
         if (rw == 2) {
@@ -836,6 +856,53 @@ static int get_physical_address(CPUSPARCState *env, CPUTLBEntryFull *full,
     }
 }
 
+#if !defined(CONFIG_USER_ONLY)
+/*
+ * Native sun4v hypervisor (hv_native.c): the guest-visible MMU.  A failed
+ * translation is described in the guest's MMU fault status area and then
+ * taken as the trap the sun4v architecture prescribes.
+ */
+static bool hv_tlb_fill(CPUState *cs, vaddr address, MMUAccessType access_type,
+                        int mmu_idx, bool probe, uintptr_t retaddr)
+{
+    CPUSPARCState *env = cpu_env(cs);
+    CPUTLBEntryFull full = {};
+    SparcHvFault f;
+    hwaddr pa;
+    int prot;
+    bool bswap;
+
+    if (sparc_hv_mmu_translate(env, address, access_type, mmu_idx, &pa, &prot,
+                               &bswap, &f)) {
+        full.phys_addr = pa & TARGET_PAGE_MASK;
+        full.prot = prot;
+        full.lg_page_size = TARGET_PAGE_BITS;
+        if (f.uncached) {
+            /*
+             * A non-cacheable page: a sub-page entry makes QEMU repeat this
+             * translation on every access, so that an atomic on it is always
+             * seen by hv_translate() (hv_atomic) and not served by the TLB.
+             */
+            full.lg_page_size = TARGET_PAGE_BITS - 1;
+        }
+        if (bswap) {
+            full.tlb_fill_flags |= TLB_BSWAP;
+        }
+        if (f.big) {
+            env->hv_mmu.big_cached = true;
+        }
+        tlb_set_page_full(cs, mmu_idx, address & TARGET_PAGE_MASK, &full);
+        return true;
+    }
+    if (probe) {
+        return false;
+    }
+    sparc_hv_mmu_fault(env, &f);
+    cs->exception_index = f.tt;
+    cpu_loop_exit_restore(cs, retaddr);
+}
+#endif
+
 /* Perform address translation */
 bool sparc_cpu_tlb_fill(CPUState *cs, vaddr address, int size,
                         MMUAccessType access_type, int mmu_idx,
@@ -844,6 +911,12 @@ bool sparc_cpu_tlb_fill(CPUState *cs, vaddr address, int size,
     CPUSPARCState *env = cpu_env(cs);
     CPUTLBEntryFull full = {};
     int error_code = 0, access_index;
+
+#if !defined(CONFIG_USER_ONLY)
+    if (env->hv_native) {
+        return hv_tlb_fill(cs, address, access_type, mmu_idx, probe, retaddr);
+    }
+#endif
 
     address &= TARGET_PAGE_MASK;
     error_code = get_physical_address(env, &full, &access_index,
@@ -999,6 +1072,10 @@ G_NORETURN void sparc_cpu_do_unaligned_access(CPUState *cs, vaddr addr,
     CPUSPARCState *env = cpu_env(cs);
 
 #ifdef TARGET_SPARC64
+    if (env->hv_native) {
+        /* mem_address_not_aligned: DFA and DFC (spec 3.0 table 14.4) */
+        sparc_hv_mmu_note_dfault(env, addr, mmu_idx);
+    }
     env->dmmu.sfsr = build_sfsr(env, mmu_idx, access_type);
     env->dmmu.sfar = addr;
 #else

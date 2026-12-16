@@ -1,0 +1,73 @@
+From 3688ef639e7937325b66a854f0ca2b14f42dbd30 Mon Sep 17 00:00:00 2001
+From: Antoni Sawicki <as@tenoware.com>
+Date: Fri, 11 Dec 2026 05:38:58 -0800
+Subject: [PATCH] sparc64: an interrupt for the ebus power node
+
+The power node has interrupts 1, but the ebus interrupt-map had no
+entry for it. Solaris 7 could not attach the power driver ("ebus0:
+get_intrspec: Cannot match 14.7240.1", "power_attach: failed to add
+high-level interrupt handler"), and Solaris 10 attached it to another
+interrupt, took that for a press of the power button and asked init
+to power off the system ("Power off requested from power button or
+SC").
+
+Map it to the sabre's power fail INO 0x25, as on an Ultra 5/10. QEMU
+never raises it.
+---
+ drivers/pci.c | 37 +++++++++++++++++++++++++------------
+ 1 file changed, 25 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/pci.c b/drivers/pci.c
+index b83e5a8..17952ff 100644
+--- a/drivers/pci.c
++++ b/drivers/pci.c
+@@ -1065,21 +1065,34 @@ int ebus_config_cb(const pci_config_t *config)
+     ucell virt;
+     phys_addr_t io_phys_base = 0;
+ 
++    uint32_t imap[15];
++
+     /* Serial */
+-    props[0] = 0x14;
+-    props[1] = 0x3f8;
+-    props[2] = 1;
+-    props[3] = find_dev("/pci");
+-    props[4] = 0x2b;
++    imap[0] = 0x14;
++    imap[1] = 0x3f8;
++    imap[2] = 1;
++    imap[3] = find_dev("/pci");
++    imap[4] = 0x2b;
+     
+     /* PS2 keyboard */
+-    props[5] = 0x14;
+-    props[6] = 0x60;
+-    props[7] = 1;
+-    props[8] = find_dev("/pci");
+-    props[9] = 0x29;
+-    
+-    set_property(dev, "interrupt-map", (char *)props, 10 * sizeof(props[0]));
++    imap[5] = 0x14;
++    imap[6] = 0x60;
++    imap[7] = 1;
++    imap[8] = find_dev("/pci");
++    imap[9] = 0x29;
++
++    /* Power button: the sabre's power fail INO, as on an Ultra 5/10.
++       QEMU never raises it. Without the entry Solaris 7 could not attach
++       the power driver (get_intrspec: Cannot match 14.7240.1), and
++       Solaris 10 took another interrupt for the button and shut down
++       ("Power off requested from power button") */
++    imap[10] = 0x14;
++    imap[11] = 0x7240;
++    imap[12] = 1;
++    imap[13] = find_dev("/pci");
++    imap[14] = 0x25;
++
++    set_property(dev, "interrupt-map", (char *)imap, sizeof(imap));
+ 
+     props[0] = 0x000001ff;
+     props[1] = 0xffffffff;
+-- 
+2.54.0 (Apple Git-157)
+

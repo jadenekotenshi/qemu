@@ -49,23 +49,34 @@ static void m68k_rte(CPUM68KState *env)
     uint16_t fmt;
     uint16_t sr;
     uint32_t rte_pc = env->pc;
+    int idx = MMU_KERNEL_IDX;
 
+    if (m68k_feature(env, M68K_FEATURE_M68030)) {
+        m68k_mmu030_df_flush(env);
+    }
     sp = env->aregs[7];
 throwaway:
-    sr = cpu_lduw_be_mmuidx_ra(env, sp, MMU_KERNEL_IDX, 0);
+    sr = cpu_lduw_be_mmuidx_ra(env, sp, idx, 0);
     sp += 2;
-    env->pc = cpu_ldl_be_mmuidx_ra(env, sp, MMU_KERNEL_IDX, 0);
+    env->pc = cpu_ldl_be_mmuidx_ra(env, sp, idx, 0);
     sp += 4;
     if (m68k_feature(env, M68K_FEATURE_EXCEPTION_FORMAT_VEC)) {
         /*  all except 68000 */
-        fmt = cpu_lduw_be_mmuidx_ra(env, sp, MMU_KERNEL_IDX, 0);
+        fmt = cpu_lduw_be_mmuidx_ra(env, sp, idx, 0);
         sp += 2;
         switch (fmt >> 12) {
         case 0:
             break;
         case 1:
+            /*
+             * Throwaway frame: the new SR picks the stack the second
+             * frame comes from.  With S clear that is the user stack,
+             * which ASV's sigreturn uses to return to user mode.
+             */
             env->aregs[7] = sp;
             cpu_m68k_set_sr(env, sr);
+            sp = env->aregs[7];
+            idx = (env->sr & SR_S) ? MMU_KERNEL_IDX : MMU_USER_IDX;
             goto throwaway;
         case 2:
         case 3:
@@ -81,6 +92,14 @@ throwaway:
             sp += 24;
             break;
         case 0xb:   /* 68020/68030 long bus cycle fault */
+            if (m68k_feature(env, M68K_FEATURE_M68030)) {
+                /* SSW, fault address, data input buffer */
+                m68k_mmu030_df_rte(env,
+                                   cpu_lduw_be_mmuidx_ra(env, sp + 2, idx, 0),
+                                   cpu_ldl_be_mmuidx_ra(env, sp + 8, idx, 0),
+                                   cpu_ldl_be_mmuidx_ra(env, sp + 0x24, idx,
+                                                        0));
+            }
             sp += 84;
             break;
         }
@@ -483,6 +502,9 @@ static void m68k_interrupt_all(CPUM68KState *env, int is_hw)
 
 static void do_interrupt_all(CPUM68KState *env, int is_hw)
 {
+    if (m68k_feature(env, M68K_FEATURE_M68030)) {
+        m68k_mmu030_df_flush(env);
+    }
     if (m68k_feature(env, M68K_FEATURE_M68K)) {
         m68k_interrupt_all(env, is_hw);
         return;
@@ -672,6 +694,22 @@ bool m68k_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
          * this, so we provide/save the vector when the interrupt is
          * first signalled.
          */
+        M68kCPU *cpu = M68K_CPU(cs);
+
+        if (cpu->iack) {
+            int level = env->pending_level;
+            int vector = cpu->iack(cpu->iack_opaque, level);
+            int new_level = env->pending_level;
+            int new_vector = env->pending_vector;
+
+            /* the mask is the level taken, whatever the IACK changed */
+            env->pending_level = level;
+            cs->exception_index = vector;
+            do_interrupt_m68k_hardirq(env);
+            env->pending_level = new_level;
+            env->pending_vector = new_vector;
+            return true;
+        }
         cs->exception_index = env->pending_vector;
         do_interrupt_m68k_hardirq(env);
         return true;

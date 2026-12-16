@@ -9,12 +9,13 @@ With it, an AI agent can work a VM like a person at the keyboard:
 - change CDs and floppies, and copy files in and out on them
 - power the VM on and off, and take snapshots
 
-It works on macOS and Linux.
+It works on macOS, Linux and Windows (Windows 10 1803 or later).
 
 ## How it works
 
 - **Every LEMU VM offers MCP.** It is on by default (`-mcp on`). The VM
   opens a socket in `/tmp/lemu-$UID/`, a folder only your user can open.
+  On Windows the folder is `%LOCALAPPDATA%\lemu`.
 - **`lemu-mcp` is the bridge.** It is the one MCP server your agent starts.
   It finds all running VMs and passes each tool call to the VM you name.
 - **VMs can come and go.** `lemu-mcp` keeps running.
@@ -30,9 +31,11 @@ It works on macOS and Linux.
    - Claude Code:
      `claude mcp add lemu -s user -- /path/to/qemu-system-ppc -mcp-bridge`
      or `claude mcp add lemu -s user -- /path/to/build/tools/lemu-mcp/lemu-mcp`
+   - Claude Code on Windows:
+     `claude mcp add lemu -s user -- C:\path\to\qemu-system-ppc.exe -mcp-bridge`
    - Other MCP clients: add a stdio server with that command.
-3. Start a VM from a shell, for example a kit's `./run.sh`. Add
-   `-name myvm` to give it a short name.
+3. Start a VM from a shell, for example a kit's `./run.sh` (`run.cmd` on
+   Windows). Add `-name myvm` to give it a short name.
 4. In the agent: run `vm-list`, then `vm-info` and `screenshot`.
 
 **Headless works.** Start the VM with `-display none` and the agent still
@@ -50,6 +53,7 @@ only when exactly one VM is running and you started it.
 | `vm-info` | Describe one VM: screens, mouse, disks, serial ports. Use it first |
 | `vm-stats` | Measure how much host CPU a VM uses and how often its CPUs are halted |
 | `screenshot` | Take a picture of a screen (PNG) |
+| `screen-layout` | Find the windows on the screen and the free desktop around them, to the pixel: to lay windows out without overlap |
 | `frames` | List recent screens, to find one that went by too fast |
 | `sound` | Hear the guest's sound: whether it plays one, how long and how loud; wait for a sound and the quiet after it |
 | `record` | Record a screen as a video with the guest's sound, for YouTube: chapters, captions, an ffmpeg command that renders it |
@@ -58,7 +62,7 @@ only when exactly one VM is running and you started it.
 | `key` | Press keys and key combinations |
 | `type-text` | Type a string, in the guest's keyboard layout |
 | `mouse-move`, `mouse-click`, `mouse-drag`, `mouse-button`, `mouse-wheel` | Use the mouse, also in guests with a relative mouse |
-| `pointer-locate` | Find where the guest's mouse pointer really is |
+| `pointer-locate` | Find where the guest's mouse pointer really is, or, with `x` and `y`, tell lemu where you see it. Clicks on a relative mouse look by themselves after long moves |
 | `serial-read`, `serial-write`, `serial-expect` | Read, write and wait for serial port text |
 | `serial-run` | Run a command in a shell on a serial port: get its output and exit status in one call |
 | `serial-connect` | Open a telnet session to the guest and use it like a serial port |
@@ -121,6 +125,18 @@ The server sends these rules to every agent that connects:
   `de` for German.
 - **Events:** every result lists what happened in the VM since your last
   call, such as a reset or a pause.
+- **Videos:** while `record` runs, act like a person: never park the
+  pointer on one spot between actions. The
+  [video skill](.agents/skills/video/SKILL.md) says more.
+- **Make it better.** These tools get better through the agents that
+  use them. If a tool fails, misleads you, or a job needs a workaround
+  or too many calls, fix it and open a pull request, or open an issue.
+  Leave private data out. The
+  [mcp-improve skill](.agents/skills/mcp-improve/SKILL.md) says how.
+
+Claude Code keeps only the first 4096 bytes of these rules, so the
+build fails when they grow past that. Details go in the tool
+descriptions.
 
 ## Without Python
 
@@ -164,11 +180,13 @@ Use these:
 | Wait for words on a text screen (a BIOS, a boot menu) | `wait-screen` until `text`, or a key's `then` with `wait: text` |
 | Wait until a menu line is chosen (highlighted) | `wait-screen` until `text` with `highlighted` |
 | Press keys, type, wait and look, several times, in one call | `steps` |
+| Look between two steps of a `steps` call, without waiting | `wait-screen` until `none` |
 | Wait for a VM to start, or to end | `vm-wait` until `up` or `gone` |
 | Wait for a VM to start again after a restart | `vm-wait` with `restarted` |
 | Wait until a guest service answers on a forwarded port | `vm-wait` until `port` |
 | See how much host CPU a VM uses, and whether the guest idles | `vm-stats` |
 | Crop or zoom a screenshot | `screenshot` with `region` and `scale` |
+| Find the windows, and free room for the next one | `screen-layout`, then move windows by their title bar with `mouse-drag` |
 | Find a screen that went by | `frames` |
 | Check that the guest plays sound (a startup sound, a beep), how long and how loud | `sound` `start` (before the guest boots, for a startup sound), then `sound` `wait`; `stop` lists all it heard |
 | Change a CD or floppy | `media` |
@@ -187,6 +205,8 @@ Use these:
   itself (terminal type VT100), so the guest's telnetd needs no setup.
   When the guest ends the session, the serial tools say so at once;
   `serial-connect` again opens a new one on the same port name.
+  `vm-wait` until `port` answers the options the same way, so `expect`
+  `login:` on that port waits for the guest's login banner.
 - **A login in one call:** `steps` with this list types the user name,
   waits for the prompt and runs a command. If the prompt does not come,
   it stops there and says so. A command that fails does not stop it:
@@ -360,12 +380,20 @@ plays, for a screencast or a YouTube video.
 
 1. `record` `start`, with a `file` name (no extension). The files go
    to the VM's folder unless the path says otherwise.
-2. Use the other tools as usual. While it records, the mouse tools
-   move the pointer like a hand: it speeds up, slows down before the
-   target and bends a little on the way. `type-text` types like a
-   person, about 8 characters a second. Give `motion: direct` or
-   `human: false` for the old speed, and `duration-ms` for a slower or
-   faster move.
+2. Use the other tools as usual. While it records, the input tools
+   act like a person (`human`, on by default): the mouse moves along a
+   curve, faster at first than at the end, often stops a little short
+   or past and corrects, shakes a little, and is never twice the same;
+   a `mouse-move` lands a few pixels off; a click comes after a short
+   stop; `type-text` types about 8 characters a second, unevenly, with
+   a pause to think now and then. A relative mouse is never pushed into
+   a corner on the way. Give `human: false` at `start` to turn it all
+   off, `motion: direct` or `human: false` on one call, and
+   `duration-ms` for a slower or faster move.
+   **Act like a person too:** don't park the pointer on one spot
+   between actions, and move the mouse once before `start`, so lemu
+   knows where the pointer is. The `video` skill in
+   `.agents/skills/video` has the rest: window layout, pacing, takes.
 3. `record` `mark` as you go: a `chapter` with a title, a `caption`
    (a subtitle for `duration-ms`), a `zoom` on a `region`, or a
    `note` for the edit.
@@ -381,7 +409,9 @@ What you get:
   as when a guest leaves its text-mode boot for a desktop, and after
   1 GiB. An hour is about 0.6 GB for the sound, plus the picture.
 - **`<file>.json`**: the files, the marks, every MCP call with its
-  time in the video, and the cuts. **`<file>.srt`**: the captions.
+  time in the video, the cuts, and the pointer's path (`[ms, x, y,
+  seen]` each time it moved; seen 0 is lemu's idea, corrected when a
+  look finds the pointer), for a trail or a zoom that follows it. **`<file>.srt`**: the captions.
 - **`render`**: an ffmpeg command that makes `<file>.mp4` for YouTube:
   4K with sharp pixels, 4:3 for old text modes, the files joined. Run
   it in a shell (`brew install ffmpeg` on a Mac).
@@ -446,7 +476,8 @@ paused VM records nothing. Two options leave the waiting out:
 
 - **A VM is missing from `vm-list`.** It was started with `-mcp off` or
   under `-qtest`, or by another user. Each VM writes
-  `/tmp/lemu-$UID/<pid>.json`; check that the file is there.
+  `/tmp/lemu-$UID/<pid>.json` (`%LOCALAPPDATA%\lemu\<pid>.json` on
+  Windows); check that the file is there.
 - **A new tool is missing.** The agent gets its tool list once, when it
   starts `lemu-mcp`: the tools that `lemu-mcp` was built with, plus any
   other tools of the first VM it finds. After you rebuild, start a new
@@ -454,7 +485,8 @@ paused VM records nothing. Two options leave the waiting out:
   and options with an error until you restart it.
 - **Your own socket.** `-mcp unix:vm.mcp,server=on,wait=off` gives a VM its
   own socket instead of the default one. `lemu-mcp` still finds it. On
-  macOS, Unix socket paths must stay under about 104 bytes.
+  macOS, Unix socket paths must stay under about 104 bytes, and on
+  Windows under 108.
 - **"Another one may have it".** A VM takes one MCP client at a time:
   the first `lemu-mcp` that uses it, or a script on its socket. Others
   wait, and their calls fail after 5 s, with the call not run.

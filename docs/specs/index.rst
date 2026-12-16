@@ -38,6 +38,7 @@ guest hardware that is specific to QEMU.
    rapl-msr
    rocker
    riscv-iommu
+   sun4v-ldom
    riscv-aia
    riscv-debug
    aspeed-intc

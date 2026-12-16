@@ -23,6 +23,7 @@
  */
 
 #include "qemu/osdep.h"
+#include <math.h>
 
 #include "monitor/mcp.h"
 #include "qapi/error.h"
@@ -43,6 +44,7 @@
 #include "ui/avi.h"
 #include "ui/console.h"
 #include "ui/png.h"
+#include "ui/pointer.h"
 #include "ui/record.h"
 #include "ui/surface.h"
 #include "ui-mcp.h"
@@ -129,12 +131,23 @@ typedef struct RecThumb {
     pixman_image_t *img;
 } RecThumb;
 
+/*
+ * Where the pointer went, at a time in the video; @seen: known there,
+ * not lemu's idea in the open loop
+ */
+typedef struct RecPoint {
+    int64_t ms;
+    int x, y;
+    bool seen;
+} RecPoint;
+
 struct Recorder {
     DisplayChangeListener dcl;
     QemuConsole *con;
     char *base;                 /* the path, less .avi */
     int fps;
     bool freeze;
+    bool human;                 /* input tools act like a person */
     int64_t skip_still_ns;
 
     /* time */
@@ -164,6 +177,9 @@ struct Recorder {
     int mouse_x, mouse_y;
     bool mouse_on;
     RecBox cursor_box;          /* where it is in @out */
+    GArray *path;               /* RecPoint, each time it moved */
+    unsigned looks;             /* qemu_pointer_looks() at the last point */
+    guint anchor;               /* points before this one are corrected */
 
     /* sound */
     GPtrArray *ears;
@@ -211,6 +227,11 @@ static Recorder *recorder;
 bool qemu_record_active(void)
 {
     return recorder;
+}
+
+bool qemu_record_human(void)
+{
+    return recorder && recorder->human;
 }
 
 bool qemu_record_frozen(void)
@@ -865,6 +886,74 @@ static bool rec_new_file(Recorder *r, int w, int h, Error **errp)
  * Write frame r->next_frame: what the screen shows now if @fresh, else
  * the frame before again.
  */
+/*
+ * A look in the open loop found the pointer @dx, @dy px from where lemu
+ * thought: the guest lost motion on the way there, since the last point
+ * that was known.  Spread the error over the points since then, more
+ * the later they are, so the path ends where the look found it.
+ */
+static void rec_path_correct(Recorder *r, int dx, int dy)
+{
+    RecPoint *last, *first;
+    guint i;
+
+    if (r->anchor >= r->path->len) {
+        return;
+    }
+    first = &g_array_index(r->path, RecPoint, r->anchor);
+    last = &g_array_index(r->path, RecPoint, r->path->len - 1);
+    for (i = r->anchor; i < r->path->len; i++) {
+        RecPoint *pt = &g_array_index(r->path, RecPoint, i);
+        double f = last->ms > first->ms ?
+                   (double)(pt->ms - first->ms) / (last->ms - first->ms) : 1;
+
+        if (pt->seen) {
+            continue;
+        }
+        pt->x += (int)lround(dx * f);
+        pt->y += (int)lround(dy * f);
+    }
+    last->seen = true;
+    r->anchor = r->path->len - 1;
+}
+
+/*
+ * Where is the pointer in the frame being written?  The card's cursor,
+ * where the card leaves drawing it to the UI; else where lemu's mouse
+ * tools put it.  Kept in @path when it moved.
+ */
+static void rec_pointer_sample(Recorder *r)
+{
+    RecPoint pt;
+    unsigned looks;
+    int dx, dy;
+
+    if (r->cursor && r->mouse_on) {
+        pt.x = r->mouse_x;
+        pt.y = r->mouse_y;
+        pt.seen = true;
+    } else if (!qemu_pointer_live(r->con, &pt.x, &pt.y, &pt.seen)) {
+        return;
+    }
+    looks = qemu_pointer_looks(r->con, &dx, &dy);
+    if (looks != r->looks) {
+        r->looks = looks;
+        rec_path_correct(r, dx, dy);
+    }
+    if (pt.seen) {
+        r->anchor = r->path->len;
+    }
+    if (r->path->len) {
+        RecPoint *last = &g_array_index(r->path, RecPoint, r->path->len - 1);
+
+        if (last->x == pt.x && last->y == pt.y) {
+            return;
+        }
+    }
+    pt.ms = rec_frame_ns(r, r->next_frame) / SCALE_MS;
+    g_array_append_val(r->path, pt);
+}
+
 static void rec_frame(Recorder *r, bool fresh)
 {
     DisplaySurface *s = qemu_console_surface(r->con);
@@ -892,6 +981,7 @@ static void rec_frame(Recorder *r, bool fresh)
     if (!r->files->len || r->failed) {
         return;
     }
+    rec_pointer_sample(r);
     rec_thumb(r);
     if (!fresh || !s) {
         rec_push_video(r, false, NULL);
@@ -1292,9 +1382,19 @@ static bool rec_write_sidecar(Recorder *r, const char *path, Error **errp)
     g_autoptr(QDict) d = qdict_new();
     g_autoptr(GError) gerr = NULL;
     QList *files = qlist_new();
+    GHashTableIter it;
+    gpointer c;
     GString *json;
     bool ok;
     guint i;
+
+    /* calls that run on, such as this stop: they end now, in the video */
+    g_hash_table_iter_init(&it, r->open_calls);
+    while (g_hash_table_iter_next(&it, NULL, &c)) {
+        if (!qdict_haskey(c, "end-ms")) {
+            qdict_put_int(c, "end-ms", rec_time(r) / SCALE_MS);
+        }
+    }
 
     for (i = 0; i < r->files->len; i++) {
         RecFile *f = g_ptr_array_index(r->files, i);
@@ -1318,12 +1418,30 @@ static bool rec_write_sidecar(Recorder *r, const char *path, Error **errp)
         qdict_put_int(d, "audio-rate", REC_AUDIO_RATE);
     }
     qdict_put_bool(d, "freeze", r->freeze);
+    qdict_put_bool(d, "human", r->human);
     qdict_put_int(d, "skip-still-ms", r->skip_still_ns / SCALE_MS);
     qdict_put(d, "files", files);
     qdict_put(d, "marks", qobject_ref(r->marks));
     qdict_put(d, "cuts", qobject_ref(r->cuts));
     qdict_put(d, "calls", qobject_ref(r->calls));
     json = qobject_to_json_pretty(QOBJECT(d), true);
+    /* the pointer's path, one point a line: a QList would take five */
+    if (json->len && json->str[json->len - 1] == '}') {
+        g_string_truncate(json, json->len - 1);
+        while (json->len && g_ascii_isspace(json->str[json->len - 1])) {
+            g_string_truncate(json, json->len - 1);
+        }
+        g_string_append(json, ",\n    \"pointer\": [");
+        for (i = 0; i < r->path->len; i++) {
+            RecPoint *pt = &g_array_index(r->path, RecPoint, i);
+
+            g_string_append_printf(json,
+                                   "%s\n        [%" PRId64 ", %d, %d, %d]",
+                                   i ? "," : "", pt->ms, pt->x, pt->y,
+                                   pt->seen);
+        }
+        g_string_append(json, r->path->len ? "\n    ]\n}" : "]\n}");
+    }
     g_string_append_c(json, '\n');
     ok = g_file_set_contents(path, json->str, json->len, &gerr);
     if (!ok) {
@@ -1482,6 +1600,7 @@ static void rec_free(Recorder *r)
     qobject_unref(r->marks);
     qobject_unref(r->calls);
     qobject_unref(r->cuts);
+    g_array_free(r->path, true);
     g_hash_table_unref(r->open_calls);
     qemu_mutex_destroy(&r->lock);
     qemu_cond_destroy(&r->cond);
@@ -1621,7 +1740,8 @@ static char *rec_default_base(void)
 
 static McpRecord *rec_start(QObject *console, int64_t head, const char *file,
                             int64_t fps, bool audio, bool freeze,
-                            int64_t skip_still_ms, Error **errp)
+                            bool human, int64_t skip_still_ms,
+                            Error **errp)
 {
     static const char *const ext[] = { ".avi", "-2.avi", ".json", ".srt",
                                        ".mp4", NULL };
@@ -1677,12 +1797,19 @@ static McpRecord *rec_start(QObject *console, int64_t head, const char *file,
     r->base = g_steal_pointer(&base);
     r->fps = fps;
     r->freeze = freeze;
+    r->human = human;
     r->skip_still_ns = skip_still_ms * SCALE_MS;
     r->files = g_ptr_array_new();
     r->ears = g_ptr_array_new();
     r->marks = qlist_new();
     r->calls = qlist_new();
     r->cuts = qlist_new();
+    r->path = g_array_new(false, false, sizeof(RecPoint));
+    {
+        int dx, dy;
+
+        r->looks = qemu_pointer_looks(con, &dx, &dy);  /* before: no path */
+    }
     r->open_calls = g_hash_table_new(NULL, NULL);
     r->thumb_every_ms = 1000;
     qemu_mutex_init(&r->lock);
@@ -1732,6 +1859,22 @@ static McpRecord *rec_start(QObject *console, int64_t head, const char *file,
 
     g_string_append_printf(s, " to %s.", ((RecFile *)g_ptr_array_index(
                                               r->files, 0))->path);
+    if (human) {
+        int px, py;
+        QemuPointerMethod pm;
+
+        g_string_append(s, " The input tools act like a person (human):"
+                        " the mouse moves like a hand and lands a little"
+                        " differently each time, clicks come after a short"
+                        " stop, keys at a typing pace.");
+        if (!qemu_input_is_absolute(con) &&
+            !qemu_pointer_get(con, &px, &py, &pm)) {
+            g_string_append(s, " lemu does not know where the pointer is,"
+                            " so the first mouse move pushes it into a"
+                            " corner on the video: next time, move the"
+                            " mouse once before record start.");
+        }
+    }
     if (freeze) {
         g_string_append(s, " The VM runs only during MCP calls (freeze):"
                         " a screenshot shows no progress, so wait with a"
@@ -1970,8 +2113,8 @@ static McpRecord *coroutine_fn rec_stop(Error **errp)
                                res->subtitles);
     }
     if (res->sidecar) {
-        g_string_append_printf(s, " %s has the marks, the calls and the"
-                               " cuts.", res->sidecar);
+        g_string_append_printf(s, " %s has the marks, the calls, the cuts"
+                               " and the pointer's path.", res->sidecar);
     }
     if (err) {
         g_string_append_printf(s, " But: %s.", error_get_pretty(err));
@@ -1992,6 +2135,7 @@ McpRecord *coroutine_fn qmp_record(McpRecordAction action, const char *file,
                                    int64_t head, bool has_fps, int64_t fps,
                                    bool has_audio, bool audio,
                                    bool has_freeze, bool freeze,
+                                   bool has_human, bool human,
                                    bool has_skip_still_ms,
                                    int64_t skip_still_ms,
                                    bool has_kind, McpRecordMarkKind kind,
@@ -2004,7 +2148,7 @@ McpRecord *coroutine_fn qmp_record(McpRecordAction action, const char *file,
     case MCP_RECORD_ACTION_START:
         return rec_start(console, has_head ? head : 0, file,
                          has_fps ? fps : REC_FPS, has_audio ? audio : true,
-                         has_freeze && freeze,
+                         has_freeze && freeze, has_human ? human : true,
                          has_skip_still_ms ? skip_still_ms : 0, errp);
     case MCP_RECORD_ACTION_MARK:
         return rec_mark(has_kind ? kind : MCP_RECORD_MARK_KIND_CHAPTER, text,

@@ -302,6 +302,8 @@ static const Property isa_fdc_properties[] = {
     DEFINE_PROP_BOOL("sra", FDCtrlISABus, sra, false),
     DEFINE_PROP_UINT32("seek-latency-us", FDCtrlISABus,
                        state.seek_latency_us, 0),
+    DEFINE_PROP_UINT32("dma-latency-us", FDCtrlISABus,
+                       state.dma_latency_us, 0),
     DEFINE_PROP_BOOL("cmd-drops-irq", FDCtrlISABus, state.cmd_drops_irq, false),
     DEFINE_PROP_BOOL("recal-eqpmt-check", FDCtrlISABus,
                      state.recal_eqpmt_check, false),
