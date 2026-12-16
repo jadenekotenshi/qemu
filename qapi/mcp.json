@@ -739,12 +739,15 @@
 #     on the way instead, with no nudge to see: at the stop after its
 #     first fast part; when that saw the pointer near, and the guest
 #     lost little of what that look saw, the rest goes in one quick
-#     correction, else it homes in on the last few px, slowly, up to 4
-#     times; a look that finds the pointer far off is made
-#     sure of with a short move and another look first.  A pointer
-#     that takes another shape on the way, as into a window, it finds
-#     by the pointer images it saw whole before; when no look of a
-#     move saw it, it looks again after a short move on.  It learns
+#     correction, else it homes in on the last few px, slowly, up to 6
+#     times, each correction bigger by what the guest lost of the part
+#     the last look saw (at most twice); a look that finds the pointer
+#     far off is made sure of with a short move and another look
+#     first.  A pointer that takes another shape on the way, as into a
+#     window, it finds by the pointer images it saw whole before; when
+#     a look sees nothing, and no look of the move saw the pointer or
+#     the guest may have lost a few px since one did, it looks again
+#     after a short move on.  It learns
 #     how far the guest takes a fast part (some speed fast moves up),
 #     and stops that part short of the target.  It looks after a
 #     click or a key (the guest may be busy then), with a button

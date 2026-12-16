@@ -3289,7 +3289,9 @@ static void pointer_cap_step(QemuPointer *p, int travel, int off);
 #define POINTER_LOOK_MIN_PX     8       /* the part it looks at moves this
                                            far at least */
 #define POINTER_LOOK_NUDGE      12      /* px: the last part, looked at */
-#define POINTER_LOOK_TRIES      4       /* looks as it homes in, at most */
+#define POINTER_LOOK_TRIES      6       /* looks as it homes in, at most */
+#define POINTER_LAG_MAX         2       /* a correction sends twice what it
+                                           needs, at most */
 #define POINTER_REF_R           48      /* px around where a natural move
                                            starts: the pointer was there */
 #define POINTER_REF_FAR         96      /* ... if it goes this far */
@@ -3878,6 +3880,18 @@ static void coroutine_fn pointer_co_ref_take(QemuPointer *p,
 }
 
 /*
+ * How many times the px it needs a correction sends, as a hand pushes
+ * harder on a mouse that lags: the last look saw the guest make only a
+ * part of what it was sent there, as X does while a window is busy
+ * drawing, and the next few px there go the same way
+ */
+static double pointer_lag(const QemuPointer *p)
+{
+    return p->look_got > 0 ?
+           MAX(1, MIN(POINTER_LAG_MAX, 1 / p->look_got)) : 1;
+}
+
+/*
  * A natural move from @fx, @fy to @x, @y that looks where the pointer
  * is on the way, as a person's eyes follow it, and lands though the
  * guest loses motion; no wiggle shows.  A long one: the primary
@@ -3915,7 +3929,7 @@ static bool coroutine_fn pointer_co_glide_look(QemuPointer *p,
     QemuInputBatch *b = *bp;
     bool found = false, unsure = false, counted = false, learn = false;
     PointerGlide g;
-    double d, ratio, aim;
+    double d, ratio, aim, lag = 1;
 
     *bp = NULL;
     pointer_co_ref_take(p, res, fx, fy, x, y);
@@ -3968,6 +3982,7 @@ static bool coroutine_fn pointer_co_glide_look(QemuPointer *p,
                            true, x - fx, y - fy);
         counted = true;
         travel = 0;
+        lag = pointer_lag(p);
         ax = cx = lx;
         ay = cy = ly;
     }
@@ -4013,9 +4028,10 @@ static bool coroutine_fn pointer_co_glide_look(QemuPointer *p,
             tx = (int)lround(x - (x - cx) / d * POINTER_LOOK_NUDGE);
             ty = (int)lround(y - (y - cy) / d * POINTER_LOOK_NUDGE);
             pointer_glide_init(&g2, b, cx, cy, tx, ty,
-                               (int)lround((tx - cx) / gx),
-                               (int)lround((ty - cy) / gy), gx, gy, step,
-                               pointer_fast_tick(p), w, h, o, false);
+                               (int)lround((tx - cx) * lag / gx),
+                               (int)lround((ty - cy) * lag / gy), gx / lag,
+                               gy / lag, step, pointer_fast_tick(p), w, h, o,
+                               false);
             /* a short pause, as between a person's corrections */
             qemu_input_batch_delay(g2.b, (int)pointer_rand_in(20, 90));
             pointer_glide_run(&g2, g2.pp.ms, true);
@@ -4029,9 +4045,9 @@ static bool coroutine_fn pointer_co_glide_look(QemuPointer *p,
         ay += cy - by;
         bx = cx;
         by = cy;
-        if (!pointer_co_look_leg(p, ctx, &b, &cx, &cy, sx, sy, gx, gy, step,
-                                 travel, o, res, &seen, &lx, &ly, &ox, &oy,
-                                 errp)) {
+        if (!pointer_co_look_leg(p, ctx, &b, &cx, &cy, sx, sy, gx / lag,
+                                 gy / lag, step, travel, o, res, &seen, &lx,
+                                 &ly, &ox, &oy, errp)) {
             goto fail;
         }
         travel += abs(cx - bx) + abs(cy - by);
@@ -4072,6 +4088,7 @@ static bool coroutine_fn pointer_co_glide_look(QemuPointer *p,
         counted = true;
         unsure = false;
         travel = 0;
+        lag = pointer_lag(p);
         ax = cx = lx;
         ay = cy = ly;
     }
@@ -4084,16 +4101,18 @@ static bool coroutine_fn pointer_co_glide_look(QemuPointer *p,
         /* what is left: a few px, slowly */
         PointerGlide g4;
 
-        pointer_glide_init(&g4, b, cx, cy, x, y, (int)lround((x - cx) / gx),
-                           (int)lround((y - cy) / gy), gx, gy, MIN(step, 4),
-                           pointer_fast_tick(p), w, h, o, false);
+        pointer_glide_init(&g4, b, cx, cy, x, y,
+                           (int)lround((x - cx) * lag / gx),
+                           (int)lround((y - cy) * lag / gy), gx / lag,
+                           gy / lag, MIN(step, 4), pointer_fast_tick(p), w, h,
+                           o, false);
         if (g4.nx || g4.ny) {
             qemu_input_batch_delay(g4.b, (int)pointer_rand_in(20, 90));
         }
         pointer_glide_run(&g4, g4.pp.ms, true);
         res->steps += g4.moves;
-        cx = MAX(0, MIN(w - 1, (int)lround(cx + g4.nx * gx)));
-        cy = MAX(0, MIN(h - 1, (int)lround(cy + g4.ny * gy)));
+        cx = MAX(0, MIN(w - 1, (int)lround(cx + g4.nx * gx / lag)));
+        cy = MAX(0, MIN(h - 1, (int)lround(cy + g4.ny * gy / lag)));
         b = g4.b;
     }
     pointer_ref_drop(p);
@@ -4121,6 +4140,13 @@ fail:
  */
 static bool pointer_way_look(QemuPointer *p, double leg, int run, bool held)
 {
+    /*
+     * what it may lose: looks find little lost once the fast parts aim
+     * further, but a move that does not look aims as far as it needs
+     */
+    double lose = MAX(MAX(p->lose, POINTER_LOSE_FLOOR),
+                      1 - p->way_ratio[held ? 2 : p->tick_slow]);
+
     if (leg < POINTER_LOOK_MIN_LEG) {
         return false;
     }
@@ -4128,9 +4154,7 @@ static bool pointer_way_look(QemuPointer *p, double leg, int run, bool held)
      * a menu row is small; and a guest that a click or a key made busy
      * loses much more than it did before
      */
-    if (held || p->stirred ||
-        MAX(p->lose, POINTER_LOSE_FLOOR) * (p->unseen + run) >=
-        POINTER_WAY_ERR_PX) {
+    if (held || p->stirred || lose * (p->unseen + run) >= POINTER_WAY_ERR_PX) {
         return true;
     }
     return p->unseen + run >= p->check_every;
