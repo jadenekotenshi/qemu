@@ -112,7 +112,7 @@ typedef struct PointerHot {
  * pointer, as after a short move, fits it to the screen and takes its
  * hotspot from it, which a guess from that part may miss.
  */
-#define POINTER_KEPT            4       /* images kept, the oldest replaced */
+#define POINTER_KEPT            8       /* images kept, the oldest replaced */
 #define POINTER_SHAPE_MAX       40      /* px: the most a kept image spans */
 typedef struct PointerShape {
     int w, h, n;                /* its box, and its pixels (0: none) */
@@ -1008,6 +1008,9 @@ static bool coroutine_fn pointer_co_absolute(QemuPointer *p,
                                            must show where it is fitted */
 #define POINTER_SHAPE_CLEAR     0.12    /* ... the more than at any other
                                            place more than a px away */
+#define POINTER_PARTS           8       /* parts of a group looked at */
+#define POINTER_SEEK_CELLS      64      /* cells changed, at most, where a
+                                           look seeks a kept image */
 #define POINTER_STILL_AROUND_PX 64      /* a look waits for no change further
                                            than this past where the pointer
                                            may be: it cannot take it for
@@ -1769,21 +1772,26 @@ static int pointer_shape_find(PointerShape *shapes, const PointerDiff *d,
 
     for (i = 0; i < POINTER_KEPT; i++) {
         const PointerShape *s = &shapes[i];
-        int nx = rx1 - rx0 + 2 + 2 * POINTER_SHAPE_SLACK - s->w;
-        int ny = ry1 - ry0 + 2 + 2 * POINTER_SHAPE_SLACK - s->h;
+        /*
+         * wherever its box overlaps what moved, a few px past it: what
+         * moved may be any part of it, the rest hidden by a desktop of
+         * its own colours or by what follows the pointer
+         */
+        int ox0 = rx0 - POINTER_SHAPE_SLACK - s->w + 1;
+        int oy0 = ry0 - POINTER_SHAPE_SLACK - s->h + 1;
+        int nx = rx1 - rx0 + 2 * POINTER_SHAPE_SLACK + s->w;
+        int ny = ry1 - ry0 + 2 * POINTER_SHAPE_SLACK + s->h;
         g_autofree double *fit = NULL;
         double top = 0, next = 0;
         int x, y, tx = 0, ty = 0;
 
-        if (!s->n || nx <= 0 || ny <= 0 || (sure && !s->agree)) {
+        if (!s->n || (sure && !s->agree)) {
             continue;
         }
         fit = g_new0(double, nx * ny);
         for (y = 0; y < ny; y++) {
             for (x = 0; x < nx; x++) {
-                int all, n = pointer_shape_score(s, d,
-                                                 rx0 - POINTER_SHAPE_SLACK + x,
-                                                 ry0 - POINTER_SHAPE_SLACK + y,
+                int all, n = pointer_shape_score(s, d, ox0 + x, oy0 + y,
                                                  moved, dx, dy, &all);
 
                 fit[y * nx + x] = all >= s->n ? (double)n / all : 0;
@@ -1806,8 +1814,129 @@ static int pointer_shape_find(PointerShape *shapes, const PointerDiff *d,
         if (top >= POINTER_SHAPE_FIT && top - next >= POINTER_SHAPE_CLEAR &&
             (best < 0 || shapes[i].n > shapes[best].n)) {
             best = i;
-            *ox = rx0 - POINTER_SHAPE_SLACK + tx;
-            *oy = ry0 - POINTER_SHAPE_SLACK + ty;
+            *ox = ox0 + tx;
+            *oy = oy0 + ty;
+        }
+    }
+    return best;
+}
+
+/*
+ * A look that saw no pointer move, as when the pointer takes another
+ * shape on its way into a window or onto a frame: which of the kept
+ * images @shapes, seen twice alike, shows in the new screen of @d where
+ * that changed, within @r px of @nx,@ny?  It must fit there, and clearly
+ * better than at any other such place; a part of it must have changed
+ * there, so a picture of a pointer on the screen does not count (on a
+ * desktop of its outline's colour, its outline does not change).  The
+ * index, with its hotspot in *@hx, *@hy, else -1.
+ */
+static int pointer_shape_seek(PointerShape *shapes, const PointerDiff *d,
+                              const uint8_t *busy, int nx, int ny, int r,
+                              int *hx, int *hy)
+{
+    PointerDiff nd = {
+        .w = d->w, .h = d->h, .sa = d->sb, .sb = d->sa,
+        .da = d->db, .db = d->da,
+    };
+    int rx0 = MAX(0, nx - r), ry0 = MAX(0, ny - r);
+    int rx1 = MIN(d->w - 1, nx + r), ry1 = MIN(d->h - 1, ny + r);
+    int gw = DIV_ROUND_UP(d->w, POINTER_CELL), x, y, i, best = -1;
+    int gh = DIV_ROUND_UP(d->h, POINTER_CELL);
+    g_autofree uint8_t *ch = g_new0(uint8_t, gw * gh);
+    int cells = 0, cx0 = INT_MAX, cy0 = INT_MAX, cx1 = -1, cy1 = -1;
+
+    if (rx1 < rx0 || ry1 < ry0) {
+        return -1;
+    }
+    for (y = ry0; y <= ry1; y++) {
+        for (x = rx0; x <= rx1; x++) {
+            int c = (y / POINTER_CELL) * gw + x / POINTER_CELL;
+
+            if (!ch[c] && !(busy && busy[c]) &&
+                pointer_old(d, x, y) != pointer_new(d, x, y)) {
+                ch[c] = 1;
+                cells++;
+                cx0 = MIN(cx0, x);
+                cy0 = MIN(cy0, y);
+                cx1 = MAX(cx1, x);
+                cy1 = MAX(cy1, y);
+            }
+        }
+    }
+    /* a few pointers' worth; more is a window drawn, and slow to search */
+    if (!cells || cells > POINTER_SEEK_CELLS) {
+        return -1;
+    }
+    for (i = 0; i < POINTER_KEPT; i++) {
+        const PointerShape *s = &shapes[i];
+        double top = 0, next = 0;
+        int tx = 0, ty = 0, ox, oy, pass;
+
+        if (!s->n || !s->agree) {
+            continue;
+        }
+        /* the best place, then the best of the others */
+        for (pass = 0; pass < 2; pass++) {
+            /* its hotspot within @r, its box on what changed */
+            for (oy = MAX(ry0 - s->hy, cy0 - s->h + 1);
+                 oy <= MIN(ry1 - s->hy, cy1); oy++) {
+                for (ox = MAX(rx0 - s->hx, cx0 - s->w + 1);
+                     ox <= MIN(rx1 - s->hx, cx1); ox++) {
+                    int gx0 = MAX(0, ox) / POINTER_CELL;
+                    int gy0 = MAX(0, oy) / POINTER_CELL;
+                    int gx1 = MIN(d->w - 1, ox + s->w - 1) / POINTER_CELL;
+                    int gy1 = MIN(d->h - 1, oy + s->h - 1) / POINTER_CELL;
+                    int all, n, moved = 0, gx, gy, sx, sy;
+                    bool on = false;
+                    double fit;
+
+                    if (pass && abs(ox - tx) <= 1 && abs(oy - ty) <= 1) {
+                        continue;
+                    }
+                    for (gy = gy0; gy <= gy1 && !on; gy++) {
+                        for (gx = gx0; gx <= gx1 && !on; gx++) {
+                            on = ch[gy * gw + gx];
+                        }
+                    }
+                    if (!on) {
+                        continue;
+                    }
+                    n = pointer_shape_score(s, &nd, ox, oy, false, 0, 0, &all);
+                    if (all < s->n) {
+                        continue;
+                    }
+                    fit = (double)n / all;
+                    if (fit <= (pass ? next : top)) {
+                        continue;
+                    }
+                    for (sy = 0; sy < s->h; sy++) {
+                        for (sx = 0; sx < s->w; sx++) {
+                            moved += s->px[sy * s->w + sx] &&
+                                     pointer_old(d, ox + sx, oy + sy) !=
+                                     pointer_new(d, ox + sx, oy + sy);
+                        }
+                    }
+                    if (4 * moved < s->n) {
+                        continue;
+                    }
+                    if (pass) {
+                        next = fit;
+                    } else {
+                        top = fit;
+                        tx = ox;
+                        ty = oy;
+                    }
+                }
+            }
+        }
+        trace_pointer_shape_seek(i, s->w, s->h, (int)lround(top * 100),
+                                 (int)lround(next * 100));
+        if (top >= POINTER_SHAPE_FIT && top - next >= POINTER_SHAPE_CLEAR &&
+            (best < 0 || s->n > shapes[best].n)) {
+            best = i;
+            *hx = tx + s->hx;
+            *hy = ty + s->hy;
         }
     }
     return best;
@@ -1863,6 +1992,16 @@ static void pointer_shape_learn(PointerShape *shapes, const PointerDiff *d,
         uy0 = MIN(oy, my0);
         uw = MAX(ox + old.w, mx1 + 1) - ux0;
         uh = MAX(oy + old.h, my1 + 1) - uy0;
+        if (old.agree) {
+            /*
+             * one seen twice alike is all there: what else changed next
+             * to it now, as an eye of xeyes, is not part of it
+             */
+            ux0 = ox;
+            uy0 = oy;
+            uw = old.w;
+            uh = old.h;
+        }
         if (uw > POINTER_SHAPE_MAX || uh > POINTER_SHAPE_MAX) {
             i = -1;
         }
@@ -1890,8 +2029,8 @@ static void pointer_shape_learn(PointerShape *shapes, const PointerDiff *d,
             s->px[(oy - uy0 + y) * uw + ox - ux0 + x] = old.px[y * old.w + x];
         }
     }
-    for (y = my0; y <= my1; y++) {
-        for (x = mx0; x <= mx1; x++) {
+    for (y = MAX(my0, uy0); y <= MIN(my1, uy0 + uh - 1); y++) {
+        for (x = MAX(mx0, ux0); x <= MIN(mx1, ux0 + uw - 1); x++) {
             if (pointer_old(d, x, y) != pointer_new(d, x, y)) {
                 s->px[(y - uy0) * uw + x - ux0] =
                     pointer_old(d, x, y) | POINTER_SHAPE_PX;
@@ -1932,6 +2071,13 @@ static void pointer_shape_learn(PointerShape *shapes, const PointerDiff *d,
     s->hy -= M;
     s->agree = old.n && abs(s->hx - (ox - ux0 + old.hx)) <= 2 &&
                abs(s->hy - (oy - uy0 + old.hy)) <= 2 ? old.agree + 1 : 0;
+    if (old.agree && !s->agree) {
+        /* a view that moves the hotspot of one seen twice alike: not it */
+        *s = old;
+        s->ms = now;
+        ux0 = ox;
+        uy0 = oy;
+    }
     if (s->agree) {
         *hx = ux0 + s->hx;
         *hy = uy0 + s->hy;
@@ -2035,6 +2181,67 @@ static bool pointer_cells_by(const uint8_t *m, int gw, int gh, int cx0,
 }
 
 /*
+ * The changed pixels of group @g (in @cell, @gw cells a row) in
+ * @x0,@y0-@x1,@y1 of @d, split where they lie more than a pixel apart:
+ * the pointer and what follows it next to it, as an eye of xeyes, make
+ * one group.  Up to @max boxes of at least POINTER_MOVED_MIN pixels in
+ * @box; how many.
+ */
+typedef struct PointerPart {
+    int x0, y0, x1, y1;
+} PointerPart;
+
+static int pointer_group_parts(const PointerDiff *d, const int *cell, int gw,
+                               int g, int x0, int y0, int x1, int y1,
+                               PointerPart *box, int max)
+{
+    int w = x1 - x0 + 1, h = y1 - y0 + 1, n = 0, i;
+    g_autofree int *lab = g_new0(int, w * h);   /* 0: no, -1: to do */
+    g_autofree int *queue = g_new(int, w * h);
+    int x, y;
+
+    for (y = y0; y <= y1; y++) {
+        for (x = x0; x <= x1; x++) {
+            if (cell[(y / POINTER_CELL) * gw + x / POINTER_CELL] == g &&
+                pointer_old(d, x, y) != pointer_new(d, x, y)) {
+                lab[(y - y0) * w + x - x0] = -1;
+            }
+        }
+    }
+    for (i = 0; i < w * h && n < max; i++) {
+        int head = 0, tail = 0, px = 0;
+        PointerPart b = { x1, y1, x0, y0 };
+
+        if (lab[i] != -1) {
+            continue;
+        }
+        lab[i] = 1;
+        queue[tail++] = i;
+        while (head < tail) {
+            int c = queue[head++], cx = c % w, cy = c / w, nx, ny;
+
+            px++;
+            b.x0 = MIN(b.x0, x0 + cx);
+            b.y0 = MIN(b.y0, y0 + cy);
+            b.x1 = MAX(b.x1, x0 + cx);
+            b.y1 = MAX(b.y1, y0 + cy);
+            for (ny = MAX(0, cy - 2); ny <= MIN(h - 1, cy + 2); ny++) {
+                for (nx = MAX(0, cx - 2); nx <= MIN(w - 1, cx + 2); nx++) {
+                    if (lab[ny * w + nx] == -1) {
+                        lab[ny * w + nx] = 1;
+                        queue[tail++] = ny * w + nx;
+                    }
+                }
+            }
+        }
+        if (px >= POINTER_MOVED_MIN) {
+            box[n++] = b;
+        }
+    }
+    return n;
+}
+
+/*
  * Find the pointer in what changed between @a and @b while the mouse
  * moved by an amount in @r.  Changes near each other make a group, and
  * the pointer's group is the one whose pixels moved with the mouse, so
@@ -2060,7 +2267,8 @@ static bool pointer_find_moved(pixman_image_t *a, pixman_image_t *b,
     g_autofree int *queue = NULL;
     int groups = 0, big = 0, moved_wrong = 0, far_off = 0, busy = 0, best = -1;
     int bx0 = 0, by0 = 0, bx1 = 0, by1 = 0, bdx = 0, bdy = 0, x, y, i;
-    int bdist = INT_MAX, bg = 0, cands = 0;
+    int bdist = INT_MAX, bg = 0, cands = 0, part, np;
+    PointerPart parts[POINTER_PARTS];
     /* what moved as a whole: the pointer, and what follows it */
     struct { int id, x0, y0, x1, y1; } mg;
     g_autoptr(GArray) moved = g_array_new(false, false, sizeof(mg));
@@ -2139,6 +2347,7 @@ static bool pointer_find_moved(pixman_image_t *a, pixman_image_t *b,
         }
         if (x1 - x0 >= POINTER_WIGGLE_MAX_BOX ||
             y1 - y0 >= POINTER_WIGGLE_MAX_BOX) {
+            trace_pointer_group(x0, y0, x1, y1, 0, 0, 0, "big");
             big++;
             continue;
         }
@@ -2153,6 +2362,7 @@ static bool pointer_find_moved(pixman_image_t *a, pixman_image_t *b,
         if (r->skip && pointer_cells_by(r->skip, gw, gh, x0 / POINTER_CELL,
                                         y0 / POINTER_CELL, x1 / POINTER_CELL,
                                         y1 / POINTER_CELL)) {
+            trace_pointer_group(x0, y0, x1, y1, 0, 0, 0, "follows");
             far_off++;          /* what follows the pointer, a little on */
             continue;
         }
@@ -2183,52 +2393,74 @@ static bool pointer_find_moved(pixman_image_t *a, pixman_image_t *b,
             x1 = tx1;
             y1 = ty1;
         }
-        score = pointer_moved_score(&d, x0, y0, x1, y1, r, &dx, &dy);
-        if (score >= POINTER_MOVED_MIN &&
-            !pointer_shift_ok(&d, r, x0, y0, x1, y1, dx, dy)) {
-            moved_wrong++;
-            continue;
-        }
-        if (r->away && score >= POINTER_MOVED_MIN &&
-            pointer_moved_away(&d, x0, y0, x1, y1, dx, dy) <
-            POINTER_MOVED_MIN) {
-            continue;           /* where it went, not where it was */
-        }
-        if (r->near_r > 0 &&
-            (r->near_x < x0 - r->near_r || r->near_x > x1 + r->near_r ||
-             r->near_y < y0 - r->near_r || r->near_y > y1 + r->near_r)) {
-            /* something else that moved the same way, as a menu's mark */
-            far_off++;
-            continue;
-        }
-        if (score >= POINTER_MOVED_MIN) {
-            cands++;
-        }
-        /*
-         * A look on the way takes what moved nearest to where the
-         * pointer should be: other things follow the pointer too, such
-         * as the eyes of xeyes, and may have more pixels
-         */
-        if (r->away && score >= POINTER_MOVED_MIN) {
-            int dist = MAX(0, MAX(x0 - r->near_x, r->near_x - x1)) +
-                       MAX(0, MAX(y0 - r->near_y, r->near_y - y1));
-
-            if (best >= POINTER_MOVED_MIN &&
-                (dist > bdist || (dist == bdist && score <= best))) {
+        for (part = 0, np = 0; part <= np; part++) {
+            if (part) {
+                x0 = parts[part - 1].x0;
+                y0 = parts[part - 1].y0;
+                x1 = parts[part - 1].x1;
+                y1 = parts[part - 1].y1;
+            }
+            score = pointer_moved_score(&d, x0, y0, x1, y1, r, &dx, &dy);
+            if (score >= POINTER_MOVED_MIN &&
+                !pointer_shift_ok(&d, r, x0, y0, x1, y1, dx, dy)) {
+                trace_pointer_group(x0, y0, x1, y1, score, dx, dy, "wrong");
+                if (!part) {
+                    moved_wrong++;
+                    /*
+                     * on the way, what moved another way may lie next to
+                     * the pointer, as an eye of xeyes: each part apart
+                     */
+                    np = r->away ? pointer_group_parts(&d, cell, gw, groups, x0,
+                                                       y0, x1, y1, parts,
+                                                       POINTER_PARTS) : 0;
+                    np = np >= 2 ? np : 0;
+                }
                 continue;
             }
-            bdist = dist;
-        } else if (score <= best) {
-            continue;
+            if (r->away && score >= POINTER_MOVED_MIN &&
+                pointer_moved_away(&d, x0, y0, x1, y1, dx, dy) <
+                POINTER_MOVED_MIN) {
+                trace_pointer_group(x0, y0, x1, y1, score, dx, dy, "not away");
+                continue;           /* where it went, not where it was */
+            }
+            if (r->near_r > 0 &&
+                (r->near_x < x0 - r->near_r || r->near_x > x1 + r->near_r ||
+                 r->near_y < y0 - r->near_r || r->near_y > y1 + r->near_r)) {
+                /* something else that moved the same way, as a menu's mark */
+                trace_pointer_group(x0, y0, x1, y1, score, dx, dy, "far");
+                far_off++;
+                continue;
+            }
+            if (score >= POINTER_MOVED_MIN) {
+                trace_pointer_group(x0, y0, x1, y1, score, dx, dy, "took");
+                cands++;
+            }
+            /*
+             * A look on the way takes what moved nearest to where the
+             * pointer should be: other things follow the pointer too, such
+             * as the eyes of xeyes, and may have more pixels
+             */
+            if (r->away && score >= POINTER_MOVED_MIN) {
+                int dist = MAX(0, MAX(x0 - r->near_x, r->near_x - x1)) +
+                           MAX(0, MAX(y0 - r->near_y, r->near_y - y1));
+
+                if (best >= POINTER_MOVED_MIN &&
+                    (dist > bdist || (dist == bdist && score <= best))) {
+                    continue;
+                }
+                bdist = dist;
+            } else if (score <= best) {
+                continue;
+            }
+            best = score;
+            bg = groups;
+            bx0 = x0;
+            by0 = y0;
+            bx1 = x1;
+            by1 = y1;
+            bdx = dx;
+            bdy = dy;
         }
-        best = score;
-        bg = groups;
-        bx0 = x0;
-        by0 = y0;
-        bx1 = x1;
-        by1 = y1;
-        bdx = dx;
-        bdy = dy;
     }
 
     /*
@@ -3200,8 +3432,9 @@ static void pointer_follow_note(QemuPointer *p, const uint8_t *others,
  * next to the cells @skip marks (what follows the pointer).  That is the whole pointer image, whatever
  * its shape, as when it moves far: a look on the way sees nothing when
  * the pointer changes its shape, as at a window's frame.  True with its
- * hotspot, as pointer_hotspot() guesses it, in *@m; false when nothing,
- * or more than a pointer, changed there.
+ * hotspot, as pointer_hotspot() guesses it, in *@m, and its image kept
+ * (see pointer_shape_learn()); false when nothing, or more than a
+ * pointer, changed there.
  */
 static bool pointer_find_ref(QemuPointer *p, pixman_image_t *now,
                              const uint8_t *busy, const uint8_t *skip,
@@ -3266,8 +3499,8 @@ static bool pointer_find_ref(QemuPointer *p, pixman_image_t *now,
     m->x1 = bx1;
     m->y1 = by1;
     /* as if it moved far: all of the image is the pointer */
-    pointer_hotspot(&d, bx0, by0, bx1, by1, bx1 - bx0 + 1, 0, NULL, &m->hx,
-                    &m->hy, &m->middle, &m->bar, &m->side);
+    pointer_hotspot(&d, bx0, by0, bx1, by1, bx1 - bx0 + 1, 0, p->shapes,
+                    &m->hx, &m->hy, &m->middle, &m->bar, &m->side);
     return true;
 }
 
@@ -3454,6 +3687,35 @@ static bool coroutine_fn pointer_co_look_part(QemuPointer *p,
         int nx = (int)lround(bx + vx), ny = (int)lround(by + vy);
 
         trace_pointer_look_on_way(bx, by, false, 0, 0);
+        trace_pointer_look_why(bx, by, r.x_lo, r.x_hi, r.y_lo, r.y_hi, why);
+        /*
+         * a pointer image seen before, where the screen changed: it may
+         * have taken that shape on the way, as into a window
+         */
+        if (pixman_image_get_width(before) == pixman_image_get_width(after) &&
+            pixman_image_get_height(before) ==
+            pixman_image_get_height(after)) {
+            PointerDiff d = {
+                .w = pixman_image_get_width(after),
+                .h = pixman_image_get_height(after),
+                .sa = pixman_image_get_stride(before) / 4,
+                .sb = pixman_image_get_stride(after) / 4,
+                .da = pixman_image_get_data(before),
+                .db = pixman_image_get_data(after),
+            };
+            int hx, hy;
+
+            if (pointer_shape_seek(p->shapes, &d, r.busy, nx, ny, r.near_r,
+                                   &hx, &hy) >= 0) {
+                trace_pointer_look_seek(hx, hy, nx, ny);
+                *found = true;
+                *fx = hx;
+                *fy = hy;
+                *offx = hx - nx;
+                *offy = hy - ny;
+                return true;
+            }
+        }
         /* what differs from the screen before the move, near the target */
         if (pointer_find_ref(p, after, r.busy, follow, nx, ny, r.near_r,
                              &m)) {
@@ -3632,7 +3894,10 @@ static void coroutine_fn pointer_co_ref_take(QemuPointer *p,
  * seen something else move with the mouse, and a long correction from
  * there would throw the pointer far past the target: such a look is
  * made sure of with a short move and another look first, and one that
- * stays unsure counts for nothing.  Up to POINTER_LOOK_TRIES looks.
+ * stays unsure counts for nothing.  When a look sees nothing, and no
+ * look of the move saw the pointer or the guest may have lost a few px
+ * since one did, it looks again after a short move on, as a person
+ * looks for a pointer lost.  Up to POINTER_LOOK_TRIES looks.
  * *@bp: the batch so far, then what is left to send; *@ex, *@ey: where
  * the pointer should be at the end.
  */
@@ -3730,8 +3995,10 @@ static bool coroutine_fn pointer_co_glide_look(QemuPointer *p,
             /* a short way toward the target, to make sure */
             double len = MAX(POINTER_LOOK_NUDGE,
                              MIN(d, POINTER_LOOK_SURE_PX));
-            double ux = d >= 1 ? (x - cx) / d : 1;
-            double uy = d >= 1 ? (y - cy) / d : 0;
+            double way = hypot(x - fx, y - fy);
+            /* at the target: on past it, the way the move went */
+            double ux = d >= 1 ? (x - cx) / d : (x - fx) / way;
+            double uy = d >= 1 ? (y - cy) / d : (y - fy) / way;
 
             sx = (int)lround(cx + ux * len);
             sy = (int)lround(cy + uy * len);
@@ -3772,6 +4039,18 @@ static bool coroutine_fn pointer_co_glide_look(QemuPointer *p,
         ay += cy - by;
         if (!seen) {
             if (unsure) {
+                continue;
+            }
+            if ((!counted ||
+                 MAX(p->lose, POINTER_LOSE_FLOOR) * travel >=
+                 POINTER_WAY_ERR_PX) && i + 2 < POINTER_LOOK_TRIES) {
+                /*
+                 * no look of this move saw it, as when it took another
+                 * shape on the way into a window, or the guest may have
+                 * lost a few px since one did: look again, a short way
+                 * on, as a person looks for a pointer lost
+                 */
+                unsure = true;
                 continue;
             }
             break;              /* it moves on as if it got there */
