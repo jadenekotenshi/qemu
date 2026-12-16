@@ -8,9 +8,9 @@ Screen: 1280x1024 with 24-bit colour (the Rage Pro has 8 MB, as Sun's PGX64). Ax
 Keyboard and mouse: a Sun type 5 keyboard (US layout) and a Sun mouse. Click in the QEMU window to grab the mouse; Ctrl-Alt-G (Ctrl-Option-G on a Mac) lets it go. The pointer does not reach the bottom 60 rows of the screen: move a window up (Alt-F7, then the arrow keys and Return) to reach buttons there.
 
 Installed:
-- Solaris 10 1/13 with the Recommended patch cluster of January 2018 (kernel Generic_150400-59), Entire Distribution plus OEM support.
+- Solaris 10 1/13 with the Recommended patch set of July 2026 (kernel Generic_153153-09), Entire Distribution plus OEM support.
 - The Software Companion CD in /opt/sfw: KDE, KOffice, Xfce, Window Maker, Emacs, Vim, Ruby, OCaml, teTeX, xpdf and more.
-- 64 SunFreeware packages in /usr/local: GCC 3.4.6, bash 4.2, Perl 5.12.3, Vim 7.3, OpenSSH 5.9, OpenSSL, curl, wget, rsync, screen, sudo, GNU make, binutils, gdb, autoconf, automake, libtool, bison, flex, mutt, lynx and more. Solaris's own GCC 3.4.3 is in /usr/sfw/bin.
+- 64 SunFreeware packages in /usr/local: GCC 3.4.6, bash 4.2, Perl 5.12.3, Vim 7.3, OpenSSH 5.9, OpenSSL, curl, wget, rsync, screen, sudo, GNU make, binutils, gdb, autoconf, automake, libtool, bison, flex, mutt, lynx and more. Solaris's own GCC 3.4.3 and GNU make 3.82 (gmake) are in /usr/sfw/bin; gmake is also in /usr/local/bin.
 - Oracle Solaris Studio 12.3 in /opt/solarisstudio12.3 (also /opt/SUNWspro): cc, CC, f95, dbx, dmake.
 - Java 6 (java), and JDK 7u51 in /usr/jdk/jdk1.7.0_51.
 - Firefox 52 ESR (/opt/sfw/bin/firefox). Solaris's own Firefox 24 (/usr/bin/firefox) and Thunderbird 10 (thunderbird) are there too.
@@ -20,7 +20,7 @@ Installed:
 - Axene Office 2.01: AxeneOffice, XAllWrite, XQuad, Xclamation and XMayday (256 colours only, see Screen).
 - StuffIt 5.2: stuff and unstuff.
 /usr/local/bin, /opt/sfw/bin, /opt/SUNWspro/bin and /usr/ccs/bin are on everyone's PATH (/etc/profile, /etc/.login and CDE).
-Network is QEMU user mode NAT: hme0 gets 10.0.2.15 by DHCP, gateway 10.0.2.2, DNS 10.0.2.3.
+Network is QEMU user mode NAT: hme0 has the fixed address 10.0.2.15 (the address NAT gives), gateway 10.0.2.2, DNS 10.0.2.3. Not DHCP: Solaris's DHCP rewrites /etc/inet/hosts at boot, and sendmail then waits a minute for a domain name.
 CD-ROM: CD=/full/path/file.iso ./run.sh puts a CD on the IDE secondary master (c0t2d0). The volume manager mounts it on /cdrom.
 Turned off so that Solaris boots faster and then idles: the Java Web Console, WBEM, Oracle Configuration Manager, service tag registration, the SNMP and DMI agents and the PPD cache update. svcadm enable NAME turns one on again (svcs -a lists them).
 Run init 5 as root: Solaris powers off and QEMU exits.
