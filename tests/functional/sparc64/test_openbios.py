@@ -27,7 +27,8 @@ class OpenBIOSSun4u(QemuSystemTest):
         # on the secondary master: OBP calls them disk@0,0, disk@1,0 and
         # cdrom@2,0
         self.vm.set_console()
-        self.vm.add_args('-m', ram,
+        self.vm.add_args('-bios', 'openbios-sparc64',
+                         '-m', ram,
                          '-prom-env', 'auto-boot?=false',
                          '-prom-env', 'input-device=ttya',
                          '-prom-env', 'output-device=ttya',

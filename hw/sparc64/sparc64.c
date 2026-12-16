@@ -196,6 +196,7 @@ static void tick_irq(void *opaque)
     } else {
         trace_sparc64_cpu_tick_irq_fire();
     }
+    timer->last_due = timer->expires;
 
     /*
      * The vCPU thread read-modify-writes the same word (set/clear_softint in
@@ -268,6 +269,24 @@ void cpu_tick_set_count(CPUTimer *timer, uint64_t count)
 
     timer->npt = npt_bit ? 1 : 0;
     timer->clock_offset = vm_clock_offset;
+
+    /*
+     * The compare matches the new count: Sun's OpenBoot keeps its clock
+     * going by zeroing %tick at each interrupt, with %tick_cmpr left as
+     * it was. A count already past the compare matches only after it
+     * wraps.
+     */
+    if (timer->limit & ~timer->disabled_mask && !timer->disabled) {
+        uint64_t real_limit = timer->limit & ~timer->disabled_mask;
+
+        if (real_limit > real_count) {
+            timer->expires = vm_clock_offset +
+                             cpu_to_timer_ticks(real_limit, timer->frequency);
+            timer_mod(timer->qtimer, timer->expires);
+        } else {
+            timer_del(timer->qtimer);
+        }
+    }
 }
 
 uint64_t cpu_tick_get_count(CPUTimer *timer)
@@ -293,6 +312,7 @@ void cpu_tick_set_limit(CPUTimer *timer, uint64_t limit)
 
     uint64_t real_limit = limit & ~timer->disabled_mask;
     timer->disabled = (limit & timer->disabled_mask) ? 1 : 0;
+    timer->limit = limit;
 
     int64_t expires = cpu_to_timer_ticks(real_limit, timer->frequency) +
                     timer->clock_offset;
@@ -318,8 +338,16 @@ void cpu_tick_set_limit(CPUTimer *timer, uint64_t limit)
     } else if (timer->disabled) {
         timer_del(timer->qtimer);
     } else {
+        timer->expires = expires;
         timer_mod(timer->qtimer, expires);
     }
+}
+
+int64_t sparc64_cpu_tick_irq_due(void *opaque)
+{
+    SPARCCPU *cpu = opaque;
+
+    return cpu->env.tick->last_due;
 }
 
 SPARCCPU *sparc64_cpu_create(const char *cpu_type)

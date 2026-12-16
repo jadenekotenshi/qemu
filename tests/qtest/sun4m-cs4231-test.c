@@ -1044,8 +1044,12 @@ static void test_dma_error(void)
     g_assert_false(qtest_readl(qts, APC_CSR) & (APC_EI | APC_PI | APC_IP));
     g_assert_false(level_pending(qts, CS_LEVEL));
 
-    /* The fault, once: cleared, it does not come back, and no PMI */
-    g_assert_true(qtest_readl(qts, INTCTL_SYS) & (1u << IOMMU_INTBIT));
+    /*
+     * The fault, once: cleared, it does not come back, and no PMI. A read
+     * that faults is latched but does not interrupt the CPU on sun4m
+     * (sun4m-iommu.read-fault-irq is off there).
+     */
+    g_assert_false(qtest_readl(qts, INTCTL_SYS) & (1u << IOMMU_INTBIT));
     g_assert_true(qtest_readl(qts, IOMMU_AFSR) & IOMMU_AFSR_ERR);
     qtest_writel(qts, IOMMU_AFSR, 0);
     g_assert_false(qtest_readl(qts, INTCTL_SYS) & (1u << IOMMU_INTBIT));

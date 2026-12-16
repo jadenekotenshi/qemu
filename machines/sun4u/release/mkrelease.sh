@@ -2,20 +2,20 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Pack a Solaris kit for the Ultra 5 (sun4u): the disk, run.sh, run.cmd, README.txt,
 # the firmware and qemu-system-sparc64 for macOS, Linux and Windows.
-# sol7, sol8, sol9: Solaris 7, 8 and 9. VMDIR holds the disk sol7.qcow2, sol8.qcow2
-# or sol9.qcow2, as the user's VM folders do.
+# sol7, sol8, sol9, sol10: Solaris 7, 8, 9 and 10. VMDIR holds the disk sol7.qcow2,
+# sol8.qcow2, sol9.qcow2 or sol10.qcow2, as the user's VM folders do.
 # VMDIR is only read. The pack converts the disk to qcow2, which leaves out the zeroed
 # free space.
 # BINDIR is STAGE/sparc64 from ../../release/stage.sh.
 # OUT names the kit: the folder inside is its file name without .tar.lz.
-# usage: mkrelease.sh sol7|sol8|sol9 VMDIR BINDIR OUT.tar.lz
+# usage: mkrelease.sh sol7|sol8|sol9|sol10 VMDIR BINDIR OUT.tar.lz
 set -e
-[ $# -eq 4 ] || { echo "usage: $0 sol7|sol8|sol9 VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
+[ $# -eq 4 ] || { echo "usage: $0 sol7|sol8|sol9|sol10 VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 top=$(cd "$here/../../.." && pwd)
 os=$1 vm=$2 bin=$3
 case $os in
-sol7|sol8|sol9) disk=$os.qcow2 ;;
+sol7|sol8|sol9|sol10) disk=$os.qcow2 ;;
 *) echo "unknown OS: $os" >&2; exit 1 ;;
 esac
 [ -f "$vm/$disk" ] || { echo "$0: no $vm/$disk" >&2; exit 1; }
@@ -45,8 +45,9 @@ find "$top/pc-bios/keymaps" -type f ! -name meson.build \
 for p in $plats; do
     cp -a "$bin/$p" "$r/bin/"
 done
-# the Ultra 5 boots LEMU's OpenBIOS, which runs the Rage Pro's FCode ROM
-for f in openbios-sparc64 QEMU,m64B.bin; do
+# the Ultra 5 boots Sun's OpenBoot; -bios openbios-sparc64 starts LEMU's OpenBIOS, which
+# runs the Rage Pro's FCode ROM
+for f in ultra5-obp-3.31.bin openbios-sparc64 QEMU,m64B.bin; do
     cp "$top/pc-bios/$f" "$r/bin/share/qemu/"
     cp "$top/pc-bios/$f" "$r/bin/windows-x86_64/share/"
     cp "$top/pc-bios/$f" "$r/bin/windows-arm64/share/"

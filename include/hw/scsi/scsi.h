@@ -297,5 +297,6 @@ bool scsi_generic_pr_state_cleanup(SCSIDevice *s, Error **errp);
 #define SCSI_DISK_QUIRK_MODE_PAGE_FORMAT_DEVICE            7
 #define SCSI_DISK_QUIRK_MODE_PAGE_RW_ERROR_VMS             8
 #define SCSI_DISK_QUIRK_MODE_SENSE_ROM_WP                  9
+#define SCSI_DISK_QUIRK_MODE_PAGE_VENDOR_SPECIFIC_EMPTY    10
 
 #endif

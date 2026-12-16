@@ -12,6 +12,7 @@ config SUN4U
     select FDC_ISA
     select SERIAL_ISA
     select SERIAL_MM
+    select SAB82532
     select PCI_SABRE
     select IDE_CMD646
     select PCKBD

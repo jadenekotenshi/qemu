@@ -5,10 +5,15 @@ config SUN4M
     imply TCX
     imply CG3
     select CS4231
+    select SUN_DBRI
+    select SUNHME_SBUS
     select ECCMEMCTL
     select EMPTY_SLOT
     select UNIMP
     select ESCC
+    select SUN_BPP
+    select CG14
+    select CG6
     select ESP
     select FDC_SYSBUS
     select SLAVIO
@@ -17,6 +22,7 @@ config SUN4M
     select STP2000
     select CHRP_NVRAM
     select OR_IRQ
+    select SPLIT_IRQ
 
 config LEON3
     bool

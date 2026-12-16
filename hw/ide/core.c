@@ -907,6 +907,34 @@ static void ide_sector_read_cb(void *opaque, int ret)
     ide_bus_set_irq(s->bus);
 }
 
+#define IDE_RA_SECTORS 128
+
+/* sync-pio: copy the sectors from the read-ahead buffer, filled at once */
+static bool ide_sync_read(IDEState *s, int64_t sector_num, int n)
+{
+    int count;
+
+    if (!s->ra_count || sector_num < s->ra_sector ||
+        sector_num + n > s->ra_sector + s->ra_count) {
+        count = MIN(IDE_RA_SECTORS, s->nb_sectors - sector_num);
+        if (!s->ra_buf) {
+            s->ra_buf = g_malloc(IDE_RA_SECTORS * BDRV_SECTOR_SIZE);
+        }
+        s->ra_count = 0;
+        if (count < n ||
+            blk_pread(s->blk, sector_num * BDRV_SECTOR_SIZE,
+                      count * BDRV_SECTOR_SIZE, s->ra_buf, 0) < 0) {
+            return false;
+        }
+        s->ra_sector = sector_num;
+        s->ra_count = count;
+    }
+    memcpy(s->io_buffer,
+           s->ra_buf + (sector_num - s->ra_sector) * BDRV_SECTOR_SIZE,
+           n * BDRV_SECTOR_SIZE);
+    return true;
+}
+
 static void ide_sector_read(IDEState *s)
 {
     int64_t sector_num;
@@ -941,6 +969,10 @@ static void ide_sector_read(IDEState *s)
 
     block_acct_start(blk_get_stats(s->blk), &s->acct,
                      n * BDRV_SECTOR_SIZE, BLOCK_ACCT_READ);
+    if (s->bus->sync_pio && ide_sync_read(s, sector_num, n)) {
+        ide_sector_read_cb(s, 0);
+        return;
+    }
     s->pio_aiocb = ide_buffered_readv(s, sector_num, &s->qiov, n,
                                       ide_sector_read_cb, s);
 }
@@ -1489,6 +1521,7 @@ static void ide_reset(IDEState *s, IDEResetKind kind)
 
     timer_del(s->atapi_complete_timer);
     timer_del(s->cmd_delay_timer);
+    s->ra_count = 0;
 
     if (s->pio_aiocb) {
         blk_aio_cancel(s->pio_aiocb);
@@ -2356,6 +2389,12 @@ void ide_bus_exec_cmd(IDEBus *bus, uint32_t val)
         ide_transfer_halt(s);
     }
 
+    /* sync-pio: only PIO reads keep what was read ahead */
+    if (val != WIN_READ && val != WIN_READ_ONCE && val != WIN_READ_EXT &&
+        val != WIN_MULTREAD && val != WIN_MULTREAD_EXT) {
+        s->ra_count = 0;
+    }
+
     /* Only RESET is allowed while BSY and/or DRQ are set,
      * and only to ATAPI devices. */
     ide_end_drq_early(s);
@@ -2552,6 +2591,16 @@ static void ide_bus_perform_srst(void *opaque)
         ide_perform_srst(s);
     }
 
+    /* srst-busy: busy while the host holds SRST, see IDEBus.srst_busy */
+    if (bus->srst_busy && (bus->cmd & IDE_CTRL_RESET)) {
+        for (i = 0; i < 2; i++) {
+            if (bus->ifs[i].blk) {
+                bus->ifs[i].status |= BUSY_STAT;
+            }
+        }
+        return;
+    }
+
     bus->cmd &= ~IDE_CTRL_RESET;
 }
 
@@ -2575,6 +2624,14 @@ void ide_ctrl_write(void *opaque, uint32_t addr, uint32_t val)
         }
         replay_bh_schedule_oneshot_event(qemu_get_aio_context(),
                                          ide_bus_perform_srst, bus);
+    } else if (bus->srst_busy && (bus->cmd & IDE_CTRL_RESET) &&
+               !(val & IDE_CTRL_RESET)) {
+        /* SRST released: the drives are ready (see ide_bus_perform_srst) */
+        for (i = 0; i < 2; i++) {
+            if (bus->ifs[i].blk) {
+                bus->ifs[i].status &= ~BUSY_STAT;
+            }
+        }
     }
 
     if (bus->strict_ata && ((bus->cmd ^ val) & IDE_CTRL_DISABLE_IRQ)) {
@@ -3047,6 +3104,7 @@ void ide_exit(IDEState *s)
     timer_free(s->sector_write_timer);
     qemu_vfree(s->smart_selftest_data);
     qemu_vfree(s->io_buffer);
+    g_free(s->ra_buf);
     g_free(s->cd_toc);
     g_free(s->cd_raw_buf);
     g_free(s->cd_raw_sub_buf);

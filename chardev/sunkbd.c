@@ -16,6 +16,7 @@
 #include "qemu/osdep.h"
 #include "qemu/bitmap.h"
 #include "qemu/fifo8.h"
+#include "qemu/timer.h"
 #include "chardev/char.h"
 #include "chardev/char-serial.h"
 #include "chardev/sunkbd.h"
@@ -57,11 +58,20 @@ static void sun_serial_flush(Chardev *chr, Fifo8 *out)
 #define SUNKBD_LAYOUT       0xfe    /* then the layout dip switches */
 #define SUNKBD_LAYOUT_US    0x21
 
+/*
+ * A real keyboard answers a command some time later: after its self-test
+ * for a reset, and at 1200 baud. Sun's OpenBoot sends the reset, then sets
+ * up the UART again, which empties its receive FIFO: an answer that came
+ * at once would be lost.
+ */
+#define SUNKBD_ANSWER_NS    (20 * SCALE_MS)
+
 typedef struct SunKbdChardev {
     Chardev parent;
 
     QemuInputHandlerState *hs;
     Fifo8 out;
+    QEMUTimer *answer;          /* runs while an answer is on its way */
     bool led_byte;
     DECLARE_BITMAP(down, SUNKBD_KEYS);
     uint8_t count[128];
@@ -109,7 +119,9 @@ static void sunkbd_input_event(DeviceState *dev, QemuConsole *src,
         code |= 0x80;
     }
     sunkbd_put(kbd, code);
-    sun_serial_flush(CHARDEV(kbd), &kbd->out);
+    if (!timer_pending(kbd->answer)) {
+        sun_serial_flush(CHARDEV(kbd), &kbd->out);
+    }
 }
 
 static const QemuInputHandler sunkbd_handler = {
@@ -151,13 +163,27 @@ static int sunkbd_chr_write(Chardev *chr, const uint8_t *buf, int len)
             break;
         }
     }
-    sun_serial_flush(chr, &kbd->out);
+    if (!fifo8_is_empty(&kbd->out)) {
+        timer_mod(kbd->answer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                               SUNKBD_ANSWER_NS);
+    }
     return len;
+}
+
+static void sunkbd_answer(void *opaque)
+{
+    SunKbdChardev *kbd = opaque;
+
+    sun_serial_flush(CHARDEV(kbd), &kbd->out);
 }
 
 static void sunkbd_chr_accept_input(Chardev *chr)
 {
-    sun_serial_flush(chr, &SUNKBD_CHARDEV(chr)->out);
+    SunKbdChardev *kbd = SUNKBD_CHARDEV(chr);
+
+    if (!timer_pending(kbd->answer)) {
+        sun_serial_flush(chr, &kbd->out);
+    }
 }
 
 static bool sunkbd_chr_open(Chardev *chr, ChardevBackend *backend,
@@ -168,6 +194,7 @@ static bool sunkbd_chr_open(Chardev *chr, ChardevBackend *backend,
     kbd->hs = qemu_input_handler_register((DeviceState *)kbd,
                                           &sunkbd_handler);
     fifo8_create(&kbd->out, SUN_SERIAL_BUF_SZ);
+    kbd->answer = timer_new_ns(QEMU_CLOCK_VIRTUAL, sunkbd_answer, kbd);
     return true;
 }
 
@@ -177,6 +204,9 @@ static void sunkbd_finalize(Object *obj)
 
     if (kbd->hs) {
         qemu_input_handler_unregister(kbd->hs);
+    }
+    if (kbd->answer) {
+        timer_free(kbd->answer);
     }
     fifo8_destroy(&kbd->out);
 }

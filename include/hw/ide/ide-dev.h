@@ -139,6 +139,10 @@ struct IDEState {
     uint8_t *data_ptr;
     uint8_t *data_end;
     uint8_t *io_buffer;
+    /* sync-pio (IDEBus.sync_pio): the sectors read ahead */
+    uint8_t *ra_buf;
+    int64_t ra_sector;
+    int ra_count;
     /* PIO save/restore */
     int32_t io_buffer_total_len;
     int32_t cur_io_buffer_offset;

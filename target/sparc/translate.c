@@ -3130,6 +3130,19 @@ static TCGv do_rdfprs(DisasContext *dc, TCGv dst)
 
 TRANS(RDFPRS, 64, do_rd_special, true, a->rd, do_rdfprs)
 
+/*
+ * The UltraSPARC Dispatch Control Register (%asr18): branch and return
+ * prediction, single issue. Nothing to do for TCG; it reads back as
+ * written. Sun's OpenBoot sets it at power-on.
+ */
+static TCGv do_rddcr(DisasContext *dc, TCGv dst)
+{
+    tcg_gen_ld_tl(dst, tcg_env, env64_field_offsetof(dcr));
+    return dst;
+}
+
+TRANS(RDDCR, 64, do_rd_special, supervisor(dc), a->rd, do_rddcr)
+
 static TCGv do_rdgsr(DisasContext *dc, TCGv dst)
 {
     gen_trap_ifnofpu(dc);
@@ -3545,6 +3558,13 @@ static void do_wrgsr(DisasContext *dc, TCGv src)
 }
 
 TRANS(WRGSR, 64, do_wr_special, a, true, do_wrgsr)
+
+static void do_wrdcr(DisasContext *dc, TCGv src)
+{
+    tcg_gen_st_tl(src, tcg_env, env64_field_offsetof(dcr));
+}
+
+TRANS(WRDCR, 64, do_wr_special, a, supervisor(dc), do_wrdcr)
 
 static void do_wrsoftint_set(DisasContext *dc, TCGv src)
 {
@@ -4330,10 +4350,12 @@ static bool do_shift_r(DisasContext *dc, arg_shiftr *a, bool l, bool u)
     dst = gen_dest_gpr(dc, a->rd);
 
     if (l) {
+        /*
+         * V9: SLL shifts all 64 bits, as SLLX does, with a 5-bit count.
+         * Sun's OpenBoot builds 64-bit numbers with it (the year of its
+         * version) and printed 0/07/25 for 2001/07/25 when it was cut.
+         */
         tcg_gen_shl_tl(dst, src1, src2);
-        if (!a->x) {
-            tcg_gen_ext32u_tl(dst, dst);
-        }
     } else if (u) {
         if (!a->x) {
             tcg_gen_ext32u_tl(dst, src1);
@@ -4377,7 +4399,8 @@ static bool do_shift_i(DisasContext *dc, arg_shifti *a, bool l, bool u)
         }
     } else {
         if (l) {
-            tcg_gen_deposit_z_tl(dst, src1, a->i, 32 - a->i);
+            /* V9: all 64 bits, see do_shift_r */
+            tcg_gen_shli_tl(dst, src1, a->i);
         } else if (u) {
             tcg_gen_extract_tl(dst, src1, a->i, 32 - a->i);
         } else {
