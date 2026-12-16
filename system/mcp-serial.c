@@ -779,20 +779,36 @@ static void mcp_serial_chomp(GString *s)
     }
 }
 
+/* Is the last character of @s escaped by an odd number of '\' before it? */
+static bool mcp_serial_escaped_end(const GString *s)
+{
+    size_t n = 0;
+
+    while (n + 1 < s->len && s->str[s->len - 2 - n] == '\\') {
+        n++;
+    }
+    return n % 2;
+}
+
 /* The line to type: the command and, for a Unix shell, the end marker */
 static GString *mcp_serial_run_line(const char *command, McpShell shell,
                                     const char *echo)
 {
     GString *line = g_string_new(command);
     const char *sep = "; ";
+    char last;
 
     if (shell != MCP_SHELL_NONE) {
         /* "cmd;" or "cmd &" with "; echo" after it is a syntax error */
         mcp_serial_chomp(line);
-        if (line->len && line->str[line->len - 1] == ';') {
+        last = line->len ? line->str[line->len - 1] : 0;
+        if ((last == ';' || last == '&') && mcp_serial_escaped_end(line)) {
+            /* "\;" (the end of find -exec) is a word, not the operator */
+            sep = " ; ";
+        } else if (last == ';') {
             g_string_truncate(line, line->len - 1);
             mcp_serial_chomp(line);
-        } else if (line->len && line->str[line->len - 1] == '&' &&
+        } else if (last == '&' &&
                    (line->len < 2 || line->str[line->len - 2] != '&')) {
             sep = " ";
         }
