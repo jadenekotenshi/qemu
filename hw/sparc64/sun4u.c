@@ -680,6 +680,28 @@ static void ebus_reset(DeviceState *dev)
     }
 }
 
+/*
+ * The Ultra 5/10's ebus (PCIO) answers in BAR0 at PCI memory 0xf0000000 from
+ * reset: the CPU fetches its first instructions from the flash PROM there,
+ * before OpenBoot sets up PCI. OpenBoot never writes or sizes BAR0 and puts
+ * 0xf0000000 in the ebus' ranges; FreeBSD's ebus driver compares the two and
+ * didn't attach with BAR0 at 0 ("mismatch in start of range 0"), which left
+ * it without the se ports (its console), the eeprom (its clock) and the rest
+ * of the ebus. The exit phase runs after the PCI bus has reset the BARs.
+ */
+#define ULTRA5_EBUS_BAR0 0xf0000000
+
+static void ebus_reset_exit(Object *obj, ResetType type)
+{
+    EbusState *s = EBUS(obj);
+    PCIDevice *pci_dev = PCI_DEVICE(obj);
+
+    if (s->ultra5) {
+        pci_default_write_config(pci_dev, PCI_BASE_ADDRESS_0,
+                                 ULTRA5_EBUS_BAR0, 4);
+    }
+}
+
 static void ebus_realize_ultra5(EbusState *s, PCIDevice *pci_dev)
 {
     MemoryRegion *io = pci_address_space_io(pci_dev);
@@ -879,9 +901,11 @@ static void ebus_class_init(ObjectClass *klass, const void *data)
 {
     PCIDeviceClass *k = PCI_DEVICE_CLASS(klass);
     DeviceClass *dc = DEVICE_CLASS(klass);
+    ResettableClass *rc = RESETTABLE_CLASS(klass);
 
     k->realize = ebus_realize;
     device_class_set_legacy_reset(dc, ebus_reset);
+    rc->phases.exit = ebus_reset_exit;
     k->vendor_id = PCI_VENDOR_ID_SUN;
     k->device_id = PCI_DEVICE_ID_SUN_EBUS;
     k->revision = 0x01;
