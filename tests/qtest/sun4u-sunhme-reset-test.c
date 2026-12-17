@@ -15,6 +15,13 @@
  * its DMA again (ERX configuration bit 0), and the reset drops the
  * transmit and receive status that is still pending.
  *
+ * A link change (QMP set_link) sets the MIF's status and, with the MIF
+ * interrupt unmasked (Solaris unmasks it), raises the NIC's interrupt. The
+ * global status register didn't show MIFIRQ, so Solaris's handler found
+ * no cause, never read the MIF status that clears it, and the line stayed
+ * up; the guest stopped clearing the request, and no other interrupt got
+ * through.
+ *
  * Nothing runs on the CPU, so the test sets up what the firmware and the
  * driver would: bus 2 behind the simba bridge at 00:01.0 (pciB), the NIC in
  * its slot 0 (ino 0x10) with its registers in PCI memory, a receive ring in
@@ -51,6 +58,7 @@
 #define  SEB_RESET_ALL  0x3                 /* ETX and ERX */
 #define SEB_STAT        0x0100              /* read clears all but MIF */
 #define  STAT_RXTOHOST  0x10000
+#define  STAT_MIFIRQ    0x800000
 #define SEB_IMASK       0x0104
 #define ERX_CFG         0x4000
 #define  ERX_DMAENABLE  0x1                 /* ring of 32, no offset */
@@ -58,6 +66,8 @@
 #define MAC_RXCFG       0x630c
 #define  RXCFG_ENABLE   0x1
 #define  RXCFG_PMISC    0x40
+#define MIF_IMASK       0x7014              /* reset value 0xffff: all masked */
+#define MIF_STAT        0x7018              /* read clears it */
 
 /* Receive ring and buffers in RAM; descriptors are little-endian */
 #define RING            0x100000
@@ -295,6 +305,52 @@ static void test_reset_drops_status(void)
     teardown(qts);
 }
 
+static void set_link(QTestState *qts, bool up)
+{
+    qtest_qmp_assert_success(qts, "{ 'execute': 'set_link', 'arguments': "
+                             "{ 'name': 'n0', 'up': %i } }", up);
+}
+
+/*
+ * A link change with the MIF interrupt unmasked: the NIC's request comes,
+ * the global status shows MIFIRQ (so the driver reads the MIF status), and
+ * the read of the MIF status drops the line; down and up again.
+ */
+static void test_link_change_mif_irq(void)
+{
+    QTestState *qts = setup();
+    int i;
+
+    hme_write(qts, MIF_IMASK, 0);
+    for (i = 0; i < 2; i++) {
+        set_link(qts, i);
+        g_assert_true(qtest_get_irq(qts, INO_NIC));
+        g_assert_cmphex(hme_read(qts, SEB_STAT) & STAT_MIFIRQ, ==,
+                        STAT_MIFIRQ);
+        /* Reading the global status leaves MIFIRQ to the MIF status */
+        g_assert_cmphex(hme_read(qts, SEB_STAT) & STAT_MIFIRQ, ==,
+                        STAT_MIFIRQ);
+        g_assert_cmphex(hme_read(qts, MIF_STAT), !=, 0);
+        g_assert_cmphex(hme_read(qts, SEB_STAT) & STAT_MIFIRQ, ==, 0);
+        /* The line is down: clearing the request brings no new one */
+        g_assert_cmphex(handle(qts), ==, 0);
+    }
+    teardown(qts);
+}
+
+/* With the MIF interrupt masked, as after a reset, a link change raises none */
+static void test_link_change_masked(void)
+{
+    QTestState *qts = setup();
+
+    set_link(qts, false);
+    g_assert_false(qtest_get_irq(qts, INO_NIC));
+    g_assert_cmphex(hme_read(qts, SEB_STAT) & STAT_MIFIRQ, ==, 0);
+    set_link(qts, true);
+    g_assert_false(qtest_get_irq(qts, INO_NIC));
+    teardown(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -304,6 +360,10 @@ int main(int argc, char **argv)
                    test_no_rx_after_reset);
     qtest_add_func("sun4u-sunhme-reset/reset-drops-status",
                    test_reset_drops_status);
+    qtest_add_func("sun4u-sunhme-reset/link-change-mif-irq",
+                   test_link_change_mif_irq);
+    qtest_add_func("sun4u-sunhme-reset/link-change-masked",
+                   test_link_change_masked);
 
     return g_test_run();
 }
