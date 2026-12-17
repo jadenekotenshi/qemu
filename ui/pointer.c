@@ -40,6 +40,8 @@
 #include "trace.h"
 
 #define POINTER_HOME_PACKET     100     /* counts per homing packet */
+#define POINTER_HOME_TAKEN_MS   10000   /* the guest may read them slowly */
+#define POINTER_STEP_TAKEN_MS   200     /* ... and a step */
 #define POINTER_HOME_ROUNDS     8       /* closed loop: homing rounds at most */
 #define POINTER_STALE_MS        10000
 #define POINTER_LOOP_CAP        40      /* largest closed-loop move */
@@ -909,6 +911,18 @@ static int clamp_step(int d, int cap)
     return MAX(-cap, MIN(cap, d));
 }
 
+/*
+ * One step of a move that lemu counts on.  An ADB mouse that gets two
+ * steps between the guest's polls passes them on as one, and a guest
+ * that speeds up big steps (A/UX) moves that one further: so the next
+ * step waits until the guest has this one.
+ */
+static void pointer_add_step(QemuInputBatch *b, int sx, int sy)
+{
+    qemu_input_batch_move(b, INPUT_EVENT_KIND_REL, sx, sy);
+    qemu_input_batch_taken(b, POINTER_STEP_TAKEN_MS);
+}
+
 /* Push toward a corner, twice the screen for a guest moving @gain px/count */
 static void pointer_add_homing(QemuInputBatch *b, int w, int h,
                                int dir, double gain, int delay_ms)
@@ -923,6 +937,11 @@ static void pointer_add_homing(QemuInputBatch *b, int w, int h,
                               dir * POINTER_HOME_PACKET);
         qemu_input_batch_delay(b, delay_ms);
     }
+    /*
+     * An ADB mouse gives the guest 63 counts a poll: the next steps
+     * would take from what it still holds, and be lost at the corner
+     */
+    qemu_input_batch_taken(b, POINTER_HOME_TAKEN_MS);
 }
 
 static void pointer_add_abs(QemuInputBatch *b, int x, int y, int w, int h)
@@ -2686,7 +2705,7 @@ pointer_co_nudge(QemuInputCtx *ctx, QemuConsole *con, int dx, int dy,
         int sx = clamp_step(dx, POINTER_WIGGLE_STEP);
         int sy = clamp_step(dy, POINTER_WIGGLE_STEP);
 
-        qemu_input_batch_move(b, INPUT_EVENT_KIND_REL, sx, sy);
+        pointer_add_step(b, sx, sy);
         dx -= sx;
         dy -= sy;
         if (dx || dy) {
@@ -2979,7 +2998,7 @@ static bool coroutine_fn pointer_co_cal_move(QemuPointer *p,
     int i;
 
     for (i = 0; i < n / step; i++) {
-        qemu_input_batch_move(b, INPUT_EVENT_KIND_REL, step, step);
+        pointer_add_step(b, step, step);
         qemu_input_batch_delay(b, o->step_delay_ms);
     }
     qemu_input_batch_delay(b, POINTER_SETTLE_MS);
@@ -4441,7 +4460,7 @@ static bool coroutine_fn pointer_co_open_loop(QemuPointer *p,
         int sx = clamp_step(nx, step);
         int sy = clamp_step(ny, step);
 
-        qemu_input_batch_move(b, INPUT_EVENT_KIND_REL, sx, sy);
+        pointer_add_step(b, sx, sy);
         nx -= sx;
         ny -= sy;
         pointer_add_note(b, x - nx * gx, y - ny * gy, w, h);
@@ -4602,7 +4621,7 @@ static bool coroutine_fn pointer_co_check(QemuPointer *p, QemuInputCtx *ctx,
             int sx = clamp_step(nx, step);
             int sy = clamp_step(ny, step);
 
-            qemu_input_batch_move(b, INPUT_EVENT_KIND_REL, sx, sy);
+            pointer_add_step(b, sx, sy);
             nx -= sx;
             ny -= sy;
             pointer_add_note(b, fx + (pnx - nx) * gx, fy + (pny - ny) * gy,
@@ -4917,7 +4936,7 @@ static int coroutine_fn pointer_co_learn_hot(QemuPointer *p, QemuInputCtx *ctx,
             break;
         }
         b = qemu_input_batch_new(p->con);
-        qemu_input_batch_move(b, INPUT_EVENT_KIND_REL, sx, sy);
+        pointer_add_step(b, sx, sy);
         if (!qemu_input_co_run(ctx, b, errp)) {
             return -1;
         }
@@ -5144,7 +5163,7 @@ static bool coroutine_fn pointer_co_closed_loop(QemuPointer *p,
             sy = clamp_step(dy, capy);
         }
         b = qemu_input_batch_new(p->con);
-        qemu_input_batch_move(b, INPUT_EVENT_KIND_REL, sx, sy);
+        pointer_add_step(b, sx, sy);
         tick_end = qemu_clock_get_ms(QEMU_CLOCK_REALTIME) +
                    POINTER_GLIDE_TICK_MS;
         if (!qemu_input_co_run(ctx, b, errp)) {
@@ -5350,7 +5369,7 @@ bool coroutine_fn qemu_pointer_co_move_by(QemuConsole *con, QemuInputCtx *ctx,
             int sx = clamp_step(nx, step);
             int sy = clamp_step(ny, step);
 
-            qemu_input_batch_move(b, INPUT_EVENT_KIND_REL, sx, sy);
+            pointer_add_step(b, sx, sy);
             qemu_input_batch_delay(b, o->step_delay_ms);
             nx -= sx;
             ny -= sy;
@@ -5375,7 +5394,7 @@ bool coroutine_fn qemu_pointer_co_move_by(QemuConsole *con, QemuInputCtx *ctx,
         int sx = clamp_step(nx, step);
         int sy = clamp_step(ny, step);
 
-        qemu_input_batch_move(b, INPUT_EVENT_KIND_REL, sx, sy);
+        pointer_add_step(b, sx, sy);
         qemu_input_batch_delay(b, o->step_delay_ms);
         nx -= sx;
         ny -= sy;
