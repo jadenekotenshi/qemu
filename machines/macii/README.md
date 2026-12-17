@@ -43,8 +43,8 @@ Macintosh model").
   the lemu MCP's `serial-run`. Answer `TERM = (vt100)` with Return.
 - Text console: in the login window, Options > Change Session Type
   (Cmd-S). Tab, Tab and the arrows pick Console Emulator; Return twice.
-- Mouse: A/UX speeds up big mouse steps. With the lemu MCP tools, move
-  with `step-px 1`.
+- Mouse: A/UX speeds up steps of 4 counts. The lemu MCP tools find that
+  on the first move (about 15 s) and use steps of 2.
 
 ## The 5380 (hw/m68k/macii-scsi.c)
 
