@@ -4861,6 +4861,7 @@ struct McpRun {
     McpExcpSeen excp;
     bool late;                  /* hits as the time ran out */
     uint64_t dev_more;          /* accesses no hit took, after the last */
+    bool echo;                  /* a CPU's own stop may still come */
     McpRunResult result;
 };
 
@@ -4917,6 +4918,7 @@ static int mcp_run_dev(McpRun *r)
                                                   : NULL;
         McpWatchSeen seen = { 0 };
 
+        r->echo |= w[i].from == DEV_FROM_CPU;
         cpu = cpu ? cpu : b->only ? b->only : b->wcpu;
         if (r->n_hits >= r->limit) {
             r->dev_more++;
@@ -5148,6 +5150,16 @@ static void coroutine_fn mcp_run(McpRun *r)
         }
         /* devices' writes that the condition left out: go on */
         if (r->n_hits == before && !looked) {
+            /*
+             * A CPU's access to a watched register asks for two stops:
+             * the main loop's, and the CPU's own at the end of its block
+             * of code.  The second may come after the run started the
+             * VM again, with nothing new: go on, once.
+             */
+            if (r->echo && runstate_check(RUN_STATE_DEBUG)) {
+                r->echo = false;
+                continue;
+            }
             r->at = NULL;
             r->result = RUN_STOPPED;
             break;
