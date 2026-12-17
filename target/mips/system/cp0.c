@@ -79,6 +79,10 @@ void cpu_mips_store_status(CPUMIPSState *env, target_ulong val)
     }
 
     env->CP0_Status = (old & ~mask) | (val & mask);
+    if ((env->insn_flags & INSN_R3000) &&
+        (old & ~env->CP0_Status & (1 << R3000St_IsC))) {
+        r3000_cache_unisolate(env_archcpu(env));
+    }
 #if defined(TARGET_MIPS64)
     if ((env->CP0_Status ^ old) & (old & (7 << CP0St_UX)) &&
         env->tlb_has_xaddr) {

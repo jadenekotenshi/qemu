@@ -112,3 +112,4 @@ config MIPS_RX2030
     bool
     default y
     depends on MIPS && TARGET_BIG_ENDIAN
+    select UNIMP

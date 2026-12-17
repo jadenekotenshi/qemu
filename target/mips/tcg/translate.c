@@ -5157,12 +5157,24 @@ static inline void gen_mfc0_unimplemented(DisasContext *ctx, TCGv arg)
     }
 }
 
+/*
+ * The R2000/R3000 has Index, Random, EntryLo, Context, BadVAddr, EntryHi,
+ * Status, Cause, EPC and PRId.
+ */
+static bool r3000_has_cp0_reg(DisasContext *ctx, int reg)
+{
+    return !(ctx->insn_flags & INSN_R3000) || ((1u << reg) & 0xf517);
+}
+
 static void gen_mfc0(DisasContext *ctx, TCGv arg, int reg, int sel)
 {
     const char *register_name = "invalid";
 
     if (sel != 0) {
         check_insn(ctx, ISA_MIPS_R1);
+    }
+    if (!r3000_has_cp0_reg(ctx, reg)) {
+        goto cp0_unimplemented;
     }
 
     switch (reg) {
@@ -5200,7 +5212,12 @@ static void gen_mfc0(DisasContext *ctx, TCGv arg, int reg, int sel)
         switch (sel) {
         case CP0_REG01__RANDOM:
             CP0_CHECK(!(ctx->insn_flags & ISA_MIPS_R6));
-            gen_helper_mfc0_random(arg, tcg_env);
+            if (ctx->insn_flags & INSN_R3000) {
+                gen_helper_r3k_mfc0_random(arg, tcg_env,
+                                tcg_constant_i32(ctx->base.num_insns));
+            } else {
+                gen_helper_mfc0_random(arg, tcg_env);
+            }
             register_name = "Random";
             break;
         case CP0_REG01__VPECONTROL:
@@ -5921,6 +5938,10 @@ static void gen_mtc0(DisasContext *ctx, TCGv arg, int reg, int sel)
     }
 
     icount = translator_io_start(&ctx->base);
+
+    if (!r3000_has_cp0_reg(ctx, reg)) {
+        goto cp0_unimplemented;
+    }
 
     switch (reg) {
     case CP0_REGISTER_00:
@@ -8672,6 +8693,23 @@ static void gen_cp0(CPUMIPSState *env, DisasContext *ctx, uint32_t opc,
             goto die;
         }
         gen_helper_tlbr(tcg_env);
+        break;
+    case OPC_RFE:
+        opn = "rfe";
+        if (!(ctx->insn_flags & INSN_R3000)) {
+            goto die;
+        }
+        save_cpu_state(ctx, 1);
+        gen_helper_rfe(tcg_env);
+        /*
+         * The mode may change. RFE is usually in the delay slot of a JR,
+         * which ends the TB anyway; DISAS_EXIT makes the branch keep the
+         * new hflags.
+         */
+        if (!(ctx->hflags & MIPS_HFLAG_BMASK)) {
+            gen_save_pc(ctx->base.pc_next + 4);
+        }
+        ctx->base.is_jmp = DISAS_EXIT;
         break;
     case OPC_ERET: /* OPC_ERETNC */
         if ((ctx->insn_flags & ISA_MIPS_R6) &&
@@ -14485,6 +14523,22 @@ static bool decode_opc_legacy(CPUMIPSState *env, DisasContext *ctx)
     case OPC_CP0:
         check_cp0_enabled(ctx);
         op1 = MASK_CP0(ctx->opcode);
+        if (op1 == OPC_MFTR && (ctx->insn_flags & INSN_R3000)) {
+            /*
+             * BC0F/BC0T: CpCond0 tells that the write buffer is empty.
+             * There is no write buffer here, so it is always true.
+             */
+            int32_t offset = (int16_t)ctx->opcode * 4;
+
+            if (rt == 0) {
+                gen_compute_branch(ctx, OPC_BNE, 4, 0, 0, offset, 4);
+            } else if (rt == 1) {
+                gen_compute_branch(ctx, OPC_BEQ, 4, 0, 0, offset, 4);
+            } else {
+                gen_reserved_instruction(ctx);
+            }
+            break;
+        }
         switch (op1) {
         case OPC_MFC0:
         case OPC_MTC0:
@@ -15098,6 +15152,12 @@ static void decode_opc(CPUMIPSState *env, DisasContext *ctx)
 
     ctx->opcode = translator_ldl_end(env, &ctx->base, ctx->base.pc_next,
                                      mo_endian(ctx));
+#if !defined(CONFIG_USER_ONLY)
+    if (ctx->insn_flags & INSN_R3000) {
+        ctx->opcode = r3000_icache_fetch(env_archcpu(env), ctx->base.pc_next,
+                                         ctx->opcode);
+    }
+#endif
 
     /* Transition to the auto-generated decoder.  */
 
@@ -15181,7 +15241,7 @@ static void mips_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
 #ifdef CONFIG_USER_ONLY
         ctx->mem_idx = MIPS_HFLAG_UM;
 #else
-        ctx->mem_idx = hflags_mmu_index(ctx->hflags);
+        ctx->mem_idx = mips_data_mmu_index(env, ctx->hflags);
 #endif
     ctx->default_tcg_memop_mask = (!(ctx->insn_flags & ISA_NANOMIPS32) &&
                                   (ctx->insn_flags & (ISA_MIPS_R6 |

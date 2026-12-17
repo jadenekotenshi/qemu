@@ -161,6 +161,10 @@ struct CPUMIPSTLBContext {
 };
 
 void sync_c0_status(const CPUMIPSState *env, CPUMIPSState *cpu, int tc);
+void r3000_cache_init(MIPSCPU *cpu);
+void r3000_cache_reset(MIPSCPU *cpu);
+void r3000_cache_unisolate(MIPSCPU *cpu);
+uint32_t r3000_icache_fetch(MIPSCPU *cpu, target_ulong pc, uint32_t insn);
 void cpu_mips_store_status(CPUMIPSState *env, target_ulong val);
 void cpu_mips_store_cause(CPUMIPSState *env, target_ulong val);
 
@@ -168,6 +172,9 @@ extern const VMStateDescription vmstate_mips_cpu;
 
 static inline bool cpu_mips_hw_interrupts_enabled(const CPUMIPSState *env)
 {
+    if (env->insn_flags & INSN_R3000) {
+        return env->CP0_Status & (1 << R3000St_IEc);
+    }
     return (env->CP0_Status & (1 << CP0St_IE)) &&
         !(env->CP0_Status & (1 << CP0St_EXL)) &&
         !(env->CP0_Status & (1 << CP0St_ERL)) &&
@@ -314,15 +321,25 @@ static inline void compute_hflags(CPUMIPSState *env)
                      MIPS_HFLAG_F64 | MIPS_HFLAG_FPU | MIPS_HFLAG_KSU |
                      MIPS_HFLAG_AWRAP | MIPS_HFLAG_DSP | MIPS_HFLAG_DSP_R2 |
                      MIPS_HFLAG_DSP_R3 | MIPS_HFLAG_SBRI | MIPS_HFLAG_MSA |
-                     MIPS_HFLAG_FRE | MIPS_HFLAG_ELPA | MIPS_HFLAG_ERL);
-    if (env->CP0_Status & (1 << CP0St_ERL)) {
-        env->hflags |= MIPS_HFLAG_ERL;
-    }
-    if (!(env->CP0_Status & (1 << CP0St_EXL)) &&
-        !(env->CP0_Status & (1 << CP0St_ERL)) &&
-        !(env->hflags & MIPS_HFLAG_DM)) {
-        env->hflags |= (env->CP0_Status >> CP0St_KSU) &
-                       MIPS_HFLAG_KSU;
+                     MIPS_HFLAG_FRE | MIPS_HFLAG_ELPA | MIPS_HFLAG_ERL |
+                     MIPS_HFLAG_ISC);
+    if (env->insn_flags & INSN_R3000) {
+        /* KUc is the mode; there is no EXL or ERL */
+        if (env->CP0_Status & (1 << R3000St_KUc)) {
+            env->hflags |= MIPS_HFLAG_UM;
+        } else if (env->CP0_Status & (1 << R3000St_IsC)) {
+            env->hflags |= MIPS_HFLAG_ISC;
+        }
+    } else {
+        if (env->CP0_Status & (1 << CP0St_ERL)) {
+            env->hflags |= MIPS_HFLAG_ERL;
+        }
+        if (!(env->CP0_Status & (1 << CP0St_EXL)) &&
+            !(env->CP0_Status & (1 << CP0St_ERL)) &&
+            !(env->hflags & MIPS_HFLAG_DM)) {
+            env->hflags |= (env->CP0_Status >> CP0St_KSU) &
+                           MIPS_HFLAG_KSU;
+        }
     }
 #if defined(TARGET_MIPS64)
     if ((env->insn_flags & ISA_MIPS3) &&

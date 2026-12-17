@@ -68,7 +68,7 @@ static void debug_post_eret(CPUMIPSState *env)
         if (env->hflags & MIPS_HFLAG_DM) {
             qemu_log(" DEPC " TARGET_FMT_lx, env->CP0_DEPC);
         }
-        switch (mips_env_mmu_index(env)) {
+        switch (mips_mmu_index_mode(mips_env_mmu_index(env))) {
         case 3:
             qemu_log(", ERL\n");
             break;
@@ -120,6 +120,14 @@ void HELPER(eret)(CPUMIPSState *env)
     exception_return(env);
     env->CP0_LLAddr = 1;
     env->lladdr = 1;
+}
+
+/* R2000/R3000: pop the KU/IE stack in Status bits 5:0 */
+void HELPER(rfe)(CPUMIPSState *env)
+{
+    env->CP0_Status = (env->CP0_Status & ~0xf) |
+                      ((env->CP0_Status >> 2) & 0xf);
+    compute_hflags(env);
 }
 
 void HELPER(eretnc)(CPUMIPSState *env)

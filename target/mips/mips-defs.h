@@ -41,6 +41,8 @@
 #define INSN_LOONGSON2F   0x0000080000000000ULL
 #define INSN_LOONGSON3A   0x0000100000000000ULL
 #define INSN_OCTEON       0x0000200000000000ULL
+/* R2000/R3000: R3000 TLB, KU/IE status stack, RFE, BC0F, isolated caches */
+#define INSN_R3000        0x0000400000000000ULL
 /*
  *   bits 52-63: vendor-specific ASEs
  */

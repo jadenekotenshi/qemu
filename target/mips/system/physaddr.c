@@ -118,6 +118,8 @@ int get_physical_address(const CPUMIPSState *env, hwaddr *physical,
                          int *prot, target_ulong real_address,
                          MMUAccessType access_type, int mmu_idx)
 {
+    /* R3000 cache models */
+    mmu_idx = mips_mmu_index_mode(mmu_idx);
     /* User mode can only access useg/xuseg */
 #if defined(TARGET_MIPS64)
     int user_mode = mmu_idx == MIPS_HFLAG_UM;

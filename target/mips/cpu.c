@@ -367,6 +367,12 @@ static void mips_cpu_reset_hold(Object *obj, ResetType type)
     env->CP0_EntryHi_ASID_mask = (env->CP0_Config5 & (1 << CP0C5_MI)) ?
             0x0 : (env->CP0_Config4 & (1 << CP0C4_AE)) ? 0x3ff : 0xff;
     env->CP0_Status = (1 << CP0St_BEV) | (1 << CP0St_ERL);
+    if (env->insn_flags & INSN_R3000) {
+        /* ASID is EntryHi bits 11:6; no ERL, the KU/IE stack is cleared */
+        env->CP0_EntryHi_ASID_mask = 0xfc0;
+        env->CP0_Status = 1 << CP0St_BEV;
+        r3000_cache_reset(cpu);
+    }
     if (env->insn_flags & INSN_LOONGSON2F) {
         /* Loongson-2F has those bits hardcoded to 1 */
         env->CP0_Status |= (1 << CP0St_KX) | (1 << CP0St_SX) |
@@ -623,6 +629,11 @@ static void mips_cpu_realizefn(DeviceState *dev, Error **errp)
 #if defined(CONFIG_TCG) && !defined(CONFIG_USER_ONLY)
     mmu_init(env, env->cpu_model);
 #endif
+#if !defined(CONFIG_USER_ONLY)
+    if (env->cpu_model->insn_flags & INSN_R3000) {
+        r3000_cache_init(cpu);
+    }
+#endif
     fpu_init(env, env->cpu_model);
     mvp_init(env);
 
@@ -685,6 +696,10 @@ static const Property mips_cpu_properties[] = {
     DEFINE_PROP_BOOL("big-endian", MIPSCPU, is_big_endian, false),
     /* Match at once a Compare that Count passed before TCG wrote it */
     DEFINE_PROP_BOOL("late-compare", MIPSCPU, late_compare, false),
+#if !defined(CONFIG_USER_ONLY)
+    /* R2000/R3000: model the data cache, so that cached data can be stale */
+    DEFINE_PROP_BOOL("r3000-dcache", MIPSCPU, r3000_dcache, true),
+#endif
 };
 
 #ifdef CONFIG_TCG
@@ -692,7 +707,10 @@ static const Property mips_cpu_properties[] = {
 
 static int mips_cpu_mmu_index(CPUState *cs, bool ifunc)
 {
-    return mips_env_mmu_index(cpu_env(cs));
+    int idx = mips_env_mmu_index(cpu_env(cs));
+
+    /* R3000 cache models take loads and stores, not fetches */
+    return ifunc ? mips_mmu_index_mode(idx) : idx;
 }
 
 static TCGTBCPUState mips_get_tb_cpu_state(CPUState *cs)

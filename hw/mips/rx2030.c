@@ -5,8 +5,8 @@
  * NEC V50 I/O processor (rx2030_iop.c) that runs all the I/O. The RS2030
  * is the same board with a 1280x1024 graphics board, keyboard and mouse.
  *
- * Work in progress: the V50 runs its firmware and power-on tests, but
- * there is no R2000 CPU model yet, so the R2000 stays in reset.
+ * The R2000 stays in reset until the IOP has run its power-on tests and
+ * copied the R2000 PROM into RAM.
  *
  * R2000 physical memory:
  *   00000000-00ffffff  RAM
@@ -30,6 +30,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-properties-system.h"
 #include "hw/core/sysbus.h"
+#include "hw/misc/unimp.h"
 #include "system/address-spaces.h"
 #include "system/qtest.h"
 #include "system/reset.h"
@@ -38,6 +39,7 @@
 
 #include "rx2030_iop.h"
 
+#define RX2030_VIDEO_BASE   0x01000000
 #define RX2030_CMDREG_BASE  0x02000000
 #define RX2030_PROM_BASE    0x1fc00000
 
@@ -59,17 +61,19 @@ static void rx2030_cpu_reset(void *opaque)
     cpu_reset(CPU(cpu));
 }
 
+static void rx2030_r2000_run(CPUState *cs, run_on_cpu_data data)
+{
+    cpu_reset(cs);
+    cs->halted = data.host_int;
+}
+
 /* the IOP holds the R2000 in reset (level 1) or lets it run (level 0) */
 static void rx2030_r2000_reset(void *opaque, int n, int level)
 {
     RX2030MachineState *rms = opaque;
 
-    if (level) {
-        CPU(rms->cpu)->halted = 1;
-        return;
-    }
-    warn_report_once("rc2030: the I/O processor started the R2000, but LEMU "
-                     "has no R2000 CPU model yet, so it stays stopped");
+    async_run_on_cpu(CPU(rms->cpu), rx2030_r2000_run,
+                     RUN_ON_CPU_HOST_INT(!!level));
 }
 
 static void rx2030_init(MachineState *machine)
@@ -96,8 +100,8 @@ static void rx2030_init(MachineState *machine)
     rms->cpu = mips_cpu_create_with_clock(machine->cpu_type, cpuclk, true);
     CPU(rms->cpu)->start_powered_off = true;
     qemu_register_reset(rx2030_cpu_reset, rms->cpu);
+    /* no Count/Compare timer: the R2000 has none */
     cpu_mips_irq_init_cpu(rms->cpu);
-    cpu_mips_clock_init(rms->cpu);
     env = &rms->cpu->env;
 
     memory_region_add_subregion(sysmem, 0, machine->ram);
@@ -122,7 +126,16 @@ static void rx2030_init(MachineState *machine)
     sysbus_realize_and_unref(sbd, &error_fatal);
     sysbus_mmio_map(sbd, 0, RX2030_CMDREG_BASE);
 
-    /* R2000 interrupt n is CPU interrupt input n + 2 (Cause.IP) */
+    /*
+     * The RS2030 video board (frame buffer, Bt458) sits here. Without it
+     * the bus ignores writes, and the PROM writes there all the same.
+     */
+    create_unimplemented_device("rx2030.video", RX2030_VIDEO_BASE, 16 * MiB);
+
+    /*
+     * R2000 interrupt n is CPU interrupt input n + 2 (Cause.IP).
+     * Interrupt 3 is the R2010 FPU, interrupt 5 the RS2030 vertical blank.
+     */
     for (i = 0; i < ARRAY_SIZE(r2k_int); i++) {
         qdev_connect_gpio_out_named(iop, "r2000-irq", i,
                                     env->irq[2 + r2k_int[i]]);
@@ -149,10 +162,9 @@ static void rc2030_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
 
-    mc->desc = "MIPS RC2030 (work in progress: I/O processor only)";
+    mc->desc = "MIPS RC2030 (work in progress)";
     mc->init = rx2030_init;
-    /* placeholder until there is an R2000 model; it never runs */
-    mc->default_cpu_type = MIPS_CPU_TYPE_NAME("4Kc");
+    mc->default_cpu_type = MIPS_CPU_TYPE_NAME("R2000");
     mc->default_ram_size = 16 * MiB;
     mc->default_ram_id = "rx2030.ram";
     mc->no_parallel = 1;
