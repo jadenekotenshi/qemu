@@ -242,10 +242,13 @@ typedef struct Sun4uIdprom {
     Notifier machine_done;
     Nvram *nvram;
     const char *nic_model;
+    /* the board's NIC that sun4u_init() added with no netdev, or NULL */
+    NICState *spare_nic;
 } Sun4uIdprom;
 
 typedef struct Sun4uNicSearch {
     const char *model;
+    NICState *skip;
     NICState *nic;
 } Sun4uNicSearch;
 
@@ -253,17 +256,27 @@ static void sun4u_find_nic(NICState *nic, void *opaque)
 {
     Sun4uNicSearch *search = opaque;
 
+    if (nic == search->skip) {
+        return;
+    }
     if (!search->nic && (!search->model ||
                          !strcmp(qemu_get_queue(nic)->model, search->model))) {
         search->nic = nic;
     }
 }
 
+/* The NIC created last */
+static void sun4u_last_nic(NICState *nic, void *opaque)
+{
+    *(NICState **)opaque = nic;
+}
+
 static void sun4u_idprom_machine_done(Notifier *notifier, void *data)
 {
     Sun4uIdprom *idprom = container_of(notifier, Sun4uIdprom, machine_done);
     NvramClass *k = NVRAM_GET_CLASS(idprom->nvram);
-    Sun4uNicSearch search = { .model = idprom->nic_model };
+    Sun4uNicSearch search = { .model = idprom->nic_model,
+                              .skip = idprom->spare_nic };
     struct Sun_nvram header;
     unsigned int i;
 
@@ -1379,6 +1392,7 @@ static void sun4uv_init(MemoryRegion *address_space_mem,
     NICInfo *nd;
     MACAddr macaddr;
     bool onboard_nic;
+    NICState *spare_nic;
     MemoryRegion *prom;
     bool obp;
 
@@ -1521,6 +1535,7 @@ static void sun4uv_init(MemoryRegion *address_space_mem,
 
     memset(&macaddr, 0, sizeof(MACAddr));
     onboard_nic = false;
+    spare_nic = NULL;
 
     nd = qemu_find_nic_info(mc->default_nic, true, NULL);
     if (nd) {
@@ -1531,6 +1546,23 @@ static void sun4uv_init(MemoryRegion *address_space_mem,
 
         memcpy(&macaddr, &nd->macaddr.a, sizeof(MACAddr));
         onboard_nic = true;
+    } else if (obp) {
+        /*
+         * The Ultra 5/10's hme is the second function of its PCIO, the
+         * ebus' chip: OpenBoot's net alias always names it
+         * (/pci@1f,0/pci@1,1/network@1,1), and FreeBSD's loader gives
+         * OpenBoot back the -1 of its finddevice as a phandle, which ends in
+         * "Memory Address not Aligned". Without a -net nic of the board's
+         * model the board gets one with no netdev (no cable), on the
+         * IDPROM's address; that address still comes from the first NIC
+         * of the machine (see sun4u_idprom_machine_done()).
+         */
+        qemu_macaddr_default_if_unset(&macaddr);
+        pci_dev = pci_new_multifunction(PCI_DEVFN(1, 1), mc->default_nic);
+        dev = &pci_dev->qdev;
+        qdev_prop_set_macaddr(dev, "mac", macaddr.a);
+        pci_realize_and_unref(pci_dev, pci_busA, &error_fatal);
+        qemu_foreach_nic(sun4u_last_nic, &spare_nic);
     }
     pci_init_nic_devices(pci_busB, mc->default_nic);
 
@@ -1624,6 +1656,7 @@ static void sun4uv_init(MemoryRegion *address_space_mem,
 
         idprom->nvram = nvram;
         idprom->nic_model = mc->default_nic;
+        idprom->spare_nic = spare_nic;
         idprom->machine_done.notify = sun4u_idprom_machine_done;
         qemu_add_machine_init_done_notifier(&idprom->machine_done);
     }
