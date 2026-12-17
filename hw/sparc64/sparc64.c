@@ -66,7 +66,14 @@ void sparc64_cpu_set_ivec_irq(void *opaque, int irq, int level)
             cpu_interrupt(cs, CPU_INTERRUPT_HARD);
         }
     } else {
-        if (env->ivec_status & 0x20) {
+        /*
+         * The sabre withdraws the vector when the guest clears or disables
+         * its interrupt. Drop it only if it is the one waiting in the
+         * receive register: the sabre keeps an interrupt pending after the
+         * guest took its vector, and the next vector may be waiting there
+         * by the time the guest clears the earlier one.
+         */
+        if ((env->ivec_status & 0x20) && (env->ivec_data[0] & 0x3f) == irq) {
             trace_sparc64_cpu_ivec_lower_irq(irq);
             cs = CPU(cpu);
             env->ivec_status &= ~0x20;
@@ -362,6 +369,8 @@ SPARCCPU *sparc64_cpu_create(const char *cpu_type)
     cpu = SPARC_CPU(object_new(cpu_type));
     qdev_init_gpio_in_named(DEVICE(cpu), sparc64_cpu_set_ivec_irq,
                             "ivec-irq", IVEC_MAX);
+    qdev_init_gpio_out_named(DEVICE(cpu), &cpu->env.ivec_taken,
+                             "ivec-taken", 1);
     qdev_realize(DEVICE(cpu), NULL, &error_fatal);
     env = &cpu->env;
 

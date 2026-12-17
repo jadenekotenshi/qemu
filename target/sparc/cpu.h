@@ -723,6 +723,11 @@ struct CPUArchState {
     int64_t idle_halt_since;    /* when the loop first found no work */
     int64_t idle_halt_last;     /* when the loop last found no work */
     bool idle_halted;           /* halted there (SPARC64_IDLE_NO_POLL) */
+    /*
+     * Pulsed when the guest takes the interrupt vector (clears BUSY in the
+     * interrupt receive register): on sun4u the sabre may send the next
+     */
+    qemu_irq ivec_taken;
 #endif
 /* What helper_sparc64_idle() is told about the kernel (sparc64_idle.c) */
 #define SPARC64_IDLE_TL1        1   /* it runs its idle loop at TL 1 */

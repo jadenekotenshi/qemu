@@ -1404,6 +1404,9 @@ static void sun4uv_init(MemoryRegion *address_space_mem,
         qdev_connect_gpio_out_named(DEVICE(sabre), "ivec-irq", i,
             qdev_get_gpio_in_named(DEVICE(cpu), "ivec-irq", i));
     }
+    /* The guest took the vector: the sabre may send the next one */
+    qdev_connect_gpio_out_named(DEVICE(cpu), "ivec-taken", 0,
+        qdev_get_gpio_in_named(DEVICE(sabre), "ivec-taken", 0));
 
     pci_bus = PCI_HOST_BRIDGE(sabre)->bus;
     if (obp) {
