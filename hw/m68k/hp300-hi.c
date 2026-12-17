@@ -978,10 +978,10 @@ static void hi_input_event(DeviceState *dev, QemuConsole *src,
             b = 0;
             break;
         case INPUT_BUTTON_RIGHT:
-            b = 1;
+            b = 2;
             break;
         case INPUT_BUTTON_MIDDLE:
-            b = 2;
+            b = 1;
             break;
         default:
             return;
