@@ -34,8 +34,8 @@ It emulates **old computers**, and it is made to be used **with AI agents**.
 ## Machines
 
 Each guest links to its `run.sh`, which shows the QEMU options it needs.
-Windows NT 3.1 on the PC and HP-UX 11i v1 on the C3700 have no kit, so
-their `run.sh` is an example.
+Windows NT 3.1 on the PC, HP-UX 11i v1 on the C3700 and A/UX 2.0 on the
+Mac IIx have no kit, so their `run.sh` is an example.
 
 | Machine | Guests |
 |---|---|
@@ -61,6 +61,7 @@ their `run.sh` is an example.
 | HP Integrity rx2660 (Itanium 2) | [HP-UX 11i v3](machines/ia64/hpux1131/run.sh), [OpenVMS 8.4](machines/ia64/vms84/run.sh) |
 | Itanium 2 virtual PC (itanium2-vpc) | [Windows Server 2003](machines/ia64/w2k3/run.sh), [Windows Server 2008](machines/ia64/w2k8/run.sh) |
 | Atari TT030 (68030) | [Atari System V 1.1-06](machines/ataritt/asv/run.sh) |
+| Apple Macintosh IIx (68030) | [A/UX 2.0](machines/macii/aux20/run.sh) |
 | Apple Quadra 800 (68040) | [A/UX 3.1.1](machines/q800/aux311/run.sh), [MachTen 2.3](machines/q800/machten23/run.sh) |
 | Apple Power Mac G4 (mac99) | [Power MachTen 4.1.4](machines/mac99/machten414/run.sh) |
 | NeXT Computer (68030) | [NeXTSTEP 0.8](machines/next/ns08computer/run.sh), [0.9](machines/next/ns09computer/run.sh), [1.0](machines/next/ns10computer/run.sh), [1.0a](machines/next/ns10acomputer/run.sh), [2.2](machines/next/ns22computer/run.sh) |
