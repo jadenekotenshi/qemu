@@ -1146,9 +1146,18 @@ static int pointer_moved_score(const PointerDiff *d, int x0, int y0,
             for (y = MAX(y0, -dy); y <= y1 && y + dy < d->h; y++) {
                 for (x = MAX(x0, -dx); x <= x1 && x + dx < d->w; x++) {
                     uint32_t old = pointer_old(d, x, y);
+                    uint32_t to = pointer_new(d, x + dx, y + dy);
 
+                    /*
+                     * It counts where it went only if that changed: on a
+                     * two-colour checkerboard (a Mac's grey desktop) a
+                     * pixel that changed is the colour of its neighbour
+                     * on the plain screen, so an odd shift would fit
+                     * every one
+                     */
                     if (old != pointer_new(d, x, y)) {
-                        n += old == pointer_new(d, x + dx, y + dy) ? 1 : -1;
+                        n += old != to ? -1 :
+                             pointer_old(d, x + dx, y + dy) != to;
                     }
                 }
             }

@@ -1346,9 +1346,10 @@ static void test_pointer_ruler(void)
 /*
  * An arrow on a dithered desktop, as X draws it on a one-bit screen: only
  * about half of its pixels differ from the desktop, but it is not
- * symmetric, so pointer-locate must give its tip, not its middle
+ * symmetric, so pointer-locate must give its tip, not its middle.  The
+ * guest moves the pointer @gain px a count.
  */
-static void test_pointer_arrow(void)
+static void pointer_arrow(double gain)
 {
     FakeGuest g;
     g_autofree uint32_t *rows = g_new(uint32_t, SCR_W * SCR_H);
@@ -1356,7 +1357,7 @@ static void test_pointer_arrow(void)
     const char *summary;
     int x, y;
 
-    fake_init(&g, 1, 0);
+    fake_init(&g, gain, 0);
     g.arrow = true;
     for (y = 0; y < SCR_H; y++) {
         for (x = 0; x < SCR_W; x++) {
@@ -1375,6 +1376,22 @@ static void test_pointer_arrow(void)
     g_assert_cmpint(abs((int)qdict_get_int(ptr, "y") - g.y), <=, 1);
     qobject_unref(rsp);
     screen_free(&g.s);
+}
+
+static void test_pointer_arrow(void)
+{
+    pointer_arrow(1);
+}
+
+/*
+ * The same, where the look's wiggle moves the arrow further than it is
+ * big, as on A/UX, which speeds up steps of 4 counts: the screen moved
+ * by an odd number of pixels is the inverse of a two-colour
+ * checkerboard, so every pixel that changed also fits such a move
+ */
+static void test_pointer_arrow_far(void)
+{
+    pointer_arrow(2);
 }
 
 /*
@@ -7102,6 +7119,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/lossy", test_pointer_lossy);
     qtest_add_func("/mcp/pointer/ruler", test_pointer_ruler);
     qtest_add_func("/mcp/pointer/arrow", test_pointer_arrow);
+    qtest_add_func("/mcp/pointer/arrow-far", test_pointer_arrow_far);
     qtest_add_func("/mcp/pointer/rarrow", test_pointer_rarrow);
     qtest_add_func("/mcp/pointer/corner", test_pointer_corner);
     qtest_add_func("/mcp/pointer/xcur", test_pointer_xcur);
