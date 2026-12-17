@@ -28,6 +28,13 @@
  * RAM (the IOMMU is off, so DMA addresses are physical). Frames come in on
  * a socket netdev. The sabre's requests go to the test.
  *
+ * With Sun's OpenBoot the sabre gives the PCI devices the INOs of an Ultra
+ * 5/10 (its ultra5-irqs): device n of pciB has INO 0x10 + (n - 1) * 4, so
+ * the NIC goes in slot 1 for INO 0x10. Each INO keeps its own state there
+ * too: a request that waits for another INO's clear is sent after it. A
+ * PROM file that starts with OpenBoot's magic turns this on; the CPU never
+ * runs it.
+ *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
@@ -46,10 +53,15 @@
 #define INO_NIC         0x10
 #define PCI_IMR_SLOT4   (SABRE_CONFIG + 0xc00 + 4 * 8 + 4)
 #define PCI_CLR_NIC     (SABRE_CONFIG + 0x1400 + INO_NIC * 8 + 4)
+/* ino 0x20: the IDE controller, an OBIO interrupt */
+#define INO_HDD         0x20
+#define OBIO_IMR_HDD    (SABRE_CONFIG + 0x1004)
+#define OBIO_CLR_HDD    (SABRE_CONFIG + 0x1804)
 
 #define DEVFN_SIMBA_B   0x08                /* 00:01.0 */
 #define BUS_B           2
 #define DEVFN_HME       0x00                /* 02:00.0 */
+#define DEVFN_HME_U5    0x08                /* 02:01.0 with ultra5-irqs */
 #define HME_BAR         0x100000            /* in the bridge's 1 MB window */
 #define HME             (PCI_MEM + HME_BAR)
 
@@ -78,6 +90,8 @@
 #define XD_LEN_MASK     0x3fff0000
 
 static int sock[2];
+static int hme_devfn;
+static char *obp_file;
 
 static uint64_t cfg_addr(int bus, int devfn, int reg)
 {
@@ -126,6 +140,8 @@ static uint32_t desc_status(QTestState *qts, int i)
     return le32_to_cpu(status);
 }
 
+static const char *sabre;
+
 static const char *find_sabre(QTestState *qts)
 {
     static char path[64];
@@ -161,17 +177,46 @@ static void give_ring(QTestState *qts)
     hme_write(qts, ERX_CFG, ERX_DMAENABLE);
 }
 
-static QTestState *setup(void)
+/*
+ * A PROM that the machine takes for Sun's OpenBoot (its magic, "OBMD"), so
+ * that it sets the sabre's ultra5-irqs. Under qtest the CPU doesn't run it.
+ */
+static char *make_obp_file(void)
+{
+    static const char magic[64] = "OBMD";
+    char *path = NULL;
+    int fd = g_file_open_tmp("sun4u-obp-XXXXXX.bin", &path, NULL);
+
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(write(fd, magic, sizeof(magic)), ==, sizeof(magic));
+    close(fd);
+    return path;
+}
+
+static QTestState *setup_layout(bool ultra5)
 {
     QTestState *qts;
 
     /* Not qemu_socketpair(): QEMU inherits sock[1], so no close-on-exec */
     g_assert_cmpint(socketpair(AF_UNIX, SOCK_STREAM, 0, sock), ==, 0);
-    /* OpenBIOS's interrupt numbers: Sun's OpenBoot has no slot 0 on pciB */
-    qts = qtest_initf("-machine sun4u -nodefaults -bios openbios-sparc64 "
-                      "-netdev socket,fd=%d,id=n0 "
-                      "-device sunhme,netdev=n0,bus=pciB,addr=0", sock[1]);
-    qtest_irq_intercept_out_named(qts, find_sabre(qts), "ivec-irq");
+    if (ultra5) {
+        /* Sun's OpenBoot: no slot 0 on pciB, slot 1 is INO 0x10 */
+        obp_file = make_obp_file();
+        hme_devfn = DEVFN_HME_U5;
+        qts = qtest_initf("-machine sun4u -nodefaults -bios %s "
+                          "-netdev socket,fd=%d,id=n0 "
+                          "-device sunhme,netdev=n0,bus=pciB,addr=1",
+                          obp_file, sock[1]);
+    } else {
+        /* OpenBIOS's interrupt numbers: slot 0 of pciB is INO 0x10 */
+        hme_devfn = DEVFN_HME;
+        qts = qtest_initf("-machine sun4u -nodefaults "
+                          "-bios openbios-sparc64 "
+                          "-netdev socket,fd=%d,id=n0 "
+                          "-device sunhme,netdev=n0,bus=pciB,addr=0", sock[1]);
+    }
+    sabre = find_sabre(qts);
+    qtest_irq_intercept_out_named(qts, sabre, "ivec-irq");
     qtest_writel(qts, PCI_IMR_SLOT4, IMR_ENABLED);
 
     /* Bus 2 behind 00:01.0, with a memory window at 1 MB */
@@ -181,9 +226,9 @@ static QTestState *setup(void)
     cfg_write(qts, 0, DEVFN_SIMBA_B, PCI_MEMORY_LIMIT, HME_BAR >> 16, 2);
     cfg_write(qts, 0, DEVFN_SIMBA_B, PCI_COMMAND,
               PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER, 2);
-    g_assert_cmphex(cfg_read(qts, BUS_B, DEVFN_HME, PCI_VENDOR_ID), ==, 0x8e);
-    cfg_write(qts, BUS_B, DEVFN_HME, PCI_BASE_ADDRESS_0, HME_BAR, 4);
-    cfg_write(qts, BUS_B, DEVFN_HME, PCI_COMMAND,
+    g_assert_cmphex(cfg_read(qts, BUS_B, hme_devfn, PCI_VENDOR_ID), ==, 0x8e);
+    cfg_write(qts, BUS_B, hme_devfn, PCI_BASE_ADDRESS_0, HME_BAR, 4);
+    cfg_write(qts, BUS_B, hme_devfn, PCI_COMMAND,
               PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER, 2);
 
     /* What the driver sets up: reset, ring, every interrupt, any frame */
@@ -196,11 +241,21 @@ static QTestState *setup(void)
     return qts;
 }
 
+static QTestState *setup(void)
+{
+    return setup_layout(false);
+}
+
 static void teardown(QTestState *qts)
 {
     qtest_quit(qts);
     close(sock[0]);
     close(sock[1]);
+    if (obp_file) {
+        unlink(obp_file);
+        g_free(obp_file);
+        obp_file = NULL;
+    }
 }
 
 /* A broadcast frame of len bytes on the wire (length-prefixed on the socket) */
@@ -351,6 +406,49 @@ static void test_link_change_masked(void)
     teardown(qts);
 }
 
+/* The CPU tells the sabre that the guest took the vector on its way */
+static void taken(QTestState *qts)
+{
+    qtest_set_irq_in(qts, sabre, "ivec-taken", 0, 1);
+    qtest_set_irq_in(qts, sabre, "ivec-taken", 0, 0);
+}
+
+/*
+ * With the Ultra 5/10's INOs: the NIC in slot 1 of pciB raises INO 0x10.
+ * While the IDE controller's request is outstanding and not yet taken,
+ * the NIC's link change waits; once the guest has taken the IDE vector the
+ * NIC's request goes, and the IDE request stays pending until its clear.
+ */
+static void test_ultra5_irqs(void)
+{
+    QTestState *qts = setup_layout(true);
+
+    hme_write(qts, MIF_IMASK, 0);
+    set_link(qts, false);
+    g_assert_true(qtest_get_irq(qts, INO_NIC));
+    taken(qts);
+    g_assert_cmphex(hme_read(qts, MIF_STAT), !=, 0);
+    g_assert_cmphex(handle(qts), ==, 0);
+
+    qtest_writel(qts, OBIO_IMR_HDD, IMR_ENABLED);
+    qtest_set_irq_in(qts, sabre, "pbm-irq", INO_HDD, 1);
+    g_assert_true(qtest_get_irq(qts, INO_HDD));
+    set_link(qts, true);
+    g_assert_false(qtest_get_irq(qts, INO_NIC));
+
+    taken(qts);
+    g_assert_true(qtest_get_irq(qts, INO_NIC));
+    taken(qts);
+    g_assert_cmphex(hme_read(qts, MIF_STAT), !=, 0);
+    g_assert_cmphex(handle(qts), ==, 0);
+
+    qtest_set_irq_in(qts, sabre, "pbm-irq", INO_HDD, 0);
+    qtest_writel(qts, OBIO_CLR_HDD, 0);
+    g_assert_false(qtest_get_irq(qts, INO_HDD));
+    g_assert_false(qtest_get_irq(qts, INO_NIC));
+    teardown(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -362,6 +460,7 @@ int main(int argc, char **argv)
                    test_reset_drops_status);
     qtest_add_func("sun4u-sunhme-reset/link-change-mif-irq",
                    test_link_change_mif_irq);
+    qtest_add_func("sun4u-sunhme-reset/ultra5-irqs", test_ultra5_irqs);
     qtest_add_func("sun4u-sunhme-reset/link-change-masked",
                    test_link_change_masked);
 
