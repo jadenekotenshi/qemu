@@ -223,6 +223,18 @@ static void sunhme_reset_rx(SunHMEState *s)
     s->sebregs[HME_SEBI_RESET] &= ~HME_SEB_RESET_ERX;
 }
 
+/*
+ * The MIF signals an interrupt while its status register has a bit that
+ * its interrupt mask doesn't mask; the global status register shows that
+ * as MIFIRQ, until the guest reads the MIF status (which clears it).
+ */
+static bool sunhme_mif_irq(SunHMEState *s)
+{
+    uint32_t mifmask = ~(s->mifregs[HME_MIFI_IMASK >> 2]) & 0xffff;
+
+    return s->mifregs[HME_MIFI_STAT >> 2] & mifmask;
+}
+
 static void sunhme_update_irq(SunHMEState *s)
 {
     int level;
@@ -303,6 +315,15 @@ static uint64_t sunhme_seb_read(void *opaque, hwaddr addr,
 
     switch (addr) {
     case HME_SEBI_STAT:
+        /*
+         * MIFIRQ comes from the MIF's status and mask, it isn't kept in
+         * the register: without it here the guest found no cause for the
+         * interrupt a link change raised, never read the MIF status that
+         * would clear it, and the line stayed up.
+         */
+        if (sunhme_mif_irq(s)) {
+            val |= HME_SEB_STAT_MIFIRQ;
+        }
         /* Autoclear status (except MIF) */
         s->sebregs[HME_SEBI_STAT >> 2] &= HME_SEB_STAT_MIFIRQ;
         sunhme_update_irq(s);
