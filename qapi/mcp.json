@@ -609,8 +609,11 @@
 #
 # @text: for "text": the text to wait for, as screen-text reads it.
 #     On a text screen it looks about 40 times a second, so a prompt
-#     that shows for a second is caught.  While the screen is in a
-#     graphics mode it waits on, and looks 4 times a second.
+#     that shows for a second is caught.  While a VGA screen is in a
+#     graphics mode it waits on, and looks 4 times a second.  A
+#     console with no text mode at all, as the framebuffers of most
+#     workstations and Macs, is refused: use change or stable, and
+#     screenshot.
 #
 # @regex: @text is a regular expression; ^ and $ match at the start
 #     and end of each row (default: false)
