@@ -37,6 +37,7 @@
 #include "hw/core/qdev-properties-system.h"
 #include "hw/core/sysbus.h"
 #include "hw/misc/unimp.h"
+#include "net/net.h"
 #include "system/address-spaces.h"
 #include "system/qtest.h"
 #include "system/reset.h"
@@ -148,6 +149,8 @@ static void rx2030_init(MachineState *machine)
         qdev_prop_set_chr(iop, "chrB", serial_hd(1));
     }
     qdev_prop_set_bit(iop, "video", rmc->video);
+    /* the Am7990 is on the board: -nic configures it (model "lance") */
+    qemu_configure_nic_device(iop, true, "lance");
     sbd = SYS_BUS_DEVICE(iop);
     sysbus_realize_and_unref(sbd, &error_fatal);
     sysbus_mmio_map(sbd, 0, RX2030_CMDREG_BASE);

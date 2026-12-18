@@ -56,6 +56,8 @@
 #include "hw/core/sysbus.h"
 #include "hw/input/ps2.h"
 #include "migration/vmstate.h"
+#include "net/net.h"
+#include "hw/net/pcnet.h"
 #include "system/address-spaces.h"
 #include "system/rtc.h"
 #include "system/system.h"
@@ -145,7 +147,7 @@ struct RX2030IOPState {
     uint64_t mouse_next;        /* V50 cycle of the next byte */
 
     /* Am7990 */
-    uint16_t lance_rap, lance_csr[4];
+    PCNetState lance;           /* Am7990: the PCnet core in LANCE mode */
 
     /* WD37C65 */
     uint8_t fdc_cmd[9], fdc_res[8];
@@ -816,56 +818,75 @@ static void mouse_tick(RX2030IOPState *s)
     s->mouse_pos++;
 }
 
-/* ---- Am7990 LANCE (registers only) ------------------------------------- */
+/* ---- Am7990 LANCE ----------------------------------------------------- */
 
-static void lance_update(RX2030IOPState *s)
+/*
+ * The LANCE is a bus master on R2000 RAM: its 24-bit addresses are R2000
+ * physical addresses, and the bytes of its 16-bit words are in the same
+ * places as the R2000 sees them (the low byte at the even address). Its
+ * registers are at V50 ports 0x140 (RDP) and 0x142 (RAP); it interrupts
+ * on INTP5. The Ethernet address PROM is at ports 0x180-0x18a.
+ */
+static bool lance_dma(RX2030IOPState *s, hwaddr addr, uint8_t *buf, int len,
+                      bool swap, bool write)
 {
-    uint16_t c0 = s->lance_csr[0] & ~(0x8000 | 0x0080);
+    MemTxResult res;
+    int i;
 
-    if (c0 & 0x7800) {
-        c0 |= 0x8000;           /* ERR */
+    if (swap) {
+        /* CSR3 BSWP: the bytes of each data word change places */
+        addr &= ~1;
+        len &= ~1;
+        if (write) {
+            for (i = 0; i < len; i += 2) {
+                bswap16s((uint16_t *)(buf + i));
+            }
+        }
     }
-    if (c0 & 0x5f00) {
-        c0 |= 0x0080;           /* INTR */
+    res = address_space_rw(&address_space_memory, addr & 0xffffff,
+                           MEMTXATTRS_UNSPECIFIED, buf, len, write);
+    if (swap) {
+        for (i = 0; i < len; i += 2) {
+            bswap16s((uint16_t *)(buf + i));
+        }
     }
-    s->lance_csr[0] = c0;
-    v50_set_intp(&s->v, 5, (c0 & 0x0080) && (c0 & 0x0040));
+    return res == MEMTX_OK;
 }
+
+static bool lance_dma_read(void *opaque, hwaddr addr, uint8_t *buf, int len,
+                           int do_bswap)
+{
+    return lance_dma(RX2030_IOP(opaque), addr, buf, len, do_bswap, false);
+}
+
+static bool lance_dma_write(void *opaque, hwaddr addr, uint8_t *buf, int len,
+                            int do_bswap)
+{
+    return lance_dma(RX2030_IOP(opaque), addr, buf, len, do_bswap, true);
+}
+
+static void lance_irq(void *opaque, int n, int level)
+{
+    RX2030IOPState *s = opaque;
+
+    v50_set_intp(&s->v, 5, level);
+}
+
+static NetClientInfo lance_net_info = {
+    .type = NET_CLIENT_DRIVER_NIC,
+    .size = sizeof(NICState),
+    .receive = pcnet_receive,
+    .link_status_changed = pcnet_set_link_status,
+};
 
 static uint16_t lance_read(RX2030IOPState *s, int reg)
 {
-    return reg ? s->lance_rap : s->lance_csr[s->lance_rap & 3];
+    return pcnet_ioport_readw(&s->lance, reg ? 2 : 0);
 }
 
 static void lance_write(RX2030IOPState *s, int reg, uint16_t val)
 {
-    uint16_t *c0 = &s->lance_csr[0];
-
-    if (reg) {
-        s->lance_rap = val & 3;
-        return;
-    }
-    if (s->lance_rap & 3) {
-        if (*c0 & 0x0004) {     /* CSR1-3 can only be written while stopped */
-            s->lance_csr[s->lance_rap & 3] = val;
-        }
-        return;
-    }
-    if (val & 0x0004) {
-        *c0 = 0x0004;           /* STOP */
-    } else {
-        *c0 &= ~(val & 0x7f00); /* write one to clear */
-        *c0 = (*c0 & ~0x0040) | (val & 0x0040);
-        if ((val & 0x0001) && (*c0 & 0x0004)) {
-            trace_rx2030_iop_lance("INIT");
-            *c0 = (*c0 & ~0x0004) | 0x0001 | 0x0100;
-        }
-        if (val & 0x0002) {
-            trace_rx2030_iop_lance("STRT");
-            *c0 = (*c0 & ~0x0004) | 0x0002 | 0x0010 | 0x0020;
-        }
-    }
-    lance_update(s);
+    pcnet_ioport_writew(&s->lance, reg ? 2 : 0, val);
 }
 
 /* ---- WD37C65 floppy (765 commands, no drive) --------------------------- */
@@ -1135,7 +1156,6 @@ static void unknown_port(RX2030IOPState *s, bool write, uint16_t port,
 
 static uint8_t iop_io_read8(void *opaque, uint16_t port)
 {
-    static const uint8_t mac[6] = { 0x00, 0x00, 0x6b, 0x12, 0x34, 0x56 };
     RX2030IOPState *s = opaque;
 
     if (port < 0x40) {
@@ -1183,7 +1203,7 @@ static uint8_t iop_io_read8(void *opaque, uint16_t port)
         return rtc_read(s);
     }
     if (port >= 0x180 && port <= 0x18a && !(port & 1)) {
-        return mac[(port - 0x180) >> 1];
+        return s->lance.conf.macaddr.a[(port - 0x180) >> 1];
     }
     unknown_port(s, false, port, 0xff);
     return 0xff;
@@ -1375,9 +1395,7 @@ static void rx2030_iop_reset_hold(Object *obj, ResetType type)
         scc_reset_chan(&s->scc[i]);
     }
 
-    s->lance_rap = 0;
-    memset(s->lance_csr, 0, sizeof(s->lance_csr));
-    s->lance_csr[0] = 0x0004;
+    pcnet_h_reset(&s->lance);
 
     s->fdc_ncmd = s->fdc_need = s->fdc_nres = s->fdc_resi = 0;
     s->fdc_int = false;
@@ -1473,6 +1491,14 @@ static void rx2030_iop_realize(DeviceState *dev, Error **errp)
         s->mouse = qemu_input_handler_register(DEVICE(s), &iop_mouse_handler);
     }
 
+    s->lance.irq = qemu_allocate_irq(lance_irq, s, 0);
+    s->lance.phys_mem_read = lance_dma_read;
+    s->lance.phys_mem_write = lance_dma_write;
+    s->lance.dma_opaque = dev;
+    s->lance.lance_compat = true;
+    s->lance.lance_loop = true;
+    pcnet_common_init(dev, &s->lance, &lance_net_info);
+
     v50_init(&s->v, &board);
     s->aic.opaque = s;
     s->aic.set_irq = iop_aic_irq;
@@ -1503,6 +1529,7 @@ static const Property rx2030_iop_properties[] = {
     DEFINE_PROP_STRING("romfile", RX2030IOPState, romfile),
     DEFINE_PROP_STRING("nvram", RX2030IOPState, nvram_file),
     DEFINE_PROP_BOOL("video", RX2030IOPState, video, false),
+    DEFINE_NIC_PROPERTIES(RX2030IOPState, lance.conf),
     DEFINE_PROP_CHR("chrA", RX2030IOPState, scc[0].chr),
     DEFINE_PROP_CHR("chrB", RX2030IOPState, scc[1].chr),
 };

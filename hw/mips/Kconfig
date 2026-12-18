@@ -115,3 +115,4 @@ config MIPS_RX2030
     select UNIMP
     select SCSI
     select PS2
+    select PCNET_COMMON

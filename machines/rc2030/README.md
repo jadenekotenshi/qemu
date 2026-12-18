@@ -8,7 +8,7 @@ of MIPS Computer Systems.
 **Work in progress.** RISC/os 4.52 boots from a SCSI disk to the login
 prompt. On the RC2030 the console is the serial port. On the RS2030
 (`-M rs2030`) it is the screen and keyboard, and RISCwindows (MIPS's X11R4
-with Motif) runs with the mouse. There is no Ethernet yet.
+with Motif) runs with the mouse. Ethernet works on both.
 
 The power-on tests report two failures: the IOP's parallel port test (the
 Z8038 is only a stub) and the R2000's parity test.
@@ -112,10 +112,28 @@ other lets you choose:
 | `-global mips64-cpu.r3000-dcache=off` | No data cache model: faster, but the PROM cache tests fail |
 | first `-serial` | RC2030: SCC channel A (tty0), the console of the PROM and RISC/os. RS2030: SCC channel B (tty1) |
 | second `-serial` | RC2030: SCC channel B (tty1), a terminal port |
+| `-nic ...` | The Am7990 Ethernet (model `lance`); RISC/os calls it `la0` |
 
 MCP clients see the first port as `serial0`.
 
 Snapshots and migration are refused for now: the IOP state is not saved yet.
+
+## Network
+
+The Am7990 is QEMU's PCnet core in LANCE mode. It reads and writes R2000
+RAM directly, as on the board. The IOP reads the Ethernet address from
+`-nic ...,mac=`. RISC/os sets up `la0` from `/etc/local_hostname`
+(the host name, then the ifconfig arguments) and the host name's address
+in `/etc/hosts`; add a default route in `/etc/init.d/netdaemons`
+(`route add default GATEWAY 1`). It finds host names only in
+`/etc/hosts`.
+
+With user networking, keep the guest's address and tell QEMU to use its
+network, for example:
+
+    -nic user,net=192.168.1.0/24,host=192.168.1.10,dns=192.168.1.1,hostfwd=tcp:127.0.0.1:2323-192.168.1.250:23
+
+TCP runs at about 100 KB/s each way.
 
 ## Debugging
 
@@ -136,6 +154,7 @@ Snapshots and migration are refused for now: the IOP state is not saved yet.
 | `hw/mips/nec_v50.c` | V50 on-chip parts: interrupt controller, timers, serial unit, DMA |
 | `hw/mips/aic6250.c` | AIC-6250 SCSI chip on a QEMU SCSI bus (`-drive if=scsi`) |
 | `hw/mips/rs2030_video.c` | RS2030 graphics board: frame buffer, Bt458, vertical retrace interrupt |
+| `hw/net/pcnet.c` | The Am7990 (shared with other machines); the glue is in `rx2030_iop.c` |
 
 The V30 and V50 files are plain C with no QEMU calls and are under the
 BSD-3-Clause license, so other emulators can use them too. The board
@@ -159,8 +178,7 @@ layout comes from MAME's `src/mame/mips/mips.cpp` (BSD-3-Clause).
 
 ## Next steps
 
-1. Am7990 Ethernet.
-2. A SCSI tape, for `inst`.
-3. FPU exceptions as R2000 interrupt 3; the parity test.
-4. The DS1287 alarm, the floppy and the Z8038.
-5. Saving the IOP state, for snapshots.
+1. A SCSI tape, for `inst`.
+2. FPU exceptions as R2000 interrupt 3; the parity test.
+3. The DS1287 alarm, the floppy and the Z8038.
+4. Saving the IOP state, for snapshots.
