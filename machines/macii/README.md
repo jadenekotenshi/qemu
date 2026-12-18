@@ -13,7 +13,7 @@ Macintosh model").
 
 Kit: aux20macii-lemu.tar.lz (aux20/: run.sh, run.cmd, README.txt; pack with
 release/mkrelease.sh). It has a 1152x870 screen, and serial0 on telnet
-port 32023.
+port 32023. A/UX 0.7: aux07macii-lemu.tar.lz (aux07/), see below.
 
 ## Files
 
@@ -90,7 +90,11 @@ booter did.
 - `/etc/reboot` runs RESET and jumps to the ROM. With `-kernel` the
   RESET resets the machine, which loads the kernel again.
 - `/etc/shutdown` asks for a delay and a message, then ends in single
-  user mode at "ENTER RUN LEVEL". Close QEMU then.
+  user mode at "ENTER RUN LEVEL". Close QEMU then. Run it from csh: an
+  interactive sh lives through its kill, and then the kernel panics in
+  `disp_close` (a bad `q_ptr` as init opens the console), its sync
+  returns to a broken stack, and the CPU halts on a double bus fault
+  ("DOUBLE MMU FAULT").
 - There is no network and no floppy. `ps` needs `/dev/swap`
   (`/etc/mknod /dev/swap b 4 1`).
 
