@@ -58,6 +58,7 @@
 #include "hw/scsi/scsi.h"
 #include "system/system.h"
 #include "system/reset.h"
+#include "system/runstate.h"
 #include "system/address-spaces.h"
 #include "system/blockdev.h"
 #include "system/qtest.h"
@@ -472,6 +473,15 @@ static void macii_reset_insn(void *opaque, int n, int level)
     MacIIMachineState *s = opaque;
 
     if (!level) {
+        return;
+    }
+    if (s->ksect) {
+        /*
+         * A/UX 0.7 reboots so: RESET, then the ROM's entry point. With
+         * -kernel no booter in the ROM loads the kernel again, so reset
+         * the machine, which does.
+         */
+        qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
         return;
     }
     device_cold_reset(s->via1);

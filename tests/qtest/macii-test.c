@@ -194,6 +194,30 @@ static void test_kernel_coff(void)
     unlink(path);
 }
 
+/* RESET with -kernel resets the machine, which loads the kernel again */
+static void test_kernel_reboot(void)
+{
+    static const uint8_t code[] = {
+        0x52, 0xb9, 0x00, 0x00, 0x20, 0x00,             /* addq.l #1,0x2000 */
+        0x0c, 0xb9, 0x00, 0x00, 0x00, 0x02,             /* cmpi.l #2,0x2000 */
+        0x00, 0x00, 0x20, 0x00,
+        0x67, 0x02,                                     /* beq.s +2 */
+        0x4e, 0x70,                                     /* reset */
+        0x60, 0xfe,                                     /* bra.s . */
+    };
+    g_autofree char *path = kernel_file(code, sizeof(code));
+    QTestState *qts;
+    int i;
+
+    qts = qtest_initf("-M macii,video=toby -accel tcg -kernel %s", path);
+    for (i = 0; i < 200 && qtest_readl(qts, 0x2000) != 2; i++) {
+        g_usleep(10000);
+    }
+    g_assert_cmphex(qtest_readl(qts, 0x2000), ==, 2);
+    qtest_quit(qts);
+    unlink(path);
+}
+
 /* The MCP debug tools name the stack pointers that are not in a7 */
 static void test_mcp_sys_regs(void)
 {
@@ -227,6 +251,7 @@ int main(int argc, char **argv)
     qtest_add_func("/macii/toby/regs", test_toby_regs);
     qtest_add_func("/macii/adb/kbd-reg2", test_adb_kbd_reg2);
     qtest_add_func("/macii/kernel/coff", test_kernel_coff);
+    qtest_add_func("/macii/kernel/reboot", test_kernel_reboot);
     qtest_add_func("/macii/mcp/sys-regs", test_mcp_sys_regs);
 
     return g_test_run();
