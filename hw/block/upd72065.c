@@ -939,7 +939,9 @@ static int upd72065_post_load(void *opaque, int version_id)
     UPD72065State *s = opaque;
 
     if (s->drive >= UPD72065_DRIVES || s->len > sizeof(s->buf) ||
-        s->pos > s->len) {
+        s->pos > s->len ||
+        s->cmd_len > sizeof(s->cmd) || s->cmd_pos >= MAX(s->cmd_len, 1) ||
+        s->res_len > sizeof(s->res) || s->res_pos > s->res_len) {
         return -EINVAL;
     }
     for (int i = 0; i < UPD72065_DRIVES; i++) {

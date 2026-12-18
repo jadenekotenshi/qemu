@@ -999,7 +999,8 @@ static int wd33c93_post_load(void *opaque, int version_id)
 {
     WD33C93State *s = opaque;
 
-    if (s->addr >= ARRAY_SIZE(s->regs)) {
+    if (s->addr >= ARRAY_SIZE(s->regs) ||
+        s->nirq < 0 || s->nirq > ARRAY_SIZE(s->irqq)) {
         return -EINVAL;
     }
 
