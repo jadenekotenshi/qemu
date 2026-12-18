@@ -23,6 +23,11 @@
  * Interrupts: VIA1 at level 1, VIA2 (NuBus, SCSI, ASC) at level 2, the
  * SCC at level 4, the programmer's switch at level 7.
  *
+ * -kernel boots an A/UX COFF kernel without the Mac ROM, as A/UX 0.7's
+ * booter did: its sections go to their physical addresses, the VIAs are
+ * set as the ROM leaves them (no overlay, the RAM size bits) and the CPU
+ * starts at the entry point with the MMU off.
+ *
  * The memory map, the RAM banking and the VIA port bits follow MAME's
  * src/mame/apple/macii.cpp (BSD-3-Clause, copyright-holders: Nathan
  * Woods, Raphael Nabet, R. Belmont, O. Galibert) and Apple's Guide to the
@@ -130,7 +135,17 @@ struct MacIIMachineState {
     /* options */
     char *vrom;
     uint8_t monitor;
+
+    /* -kernel: an A/UX COFF kernel */
+    GPtrArray *ksect;
+    uint32_t kentry;
 };
+
+typedef struct MacIIKernelSection {
+    uint32_t pa;
+    uint32_t size;
+    uint8_t *data;      /* NULL: .bss, cleared */
+} MacIIKernelSection;
 
 /* ---- interrupts ---- */
 
@@ -337,6 +352,101 @@ static void macii_cpu_reset(void *opaque)
     s->cpu->env.pc = ldl_be_p(s->rom_ptr + 4);
 }
 
+/* ---- -kernel: A/UX COFF ---- */
+
+#define COFF_MAGIC_M68K     0x0150      /* 0520: mc68k, A/UX */
+#define COFF_STYP_TEXT      0x20
+#define COFF_STYP_DATA      0x40
+#define COFF_STYP_BSS       0x80
+
+static void macii_load_kernel(MacIIMachineState *s, const char *file)
+{
+    g_autofree uint8_t *d = NULL;
+    gsize len;
+    uint16_t nscns, opthdr;
+    g_autoptr(GError) err = NULL;
+
+    if (!g_file_get_contents(file, (gchar **)&d, &len, &err)) {
+        error_report("macii: cannot read the kernel %s: %s", file,
+                     err->message);
+        exit(1);
+    }
+    if (len < 20 || lduw_be_p(d) != COFF_MAGIC_M68K) {
+        error_report("macii: %s is not an A/UX COFF kernel (magic 0520)",
+                     file);
+        exit(1);
+    }
+    nscns = lduw_be_p(d + 2);
+    opthdr = lduw_be_p(d + 16);
+    if (opthdr < 28 || len < 20 + opthdr + nscns * 40) {
+        error_report("macii: %s: the COFF headers are short", file);
+        exit(1);
+    }
+    s->kentry = ldl_be_p(d + 20 + 16);
+    s->ksect = g_ptr_array_new();
+    for (int i = 0; i < nscns; i++) {
+        const uint8_t *h = d + 20 + opthdr + i * 40;
+        uint32_t pa = ldl_be_p(h + 8), size = ldl_be_p(h + 16);
+        uint32_t off = ldl_be_p(h + 20), flags = ldl_be_p(h + 36);
+        MacIIKernelSection *ks;
+
+        /* MODULES and the like (STYP_COPY) are for the tools, not RAM */
+        if (!(flags & (COFF_STYP_TEXT | COFF_STYP_DATA | COFF_STYP_BSS)) ||
+            !size) {
+            continue;
+        }
+        ks = g_new0(MacIIKernelSection, 1);
+        ks->pa = pa;
+        ks->size = size;
+        if (!(flags & COFF_STYP_BSS)) {
+            if (off > len || size > len - off) {
+                error_report("macii: %s: a section is past the end", file);
+                exit(1);
+            }
+            ks->data = g_memdup2(d + off, size);
+        }
+        g_ptr_array_add(s->ksect, ks);
+    }
+}
+
+/* VIA register n of the VIA at ofs, as the CPU writes it */
+static void macii_via_write(hwaddr ofs, int reg, uint8_t val)
+{
+    address_space_stb(&address_space_memory, MACII_IO_BASE + ofs + reg * 0x200,
+                      val, MEMTXATTRS_UNSPECIFIED, NULL);
+}
+
+/* After a reset: what the ROM and A/UX 0.7's booter leave for the kernel */
+static void macii_boot_kernel(MacIIMachineState *s)
+{
+    CPUM68KState *env = &s->cpu->env;
+    int ramsize = 0;
+
+    while ((1 * MiB << (2 * ramsize)) < s->bank_a) {
+        ramsize++;
+    }
+    /* VIA2 PA7-PA6: the RAM size; the slot IRQ inputs read high */
+    macii_via_write(VIA2_OFS, 15, ramsize << 6 | 0x3f);
+    macii_via_write(VIA2_OFS, 3, 0xc0);
+    /* VIA1 PA4 low: the ROM overlay goes */
+    macii_via_write(VIA1_OFS, 15, 0x00);
+    macii_via_write(VIA1_OFS, 3, 0x10);
+
+    for (int i = 0; i < s->ksect->len; i++) {
+        MacIIKernelSection *ks = g_ptr_array_index(s->ksect, i);
+        g_autofree uint8_t *zero = NULL;
+
+        if (!ks->data) {
+            zero = g_malloc0(ks->size);
+        }
+        address_space_write(&address_space_memory, ks->pa,
+                            MEMTXATTRS_UNSPECIFIED, ks->data ?: zero,
+                            ks->size);
+    }
+    env->pc = s->kentry;
+    env->aregs[7] = 0x400;      /* below the booter's auto_data */
+}
+
 static void macii_machine_reset(MachineState *machine, ResetType type)
 {
     MacIIMachineState *s = MACII_MACHINE(machine);
@@ -346,6 +456,9 @@ static void macii_machine_reset(MachineState *machine, ResetType type)
     qemu_devices_reset(type);
     s->overlay_on = true;
     macii_map_ram(s);
+    if (s->ksect) {
+        macii_boot_kernel(s);
+    }
 }
 
 /*
@@ -422,7 +535,14 @@ static void macii_init(MachineState *machine)
     s->rom_ptr = memory_region_get_ram_ptr(&s->rom);
     path = qemu_find_file(QEMU_FILE_TYPE_BIOS, bios);
     size = path ? load_image_size(path, s->rom_ptr, MACII_ROM_SIZE) : -1;
-    if (size != MACII_ROM_SIZE && !qtest_enabled()) {
+    if (machine->kernel_filename) {
+        /* the kernel needs no ROM: use one only if it was given */
+        macii_load_kernel(s, machine->kernel_filename);
+        if (machine->firmware && size != MACII_ROM_SIZE) {
+            error_report("macii: cannot load the ROM %s", bios);
+            exit(1);
+        }
+    } else if (size != MACII_ROM_SIZE && !qtest_enabled()) {
         error_report("macii: cannot load the ROM %s (256 KB, 97221136 of "
                      "the IIx, IIcx and SE/30)", bios);
         exit(1);
