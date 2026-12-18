@@ -15206,6 +15206,19 @@ static void mips_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
     ctx->page_start = ctx->base.pc_first & TARGET_PAGE_MASK;
     ctx->saved_pc = -1;
     ctx->insn_flags = env->insn_flags;
+    ctx->r3k_fetch_cost = 0;
+#if !defined(CONFIG_USER_ONLY)
+    /*
+     * R2000/R3000 code in kseg1 runs uncached: each fetch is a memory
+     * cycle. With -icount, charge it, so that firmware delay loops there
+     * take about as long as on the real machine.
+     */
+    if ((ctx->insn_flags & INSN_R3000) &&
+        (tb_cflags(ctx->base.tb) & CF_USE_ICOUNT) &&
+        ((uint32_t)ctx->base.pc_first >> 29) == 5) {
+        ctx->r3k_fetch_cost = env_archcpu(env)->r3000_uc_fetch;
+    }
+#endif
     ctx->CP0_Config0 = env->CP0_Config0;
     ctx->CP0_Config1 = env->CP0_Config1;
     ctx->CP0_Config2 = env->CP0_Config2;
@@ -15275,6 +15288,16 @@ static void mips_tr_insn_start(DisasContextBase *dcbase, CPUState *cs)
 
     tcg_gen_insn_start(ctx->base.pc_next, ctx->hflags & MIPS_HFLAG_BMASK,
                        ctx->btarget);
+    if (ctx->r3k_fetch_cost) {
+        TCGv_i32 t = tcg_temp_new_i32();
+        intptr_t off = offsetof(CPUState, neg.icount_decr.u16.low) -
+                       sizeof(CPUState);
+
+        tcg_gen_ld16u_i32(t, tcg_env, off);
+        tcg_gen_subi_i32(t, t, ctx->r3k_fetch_cost);
+        tcg_gen_smax_i32(t, t, tcg_constant_i32(0));
+        tcg_gen_st16_i32(t, tcg_env, off);
+    }
 }
 
 #if !defined(CONFIG_USER_ONLY)

@@ -53,6 +53,7 @@ typedef struct DisasContext {
     int gi;
     bool crcp;
     bool nt_idle;
+    int r3k_fetch_cost;     /* extra icount for each instruction */
 } DisasContext;
 
 #define DISAS_STOP       DISAS_TARGET_0

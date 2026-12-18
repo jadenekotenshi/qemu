@@ -699,6 +699,7 @@ static const Property mips_cpu_properties[] = {
 #if !defined(CONFIG_USER_ONLY)
     /* R2000/R3000: model the data cache, so that cached data can be stale */
     DEFINE_PROP_BOOL("r3000-dcache", MIPSCPU, r3000_dcache, true),
+    DEFINE_PROP_UINT32("r3000-uncached-fetch", MIPSCPU, r3000_uc_fetch, 4),
 #endif
 };
 
