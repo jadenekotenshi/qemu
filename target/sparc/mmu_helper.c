@@ -256,14 +256,6 @@ bool sparc_cpu_tlb_fill(CPUState *cs, vaddr address, int size,
     target_ulong vaddr;
     int error_code = 0, access_index;
 
-    /*
-     * TODO: If we ever need tlb_vaddr_to_host for this target,
-     * then we must figure out how to manipulate FSR and FAR
-     * when both MMU_NF and probe are set.  In the meantime,
-     * do not support this use case.
-     */
-    assert(!probe);
-
     address &= TARGET_PAGE_MASK;
     error_code = get_physical_address(env, &full, &access_index,
                                       address, access_type, mmu_idx);
@@ -275,6 +267,17 @@ bool sparc_cpu_tlb_fill(CPUState *cs, vaddr address, int size,
                       address, full.phys_addr, vaddr);
         tlb_set_page_full(cs, mmu_idx, vaddr, &full);
         return true;
+    }
+
+    /*
+     * A probe (the idle helpers read kernel variables with
+     * probe_access_flags) finds no mapping: say so, without a trap, a
+     * change to the fault status and address registers, or a no-fault
+     * mapping. It only comes here when the page is not in the TLB, as
+     * after the kernel flushed it.
+     */
+    if (probe) {
+        return false;
     }
 
     /*

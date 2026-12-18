@@ -38,12 +38,15 @@ typedef struct QemuInputEvent {
 typedef void (*QemuInputHandlerEvent)(DeviceState *dev, QemuConsole *src,
                                       QemuInputEvent *evt);
 typedef void (*QemuInputHandlerSync)(DeviceState *dev);
+/* Mouse counts the device holds that the guest has not read yet */
+typedef int (*QemuInputHandlerBacklog)(DeviceState *dev);
 
 struct QemuInputHandler {
     const char             *name;
     uint32_t               mask;
     QemuInputHandlerEvent  event;
     QemuInputHandlerSync   sync;
+    QemuInputHandlerBacklog backlog;    /* optional */
 };
 
 G_GNUC_WARN_UNUSED_RESULT
@@ -82,6 +85,14 @@ void qemu_input_batch_key(QemuInputBatch *b, unsigned int lnx, bool down);
 void qemu_input_batch_btn(QemuInputBatch *b, InputButton btn, bool down);
 void qemu_input_batch_move(QemuInputBatch *b, InputEventKind kind,
                            int x, int y);
+/*
+ * Wait until the relative mouse of the batch's console has passed on
+ * all the motion it holds, up to @max_ms.  A device such as an ADB
+ * mouse gives the guest a few counts per poll, so a big move it got
+ * at once reaches the guest over many polls; motion sent before then
+ * adds to it, or takes from it.
+ */
+void qemu_input_batch_taken(QemuInputBatch *b, uint32_t max_ms);
 /*
  * Call @fn(@con, @x, @y) when the batch gets here, in step with its
  * input: for example to say where the pointer is now

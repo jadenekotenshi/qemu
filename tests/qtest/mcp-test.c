@@ -18,7 +18,8 @@
  *
  * The telnet test plays a telnet server: "serial-connect" must answer
  * its options and take the telnet commands out of what it sends, and
- * what is typed must have IAC doubled and a lone CR followed by NUL.
+ * what is typed must have IAC doubled and a lone CR followed by NUL,
+ * or alone once binary is on, as QEMU's -serial telnet server asks.
  * The bridge's "vm-wait" until port must answer the options of a
  * telnetd that shows its login banner only then, and match expect on
  * the text.
@@ -548,6 +549,7 @@ typedef struct FakeGuest {
     double lx0, ly0, lx1, ly1;
     double off_max, past_max;   /* across it, and past its end */
     double loss;                /* the right half loses this much motion */
+    bool curve;                 /* bigger packets go further, as on Mac */
     bool mark;                  /* a ruler mark follows the pointer's x */
     bool arrow;                 /* an arrow on a dithered desktop */
     bool rarrow;                /* ... X's arrow, that points up right */
@@ -1004,6 +1006,10 @@ static void fake_packet(FakeGuest *g, const uint8_t *p)
     int dy = p[2] - (p[0] & 0x20 ? 256 : 0);
     double k = g->gain * (g->accel && abs(dx) + abs(dy) >= g->accel ? 2 : 1);
 
+    if (g->curve && (dx || dy)) {
+        k *= MIN(3.0, 1 + (abs(dx) + abs(dy) - 1) / 6.0);
+    }
+
     if (g->fx >= SCR_W / 2) {
         k *= 1 - g->loss;       /* busy there, as X over a window */
     }
@@ -1278,20 +1284,23 @@ static void test_pointer_lossy(void)
     fake_click_at(&g, 120, 300, "", NULL);
     fake_click_at(&g, 600, 250, "", NULL);
 
-    /* a move alone does not look; a click where the pointer is does */
+    /*
+     * a short move alone does not look (a long one does, in big steps);
+     * a click where the pointer is does
+     */
     rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
                    " {'x': 380, 'y': 420}}");
     qobject_unref(rsp);
     rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
-                   " {'x': 500, 'y': 60}}");
+                   " {'x': 420, 'y': 380}}");
     qobject_unref(rsp);
-    g_assert_cmpint(abs(g.x - 500) + abs(g.y - 60), >, 4);
+    g_assert_cmpint(abs(g.x - 420) + abs(g.y - 380), >, 4);
     rsp = fake_run(&g, "{'execute': 'mouse-click'}");
     g_test_message("click: %s", qdict_get_str(qdict_get_qdict(rsp, "return"),
                                               "summary"));
     qobject_unref(rsp);
-    g_assert_cmpint(abs(g.x - 500), <=, 1);
-    g_assert_cmpint(abs(g.y - 60), <=, 1);
+    g_assert_cmpint(abs(g.x - 420), <=, 1);
+    g_assert_cmpint(abs(g.y - 380), <=, 1);
 
     /* method open-loop, given: no looks, so it lands short */
     rsp = fake_run(&g, "{'execute': 'mouse-click', 'arguments':"
@@ -1304,7 +1313,7 @@ static void test_pointer_lossy(void)
      * a move further left must still go, and push it there
      */
     rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
-                   " {'x': 0, 'y': 300}}");
+                   " {'x': 0, 'y': 300, 'method': 'open-loop'}}");
     qobject_unref(rsp);
     g_assert_cmpint(g.x, >, 4);
     rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
@@ -1346,9 +1355,10 @@ static void test_pointer_ruler(void)
 /*
  * An arrow on a dithered desktop, as X draws it on a one-bit screen: only
  * about half of its pixels differ from the desktop, but it is not
- * symmetric, so pointer-locate must give its tip, not its middle
+ * symmetric, so pointer-locate must give its tip, not its middle.  The
+ * guest moves the pointer @gain px a count.
  */
-static void test_pointer_arrow(void)
+static void pointer_arrow(double gain)
 {
     FakeGuest g;
     g_autofree uint32_t *rows = g_new(uint32_t, SCR_W * SCR_H);
@@ -1356,7 +1366,7 @@ static void test_pointer_arrow(void)
     const char *summary;
     int x, y;
 
-    fake_init(&g, 1, 0);
+    fake_init(&g, gain, 0);
     g.arrow = true;
     for (y = 0; y < SCR_H; y++) {
         for (x = 0; x < SCR_W; x++) {
@@ -1375,6 +1385,22 @@ static void test_pointer_arrow(void)
     g_assert_cmpint(abs((int)qdict_get_int(ptr, "y") - g.y), <=, 1);
     qobject_unref(rsp);
     screen_free(&g.s);
+}
+
+static void test_pointer_arrow(void)
+{
+    pointer_arrow(1);
+}
+
+/*
+ * The same, where the look's wiggle moves the arrow further than it is
+ * big, as on A/UX, which speeds up steps of 4 counts: the screen moved
+ * by an odd number of pixels is the inverse of a two-colour
+ * checkerboard, so every pixel that changed also fits such a move
+ */
+static void test_pointer_arrow_far(void)
+{
+    pointer_arrow(2);
 }
 
 /*
@@ -1826,6 +1852,94 @@ static void test_pointer_accel(void)
     fake_init(&g, 1, 4);
     fake_move(&g, 150, 100, 0, "steps of 1 count, and a count moves 1.00");
     fake_move(&g, 90, 160, 0, NULL);
+    screen_free(&g.s);
+}
+
+/*
+ * A guest that speeds up every step bigger than one count, the more the
+ * bigger it is, as Mac OS does: in steps of one count, a move across
+ * the screen takes over 1000 steps, and each waits for the guest.  So
+ * long moves go most of the way in big steps, and look where they got
+ * to.  When the guest's mouse speed changes (Mac OS's Mouse control
+ * panel), the first look sees it, and lemu measures again.
+ */
+static void test_pointer_curve(void)
+{
+    FakeGuest g;
+    QDict *rsp, *ret;
+    const char *summary;
+
+    fake_init(&g, 0.4, 0);
+    g.curve = true;
+    fake_move(&g, 600, 440, 1, "speeds up bigger steps, not steps of 1 count");
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
+                   " {'x': 20, 'y': 30}}");
+    ret = qdict_get_qdict(rsp, "return");
+    summary = qdict_get_str(ret, "summary");
+    g_test_message("to 20,30, the guest has %d,%d in %" PRId64 " steps: %s",
+                   g.x, g.y, qdict_get_int(ret, "steps"), summary);
+    g_assert(strstr(summary, "went most of the way in steps of 16 counts"));
+    g_assert_cmpint(qdict_get_int(ret, "steps"), <, 150);
+    g_assert_cmpint(abs(g.x - 20), <=, 1);
+    g_assert_cmpint(abs(g.y - 30), <=, 1);
+    qobject_unref(rsp);
+    fake_click_at(&g, 320, 240, "", NULL);
+
+    g_test_message("the guest's mouse goes twice as fast now");
+    g.gain = 0.8;
+    fake_move(&g, 470, 140, 1, "so lemu measured again");
+    fake_move(&g, 40, 400, 1, NULL);
+    screen_free(&g.s);
+}
+
+/*
+ * A guest that sped the pointer up while lemu calibrated, as a busy X
+ * may: moves after fall short.  A move without a click looks while the
+ * gain is unsure: two looks set it right, the third agrees, and then
+ * moves land without a look.
+ */
+static void test_pointer_regain(void)
+{
+    FakeGuest g;
+    QDict *rsp;
+    const char *summary;
+
+    fake_init(&g, 1.15, 0);
+    fake_move(&g, 100, 80, 1, "a count moves 1.15 px");
+    g.gain = 1;
+    fake_move(&g, 500, 400, 1, "lost motion; corrected");
+    fake_move(&g, 120, 300, 1, "a count moves 1.00 px, not 1.15");
+    g_test_message("now it looks no more, nor homes");
+    fake_move(&g, 560, 120, 1, NULL);
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
+                   " {'x': 100, 'y': 420}}");
+    summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+    g_test_message("to 100,420, the guest has %d,%d: %s", g.x, g.y, summary);
+    g_assert(!strstr(summary, "looked") && !strstr(summary, "homed"));
+    g_assert_cmpint(abs(g.x - 100), <=, 1);
+    g_assert_cmpint(abs(g.y - 420), <=, 1);
+    qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
+ * When lemu placed the pointer more than 10 s ago, a move looks where
+ * it is first, and homes only if the look fails: homing takes 10 s on
+ * A/UX.  The guest moved the pointer itself in the meantime.
+ */
+static void test_pointer_stale(void)
+{
+    FakeGuest g;
+
+    fake_init(&g, 1, 0);
+    fake_move(&g, 100, 80, 1, "a count moves 1.00 px");
+    g_test_message("the guest moves the pointer, then 10 s go by");
+    g.fx = 300;
+    g.fy = 200;
+    fake_draw(&g, 300, 200);
+    g_usleep(10200 * 1000);
+    fake_move(&g, 500, 400, 1, "the guest had moved it");
+    fake_move(&g, 120, 300, 1, NULL);
     screen_free(&g.s);
 }
 
@@ -2586,6 +2700,7 @@ static void test_serial_run_cancel(void)
 #define TN_SB      "\xfa"
 #define TN_NOP     "\xf1"
 #define TN_SE      "\xf0"
+#define TN_BINARY  "\x00"
 #define TN_ECHO    "\x01"
 #define TN_SGA     "\x03"
 #define TN_TTYPE   "\x18"
@@ -2697,9 +2812,20 @@ static gpointer telnet_server(gpointer opaque)
     TN_SEND(fd, "bye\r\n");
     close(fd);
 
-    /* the second session ends from the client's side */
+    /*
+     * The second session asks for binary, as QEMU's telnet server does:
+     * a CR goes alone.  Then it ends from the client's side.
+     */
     fd = telnet_accept(ts->fd);
-    TN_SEND(fd, "again\r\nlogin: ");
+    TN_SEND(fd, TN_IAC TN_WILL TN_ECHO TN_IAC TN_WILL TN_SGA
+                TN_IAC TN_WILL TN_BINARY TN_IAC TN_DO TN_BINARY
+                "again\r\nlogin: ");
+    if (!TN_EXPECT(ts, fd, "binary answers",
+                   TN_IAC TN_DO TN_ECHO TN_IAC TN_DO TN_SGA
+                   TN_IAC TN_DO TN_BINARY TN_IAC TN_WILL TN_BINARY) ||
+        !TN_EXPECT(ts, fd, "a CR alone", "root\r")) {
+        goto out;
+    }
     if (recv(fd, &c, 1, 0) != 0) {
         ts->failed = g_strdup("serial-connect close left the session open");
     }
@@ -2857,11 +2983,14 @@ static void test_serial_telnet(void)
     qdict_put_bool(args, "tail", true);
     telnet_error(qts, "serial-read", args, "give cursor or tail, not both");
 
-    /* a new session on the same port, then closed from here */
+    /* a new session on the same port, in binary, then closed from here */
     ret = telnet_ok(qts, "serial-connect",
                     telnet_args("address", addr, NULL, NULL));
     g_assert_cmpstr(qdict_get_str(ret, "port"), ==, "telnet0");
     telnet_summary(ret, "again");
+    qobject_unref(telnet_ok(qts, "serial-write",
+                            telnet_args("port", "telnet0", "text",
+                                        "root\\r")));
     args = telnet_args("address", addr, NULL, NULL);
     qdict_put_bool(args, "close", true);
     telnet_summary(telnet_ok(qts, "serial-connect", args),
@@ -3802,6 +3931,31 @@ static void test_debug_registers(void)
     debug_check_error(qts, "debug-step",
                       "{'memory': [{'address': '1+2+3+4+5'}]}",
                       "more than 4 parts");
+
+    /*
+     * A pointer in memory, as in a condition: the code's mov esi holds
+     * 0xf0040 at 0xf0002
+     */
+    ret = debug_ok(qts, "debug-step", "{'memory': ["
+                   " {'address': 'u32[pc-10]', 'string': true},"
+                   " {'address': 'u32[esi-0x3e] + 4', 'string': true},"
+                   " {'address': 'u16(esi) * 2', 'words': 1},"
+                   " {'address': 'esi / (eax & 0)'}]}");
+    debug_summary_has(ret, "String at u32[pc-10] = 0xf0040: "
+                      "\"Hi, \\\"MCP\\\"\\n\\x01\"\n");
+    debug_summary_has(ret, "String at u32[esi-0x3e] + 4 = 0xf0044: "
+                      "\"\\\"MCP\\\"\\n\\x01\"\n");
+    debug_summary_has(ret, "Memory at u16(esi) * 2 = 0x80:\n");
+    debug_summary_has(ret, "Memory at esi / (eax & 0): it divided by"
+                      " zero\n");
+    qobject_unref(ret);
+    debug_check_error(qts, "debug-step",
+                      "{'memory': [{'address': 'u32[esp'}]}",
+                      "memory address 'u32[esp': a ']' is missing");
+    debug_check_error(qts, "debug-step",
+                      "{'memory': [{'address': 'u32[esp] = 1'}]}",
+                      "memory address 'u32[esp] = 1': '= 1' does not fit"
+                      " there; compare with ==");
     qtest_quit(qts);
     unlink(bios);
 }
@@ -7114,6 +7268,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/lossy", test_pointer_lossy);
     qtest_add_func("/mcp/pointer/ruler", test_pointer_ruler);
     qtest_add_func("/mcp/pointer/arrow", test_pointer_arrow);
+    qtest_add_func("/mcp/pointer/arrow-far", test_pointer_arrow_far);
     qtest_add_func("/mcp/pointer/rarrow", test_pointer_rarrow);
     qtest_add_func("/mcp/pointer/corner", test_pointer_corner);
     qtest_add_func("/mcp/pointer/xcur", test_pointer_xcur);
@@ -7128,6 +7283,9 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/here", test_pointer_here);
     qtest_add_func("/mcp/pointer/fast", test_pointer_fast);
     qtest_add_func("/mcp/pointer/accel", test_pointer_accel);
+    qtest_add_func("/mcp/pointer/curve", test_pointer_curve);
+    qtest_add_func("/mcp/pointer/regain", test_pointer_regain);
+    qtest_add_func("/mcp/pointer/stale", test_pointer_stale);
     qtest_add_func("/mcp/pointer/natural", test_pointer_natural);
     qtest_add_func("/mcp/pointer/natural-fast", test_pointer_natural_fast);
     qtest_add_func("/mcp/pointer/busy", test_pointer_busy);

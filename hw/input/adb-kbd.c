@@ -43,6 +43,10 @@ struct KBDState {
     QemuInputHandlerState *hs;
     uint8_t data[128];
     int rptr, wptr, count;
+    /* the keys that are down, by ADB key code, for register 2 */
+    uint8_t down[16];
+    /* the LED bits of register 2, as the host last wrote them */
+    uint8_t leds;
 };
 
 
@@ -224,6 +228,46 @@ static int adb_kbd_poll(ADBDevice *d, uint8_t *obuf)
     return 2;
 }
 
+static bool adb_kbd_is_down(KBDState *s, int keycode)
+{
+    return s->down[keycode >> 3] & (1 << (keycode & 7));
+}
+
+/*
+ * Register 2 of the Apple Extended Keyboard: the modifier keys, each bit 0
+ * while its key is down, and the LEDs. A/UX 0.7 reads it to start its
+ * modifier state, so a 0 there holds Control down for every key after.
+ */
+static uint16_t adb_kbd_reg2(KBDState *s)
+{
+    static const struct {
+        uint8_t key;
+        uint8_t bit;
+    } mods[] = {
+        { ADB_KEY_DELETE, 14 },
+        { ADB_KEY_CAPS_LOCK, 13 },
+        { 0x7f, 12 },                   /* the power key: reset */
+        { ADB_KEY_LEFT_CONTROL, 11 },
+        { ADB_KEY_RIGHT_CONTROL, 11 },
+        { ADB_KEY_LEFT_SHIFT, 10 },
+        { ADB_KEY_RIGHT_SHIFT, 10 },
+        { ADB_KEY_LEFT_OPTION, 9 },
+        { ADB_KEY_RIGHT_OPTION, 9 },
+        { ADB_KEY_COMMAND, 8 },
+        { ADB_KEY_KP_CLEAR, 7 },        /* num lock */
+        { ADB_KEY_F14, 6 },             /* scroll lock */
+    };
+    uint16_t r = 0xfff8 | (s->leds & 7);
+    int i;
+
+    for (i = 0; i < ARRAY_SIZE(mods); i++) {
+        if (adb_kbd_is_down(s, mods[i].key)) {
+            r &= ~(1 << mods[i].bit);
+        }
+    }
+    return r;
+}
+
 static int adb_kbd_request(ADBDevice *d, uint8_t *obuf,
                            const uint8_t *buf, int len)
 {
@@ -245,6 +289,9 @@ static int adb_kbd_request(ADBDevice *d, uint8_t *obuf,
         switch (reg) {
         case 2:
             /* LED status */
+            if (len > 2) {
+                s->leds = buf[2] & 7;
+            }
             break;
         case 3:
             switch (buf[2]) {
@@ -282,8 +329,8 @@ static int adb_kbd_request(ADBDevice *d, uint8_t *obuf,
         case 1:
             break;
         case 2:
-            obuf[0] = 0x00; /* XXX: check this */
-            obuf[1] = 0x07; /* led status */
+            obuf[0] = adb_kbd_reg2(s) >> 8;
+            obuf[1] = adb_kbd_reg2(s);
             olen = 2;
             break;
         case 3:
@@ -321,17 +368,49 @@ static void adb_keyboard_event(DeviceState *dev, QemuConsole *src,
         trace_adb_device_kbd_no_key();
         return;
     }
-    if (evt->key.down == false) { /* if key release event */
+    if (evt->key.down) {
+        s->down[(keycode & 0x7f) >> 3] |= 1 << (keycode & 7);
+    } else {
+        s->down[(keycode & 0x7f) >> 3] &= ~(1 << (keycode & 7));
         keycode = keycode | 0x80;   /* create keyboard break code */
     }
 
     adb_kbd_put_keycode(s, keycode);
 }
 
+static bool adb_kbd_reg2_needed(void *opaque)
+{
+    KBDState *s = opaque;
+
+    return adb_kbd_reg2(s) != 0xffff;
+}
+
+static const VMStateDescription vmstate_adb_kbd_reg2 = {
+    .name = "adb_kbd/reg2",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = adb_kbd_reg2_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BUFFER(down, KBDState),
+        VMSTATE_UINT8(leds, KBDState),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static int adb_kbd_pre_load(void *opaque)
+{
+    KBDState *s = opaque;
+
+    memset(s->down, 0, sizeof(s->down));
+    s->leds = 7;
+    return 0;
+}
+
 static const VMStateDescription vmstate_adb_kbd = {
     .name = "adb_kbd",
     .version_id = 2,
     .minimum_version_id = 2,
+    .pre_load = adb_kbd_pre_load,
     .fields = (const VMStateField[]) {
         VMSTATE_STRUCT(parent_obj, KBDState, 0, vmstate_adb_device, ADBDevice),
         VMSTATE_BUFFER(data, KBDState),
@@ -339,6 +418,10 @@ static const VMStateDescription vmstate_adb_kbd = {
         VMSTATE_INT32(wptr, KBDState),
         VMSTATE_INT32(count, KBDState),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_adb_kbd_reg2,
+        NULL
     }
 };
 
@@ -353,6 +436,8 @@ static void adb_kbd_reset(DeviceState *dev)
     s->rptr = 0;
     s->wptr = 0;
     s->count = 0;
+    memset(s->down, 0, sizeof(s->down));
+    s->leds = 7;
 }
 
 static const QemuInputHandler adb_keyboard_handler = {

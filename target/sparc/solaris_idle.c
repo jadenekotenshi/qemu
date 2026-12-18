@@ -160,6 +160,55 @@ void HELPER(solaris_idle)(CPUSPARCState *env, target_ulong pc,
 }
 
 /*
+ * Solaris 2.1 and 2.2 have no idle_cpu. Their idle thread spins on the
+ * dispatcher's own state:
+ *
+ *   2.1:  while (!(dqactmap & (1 << CPU->cpu_id)))   no thread for us
+ *             ;
+ *   2.2:  while (ncpus == 1) {
+ *             if (CPU->cpu_disp.disp_nrunnable != 0)
+ *                 swtch();
+ *         }
+ *
+ * The translator finds the annulled branch back to the top of the loop
+ * (gen_solaris_early_idle() in translate.c). At it, this helper halts the
+ * CPU when the loop has nothing to do: (*work & mask) is 0 and, in 2.2,
+ * ncpus is 1. Then, as above, interrupts must be enabled at level 0 with
+ * none pending. The CPU goes on at the branch after the next interrupt,
+ * with the condition codes the loop set, so the loop runs its round as
+ * before.
+ */
+void HELPER(solaris_early_idle)(CPUSPARCState *env, target_ulong pc,
+                                target_ulong work, target_ulong mask,
+                                target_ulong ncpus)
+{
+    CPUState *cs = env_cpu(env);
+    uint32_t val;
+
+    /* Interrupts are enabled and none is pending */
+    if (!env->psret || env->psrpil ||
+        cpu_test_interrupt(cs, CPU_INTERRUPT_HARD)) {
+        return;
+    }
+    if (!sparc_idle_read(env, work, 4, &val) || (val & mask)) {
+        return;
+    }
+    if (ncpus && (!sparc_idle_read(env, ncpus, 4, &val) || val != 1)) {
+        return;
+    }
+    if (!solaris_idle_polled(env)) {
+        return;
+    }
+
+    trace_sparc_solaris_idle(pc);
+    env->pc = pc;
+    env->npc = pc + 4;
+    cs->halted = 1;
+    cs->exception_index = EXCP_HLT;
+    cpu_loop_exit(cs);
+}
+
+/*
  * With more than one CPU, the idle thread runs this loop instead:
  *
  *   for (;;) {

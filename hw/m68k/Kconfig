@@ -39,6 +39,19 @@ config Q800
     select IOSB
     select ASC
 
+config MACII
+    bool
+    default y
+    depends on M68K
+    select MAC_VIA
+    select NUBUS
+    select MACFB
+    select ESCC
+    select SCSI
+    select OR_IRQ
+    select ASC
+    select NUBUS_AE6
+
 config M68K_VIRT
     bool
     default y

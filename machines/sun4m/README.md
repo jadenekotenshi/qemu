@@ -1,10 +1,11 @@
-# SunOS 4.1.4 and Solaris 7 to 9 on the SPARCstation 5 and 20 (sun4m)
+# SunOS 4.1.4 and Solaris 2.1 to 9 on the SPARCstation 5 and 20 (sun4m)
 
 **TL;DR** `sunos414/run.sh` boots SunOS 4.1.4 on `-M SS-5` with LEMU's
 OpenBIOS. An idle guest uses 2 to 4% of a host core, the screen can be any
-size, and the keyboard and mouse behave like the real ones. `sol7/run.sh`,
-`sol8/run.sh` and `sol9/run.sh` boot Solaris on `-M SS-20` with Sun's
-OpenBoot 2.25 and the CG14 at 1280x1024.
+size, and the keyboard and mouse behave like the real ones. `sol21/run.sh`
+to `sol9/run.sh` boot Solaris 2.1 to 9 on `-M SS-20` with Sun's OpenBoot
+2.25: 2.4 and later with the CG14 at 1280x1024, 2.1 to 2.3 with a cg3 at
+1024x768.
 
 ## Kit
 
@@ -20,12 +21,24 @@ with its patch cluster, GNU tools and applications on `-M SS-20 -bios
 ss20-obp-2.25.bin -m 512 -vga cg14`, the disk at SCSI target 3 and the
 firmware's settings in `nvram.bin`. The same mkrelease.sh packs them.
 
+[sol26](sol26/README.txt), [sol251](sol251/README.txt),
+[sol25](sol25/README.txt) and [sol24](sol24/README.txt) are the kits
+`sol26-ss20-lemu` to `sol24-ss20-lemu`, set up the same way with CDE.
+[sol23](sol23/README.txt), [sol22](sol22/README.txt) and
+[sol21](sol21/README.txt) are `sol23-ss20-lemu` to `sol21-ss20-lemu`, with
+OpenWindows on `-vga cg3` (1024x768, the cg3's FCode in
+`QEMU,cgthree.bin`). These three can't count past 1999, so their run.sh sets
+the clock 28 years back (56 from 2028), which keeps the weekday and the leap
+years. Their free software of 1996 was built for 2.4 and 2.5: small
+libraries (`compat24.so`, `compat23.so`, `compat21.so`) add what their libc
+lacks.
+
 ## Options
 
 | Option | What it does |
 |---|---|
 | `-M SS-5,sunos-idle=off` | Let the idle loop spin, as SunOS does on a real machine (default: on) |
-| `-M SS-20,solaris-idle=off` | The same for Solaris 2.5.1 to 9 with one CPU (default: on) |
+| `-M SS-20,solaris-idle=off` | The same for Solaris 2.1 to 9 with one CPU (default: on) |
 | `-M SS-20,solaris-smp-idle=off` | The same for Solaris 2.5.1 to 9 with more than one CPU (default: on) |
 | `-vga cg3 -g 1920x1080x8` | Screen size: 640x480 or more, a width that 8 divides. See [cgthree](cgthree/README.md) |
 | `-m 256` | RAM. SunOS gets 16 MB less than this |
@@ -53,13 +66,19 @@ firmware's settings in `nvram.bin`. The same mkrelease.sh packs them.
 
 ## Solaris 2.x
 
-LEMU's sun4m also runs Solaris 2.5.1 to 9 better than QEMU does:
+LEMU's sun4m also runs Solaris 2.1 to 9 better than QEMU does:
 
 - **Idle, one CPU.** Solaris calls the CPU module's `idle_cpu` hook in its
   idle loop. Only the microSPARC-II with the `pmc` driver stops the CPU
   there; the SS-10 and SS-20 always spin. LEMU finds the call and halts the
   CPU until the next interrupt (`target/sparc/solaris_idle.c`,
   `-trace sparc_solaris_idle_match`). Off with more than one CPU.
+- **Idle, Solaris 2.1 and 2.2.** They have no `idle_cpu`: the idle thread
+  spins on the dispatcher's state (`dqactmap` in 2.1, `disp_nrunnable` while
+  `ncpus` is 1 in 2.2). LEMU finds the annulled branch back to the top of
+  that loop and halts there when it has nothing to do
+  (`-trace sparc_solaris_early_idle_match`). Idle: 2% of a host core, not
+  100%.
 - **Idle, more CPUs.** That loop never calls `idle_cpu`, and nothing tells
   an idle CPU that another queued work for it. LEMU halts it at the call of
   `disp_getwork` and wakes it when another CPU lowers its interrupt level
@@ -140,6 +159,14 @@ Smaller things the ROMs and the guests needed:
 - **SCSI.** `MODE SENSE` page 0 answers with an empty page, as OPENSTEP's
   `sd` driver wants (`quirk_mode_page_vendor_specific_empty` of `scsi-hd`; on
   for the sun4m machines, off elsewhere).
+- **CD-ROM for Solaris 2.1 to 2.5.** Their `sd` driver reads the CD's
+  block size from the block descriptor of MODE SENSE, which MMC drives leave
+  out; 2.1 to 2.3 send MODE SELECT without the PF bit; all of them set the
+  error recovery page. QEMU refused each, and the installer panicked with
+  `Cannot mount root on .../sd@6,0`. The sun4m machines turn on the `scsi-cd`
+  quirks `quirk_mode_sense_rom_use_dbd`, `quirk_mode_page_vendor_specific_apple`
+  (it lets PF=0 through) and `quirk_mode_select_ignore`. Solaris 2.0 runs
+  only on the sun4c, which QEMU does not have.
 - **Ethernet.** The SBus Lance does not pad internal loopback frames, and a
   DMA bus error stops the chip (`lance_compat` in `hw/net/lance.c`; the PCI
   chip is as before).

@@ -6447,6 +6447,125 @@ static void gen_solaris_idle_mp(DisasContext *dc, CPUSPARCState *env,
         return;
     }
 }
+
+/*
+ * Solaris 2.1 and 2.2 have no idle_cpu: their idle loop spins on the
+ * dispatcher's own state; see solaris_idle.c. Each loop ends with an
+ * annulled branch back to its top. These are the branches, and the
+ * number of words from the top of the loop to the branch's delay slot.
+ */
+#define SOL21_IDLE_BRANCH       0x22bffffb  /* be,a top (5 words back) */
+#define SOL21_IDLE_LEN          7
+#define SOL22_IDLE_BRANCH       0x22bffff8  /* be,a top (8 words back) */
+#define SOL22_IDLE_LEN          10
+
+/* The address that the sethi in hi and the load with simm13 in lo make */
+static target_ulong sol_early_addr(uint32_t hi, uint32_t lo)
+{
+    return (extract32(hi, 0, 22) << 10) + sextract32(lo, 0, 13);
+}
+
+/*
+ * At the branch back to the top of the idle loop of Solaris 2.1 or 2.2,
+ * let helper_solaris_early_idle() halt the CPU
+ */
+static void gen_solaris_early_idle(DisasContext *dc, CPUSPARCState *env,
+                                   uint32_t insn)
+{
+    int len = insn == SOL21_IDLE_BRANCH ? SOL21_IDLE_LEN : SOL22_IDLE_LEN;
+    target_ulong top = dc->pc + 4 * sextract32(insn, 0, 22);
+    target_ulong ncpus = 0;
+    uint32_t w[SOL22_IDLE_LEN];
+    TCGv work, mask;
+    int i;
+
+    /* The branch is not in a delay slot */
+    if (dc->npc != dc->pc + 4) {
+        return;
+    }
+    /* Off RAM, translator_ldl_end() would record these words as code */
+    if (tb_page_addr0(dc->base.tb) == -1 ||
+        !translator_is_same_page(&dc->base, top) ||
+        !translator_is_same_page(&dc->base, dc->pc + 4)) {
+        return;
+    }
+    for (i = 0; i < len; i++) {
+        w[i] = top + 4 * i == dc->pc ? insn :
+               translator_ldl_end(env, &dc->base, top + 4 * i, MO_BE);
+    }
+
+    if (insn == SOL21_IDLE_BRANCH) {
+        /*
+         * top:  ldub  [%a], %b          CPU->cpu_id
+         *       ld    [%c + lo], %c     dqactmap
+         *       mov   1, %d
+         *       sll   %d, %b, %d
+         *       btst  %c, %d
+         *       be,a  top               no thread for this CPU
+         *        sethi %hi(dqactmap), %c
+         */
+        int b = extract32(w[0], 25, 5), c = extract32(w[1], 25, 5);
+        int d = extract32(w[2], 25, 5);
+
+        if ((w[0] & 0xc1f83fff) != 0xc0080000 ||
+            (w[1] & 0xc1f82000) != 0xc0002000 ||
+            extract32(w[1], 14, 5) != c ||
+            (w[2] & 0xc1ffffff) != 0x80102001 ||
+            (w[3] & 0xc1f83fe0) != 0x81280000 ||
+            extract32(w[3], 25, 5) != d || extract32(w[3], 14, 5) != d ||
+            extract32(w[3], 0, 5) != b ||
+            (w[4] & 0xfff83fe0) != 0x80880000 ||
+            !((extract32(w[4], 14, 5) == c && extract32(w[4], 0, 5) == d) ||
+              (extract32(w[4], 14, 5) == d && extract32(w[4], 0, 5) == c)) ||
+            (w[6] & 0xc1c00000) != 0x01000000 ||
+            extract32(w[6], 25, 5) != c) {
+            return;
+        }
+        work = tcg_constant_tl(sol_early_addr(w[6], w[1]));
+        mask = gen_load_gpr(dc, d);
+        trace_sparc_solaris_early_idle_match("2.1", dc->pc, -1, 0,
+                                             sol_early_addr(w[6], w[1]));
+    } else {
+        /*
+         * top:  tst   %x                CPU->cpu_disp.disp_nrunnable
+         *       be,a  idle
+         *        sethi %hi(ncpus), %y
+         *       call  swtch
+         *        nop
+         *       sethi %hi(ncpus), %y
+         * idle: ld    [%y + lo], %y
+         *       cmp   %y, 1
+         *       be,a  top               still one CPU
+         *        ld    [%z + off], %x
+         * The call keeps only the local and in registers: %z is one.
+         */
+        int x = extract32(w[0], 0, 5), y = extract32(w[5], 25, 5);
+        int z = extract32(w[9], 14, 5);
+        int32_t off = sextract32(w[9], 0, 13);
+
+        if ((w[0] & 0xffffffe0) != 0x80900000 ||
+            w[1] != 0x22800005 || w[2] != w[5] ||
+            (w[3] & 0xc0000000) != 0x40000000 || w[4] != 0x01000000 ||
+            (w[5] & 0xc1c00000) != 0x01000000 ||
+            (w[6] & 0xc1f82000) != 0xc0002000 ||
+            extract32(w[6], 25, 5) != y || extract32(w[6], 14, 5) != y ||
+            w[7] != (0x80a02001 | (y << 14)) ||
+            (w[9] & 0xc1f82000) != 0xc0002000 ||
+            extract32(w[9], 25, 5) != x || z < 16 || z == x || z == y) {
+            return;
+        }
+        ncpus = sol_early_addr(w[5], w[6]);
+        trace_sparc_solaris_early_idle_match("2.2", dc->pc, z, off, 0);
+        work = tcg_temp_new();
+        tcg_gen_addi_tl(work, gen_load_gpr(dc, z), off);
+        mask = tcg_constant_tl(0xffffffff);
+    }
+
+    /* The helper reads the clock */
+    translator_io_start(&dc->base);
+    gen_helper_solaris_early_idle(tcg_env, tcg_constant_tl(dc->pc), work,
+                                  mask, tcg_constant_tl(ncpus));
+}
 #endif
 
 #if !defined(CONFIG_USER_ONLY) && defined(TARGET_SPARC64)
@@ -7139,6 +7258,10 @@ static void sparc_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
     if ((insn & SOLARIS_CALL_DISP_MASK) == SOLARIS_CALL_DISP &&
         dc->solaris_idle_mp) {
         gen_solaris_idle_mp(dc, cpu_env(cs), insn);
+    }
+    if ((insn == SOL21_IDLE_BRANCH || insn == SOL22_IDLE_BRANCH) &&
+        dc->solaris_idle) {
+        gen_solaris_early_idle(dc, cpu_env(cs), insn);
     }
 #endif
 #if !defined(CONFIG_USER_ONLY) && defined(TARGET_SPARC64)

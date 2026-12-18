@@ -68,8 +68,8 @@ static bool sunos_idle_polled(CPUSPARCState *env)
 }
 
 /* Read a kernel variable of 1 or 4 bytes; false if it is not mapped RAM */
-static bool sunos_idle_read(CPUSPARCState *env, target_ulong addr, int size,
-                            uint32_t *val)
+bool sparc_idle_read(CPUSPARCState *env, target_ulong addr, int size,
+                     uint32_t *val)
 {
     void *host;
     int flags;
@@ -104,9 +104,9 @@ void HELPER(sunos_idle)(CPUSPARCState *env, target_ulong top,
         cpu_test_interrupt(cs, CPU_INTERRUPT_HARD)) {
         return;
     }
-    if (!sunos_idle_read(env, nrunnable, 4, &val) || val ||
-        !sunos_idle_read(env, whichqs, 4, &val) || val ||
-        !sunos_idle_read(env, qrunflag, 1, &val) || val) {
+    if (!sparc_idle_read(env, nrunnable, 4, &val) || val ||
+        !sparc_idle_read(env, whichqs, 4, &val) || val ||
+        !sparc_idle_read(env, qrunflag, 1, &val) || val) {
         return;
     }
     if (!sunos_idle_polled(env)) {

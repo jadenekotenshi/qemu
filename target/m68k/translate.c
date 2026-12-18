@@ -4784,7 +4784,8 @@ DISAS_INSN(ptest)
 /*
  * 68030 MMU instructions: coprocessor 0, general type, with an extension
  * word: PMOVE (types 0, 2 and 3), PFLUSH and PLOAD (type 1) and PTEST
- * (type 4).
+ * (type 4). The 68851's PFLUSHS (type 1, modes 5 and 7) flushes all, as
+ * any PFLUSH here does, and its PFLUSHR (type 5) too.
  */
 DISAS_INSN(mmu030)
 {
@@ -4808,6 +4809,19 @@ DISAS_INSN(mmu030)
             size = 8;
         } else if (type == 3) {
             size = 2;
+        }
+        if (mode == 7 && reg0 == 4 && !(ext & 0x0200)) {
+            /* #imm, as on the 68851: 16, 32 or 64 bits */
+            uint32_t hi = 0, lo;
+
+            if (size == 8) {
+                hi = read_im32(env, s);
+            }
+            lo = size == 2 ? read_im16(env, s) : read_im32(env, s);
+            gen_helper_pmove_imm(tcg_env, tcg_constant_i32(ext),
+                                 tcg_constant_i32(hi), tcg_constant_i32(lo),
+                                 tcg_constant_i32(s->pc));
+            break;
         }
         if (mode == 3) {        /* (An)+ */
             addr = tcg_temp_new();
@@ -4847,6 +4861,21 @@ DISAS_INSN(mmu030)
             return;
         }
         gen_helper_ptest030(tcg_env, tcg_constant_i32(ext), addr);
+        break;
+    case 5:
+        /*
+         * PFLUSHR: the 68851 flushes the entries of the root pointer that
+         * its 64-bit operand names. The 68030 lacks it, but A/UX 0.7,
+         * written for the 68851, uses it: flush all, a superset.
+         */
+        if (mode == 7 && reg0 == 4) {
+            s->pc += 8;         /* #imm: the root pointer, 2 longs */
+        } else if (IS_NULL_QREG(gen_lea_mode(env, s, mode, reg0, OS_LONG))) {
+            gen_addr_fault(s);
+            return;
+        }
+        gen_helper_pflush030(tcg_env, tcg_constant_i32(0x0400),
+                             tcg_constant_i32(0));
         break;
     default:
         gen_exception(s, s->base.pc_next, EXCP_LINEF);
@@ -6031,6 +6060,7 @@ void register_m68k_insns (CPUM68KState *env)
     BASE(undef,     0000, 0000);
     INSN(arith_im,  0080, fff8, CF_ISA_A);
     INSN(arith_im,  0000, ff00, M68K);
+    INSN(undef,     00c0, ffc0, M68K);
     INSN(bitrev,    00c0, fff8, CF_ISA_APLUSC);
     INSN(chk2,      00d0, fff8, CHK2);
     INSN(chk2,      00e8, fff8, CHK2);
@@ -6463,6 +6493,17 @@ void m68k_cpu_dump_state(CPUState *cs, FILE *f, int flags)
                  env->current_sp == M68K_ISP ? "->" : "  ", env->sp[M68K_ISP]);
     qemu_fprintf(f, "VBR = 0x%08x\n", env->vbr);
     qemu_fprintf(f, "SFC = %x DFC %x\n", env->sfc, env->dfc);
+    if (m68k_feature(env, M68K_FEATURE_M68030)) {
+        /* the 68030's MMU registers, not the 68040's */
+        qemu_fprintf(f, "SSW %08x TC %08x CRP %016" PRIx64
+                     " SRP %016" PRIx64 "\n", env->mmu.ssw, env->mmu030.tc,
+                     env->mmu030.crp, env->mmu030.srp);
+        qemu_fprintf(f, "TT0/1: %08x/%08x\n",
+                     env->mmu030.tt[0], env->mmu030.tt[1]);
+        qemu_fprintf(f, "MMUSR %04x, fault at %08x\n",
+                     env->mmu030.mmusr, env->mmu.ar);
+        return;
+    }
     qemu_fprintf(f, "SSW %08x TCR %08x URP %08x SRP %08x\n",
                  env->mmu.ssw, env->mmu.tcr, env->mmu.urp, env->mmu.srp);
     qemu_fprintf(f, "DTTR0/1: %08x/%08x ITTR0/1: %08x/%08x\n",

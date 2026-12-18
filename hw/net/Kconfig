@@ -91,6 +91,11 @@ config LAN9118
     select LAN9118_PHY
     select PTIMER
 
+config NUBUS_AE6
+    bool
+    depends on NUBUS
+    select NE2000_COMMON
+
 config NE2000_ISA
     bool
     default y

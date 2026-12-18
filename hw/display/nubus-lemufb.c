@@ -9,8 +9,8 @@
  * each Control and Status call to the card; the card does the call here,
  * reading and writing the guest's parameter block through the CPU's MMU.
  *
- * Slot space: VRAM at offset 0, registers at 0xF00000, a gamma table at
- * 0xF01000, the Declaration ROM at the top.
+ * Slot space: VRAM at offset 0, registers at 0xF00000, the Declaration ROM
+ * at the top. The driver keeps the gamma table in RAM.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -34,7 +34,6 @@
 OBJECT_DECLARE_SIMPLE_TYPE(NubusLemuFbState, NUBUS_LEMUFB)
 
 #define LFB_REGS_OFS    0x00F00000
-#define LFB_GAMMA_OFS   0x00F01000
 #define LFB_VRAM_MAX    LFB_REGS_OFS
 /*
  * VRAM past the end of the screen. QuickDraw reads and writes back the long
@@ -55,6 +54,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(NubusLemuFbState, NUBUS_LEMUFB)
 #define LFB_CALL_CONTROL  2
 #define LFB_CALL_STATUS   3
 #define LFB_CALL_CLOSE    4
+#define LFB_CALL_24BIT    0x100     /* the caller is in 24-bit mode */
 
 #define LFB_FIRST_MODE  128
 #define LFB_VIDEO_SRSRC 128
@@ -74,7 +74,6 @@ struct NubusLemuFbState {
 
     MemoryRegion vram;
     MemoryRegion regs;
-    MemoryRegion gamma;
     MemoryRegion rom;
     QemuConsole *con;
     QEMUTimer *vbl_timer;
@@ -86,6 +85,7 @@ struct NubusLemuFbState {
     uint32_t num_depths;
 
     uint32_t pb;
+    uint32_t addr_mask;
     int32_t result;
     uint32_t isr;
     uint32_t ier;
@@ -105,24 +105,37 @@ static uint32_t lfb_base(NubusLemuFbState *s)
     return 0xf0000000 | ((uint32_t)NUBUS_DEVICE(s)->slot << 24);
 }
 
-/* Guest memory, at virtual addresses, as the driver sees it */
+/*
+ * Guest memory, at virtual addresses, as the driver sees it. The driver
+ * calls the card in 32-bit mode; a caller in 24-bit mode gave 24-bit
+ * pointers, which may have flags in their top byte: strip them, as
+ * StripAddress does. Without a CPU at work (qtest), the first CPU's view.
+ */
 
-static uint32_t lfb_rd(uint32_t addr, int size)
+static CPUState *lfb_cpu(void)
+{
+    return current_cpu ? current_cpu : first_cpu;
+}
+
+static uint32_t lfb_rd(NubusLemuFbState *s, uint32_t addr, int size)
 {
     uint8_t b[4] = { 0 };
 
-    if (!current_cpu ||
-        cpu_memory_rw_debug(current_cpu, addr, b, size, false) < 0) {
+    addr &= s->addr_mask;
+    if (!lfb_cpu() ||
+        cpu_memory_rw_debug(lfb_cpu(), addr, b, size, false) < 0) {
         qemu_log_mask(LOG_GUEST_ERROR, "nubus-lemufb: read at 0x%x\n", addr);
         return 0;
     }
     return size == 1 ? b[0] : size == 2 ? lduw_be_p(b) : ldl_be_p(b);
 }
 
-static void lfb_wr(uint32_t addr, uint32_t val, int size)
+static void lfb_wr(NubusLemuFbState *s, uint32_t addr, uint32_t val,
+                   int size)
 {
     uint8_t b[4];
 
+    addr &= s->addr_mask;
     if (size == 1) {
         b[0] = val;
     } else if (size == 2) {
@@ -130,8 +143,8 @@ static void lfb_wr(uint32_t addr, uint32_t val, int size)
     } else {
         stl_be_p(b, val);
     }
-    if (!current_cpu ||
-        cpu_memory_rw_debug(current_cpu, addr, b, size, true) < 0) {
+    if (!lfb_cpu() ||
+        cpu_memory_rw_debug(lfb_cpu(), addr, b, size, true) < 0) {
         qemu_log_mask(LOG_GUEST_ERROR, "nubus-lemufb: write at 0x%x\n", addr);
     }
 }
@@ -211,9 +224,9 @@ static void lfb_gray_page(NubusLemuFbState *s)
 /* VDSetEntryRecord: csTable, csStart, csCount (count - 1) */
 static int32_t lfb_set_entries(NubusLemuFbState *s, uint32_t p)
 {
-    uint32_t table = lfb_rd(p, 4);
-    int16_t start = lfb_rd(p + 4, 2);
-    int count = (int16_t)lfb_rd(p + 6, 2) + 1;
+    uint32_t table = lfb_rd(s, p, 4);
+    int16_t start = lfb_rd(s, p + 4, 2);
+    int count = (int16_t)lfb_rd(s, p + 6, 2) + 1;
     int i;
 
     if (s->depth > 3) {
@@ -221,10 +234,10 @@ static int32_t lfb_set_entries(NubusLemuFbState *s, uint32_t p)
     }
     for (i = 0; i < count; i++) {
         uint32_t cs = table + i * 8;
-        int idx = start == -1 ? lfb_rd(cs, 2) : start + i;
-        uint8_t r = lfb_rd(cs + 2, 2) >> 8;
-        uint8_t g = lfb_rd(cs + 4, 2) >> 8;
-        uint8_t b = lfb_rd(cs + 6, 2) >> 8;
+        int idx = start == -1 ? lfb_rd(s, cs, 2) : start + i;
+        uint8_t r = lfb_rd(s, cs + 2, 2) >> 8;
+        uint8_t g = lfb_rd(s, cs + 4, 2) >> 8;
+        uint8_t b = lfb_rd(s, cs + 6, 2) >> 8;
 
         if (idx < 0 || idx > 255) {
             continue;
@@ -240,9 +253,9 @@ static int32_t lfb_set_entries(NubusLemuFbState *s, uint32_t p)
 
 static int32_t lfb_get_entries(NubusLemuFbState *s, uint32_t p)
 {
-    uint32_t table = lfb_rd(p, 4);
-    int16_t start = lfb_rd(p + 4, 2);
-    int count = (int16_t)lfb_rd(p + 6, 2) + 1;
+    uint32_t table = lfb_rd(s, p, 4);
+    int16_t start = lfb_rd(s, p + 4, 2);
+    int count = (int16_t)lfb_rd(s, p + 6, 2) + 1;
     int i;
 
     if (s->depth > 3) {
@@ -250,7 +263,7 @@ static int32_t lfb_get_entries(NubusLemuFbState *s, uint32_t p)
     }
     for (i = 0; i < count; i++) {
         uint32_t cs = table + i * 8;
-        int idx = start == -1 ? lfb_rd(cs, 2) : start + i;
+        int idx = start == -1 ? lfb_rd(s, cs, 2) : start + i;
         uint32_t c;
 
         if (idx < 0 || idx > 255) {
@@ -258,54 +271,54 @@ static int32_t lfb_get_entries(NubusLemuFbState *s, uint32_t p)
         }
         c = s->palette[idx];
         if (start != -1) {
-            lfb_wr(cs, idx, 2);
+            lfb_wr(s, cs, idx, 2);
         }
-        lfb_wr(cs + 2, ((c >> 16) & 0xff) * 0x101, 2);
-        lfb_wr(cs + 4, ((c >> 8) & 0xff) * 0x101, 2);
-        lfb_wr(cs + 6, (c & 0xff) * 0x101, 2);
+        lfb_wr(s, cs + 2, ((c >> 16) & 0xff) * 0x101, 2);
+        lfb_wr(s, cs + 4, ((c >> 8) & 0xff) * 0x101, 2);
+        lfb_wr(s, cs + 6, (c & 0xff) * 0x101, 2);
     }
     return noErr;
 }
 
 static int32_t lfb_control(NubusLemuFbState *s, uint32_t pb)
 {
-    int code = lfb_rd(pb + 26, 2);
-    uint32_t p = lfb_rd(pb + 28, 4);
+    int code = lfb_rd(s, pb + 26, 2);
+    uint32_t p = lfb_rd(s, pb + 28, 4);
     int mode;
 
     switch (code) {
     case 0: /* cscReset */
         lfb_set_depth(s, 0);
         lfb_gray_palette(s);
-        lfb_wr(p, LFB_FIRST_MODE, 2);
-        lfb_wr(p + 6, 0, 2);
-        lfb_wr(p + 8, lfb_base(s), 4);
+        lfb_wr(s, p, LFB_FIRST_MODE, 2);
+        lfb_wr(s, p + 6, 0, 2);
+        lfb_wr(s, p + 8, lfb_base(s), 4);
         return noErr;
     case 1: /* cscKillIO */
         return noErr;
     case 2: /* cscSetMode: VDPageInfo csMode, csData, csPage, csBaseAddr */
-        mode = lfb_rd(p, 2) - LFB_FIRST_MODE;
-        if (mode < 0 || mode >= s->num_depths || lfb_rd(p + 6, 2) != 0) {
+        mode = lfb_rd(s, p, 2) - LFB_FIRST_MODE;
+        if (mode < 0 || mode >= s->num_depths || lfb_rd(s, p + 6, 2) != 0) {
             return paramErr;
         }
         lfb_set_depth(s, mode);
-        lfb_wr(p + 8, lfb_base(s), 4);
+        lfb_wr(s, p + 8, lfb_base(s), 4);
         return noErr;
     case 3: /* cscSetEntries */
         return lfb_set_entries(s, p);
     case 4: /* cscSetGamma */
         return noErr;
     case 5: /* cscGrayPage */
-        if (lfb_rd(p + 6, 2) != 0) {
+        if (lfb_rd(s, p + 6, 2) != 0) {
             return paramErr;
         }
         lfb_gray_page(s);
         return noErr;
     case 6: /* cscSetGray */
-        s->gray = lfb_rd(p, 1);
+        s->gray = lfb_rd(s, p, 1);
         return noErr;
     case 7: /* cscSetInterrupt: 0 enables the VBL interrupt */
-        s->ier = lfb_rd(p, 1) == 0;
+        s->ier = lfb_rd(s, p, 1) == 0;
         if (!s->ier) {
             s->isr = 0;
         }
@@ -314,7 +327,7 @@ static int32_t lfb_control(NubusLemuFbState *s, uint32_t pb)
     case 8: /* cscDirectSetEntries */
         return s->depth > 3 ? noErr : controlErr;
     case 9: /* cscSetDefaultMode */
-        s->default_mode = lfb_rd(p, 1);
+        s->default_mode = lfb_rd(s, p, 1);
         return noErr;
     }
     qemu_log_mask(LOG_UNIMP, "nubus-lemufb: control %d\n", code);
@@ -323,37 +336,34 @@ static int32_t lfb_control(NubusLemuFbState *s, uint32_t pb)
 
 static int32_t lfb_status(NubusLemuFbState *s, uint32_t pb)
 {
-    int code = lfb_rd(pb + 26, 2);
-    uint32_t p = lfb_rd(pb + 28, 4);
+    int code = lfb_rd(s, pb + 26, 2);
+    uint32_t p = lfb_rd(s, pb + 28, 4);
 
     switch (code) {
     case 2: /* cscGetMode */
-        lfb_wr(p, LFB_FIRST_MODE + s->depth, 2);
-        lfb_wr(p + 6, 0, 2);
-        lfb_wr(p + 8, lfb_base(s), 4);
+        lfb_wr(s, p, LFB_FIRST_MODE + s->depth, 2);
+        lfb_wr(s, p + 6, 0, 2);
+        lfb_wr(s, p + 8, lfb_base(s), 4);
         return noErr;
     case 3: /* cscGetEntries */
         return lfb_get_entries(s, p);
     case 4: /* cscGetPages */
-        lfb_wr(p + 6, 1, 2);
+        lfb_wr(s, p + 6, 1, 2);
         return noErr;
     case 5: /* cscGetBaseAddr */
-        if (lfb_rd(p + 6, 2) != 0) {
+        if (lfb_rd(s, p + 6, 2) != 0) {
             return paramErr;
         }
-        lfb_wr(p + 8, lfb_base(s), 4);
+        lfb_wr(s, p + 8, lfb_base(s), 4);
         return noErr;
     case 6: /* cscGetGray */
-        lfb_wr(p, s->gray, 1);
+        lfb_wr(s, p, s->gray, 1);
         return noErr;
     case 7: /* cscGetInterrupt */
-        lfb_wr(p, s->ier ? 0 : 1, 1);
-        return noErr;
-    case 8: /* cscGetGamma */
-        lfb_wr(p, lfb_base(s) + LFB_GAMMA_OFS, 4);
+        lfb_wr(s, p, s->ier ? 0 : 1, 1);
         return noErr;
     case 9: /* cscGetDefaultMode */
-        lfb_wr(p, s->default_mode, 1);
+        lfb_wr(s, p, s->default_mode, 1);
         return noErr;
     }
     qemu_log_mask(LOG_UNIMP, "nubus-lemufb: status %d\n", code);
@@ -391,6 +401,8 @@ static void lfb_regs_write(void *opaque, hwaddr addr, uint64_t val,
         s->pb = val;
         break;
     case LFB_CALL:
+        s->addr_mask = val & LFB_CALL_24BIT ? 0x00ffffff : 0xffffffff;
+        val &= ~LFB_CALL_24BIT;
         switch (val) {
         case LFB_CALL_OPEN:
             lfb_gray_palette(s);
@@ -413,8 +425,8 @@ static void lfb_regs_write(void *opaque, hwaddr addr, uint64_t val,
         }
         trace_nubus_lemufb_call(val, val == LFB_CALL_CONTROL ||
                                 val == LFB_CALL_STATUS ?
-                                (int16_t)lfb_rd(s->pb + 26, 2) : -1,
-                                s->pb, lfb_rd(s->pb + 6, 2), s->result);
+                                (int16_t)lfb_rd(s, s->pb + 26, 2) : -1,
+                                s->pb, lfb_rd(s, s->pb + 6, 2), s->result);
         lfb_update_irq(s);
         break;
     case LFB_ISR:
@@ -706,7 +718,6 @@ static void lfb_realize(DeviceState *dev, Error **errp)
     NubusDevice *nd = NUBUS_DEVICE(dev);
     GByteArray *rom;
     uint32_t rom_size;
-    uint8_t *g;
     int i;
 
     if (s->width < 64 || s->height < 64 || s->width > 4096 ||
@@ -751,23 +762,6 @@ static void lfb_realize(DeviceState *dev, Error **errp)
                           "nubus-lemufb-regs", 0x1000);
     memory_region_add_subregion(&nd->slot_mem, LFB_REGS_OFS, &s->regs);
 
-    memory_region_init_ram(&s->gamma, OBJECT(dev), "nubus-lemufb-gamma",
-                           0x1000, errp);
-    if (*errp) {
-        return;
-    }
-    g = memory_region_get_ram_ptr(&s->gamma);
-    stw_be_p(g + 0, 0);         /* gVersion */
-    stw_be_p(g + 2, 0);         /* gType */
-    stw_be_p(g + 4, 0);         /* gFormulaSize */
-    stw_be_p(g + 6, 1);         /* gChanCnt */
-    stw_be_p(g + 8, 256);       /* gDataCnt */
-    stw_be_p(g + 10, 8);        /* gDataWidth */
-    for (i = 0; i < 256; i++) {
-        g[12 + i] = i;
-    }
-    memory_region_add_subregion(&nd->slot_mem, LFB_GAMMA_OFS, &s->gamma);
-
     rom = lfb_make_rom(s);
     rom_size = ROUND_UP(rom->len, 4 * KiB);
     memory_region_init_rom(&s->rom, OBJECT(dev), "nubus-lemufb-rom", rom_size,
@@ -795,6 +789,7 @@ static void lfb_reset(DeviceState *dev)
     NubusLemuFbState *s = NUBUS_LEMUFB(dev);
 
     s->depth = 0;
+    s->addr_mask = 0xffffffff;
     s->ier = 0;
     s->isr = 0;
     s->gray = 0;

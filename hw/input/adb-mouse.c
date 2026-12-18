@@ -89,10 +89,19 @@ static void adb_mouse_handle_event(DeviceState *dev, QemuConsole *src,
     }
 }
 
+/* The guest reads at most 63 counts an axis a poll: what is left */
+static int adb_mouse_backlog(DeviceState *dev)
+{
+    MouseState *s = (MouseState *)dev;
+
+    return abs(s->dx) + abs(s->dy);
+}
+
 static const QemuInputHandler adb_mouse_handler = {
     .name  = "QEMU ADB Mouse",
     .mask  = INPUT_EVENT_MASK_BTN | INPUT_EVENT_MASK_REL,
     .event = adb_mouse_handle_event,
+    .backlog = adb_mouse_backlog,
     /*
      * We do not need the .sync handler because unlike e.g. PS/2 where async
      * mouse events are sent over the serial port, an ADB mouse is constantly

@@ -5,7 +5,10 @@
  * way mcp_telnet_rx() does, which vm-wait shares.  What the server sends
  * goes into a CharTap with the telnet commands taken out, like what a
  * guest writes to a serial port.  What is typed gets IAC doubled and a
- * lone CR followed by NUL (RFC 854).
+ * lone CR followed by NUL (RFC 854), until the server takes binary: then
+ * a CR goes alone (RFC 856).  QEMU's -serial telnet server asks for
+ * binary and passes a NUL on to the guest, where A/UX's getty takes it
+ * for a break.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -264,7 +267,8 @@ void mcp_telnet_write(McpTelnet *t, const uint8_t *buf, size_t len, int next)
         g_byte_array_append(t->out, &buf[i], 1);
         if (buf[i] == MCP_TELNET_IAC) {
             g_byte_array_append(t->out, &buf[i], 1);
-        } else if (buf[i] == '\r' && after != '\n') {
+        } else if (buf[i] == '\r' && after != '\n' &&
+                   !t->rx.us[MCP_TELNET_BINARY]) {
             g_byte_array_append(t->out, &nul, 1);
         }
     }

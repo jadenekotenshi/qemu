@@ -49,6 +49,17 @@ struct MOS6522Q800VIA1State {
     qemu_irq headsel_irq;
     int last_headsel;
 
+    /*
+     * Port A bits the board drives (machine ID): id_mask selects them,
+     * id_bits gives their level. The Quadra 800's by default.
+     */
+    uint8_t id_mask;
+    uint8_t id_bits;
+
+    /* ROM overlay (PA4 on the Mac II family), high when on */
+    qemu_irq overlay_irq;
+    int last_overlay;
+
     /* RTC */
     uint8_t PRAM[256];
     BlockBackend *blk;
@@ -115,6 +126,19 @@ struct MOS6522Q800VIA2State {
     MOS6522State parent_obj;
 
     MemoryRegion via_mem;
+
+    /*
+     * Port B input pins the board drives: portb_mask selects them,
+     * portb_bits gives their level (none on the Quadra 800).
+     */
+    uint8_t portb_mask;
+    uint8_t portb_bits;
+    bool live_drq;
+    bool ddrb_power;
+
+    /* RAM size (PA7-PA6 on the Mac II family): 0 to 3 */
+    qemu_irq ramsize_irq;
+    int last_ramsize;
 };
 
 #endif

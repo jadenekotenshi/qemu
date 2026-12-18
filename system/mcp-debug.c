@@ -2237,6 +2237,12 @@ typedef struct McpCond {
 
 static bool mcp_cond_test(CPUState *cpu, CPUDebugCond *base);
 static bool mcp_cond_holds(McpCond *c, CPUState *cpu);
+static McpCondFail mcp_cond_eval(CPUState *cpu, const McpCond *c, int i,
+                                 uint64_t *v, uint64_t *where);
+static McpCond *mcp_cond_parse_what(CPUState *cpu, const char *text,
+                                    const char *what, Error **errp);
+static void mcp_cond_free(McpCond *c);
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(McpCond, mcp_cond_free)
 
 typedef struct McpBreak {
     CPUState *only;
@@ -3390,6 +3396,8 @@ typedef struct McpMem {
     McpAddrTerm term[ADDR_TERMS_MAX];
     int n_terms;
     bool has_reg;
+    bool has_expr;              /* @expr, not @term */
+    McpCond expr;               /* such as u32[sp+4]: worked out at a stop */
     int words;
     bool physical;
     bool string;
@@ -3400,8 +3408,9 @@ typedef struct McpMem {
 /*
  * A memory address: numbers, registers of the CPU that stops and
  * symbols, added and taken away, such as 0x1000, sp, sp+16, jiffies+4
- * or 0x657500000000+r26 (a space or segment base and an offset).  @cpu
- * is one like that CPU.
+ * or 0x657500000000+r26 (a space or segment base and an offset).  With
+ * memory reads or other operators, such as u32[sp+4], it is an
+ * expression as in a condition.  @cpu is one like that CPU.
  */
 static bool mcp_parse_mem_address(CPUState *cpu, const char *s, McpMem *m,
                                   Error **errp)
@@ -3410,6 +3419,20 @@ static bool mcp_parse_mem_address(CPUState *cpu, const char *s, McpMem *m,
     bool minus = false;
 
     m->text = s;
+    if (strpbrk(s, "[]()*/%&|^~<>=!")) {
+        g_autoptr(McpCond) c = mcp_cond_parse_what(cpu, s, "memory address",
+                                                   errp);
+
+        if (!c) {
+            return false;
+        }
+        m->expr = *c;
+        /* only its value is wanted, not the CPUs' hits */
+        m->expr.met = NULL;
+        m->expr.n_met = 0;
+        m->has_expr = m->has_reg = true;
+        return true;
+    }
     for (;;) {
         McpAddrTerm *t = &m->term[m->n_terms];
         size_t len;
@@ -3464,22 +3487,36 @@ static bool mcp_parse_mem_address(CPUState *cpu, const char *s, McpMem *m,
     }
 }
 
+static char *mcp_cond_why(const McpCond *c, McpCondFail f, uint64_t where);
+
 /*
- * The address @m names, with the registers of @cpu now.  *@bad is a
- * register that has no integer value.
+ * The address @m names, with the registers and the memory of @cpu now,
+ * or why it can't be worked out in *@why
  */
 static bool mcp_mem_address(CPUState *cpu, McpMem *m, uint64_t *addr,
-                            const char **bad)
+                            char **why)
 {
     int i;
 
     *addr = 0;
+    if (m->has_expr) {
+        uint64_t where = 0;
+        McpCondFail f = mcp_cond_eval(cpu, &m->expr, m->expr.root, addr,
+                                      &where);
+
+        if (f) {
+            *why = mcp_cond_why(&m->expr, f, where);
+            return false;
+        }
+        return true;
+    }
     for (i = 0; i < m->n_terms; i++) {
         McpAddrTerm *t = &m->term[i];
         uint64_t v = t->num;
 
         if (t->reg[0] && !mcp_reg_value(cpu, t->reg, &v)) {
-            *bad = t->reg;
+            *why = g_strdup_printf("CPU %d has no integer register %s",
+                                   cpu->cpu_index, t->reg);
             return false;
         }
         *addr += t->minus ? -v : v;
@@ -3751,10 +3788,9 @@ static void mcp_cond_free(McpCond *c)
     }
 }
 
-G_DEFINE_AUTOPTR_CLEANUP_FUNC(McpCond, mcp_cond_free)
-
 typedef struct McpCondParser {
     McpCond *c;
+    const char *what;           /* "condition", "memory address" */
     const char *text;
     const char *p;
     int depth;
@@ -3768,8 +3804,8 @@ static int mcp_cond_node(McpCondParser *ps, McpCondOp op, int a, int b,
     McpCondNode *n;
 
     if (ps->c->n_nodes == COND_NODES_MAX) {
-        error_setg(ps->errp, "condition '%s' has more than %d parts",
-                   ps->text, COND_NODES_MAX);
+        error_setg(ps->errp, "%s '%s' has more than %d parts",
+                   ps->what, ps->text, COND_NODES_MAX);
         return -1;
     }
     n = &ps->c->node[ps->c->n_nodes];
@@ -3881,9 +3917,9 @@ static int mcp_cond_name(McpCondParser *ps, const char *word)
     {
         g_autofree char *names = mcp_reg_names(ps->c->cpu);
 
-        error_setg(ps->errp, "condition '%s': '%s' is not a register or a"
+        error_setg(ps->errp, "%s '%s': '%s' is not a register or a"
                    " symbol (debug-symbols loads them); the registers are %s",
-                   ps->text, word, names);
+                   ps->what, ps->text, word, names);
     }
     return -1;
 }
@@ -3904,8 +3940,8 @@ static int mcp_cond_primary(McpCondParser *ps)
     if (mcp_cond_take(ps, "(")) {
         r = mcp_cond_binary(ps, 1);
         if (r >= 0 && !mcp_cond_take(ps, ")")) {
-            error_setg(ps->errp, "condition '%s': a ')' is missing",
-                       ps->text);
+            error_setg(ps->errp, "%s '%s': a ')' is missing",
+                       ps->what, ps->text);
             return -1;
         }
         return r;
@@ -3917,8 +3953,9 @@ static int mcp_cond_primary(McpCondParser *ps)
         word = g_strndup(start, len);
         ps->p += len;
         if (!mcp_parse_address(word, "number", &num, NULL)) {
-            error_setg(ps->errp, "condition '%s': '%s' is not a number:"
-                       " write hex with 0x, or decimal", ps->text, word);
+            error_setg(ps->errp, "%s '%s': '%s' is not a number:"
+                       " write hex with 0x, or decimal", ps->what, ps->text,
+                       word);
             return -1;
         }
         return mcp_cond_node(ps, COND_NUM, -1, -1, num);
@@ -3926,11 +3963,12 @@ static int mcp_cond_primary(McpCondParser *ps)
     len = strspn(start, name_chars);
     if (!len) {
         if (*start) {
-            error_setg(ps->errp, "condition '%s': a number, a register or a"
-                       " symbol must come before '%s'", ps->text, start);
+            error_setg(ps->errp, "%s '%s': a number, a register or a"
+                       " symbol must come before '%s'", ps->what, ps->text,
+                       start);
         } else {
-            error_setg(ps->errp, "condition '%s': a number, a register or a"
-                       " symbol is missing at the end", ps->text);
+            error_setg(ps->errp, "%s '%s': a number, a register or a"
+                       " symbol is missing at the end", ps->what, ps->text);
         }
         return -1;
     }
@@ -3947,9 +3985,9 @@ static int mcp_cond_primary(McpCondParser *ps)
         return mcp_cond_name(ps, word);
     }
     if (!size) {
-        error_setg(ps->errp, "condition '%s': '%s[' is no memory read: write"
+        error_setg(ps->errp, "%s '%s': '%s[' is no memory read: write"
                    " u8[...], u16[...], u32[...] or u64[...], or s8 to s64"
-                   " for signed numbers", ps->text, word);
+                   " for signed numbers", ps->what, ps->text, word);
         return -1;
     }
     a = mcp_cond_binary(ps, 1);
@@ -3957,7 +3995,7 @@ static int mcp_cond_primary(McpCondParser *ps)
         return -1;
     }
     if (!mcp_cond_take(ps, close)) {
-        error_setg(ps->errp, "condition '%s': a '%s' is missing", ps->text,
+        error_setg(ps->errp, "%s '%s': a '%s' is missing", ps->what, ps->text,
                    close);
         return -1;
     }
@@ -3982,8 +4020,8 @@ static int mcp_cond_unary(McpCondParser *ps)
     int r = -2;
 
     if (++ps->depth > COND_DEPTH_MAX) {
-        error_setg(ps->errp, "condition '%s' nests deeper than %d",
-                   ps->text, COND_DEPTH_MAX);
+        error_setg(ps->errp, "%s '%s' nests deeper than %d",
+                   ps->what, ps->text, COND_DEPTH_MAX);
         return -1;
     }
     for (i = 0; i < ARRAY_SIZE(ops) && r == -2; i++) {
@@ -4040,16 +4078,18 @@ static int mcp_cond_binary(McpCondParser *ps, int min_prec)
 }
 
 /* @text as a condition for CPUs like @cpu, or NULL */
-static McpCond *mcp_cond_parse(CPUState *cpu, const char *text, Error **errp)
+/* @what is the argument, for errors: "condition", "memory address" */
+static McpCond *mcp_cond_parse_what(CPUState *cpu, const char *text,
+                                    const char *what, Error **errp)
 {
     g_autoptr(McpCond) c = g_new0(McpCond, 1);
     McpCondParser ps = {
-        .c = c, .text = text, .p = text, .errp = errp,
+        .c = c, .what = what, .text = text, .p = text, .errp = errp,
     };
     CPUState *each;
 
     if (strlen(text) > COND_TEXT_MAX) {
-        error_setg(errp, "a condition has at most %d characters",
+        error_setg(errp, "a %s has at most %d characters", what,
                    COND_TEXT_MAX);
         return NULL;
     }
@@ -4068,12 +4108,38 @@ static McpCond *mcp_cond_parse(CPUState *cpu, const char *text, Error **errp)
     }
     mcp_cond_peek(&ps);
     if (*ps.p) {
-        error_setg(errp, "condition '%s': '%s' does not fit there%s", text,
+        error_setg(errp, "%s '%s': '%s' does not fit there%s", what, text,
                    ps.p, *ps.p == '=' ? "; compare with ==" : "");
         return NULL;
     }
     c->base.test = mcp_cond_test;
     return g_steal_pointer(&c);
+}
+
+static McpCond *mcp_cond_parse(CPUState *cpu, const char *text, Error **errp)
+{
+    return mcp_cond_parse_what(cpu, text, "condition", errp);
+}
+
+/* Why @c could not be worked out: @f at @where */
+static char *mcp_cond_why(const McpCond *c, McpCondFail f, uint64_t where)
+{
+    switch (f) {
+    case COND_NO_MEMORY:
+        return g_strdup_printf("memory at 0x%" PRIx64 " could not be read",
+                               where);
+    case COND_NO_REGISTER: {
+        g_autoptr(GArray) names = gdb_get_register_list(c->cpu);
+        g_autofree char *name = mcp_reg_name(names, where);
+
+        return g_strdup_printf("register %s is not a number of up to 64"
+                               " bits", name);
+    }
+    case COND_ZERO_DIVIDE:
+        return g_strdup("it divided by zero");
+    default:
+        g_assert_not_reached();
+    }
 }
 
 /*
@@ -4095,28 +4161,11 @@ static char *mcp_cond_str(McpCond *c)
                                f == 1 ? "" : "s");
     }
     if (e) {
-        g_string_append_printf(s, "%scould not be worked out %" PRId64
-                               " time%s, first because ", f ? "; it " : "",
-                               e, e == 1 ? "" : "s");
-        switch (c->fail) {
-        case COND_NO_MEMORY:
-            g_string_append_printf(s, "memory at 0x%" PRIx64 " could not be"
-                                   " read", c->where);
-            break;
-        case COND_NO_REGISTER: {
-            g_autoptr(GArray) names = gdb_get_register_list(c->cpu);
-            g_autofree char *name = mcp_reg_name(names, c->where);
+        g_autofree char *why = mcp_cond_why(c, c->fail, c->where);
 
-            g_string_append_printf(s, "register %s is not a number of up to"
-                                   " 64 bits", name);
-            break;
-        }
-        case COND_ZERO_DIVIDE:
-            g_string_append(s, "it divided by zero");
-            break;
-        default:
-            g_assert_not_reached();
-        }
+        g_string_append_printf(s, "%scould not be worked out %" PRId64
+                               " time%s, first because %s", f ? "; it " : "",
+                               e, e == 1 ? "" : "s", why);
     }
     return g_string_free(s, false);
 }
@@ -4160,7 +4209,7 @@ static bool mcp_parse_watch(McpWatch *w, McpBreak *b, Error **errp)
     CPUState *cpu = b->only ? b->only : mcp_debug_cpu(false, 0, errp);
     McpWatchArea a;
     McpMem m = { 0 };
-    const char *bad = NULL;
+    g_autofree char *why = NULL;
     int i;
 
     if (!cpu) {
@@ -4175,9 +4224,8 @@ static bool mcp_parse_watch(McpWatch *w, McpBreak *b, Error **errp)
                    w->address);
         return false;
     }
-    if (!mcp_mem_address(cpu, &m, &a.addr, &bad)) {
-        error_setg(errp, "watch address '%s': CPU %d has no integer"
-                   " register %s", w->address, cpu->cpu_index, bad);
+    if (!mcp_mem_address(cpu, &m, &a.addr, &why)) {
+        error_setg(errp, "watch address '%s': %s", w->address, why);
         return false;
     }
     a.len = w->has_length ? w->length : WATCH_LEN;
@@ -4434,7 +4482,7 @@ static void mcp_debug_show(GString *s, CPUState *cpu, McpMem *mem, int n)
                            insn, g_strchomp(regs));
     for (i = 0; i < n; i++) {
         const char *what = mem[i].string ? "String" : "Memory";
-        const char *bad = NULL;
+        g_autofree char *why = NULL;
         g_autofree char *dump = NULL;
         g_autofree char *where = NULL;
         uint64_t addr;
@@ -4442,10 +4490,9 @@ static void mcp_debug_show(GString *s, CPUState *cpu, McpMem *mem, int n)
         if (mem[i].skip) {
             continue;
         }
-        if (!mcp_mem_address(cpu, &mem[i], &addr, &bad)) {
-            g_string_append_printf(s, "\n%s at %s: CPU %d has no integer"
-                                   " register %s\n", what, mem[i].text,
-                                   cpu->cpu_index, bad);
+        if (!mcp_mem_address(cpu, &mem[i], &addr, &why)) {
+            g_string_append_printf(s, "\n%s at %s: %s\n", what, mem[i].text,
+                                   why);
             continue;
         }
         g_autofree char *at = mem[i].physical ?
@@ -4861,6 +4908,7 @@ struct McpRun {
     McpExcpSeen excp;
     bool late;                  /* hits as the time ran out */
     uint64_t dev_more;          /* accesses no hit took, after the last */
+    bool echo;                  /* a CPU's own stop may still come */
     McpRunResult result;
 };
 
@@ -4917,6 +4965,7 @@ static int mcp_run_dev(McpRun *r)
                                                   : NULL;
         McpWatchSeen seen = { 0 };
 
+        r->echo |= w[i].from == DEV_FROM_CPU;
         cpu = cpu ? cpu : b->only ? b->only : b->wcpu;
         if (r->n_hits >= r->limit) {
             r->dev_more++;
@@ -5148,6 +5197,16 @@ static void coroutine_fn mcp_run(McpRun *r)
         }
         /* devices' writes that the condition left out: go on */
         if (r->n_hits == before && !looked) {
+            /*
+             * A CPU's access to a watched register asks for two stops:
+             * the main loop's, and the CPU's own at the end of its block
+             * of code.  The second may come after the run started the
+             * VM again, with nothing new: go on, once.
+             */
+            if (r->echo && runstate_check(RUN_STATE_DEBUG)) {
+                r->echo = false;
+                continue;
+            }
             r->at = NULL;
             r->result = RUN_STOPPED;
             break;
@@ -5664,13 +5723,12 @@ static char *mcp_read_words(CPUState *cpu, uint64_t addr, int words,
 static char *mcp_trace_memory(CPUState *cpu, McpMem *m)
 {
     g_autofree char *v = NULL;
-    const char *bad = NULL;
+    g_autofree char *why = NULL;
     const char *phys = m->physical ? ", physical" : "";
     uint64_t addr;
 
-    if (!mcp_mem_address(cpu, m, &addr, &bad)) {
-        return g_strdup_printf("[%s%s]=? (CPU %d has no integer register"
-                               " %s)", m->text, phys, cpu->cpu_index, bad);
+    if (!mcp_mem_address(cpu, m, &addr, &why)) {
+        return g_strdup_printf("[%s%s]=? (%s)", m->text, phys, why);
     }
     if (!m->physical && !mcp_debug_mapped(cpu, addr)) {
         return g_strdup_printf("[%s]=not mapped", m->text);

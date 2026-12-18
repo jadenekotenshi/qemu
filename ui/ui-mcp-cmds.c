@@ -1651,11 +1651,13 @@ static void mcp_check_summary(const QemuPointerResult *pr, GString *summary)
     } else if (pr->checked &&
                (abs(pr->check_dx) > 1 || abs(pr->check_dy) > 1)) {
         g_string_append_printf(summary, " (looked where the pointer was:"
-                               " %+d,%+d px off, as the guest %s;"
-                               " corrected)", pr->check_dx, pr->check_dy,
-                               pr->check_over ? "moved it further than"
-                               " meant, as fast moves are sped up"
-                               : "lost motion");
+                               " %+d,%+d px off, as %s; corrected)",
+                               pr->check_dx, pr->check_dy,
+                               pr->gain_was ? "a count moves another"
+                               " distance than calibration measured" :
+                               pr->check_over ? "the guest moved it"
+                               " further than meant, as fast moves are"
+                               " sped up" : "the guest lost motion");
     } else if (pr->check_error[0]) {
         g_string_append_printf(summary, " (could not look where the pointer"
                                " is: %s; it may be off)", pr->check_error);
@@ -1686,10 +1688,21 @@ static void mcp_pointer_result(McpInputResult *res, QemuConsole *con,
 
         res->has_calibrated = true;
         res->calibrated = true;
-        g_string_append_printf(summary, " (calibrated first: the guest does"
-                               " not speed up steps of %d count%s, and a"
-                               " count moves ", pr->step_px,
-                               pr->step_px == 1 ? "" : "s");
+        if (pr->fast_recal) {
+            g_string_append_printf(summary, " (the guest moved the pointer"
+                                   " %.1f times as far as lemu had"
+                                   " measured: its mouse speed changed, so"
+                                   " lemu measured again)", pr->fast_recal);
+        } else if (pr->fast_lost) {
+            g_string_append(summary, " (lost the pointer after big steps:"
+                            " the guest's mouse speed may have changed,"
+                            " so lemu measured again)");
+        }
+        g_string_append_printf(summary, " (calibrated first: the guest %s"
+                               " steps of %d count%s, and a count moves ",
+                               pr->fast_step ? "speeds up bigger steps, not"
+                                             : "does not speed up",
+                               pr->step_px, pr->step_px == 1 ? "" : "s");
         if (!strcmp(gx, gy)) {
             g_string_append_printf(summary, "%s px)", gx);
         } else {
@@ -1698,6 +1711,38 @@ static void mcp_pointer_result(McpInputResult *res, QemuConsole *con,
         }
     } else if (pr->homed) {
         g_string_append(summary, " (homed first)");
+    } else if (pr->stale_looked &&
+               (abs(pr->stale_dx) > 8 || abs(pr->stale_dy) > 8)) {
+        g_string_append_printf(summary, " (looked first, as lemu placed the"
+                               " pointer over 10 s ago: the guest had moved"
+                               " it %+d,%+d px)", pr->stale_dx,
+                               pr->stale_dy);
+    } else if (pr->stale_looked) {
+        g_string_append(summary, " (looked first, as lemu placed the pointer"
+                        " over 10 s ago)");
+    }
+    if (pr->fast_looks) {
+        g_string_append_printf(summary, " (went most of the way in steps of"
+                               " %d counts, which the guest speeds up, and"
+                               " looked %d time%s where they got to)",
+                               pr->fast_step, pr->fast_looks,
+                               pr->fast_looks == 1 ? "" : "s");
+    }
+    if (pr->fast_unsure) {
+        g_string_append(summary, " (lost the pointer after big steps, so"
+                        " went on in small steps from where they should"
+                        " have taken it)");
+    }
+    if (pr->fast_blind) {
+        g_string_append(summary, " (could not see where big steps took the"
+                        " pointer, so homed again and went in small steps;"
+                        " long moves stay slow)");
+    }
+    if (pr->gain_was) {
+        g_string_append_printf(summary, " (looks found that a count moves"
+                               " %.2f px, not %.2f as calibration measured;"
+                               " lemu goes by that now)", pr->gain_x,
+                               pr->gain_was);
     }
     if (pr->hot_guess) {
         g_string_append(summary, " (the guest changed the cursor image and"
@@ -1760,6 +1805,13 @@ McpInputResult *coroutine_fn qmp_mouse_move(bool has_x, int64_t x,
     /* with a button held, as in a menu, stay on the row */
     o.dragging = qemu_input_button_held(con);
     o.scatter_px = o.dragging ? 1 : 3;  /* natural: a hover lands off */
+    /*
+     * look, after calibration, until a look agrees with the gain; not
+     * in a video, where the look's nudge would show
+     */
+    o.check = o.method == QEMU_POINTER_AUTO && !o.dragging &&
+              !qemu_record_active();
+    o.check_unsure = true;
     if (!mcp_input_begin(&in, con, then, ctx, errp)) {
         return NULL;
     }

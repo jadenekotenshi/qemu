@@ -10,6 +10,15 @@
 | The VBL interrupt handler acknowledges the card and runs the VBL
 | tasks of the slot.
 |
+| The card's registers have 32-bit addresses. In 24-bit mode $FsF00000
+| is $F00000, the VIA, so the driver switches to 32-bit mode for each
+| access to the card and back after it. A call from 24-bit mode
+| (MMU32Bit clear) sets CALL_24BIT: the card then strips the caller's
+| pointers to 24 bits. A/UX keeps MMU32Bit set, and its _SwapMMUMode
+| only returns 0.
+| The gamma table is in the driver's storage in RAM, where callers in
+| either mode can read it.
+|
 | Build: m68k-linux-gnu-as -m68020 --register-prefix-optional
 |        then objcopy -O binary; see nubus-lemufb-drvr.sh.
 
@@ -22,16 +31,26 @@
 	.set	CALL_CONTROL, 2
 	.set	CALL_STATUS, 3
 	.set	CALL_CLOSE, 4
+	.set	CALL_24BIT, 8		| bit: the caller is in 24-bit mode
 
 	.set	ioTrap, 6		| parameter block
 	.set	ioResult, 16
+	.set	csCode, 26
+	.set	csParam, 28
 	.set	dCtlStorage, 20		| device control entry
 	.set	dCtlSlot, 40
 
-	.set	JIODone, 0x08FC		| low memory vectors
+	.set	JIODone, 0x08FC		| low memory
+	.set	MMU32Bit, 0x0CB2
 	.set	JVBLTask, 0x0D28
 
+	.set	SQSIZE, 16		| storage: the slot queue element,
+	.set	GAMMA, SQSIZE		| then a linear gamma table
+	.set	STORAGE, GAMMA + 12 + 256
+	.set	cscGetGamma, 8
+
 	.set	sIQType, 6
+	.set	true32b, 1
 	.set	openErr, -23
 	.set	controlErr, -17
 
@@ -59,15 +78,46 @@ regs:
 	movea.l	d0,a2
 	rts
 
+| Call the card: d0 = call, a0 = parameter block, a1 = DCE.
+| Returns d0 = result, keeps the other registers. The DCE is read in
+| the caller's mode: in 24-bit mode its address may have flags on top.
+callcard:
+	movem.l	d1-d2/a2,-(sp)
+	move.l	d0,d1
+	tst.b	MMU32Bit
+	bne.s	1f
+	bset	#CALL_24BIT,d1
+1:	bsr.s	regs
+	moveq	#true32b,d0
+	.word	0xA05D			| _SwapMMUMode
+	move.b	d0,d2			| the mode to go back to
+	move.l	a0,R_PB(a2)
+	move.l	d1,R_CALL(a2)
+	move.l	R_RESULT(a2),d1
+	move.b	d2,d0
+	.word	0xA05D			| _SwapMMUMode: back
+	move.l	d1,d0
+	movem.l	(sp)+,d1-d2/a2
+	rts
+
 | Open: install the slot interrupt handler, then open the card
 open:
 	movem.l	d1-d2/a0-a2,-(sp)
-	moveq	#16,d0
+	move.l	#STORAGE,d0
 	.word	0xA71E			| _NewPtrSysClear
 	tst.w	d0
 	bne.s	open_fail
 	movea.l	12(sp),a1
 	move.l	a0,dCtlStorage(a1)
+	lea	GAMMA(a0),a2
+	move.w	#1,6(a2)		| gChanCnt
+	move.w	#256,8(a2)		| gDataCnt
+	move.w	#8,10(a2)		| gDataWidth
+	lea	12(a2),a2
+	moveq	#0,d0
+1:	move.b	d0,(a2)+		| gData: 0 to 255
+	addq.b	#1,d0
+	bne.s	1b
 	move.w	#sIQType,4(a0)		| SQType
 	move.w	#100,6(a0)		| SQPrio
 	lea	vblint(pc),a2
@@ -81,11 +131,8 @@ open:
 	bne.s	open_fail
 	movea.l	8(sp),a0
 	movea.l	12(sp),a1
-	bsr.w	regs
-	move.l	a0,R_PB(a2)
 	moveq	#CALL_OPEN,d0
-	move.l	d0,R_CALL(a2)
-	move.l	R_RESULT(a2),d0
+	bsr.w	callcard
 open_done:
 	movem.l	(sp)+,d1-d2/a0-a2
 	rts
@@ -100,20 +147,14 @@ prime:
 
 | Control and Status: the card does the call
 ctl:
-	move.l	a2,-(sp)
-	bsr.w	regs
-	move.l	a0,R_PB(a2)
 	moveq	#CALL_CONTROL,d0
 	bra.s	call
 stat:
-	move.l	a2,-(sp)
-	bsr.w	regs
-	move.l	a0,R_PB(a2)
+	cmpi.w	#cscGetGamma,csCode(a0)
+	beq.s	getgamma
 	moveq	#CALL_STATUS,d0
 call:
-	move.l	d0,R_CALL(a2)
-	move.l	R_RESULT(a2),d0
-	movea.l	(sp)+,a2
+	bsr.w	callcard
 done_io:
 	move.w	d0,ioResult(a0)
 	btst	#1,ioTrap(a0)		| noQueueBit (bit 9): immediate call
@@ -121,13 +162,22 @@ done_io:
 	move.l	JIODone,-(sp)
 1:	rts
 
+| GetGamma: the table in the storage
+getgamma:
+	move.l	a2,-(sp)
+	movea.l	csParam(a0),a2
+	move.l	dCtlStorage(a1),d0
+	addi.l	#GAMMA,d0
+	move.l	d0,(a2)
+	movea.l	(sp)+,a2
+	moveq	#0,d0
+	bra.s	done_io
+
 | Close: close the card, remove the interrupt handler
 close:
 	movem.l	d1-d2/a0-a2,-(sp)
-	bsr.w	regs
-	move.l	a0,R_PB(a2)
 	moveq	#CALL_CLOSE,d0
-	move.l	d0,R_CALL(a2)
+	bsr.w	callcard
 	movea.l	dCtlStorage(a1),a0
 	moveq	#0,d0
 	move.b	dCtlSlot(a1),d0
@@ -141,17 +191,24 @@ close:
 
 | Slot interrupt: a1 = SQParm = card registers
 vblint:
-	move.l	R_ISR(a1),d0
-	btst	#0,d0
-	beq.s	1f
+	move.l	d1,-(sp)
+	moveq	#true32b,d0
+	.word	0xA05D			| _SwapMMUMode
+	move.l	d0,d1			| the mode it was in
 	moveq	#1,d0
+	and.l	R_ISR(a1),d0
+	beq.s	1f
 	move.l	d0,R_ISR(a1)		| acknowledge
+1:	exg	d0,d1
+	.word	0xA05D			| _SwapMMUMode: back
+	move.l	d1,d0
+	move.l	(sp)+,d1
+	tst.l	d0
+	beq.s	2f
 	move.l	a1,d0
 	rol.l	#8,d0
 	and.l	#0x0F,d0		| slot number
 	movea.l	JVBLTask,a0
 	jsr	(a0)
 	moveq	#1,d0
-	rts
-1:	moveq	#0,d0
-	rts
+2:	rts

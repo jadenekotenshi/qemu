@@ -609,8 +609,11 @@
 #
 # @text: for "text": the text to wait for, as screen-text reads it.
 #     On a text screen it looks about 40 times a second, so a prompt
-#     that shows for a second is caught.  While the screen is in a
-#     graphics mode it waits on, and looks 4 times a second.
+#     that shows for a second is caught.  While a VGA screen is in a
+#     graphics mode it waits on, and looks 4 times a second.  A
+#     console with no text mode at all, as the framebuffers of most
+#     workstations and Macs, is refused: use change or stable, and
+#     screenshot.
 #
 # @regex: @text is a regular expression; ^ and $ match at the start
 #     and end of each row (default: false)
@@ -735,20 +738,34 @@
 #     travel lemu looks where the pointer is (it nudges the mouse and
 #     finds what moved) and hops to the target if it is off: some
 #     guests lose motion while they are busy, such as X over a window.
-#     The hop learns how far a count goes there.  A natural move looks
+#     The hop learns how far a count goes there.  After calibration a
+#     move with no click looks too, until a look finds that a count
+#     goes as far as calibration measured: a busy guest may speed the
+#     pointer up just then (X merges packets).  Two looks in a row
+#     that agree with each other set it.  A natural move looks
 #     on the way instead, with no nudge to see: at the stop after its
 #     first fast part; when that saw the pointer near, and the guest
 #     lost little of what that look saw, the rest goes in one quick
-#     correction, else it homes in on the last few px, slowly, up to 4
-#     times; a look that finds the pointer far off is made
-#     sure of with a short move and another look first.  It learns how
-#     far the guest takes a fast part (some speed fast moves up), and
-#     stops that part short of the target.  It looks after a click or
-#     a key (the guest may be busy then), with a button held, when the
-#     move may end a few px off, from what the guest lost before, and
-#     else once in a while.  With a button held it stops 10 px to the
-#     side of the target and looks as it goes sideways onto it, so a
-#     menu row that lights up is not taken for the pointer.
+#     correction, else it homes in on the last few px, slowly, up to 6
+#     times, each correction bigger by what the guest lost of the part
+#     the last look saw (at most twice); a look that finds the pointer
+#     far off is made sure of with a short move and another look
+#     first.  A pointer that takes another shape on the way, as into a
+#     window, it finds by the pointer images it saw whole before; when
+#     a look sees nothing, and no look of the move saw the pointer or
+#     the guest may have lost a few px since one did, it looks again
+#     after a short move on.  It learns
+#     how far the guest takes a fast part (some speed fast moves up),
+#     and stops that part short of the target.  It looks after a
+#     click or a key (the guest may be busy then), with a button
+#     held, when the move may end a few px off, from what the guest
+#     lost before, and else once in a while.  With a button held it
+#     stops 10 px to the side of the target and looks as it goes
+#     sideways onto it, so a menu row that lights up is not taken for
+#     the pointer.  A plain long move on a guest that speeds up
+#     steps of 4 counts (Mac OS, A/UX, X) goes in parts of bigger
+#     steps, each along the line from where a look found the pointer,
+#     then in small steps (see step-px of @mouse-move).
 #
 # @absolute: the mouse takes absolute positions
 #
@@ -771,7 +788,10 @@
 # @McpPointerHome:
 #     When to push the pointer into a corner to learn where it is.
 #
-# @auto: when its position is unknown or older than 10 seconds
+# @auto: when its position is unknown; or when it is older than 10
+#     seconds and, with method auto, a look does not find the
+#     pointer.  Natural motion and a move with a button held trust
+#     an old position
 #
 # @always: every time
 #
@@ -833,7 +853,12 @@
 #     guest acceleration (default: the largest of 1, 2, 4 and 16 that
 #     the guest does not speed up or lose; lemu measures that, and how
 #     far a count moves the pointer, on the first open loop move, and
-#     makes it smaller while looks before clicks find motion lost)
+#     makes it smaller while looks before clicks find motion lost.  On
+#     a guest that speeds up steps of 4 counts, such as Mac OS, a long
+#     move with method auto goes most of the way in bigger steps and
+#     looks where they got to; when the first look finds the pointer
+#     far off, or not at all, the guest's mouse speed changed, and
+#     lemu measures again)
 #
 # @step-delay-ms: open loop: pause between steps (default: 20; a
 #     natural move sends a step each 8.3 ms, 4 in each frame of a
@@ -1976,7 +2001,12 @@
 #     gets the list), and a name that is a register is not taken for a
 #     symbol; pc is where the CPU is.  CPUs whose registers have no
 #     names there (alpha, hppa, mips) take rN, GDB's register N, which
-#     on most CPUs is the general register N.
+#     on most CPUs is the general register N.  To follow a pointer,
+#     write it as in a condition: u32[sp+4] is the address that the
+#     word at sp+4 holds (with string: the C string a char * argument
+#     points to), u32[fp+8]+0x10 a field of what it points to; u8[...]
+#     to u64[...], u32(...), * / % & | ^ ~ << >> work too.  The reads
+#     go through the MMU of the CPU that stopped.
 #
 # @words: how many 32-bit words, up to 256 (default: 8)
 #
