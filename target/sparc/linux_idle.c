@@ -199,12 +199,33 @@ bool sparc_linux_idle_code(CPUSPARCState *env, target_ulong addr,
  *        cmp   %x, 0
  *        bne   ...
  *
- * The bottom half test comes within the first LINUX_SCHED_WORDS words.
+ * Red Hat 6.0's 2.2.5 (egcs 1.1.2), an earlier schedule(), runs the task
+ * queue inline (run_task_queue()) and calls do_bottom_half() inline, so
+ * both tests branch past that code with be, and the bottom half test comes
+ * after the inlined task queue, at word 46:
+ *
+ *        save  %sp, -frame, %sp
+ *        sethi %hi(tq_scheduler), %a
+ *        ld    [%a + lo], %x
+ *        cmp   %x, 0                    if (tq_scheduler)
+ *        be    ...                          run_task_queue(&tq_scheduler);
+ *        ...                            the queue, in_interrupt()
+ *        sethi %hi(bh_active), %b
+ *        sethi %hi(bh_mask), %c
+ *        ld    [%b + lo], %y
+ *        ld    [%c + lo], %z
+ *        andcc %y, %z, %g0              if (bh_mask & bh_active)
+ *        be    ...                          do_bottom_half();
+ *
+ * Either branch is taken in both tests: the match is on the words that load
+ * and test the variables, and it is only tried at the call of schedule() in
+ * the idle loop the translator found (gen_linux_idle_22()). The bottom half
+ * test comes within the first LINUX_SCHED_WORDS words.
  * Registers, offsets and addresses are left out of the match, the code
  * checks that the words use the registers consistently. Which of the two
  * bottom half words is bh_mask does not matter for the test.
  */
-#define LINUX_SCHED_WORDS   32
+#define LINUX_SCHED_WORDS   64
 
 #define INSN_RD(w)      extract32(w, 25, 5)
 #define INSN_RS1(w)     extract32(w, 14, 5)
@@ -221,8 +242,9 @@ bool sparc_linux_idle_code(CPUSPARCState *env, target_ulong addr,
 #define IS_CMP0(w)      (((w) & 0xfff83fff) == 0x80a02000)
 /* andcc %rs1, %rs2, %g0 */
 #define IS_ANDCC_G0(w)  (((w) & 0xfff83fe0) == 0x80880000)
-/* bne disp22 */
-#define IS_BNE(w)       (((w) & 0xffc00000) == 0x12800000)
+/* bne disp22 or be disp22 */
+#define IS_BNE_BE(w)    (((w) & 0xffc00000) == 0x12800000 || \
+                         ((w) & 0xffc00000) == 0x02800000)
 /* rd %psr, %rd */
 #define IS_RDPSR(w)     (((w) & 0xc1ffffff) == 0x81480000)
 /* andn %rs1, 0xf00, %rd */
@@ -279,17 +301,17 @@ bool sparc_linux_idle_schedule(CPUSPARCState *env, target_ulong addr,
         return false;
     }
     vars[0] = linux_sched_addr(w[t], w[t + 1]);
-    /* [sethi %hi(...), %s;] cmp %x, 0; bne */
+    /* [sethi %hi(...), %s;] cmp %x, 0; bne or be */
     i = t + 2;
     if (IS_SETHI(w[i]) && INSN_RD(w[i]) != INSN_RD(w[t + 1])) {
         i++;
     }
     if (!IS_CMP0(w[i]) || INSN_RS1(w[i]) != INSN_RD(w[t + 1]) ||
-        !IS_BNE(w[i + 1])) {
+        !IS_BNE_BE(w[i + 1])) {
         return false;
     }
 
-    /* sethi %b; sethi %c; ld [%b or %c], %y; ld [the other], %z; andcc; bne */
+    /* sethi %b; sethi %c; ld [one], %y; ld [the other], %z; andcc; b(n)e */
     for (i += 2; i + 5 < LINUX_SCHED_WORDS; i++) {
         uint32_t s1 = w[i], s2 = w[i + 1], l1 = w[i + 2], l2 = w[i + 3];
         uint32_t a = w[i + 4];
@@ -297,7 +319,7 @@ bool sparc_linux_idle_schedule(CPUSPARCState *env, target_ulong addr,
 
         if (!IS_SETHI(s1) || !IS_SETHI(s2) || b == c ||
             !IS_LD_IMM(l1) || !IS_LD_IMM(l2) ||
-            !IS_ANDCC_G0(a) || !IS_BNE(w[i + 5])) {
+            !IS_ANDCC_G0(a) || !IS_BNE_BE(w[i + 5])) {
             continue;
         }
         /* The loads use one base each, and the andcc tests what they loaded */
