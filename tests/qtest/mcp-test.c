@@ -2569,6 +2569,24 @@ static void test_serial_run(void)
     g_assert_cmpint(qdict_get_int(ret, "lines"), ==, 0);
     qobject_unref(rsp);
 
+    /* an escaped ";" or "&" at the end stays: it is a word, not an operator */
+    rsp = run(qts, "{'command': 'find . -exec ls {} \\\\;'}",
+              "@0__\r\n$ ", &line);
+    g_assert(g_str_has_prefix(line, "find . -exec ls {} \\; ; echo __lemu"));
+    g_free(line);
+    qobject_unref(rsp);
+    rsp = run(qts, "{'command': 'echo one \\\\&'}", "one &\r\n@0__\r\n$ ",
+              &line);
+    g_assert(g_str_has_prefix(line, "echo one \\& ; echo __lemu"));
+    g_free(line);
+    qobject_unref(rsp);
+    /* after "\\" the ";" is the operator again */
+    rsp = run(qts, "{'command': 'echo a\\\\\\\\;'}", "a\\\r\n@0__\r\n$ ",
+              &line);
+    g_assert(g_str_has_prefix(line, "echo a\\\\; echo __lemu"));
+    g_free(line);
+    qobject_unref(rsp);
+
     /* csh reads "$?__" as "is __ set?"; the agent is told to say csh */
     rsp = run(qts, "{'command': 'true'}", "@0\r\n% ", NULL);
     ret = qdict_get_qdict(rsp, "return");
