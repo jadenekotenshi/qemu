@@ -381,6 +381,9 @@ struct CPUTimer
     uint64_t    limit;          /* as last written; not migrated */
     int64_t     expires;        /* when qtimer was last set to fire */
     int64_t     last_due;       /* when the last interrupt was due */
+    ArchCPU    *cpu;            /* the CPU whose softint the timer sets */
+    uint32_t    softint_bit;    /* that bit, if turning off drops it */
+    bool        latched;        /* set it, not yet cleared; not migrated */
 };
 
 typedef struct CPUTimer CPUTimer;

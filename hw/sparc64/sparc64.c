@@ -25,6 +25,7 @@
 
 #include "qemu/osdep.h"
 #include "qapi/error.h"
+#include "qemu/main-loop.h"
 #include "target/sparc/cpu.h"
 #include "hw/core/boards.h"
 #include "hw/sparc/sparc64.h"
@@ -82,11 +83,14 @@ typedef struct ResetData {
 
 static CPUTimer *cpu_timer_create(const char *name, SPARCCPU *cpu,
                                   QEMUBHFunc *cb, uint32_t frequency,
-                                  uint64_t disabled_mask, uint64_t npt_mask)
+                                  uint64_t disabled_mask, uint64_t npt_mask,
+                                  uint32_t softint_bit)
 {
     CPUTimer *timer = g_new0(CPUTimer, 1);
 
     timer->name = name;
+    timer->cpu = cpu;
+    timer->softint_bit = softint_bit;
     timer->frequency = frequency;
     timer->disabled_mask = disabled_mask;
     timer->npt_mask = npt_mask;
@@ -112,6 +116,7 @@ static void cpu_timer_reset(CPUTimer *timer)
      */
     timer->npt = 1;
     timer->clock_offset = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    timer->latched = false;
 
     timer_del(timer->qtimer);
 }
@@ -206,6 +211,7 @@ static void tick_irq(void *opaque)
      * "bad unknown trap at TL 1" in pil_interrupt).
      */
     qatomic_or(&env->softint, SOFTINT_TIMER);
+    timer->latched = true;
     cpu_kick_irq(cpu);
 }
 
@@ -224,6 +230,7 @@ static void stick_irq(void *opaque)
     }
 
     qatomic_or(&env->softint, SOFTINT_STIMER);
+    timer->latched = true;
     cpu_kick_irq(cpu);
 }
 
@@ -306,12 +313,50 @@ uint64_t cpu_tick_get_count(CPUTimer *timer)
     return real_count;
 }
 
+/*
+ * A compare the guest turns off drops the interrupt it latched in %softint
+ * and the guest hasn't cleared. The hardware keeps the bit, but a kernel
+ * that stops the firmware's clock does so microseconds after raising %pil,
+ * and under TCG those first instructions on fresh pages take half a
+ * millisecond or more. Sun's OpenBoot's clock interrupt comes every
+ * 10 ms, so a match came in that window on 5-10% of FreeBSD 12.4 boots.
+ * FreeBSD stops the compare but doesn't clear TICK_INT; OpenBoot's
+ * SUNW,set-trap-table then lowers %pil to 13 with the kernel's trap table
+ * live, the interrupt lands in the kernel in the middle of the PROM's
+ * Forth, and the PROM ends up writing a bad %tba:
+ * "Trap 0x0010 while trap level (5) >= MAXTL (5)".
+ * A soft interrupt the guest posted itself (set_softint) stays.
+ */
+static void cpu_timer_drop_latched(CPUTimer *timer)
+{
+    CPUSPARCState *env;
+
+    if (!timer->softint_bit || !timer->cpu) {
+        return;
+    }
+    BQL_LOCK_GUARD();
+    if (!timer->latched) {
+        return;
+    }
+    env = &timer->cpu->env;
+    timer->latched = false;
+    if (env->softint & timer->softint_bit) {
+        env->softint &= ~timer->softint_bit;
+        trace_sparc64_cpu_tick_drop_latched(timer->name, env->softint);
+        cpu_check_irqs(env);
+    }
+}
+
 void cpu_tick_set_limit(CPUTimer *timer, uint64_t limit)
 {
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    bool was_enabled = !timer->disabled;
 
     uint64_t real_limit = limit & ~timer->disabled_mask;
     timer->disabled = (limit & timer->disabled_mask) ? 1 : 0;
+    if (was_enabled && timer->disabled) {
+        cpu_timer_drop_latched(timer);
+    }
     timer->limit = limit;
 
     int64_t expires = cpu_to_timer_ticks(real_limit, timer->frequency) +
@@ -367,15 +412,15 @@ SPARCCPU *sparc64_cpu_create(const char *cpu_type)
 
     env->tick = cpu_timer_create("tick", cpu, tick_irq,
                                   tick_frequency, TICK_INT_DIS,
-                                  TICK_NPT_MASK);
+                                  TICK_NPT_MASK, SOFTINT_TIMER);
 
     env->stick = cpu_timer_create("stick", cpu, stick_irq,
                                    stick_frequency, TICK_INT_DIS,
-                                   TICK_NPT_MASK);
+                                   TICK_NPT_MASK, SOFTINT_STIMER);
 
     env->hstick = cpu_timer_create("hstick", cpu, hstick_irq,
                                     hstick_frequency, TICK_INT_DIS,
-                                    TICK_NPT_MASK);
+                                    TICK_NPT_MASK, 0);
 
     return cpu;
 }
