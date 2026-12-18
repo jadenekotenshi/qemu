@@ -11,6 +11,10 @@ Macintosh model").
         -device scsi-hd,scsi-id=0,drive=hd0 \
         -drive file=root.img,format=raw,if=none,id=hd0
 
+Kit: aux20macii-lemu.tar.lz (aux20/: run.sh, run.cmd, README.txt; pack with
+release/mkrelease.sh). It has a 1152x870 screen, and serial0 on telnet
+port 32023.
+
 ## Files
 
 | File | Option | What it is |
