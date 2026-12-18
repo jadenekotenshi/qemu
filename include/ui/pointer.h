@@ -61,6 +61,8 @@ typedef struct QemuPointerOpts {
 typedef struct QemuPointerResult {
     QemuPointerMethod method;
     bool homed;
+    bool stale_looked;          /* the position was old: a look found it */
+    int stale_dx, stale_dy;     /* stale_looked: px from where lemu had it */
     int steps;
     int step_px;                /* open loop: the largest step it used */
     double gain_x, gain_y;      /* open loop: px a count moves */

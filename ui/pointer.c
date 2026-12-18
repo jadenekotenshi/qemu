@@ -179,6 +179,8 @@ typedef struct QemuPointer {
                                    which disagreed saw; 0: none */
     bool gain_sure;             /* a look agreed with the gain */
     int gain_looks;             /* looks that checked it */
+    bool stale_blind;           /* a look for an old position failed:
+                                   home without one, till a look works */
     /*
      * closed loop: px a count moved, across and down, in steps whose
      * bigger axis had n counts; 0: not seen.  A guest that speeds up
@@ -387,6 +389,7 @@ static void pointer_found(QemuPointer *p, int x, int y, int w, int h)
     p->look_dy = p->live_known ? y - p->live_y : 0;
     p->looks++;
     p->unseen = 0;
+    p->stale_blind = false;
     pointer_set(p, x, y, w, h, QEMU_POINTER_OPEN_LOOP);
     pointer_meas_start(p, x, y, POINTER_CHECK_CORNER);
 }
@@ -3134,6 +3137,7 @@ static bool coroutine_fn pointer_co_calibrate(QemuPointer *p,
     p->meas_g = 0;
     p->gain_sure = false;
     p->gain_looks = 0;
+    p->stale_blind = false;
 
     /* A lands POINTER_CAL_DIST counts from the corner, B as far again */
     pointer_add_homing(b, w, h, -1, POINTER_GAIN_FIRST, o->step_delay_ms);
@@ -4370,6 +4374,47 @@ fail:
     return false;
 }
 
+/*
+ * lemu placed the pointer long ago, and the guest may have moved it
+ * since: look where it is.  That is quicker than homing on a guest
+ * that reads homing packets slowly (A/UX takes 10 s).  *@found false:
+ * the look failed, so home.
+ */
+static bool coroutine_fn pointer_co_stale_look(QemuPointer *p,
+                                               QemuInputCtx *ctx,
+                                               int w, int h,
+                                               double gx, double gy,
+                                               QemuPointerResult *res,
+                                               bool *found, Error **errp)
+{
+    g_autofree uint8_t *follow = pointer_follow_known(p);
+    Error *local_err = NULL;
+    const char *how;
+    bool sure;
+    int fx, fy;
+
+    *found = false;
+    if (!pointer_co_find(p->con, ctx, true, gx, gy, p->x, p->y, 0, follow,
+                         &fx, &fy, &sure, &how, &local_err)) {
+        if (ctx->cancelled) {
+            error_propagate(errp, local_err);
+            return false;
+        }
+        trace_pointer_stale_look(p->x, p->y, -1, -1);
+        error_free(local_err);
+        p->stale_blind = true;
+        return true;
+    }
+    trace_pointer_stale_look(p->x, p->y, fx, fy);
+    res->stale_looked = true;
+    res->stale_dx = fx - p->x;
+    res->stale_dy = fy - p->y;
+    pointer_found(p, fx, fy, w, h);
+    p->meas_slack = sure ? 2 : POINTER_CHECK_CORNER;
+    *found = true;
+    return true;
+}
+
 /* Step from the model's position (homing first if needed) to @x, @y */
 static bool coroutine_fn pointer_co_open_loop(QemuPointer *p,
                                               QemuInputCtx *ctx,
@@ -4384,7 +4429,7 @@ static bool coroutine_fn pointer_co_open_loop(QemuPointer *p,
     QemuInputBatch *b;
     double gx, gy, ex, ey, drift;
     int fx, fy, nx, ny, cnx, cny;
-    bool meas;
+    bool meas, stale = false;
 
     p->way = false;
     switch (o->home) {
@@ -4402,10 +4447,12 @@ static bool coroutine_fn pointer_co_open_loop(QemuPointer *p,
         /*
          * A natural move trusts an old position: homing would show on
          * the video, and a recording that freezes the guest between
-         * tool calls makes every position old
+         * tool calls makes every position old.  So does a move with a
+         * button held: homing would drag to the corner.
          */
-        res->homed = !valid ||
-                     (!o->natural && now - p->sync_ms > POINTER_STALE_MS);
+        stale = valid && !o->natural && !o->dragging &&
+                now - p->sync_ms > POINTER_STALE_MS;
+        res->homed = !valid || stale;
         break;
     }
 
@@ -4427,6 +4474,17 @@ static bool coroutine_fn pointer_co_open_loop(QemuPointer *p,
     res->step_px = step;
     res->gain_x = gx;
     res->gain_y = gy;
+    if (stale && !res->calibrated && o->method == QEMU_POINTER_AUTO &&
+        !p->stale_blind) {
+        bool found;
+
+        if (!pointer_co_stale_look(p, ctx, w, h, gx, gy, res, &found,
+                                   errp)) {
+            p->known = false;
+            return false;
+        }
+        res->homed = !found;
+    }
     ex = pointer_cal_valid(p, w, h) ? p->err_x : 0;
     ey = pointer_cal_valid(p, w, h) ? p->err_y : 0;
     /* moves from moves add up the gain's error; from the corner they don't */

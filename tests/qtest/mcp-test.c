@@ -1878,6 +1878,27 @@ static void test_pointer_regain(void)
 }
 
 /*
+ * When lemu placed the pointer more than 10 s ago, a move looks where
+ * it is first, and homes only if the look fails: homing takes 10 s on
+ * A/UX.  The guest moved the pointer itself in the meantime.
+ */
+static void test_pointer_stale(void)
+{
+    FakeGuest g;
+
+    fake_init(&g, 1, 0);
+    fake_move(&g, 100, 80, 1, "a count moves 1.00 px");
+    g_test_message("the guest moves the pointer, then 10 s go by");
+    g.fx = 300;
+    g.fy = 200;
+    fake_draw(&g, 300, 200);
+    g_usleep(10200 * 1000);
+    fake_move(&g, 500, 400, 1, "the guest had moved it");
+    fake_move(&g, 120, 300, 1, NULL);
+    screen_free(&g.s);
+}
+
+/*
  * mouse-click at @x, @y, with the arguments @opts too, must leave the
  * pointer exactly there
  */
@@ -7181,6 +7202,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/fast", test_pointer_fast);
     qtest_add_func("/mcp/pointer/accel", test_pointer_accel);
     qtest_add_func("/mcp/pointer/regain", test_pointer_regain);
+    qtest_add_func("/mcp/pointer/stale", test_pointer_stale);
     qtest_add_func("/mcp/pointer/natural", test_pointer_natural);
     qtest_add_func("/mcp/pointer/natural-fast", test_pointer_natural_fast);
     qtest_add_func("/mcp/pointer/busy", test_pointer_busy);

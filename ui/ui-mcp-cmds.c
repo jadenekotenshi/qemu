@@ -1700,6 +1700,15 @@ static void mcp_pointer_result(McpInputResult *res, QemuConsole *con,
         }
     } else if (pr->homed) {
         g_string_append(summary, " (homed first)");
+    } else if (pr->stale_looked &&
+               (abs(pr->stale_dx) > 8 || abs(pr->stale_dy) > 8)) {
+        g_string_append_printf(summary, " (looked first, as lemu placed the"
+                               " pointer over 10 s ago: the guest had moved"
+                               " it %+d,%+d px)", pr->stale_dx,
+                               pr->stale_dy);
+    } else if (pr->stale_looked) {
+        g_string_append(summary, " (looked first, as lemu placed the pointer"
+                        " over 10 s ago)");
     }
     if (pr->gain_was) {
         g_string_append_printf(summary, " (looks found that a count moves"

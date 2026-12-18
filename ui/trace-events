@@ -229,6 +229,7 @@ pointer_shape_learn(int i, int w, int h, int n, int hx, int hy, int agree, int a
 pointer_calibrate(int con, int step, int gain_x_milli, int gain_y_milli, const char *error) "con %d step %d gain %d,%d/1000 error '%s'"
 pointer_gain_check(int ratio_milli, int tol_milli, int axes) "went %d/1000 of the way, give or take %d/1000, on %d axes"
 pointer_gain_fix(int was_milli, int gain_x_milli, int gain_y_milli) "gain %d/1000 now %d,%d/1000"
+pointer_stale_look(int x, int y, int fx, int fy) "old position %d,%d, found at %d,%d"
 pointer_cursor(int con, int sx, int sy, int x, int y, bool visible, uint32_t shape) "con %d step %d,%d: cursor image at %d,%d visible %d shape 0x%08x"
 pointer_hotspot(int con, uint32_t shape, int x, int y, const char *how) "con %d cursor image 0x%08x: hotspot %d,%d (%s)"
 

@@ -785,7 +785,10 @@
 # @McpPointerHome:
 #     When to push the pointer into a corner to learn where it is.
 #
-# @auto: when its position is unknown or older than 10 seconds
+# @auto: when its position is unknown; or when it is older than 10
+#     seconds and, with method auto, a look does not find the
+#     pointer.  Natural motion and a move with a button held trust
+#     an old position
 #
 # @always: every time
 #
