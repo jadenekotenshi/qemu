@@ -14,6 +14,7 @@ mmu_helper_mmu_fault(uint64_t address, uint64_t paddr, int mmu_idx, uint32_t tl,
 # ldst_helper.c
 sparc_mmu_ctrl_flush(uint32_t old, uint32_t val) "MMU control register 0x%08x -> 0x%08x: TLB flush"
 sparc_bus_error_access_exc(uint64_t addr, int tt) "bus error at 0x%"PRIx64" taken as trap 0x%x"
+sparc_bus_error_load_trap(uint64_t addr, unsigned size, uint32_t sfsr) "load bus error at 0x%"PRIx64" size %u, sfsr 0x%x"
 
 # int32_helper.c
 sun4m_cpu_interrupt(unsigned int level) "Set CPU IRQ %d"

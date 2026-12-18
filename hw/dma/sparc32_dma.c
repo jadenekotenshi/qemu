@@ -35,6 +35,7 @@
 #include "system/dma.h"
 #include "qapi/error.h"
 #include "qemu/module.h"
+#include "qemu/host-utils.h"
 #include "trace.h"
 
 /*
@@ -55,6 +56,7 @@
 
 #define DMA_VER 0xa0000000
 #define DMA_INTR 1
+#define DMA_SLAVE_ERR 0x40
 #define DMA_INTREN 0x10
 #define DMA_WRITE_MEM 0x100
 #define DMA_EN 0x200
@@ -72,30 +74,63 @@
 /* XXX SCSI and ethernet should have different read-only bit masks */
 #define DMA_CSR_RO_MASK 0xfe000007
 
+/*
+ * The ESC gate array (device ID 4 in SunOS's dmaga.h): a write of its
+ * control register keeps auto-drain, the count interrupt enable, the
+ * burst size, DMA enable, write, reset and interrupt enable.
+ * Its byte count register has 24 bits. It has no address-loaded bit
+ * (that is the DMA2's), and an access other than a word sets the slave
+ * size error bit, which a read of the control register clears.
+ */
+#define ESC_VER 0x40000000
+#define ESC_CSR_WMASK 0x00042b90
+#define ESC_COUNT_MASK 0x00ffffff
+
+/*
+ * As the ESC's SCSI DMA moves data its byte count counts down, and the
+ * transfer count zero bit (DMAESC_TCZERO in dmaga.h) is set when it
+ * reaches zero; a write of the count or a reset clears the bit.
+ */
+#define ESC_TCZERO 0x00001000
+
 enum {
     GPIO_RESET = 0,
     GPIO_DMA,
 };
 
 /* Note: on sparc, the lance 16 bit bus is swapped */
+/*
+ * Where the lance's 24-bit address goes: the lebuffer, when there is one,
+ * or DVMA through the IOMMU, with the upper byte from the DMA engine.
+ */
+static AddressSpace *ledma_target(DMADeviceState *s, hwaddr *addr)
+{
+    LEDMADeviceState *ls = SPARC32_LEDMA_DEVICE(s);
+    IOMMUState *is = (IOMMUState *)s->iommu;
+
+    if (ls->lebuffer_size) {
+        *addr &= ls->lebuffer_size - 1;
+        return &ls->lebuffer_as;
+    }
+    *addr |= s->dmaregs[3];
+    return &is->iommu_as;
+}
+
 bool ledma_memory_read(void *opaque, hwaddr addr,
                        uint8_t *buf, int len, int do_bswap)
 {
     DMADeviceState *s = opaque;
-    IOMMUState *is = (IOMMUState *)s->iommu;
+    AddressSpace *as = ledma_target(s, &addr);
     MemTxResult res;
     int i;
 
-    addr |= s->dmaregs[3];
     trace_ledma_memory_read(addr, len);
     if (do_bswap) {
-        res = dma_memory_read(&is->iommu_as, addr, buf, len,
-                              MEMTXATTRS_UNSPECIFIED);
+        res = dma_memory_read(as, addr, buf, len, MEMTXATTRS_UNSPECIFIED);
     } else {
         addr &= ~1;
         len &= ~1;
-        res = dma_memory_read(&is->iommu_as, addr, buf, len,
-                              MEMTXATTRS_UNSPECIFIED);
+        res = dma_memory_read(as, addr, buf, len, MEMTXATTRS_UNSPECIFIED);
         for (i = 0; i < len; i += 2) {
             bswap16s((uint16_t *)(buf + i));
         }
@@ -107,16 +142,14 @@ bool ledma_memory_write(void *opaque, hwaddr addr,
                         uint8_t *buf, int len, int do_bswap)
 {
     DMADeviceState *s = opaque;
-    IOMMUState *is = (IOMMUState *)s->iommu;
+    AddressSpace *as = ledma_target(s, &addr);
     MemTxResult res = MEMTX_OK;
     int l, i;
     uint16_t tmp_buf[32];
 
-    addr |= s->dmaregs[3];
     trace_ledma_memory_write(addr, len);
     if (do_bswap) {
-        res = dma_memory_write(&is->iommu_as, addr, buf, len,
-                               MEMTXATTRS_UNSPECIFIED);
+        res = dma_memory_write(as, addr, buf, len, MEMTXATTRS_UNSPECIFIED);
     } else {
         addr &= ~1;
         len &= ~1;
@@ -128,7 +161,7 @@ bool ledma_memory_write(void *opaque, hwaddr addr,
             for (i = 0; i < l; i += 2) {
                 tmp_buf[i >> 1] = bswap16(*(uint16_t *)(buf + i));
             }
-            res |= dma_memory_write(&is->iommu_as, addr, tmp_buf, l,
+            res |= dma_memory_write(as, addr, tmp_buf, l,
                                     MEMTXATTRS_UNSPECIFIED);
             len -= l;
             buf += l;
@@ -141,6 +174,14 @@ bool ledma_memory_write(void *opaque, hwaddr addr,
 static void dma_set_irq(void *opaque, int irq, int level)
 {
     DMADeviceState *s = opaque;
+    LEDMADeviceState *ls = (LEDMADeviceState *)
+        object_dynamic_cast(OBJECT(s), TYPE_SPARC32_LEDMA_DEVICE);
+
+    if (ls && ls->lebuffer_size) {
+        /* no DMA engine in the way: the lance interrupts by itself */
+        qemu_set_irq(s->irq, level);
+        return;
+    }
     if (level) {
         s->dmaregs[0] |= DMA_INTR;
         if (s->dmaregs[0] & DMA_INTREN) {
@@ -158,6 +199,17 @@ static void dma_set_irq(void *opaque, int irq, int level)
     }
 }
 
+static void esc_transfer_done(DMADeviceState *s, int len)
+{
+    if (s->dmaregs[2]) {
+        s->dmaregs[2] = len < s->dmaregs[2] ? s->dmaregs[2] - len : 0;
+        if (!s->dmaregs[2]) {
+            s->dmaregs[0] |= ESC_TCZERO;
+        }
+    }
+    trace_sparc32_dma_esc_transfer(s->dmaregs[1], len, s->dmaregs[2]);
+}
+
 void espdma_memory_read(void *opaque, uint8_t *buf, int len)
 {
     DMADeviceState *s = opaque;
@@ -166,6 +218,9 @@ void espdma_memory_read(void *opaque, uint8_t *buf, int len)
     trace_espdma_memory_read(s->dmaregs[1], len);
     dma_memory_read(&is->iommu_as, s->dmaregs[1], buf, len,
                     MEMTXATTRS_UNSPECIFIED);
+    if (s->esc) {
+        esc_transfer_done(s, len);
+    }
     s->dmaregs[1] += len;
 }
 
@@ -177,6 +232,9 @@ void espdma_memory_write(void *opaque, uint8_t *buf, int len)
     trace_espdma_memory_write(s->dmaregs[1], len);
     dma_memory_write(&is->iommu_as, s->dmaregs[1], buf, len,
                      MEMTXATTRS_UNSPECIFIED);
+    if (s->esc) {
+        esc_transfer_done(s, len);
+    }
     s->dmaregs[1] += len;
 }
 
@@ -228,13 +286,32 @@ static void dma_mem_write(void *opaque, hwaddr addr,
             qemu_irq_lower(s->gpio[GPIO_DMA]);
         }
 
+        if (s->esc) {
+            if (val & DMA_RESET) {
+                s->dmaregs[0] &= ~ESC_TCZERO;
+            }
+            val &= ESC_CSR_WMASK;
+            val |= ESC_VER;
+            s->dmaregs[0] = (s->dmaregs[0] & ~ESC_CSR_WMASK) | val;
+            break;
+        }
         val &= ~DMA_CSR_RO_MASK;
         val |= DMA_VER;
         s->dmaregs[0] = (s->dmaregs[0] & DMA_CSR_RO_MASK) | val;
         break;
     case 1:
-        s->dmaregs[0] |= DMA_LOADED;
-        /* fall through */
+        if (!s->esc) {
+            s->dmaregs[0] |= DMA_LOADED;
+        }
+        s->dmaregs[saddr] = val;
+        break;
+    case 2:
+        if (s->esc) {
+            s->dmaregs[0] &= ~ESC_TCZERO;
+            val &= ESC_COUNT_MASK;
+        }
+        s->dmaregs[saddr] = val;
+        break;
     default:
         s->dmaregs[saddr] = val;
         break;
@@ -251,12 +328,62 @@ static const MemoryRegionOps dma_mem_ops = {
     },
 };
 
+/*
+ * The ESC answers a byte, halfword or doubleword access with an error
+ * acknowledge and sets the slave size error bit; a read of the control
+ * register returns the bit and clears it.
+ */
+static MemTxResult esc_mem_read(void *opaque, hwaddr addr, uint64_t *data,
+                                unsigned size, MemTxAttrs attrs)
+{
+    DMADeviceState *s = opaque;
+
+    if (size != 4) {
+        s->dmaregs[0] |= DMA_SLAVE_ERR;
+        trace_sparc32_dma_esc_size_error(addr, size);
+        return MEMTX_ERROR;
+    }
+    *data = dma_mem_read(opaque, addr, size);
+    if (((addr & DMA_MASK) >> 2) == 0) {
+        s->dmaregs[0] &= ~DMA_SLAVE_ERR;
+    }
+    return MEMTX_OK;
+}
+
+static MemTxResult esc_mem_write(void *opaque, hwaddr addr, uint64_t data,
+                                 unsigned size, MemTxAttrs attrs)
+{
+    DMADeviceState *s = opaque;
+
+    if (size != 4) {
+        s->dmaregs[0] |= DMA_SLAVE_ERR;
+        trace_sparc32_dma_esc_size_error(addr, size);
+        return MEMTX_ERROR;
+    }
+    dma_mem_write(opaque, addr, data, size);
+    return MEMTX_OK;
+}
+
+static const MemoryRegionOps esc_mem_ops = {
+    .read_with_attrs = esc_mem_read,
+    .write_with_attrs = esc_mem_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid = {
+        .min_access_size = 1,
+        .max_access_size = 8,
+    },
+    .impl = {
+        .min_access_size = 1,
+        .max_access_size = 8,
+    },
+};
+
 static void sparc32_dma_device_reset(DeviceState *d)
 {
     DMADeviceState *s = SPARC32_DMA_DEVICE(d);
 
     memset(s->dmaregs, 0, DMA_SIZE);
-    s->dmaregs[0] = DMA_VER;
+    s->dmaregs[0] = s->esc ? ESC_VER : DMA_VER;
     if (object_dynamic_cast(OBJECT(d), TYPE_SPARC32_LEDMA_DEVICE)) {
         s->dmaregs[3] = LEDMA_BASE_ADDR_RESET;
     }
@@ -291,12 +418,18 @@ static void sparc32_dma_device_init(Object *obj)
     qdev_init_gpio_out(dev, s->gpio, 2);
 }
 
+static const Property sparc32_dma_device_properties[] = {
+    /* the ESC gate array instead of the DMA2 (the SCSI DMA only) */
+    DEFINE_PROP_BOOL("esc", DMADeviceState, esc, false),
+};
+
 static void sparc32_dma_device_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
 
     device_class_set_legacy_reset(dc, sparc32_dma_device_reset);
     dc->vmsd = &vmstate_sparc32_dma_device;
+    device_class_set_props(dc, sparc32_dma_device_properties);
 }
 
 static const TypeInfo sparc32_dma_device_info = {
@@ -310,27 +443,87 @@ static const TypeInfo sparc32_dma_device_info = {
 
 static void sparc32_espdma_device_init(Object *obj)
 {
-    DMADeviceState *s = SPARC32_DMA_DEVICE(obj);
     ESPDMADeviceState *es = SPARC32_ESPDMA_DEVICE(obj);
-
-    memory_region_init_io(&s->iomem, OBJECT(s), &dma_mem_ops, s,
-                          "espdma-mmio", DMA_SIZE);
 
     object_initialize_child(obj, "esp", &es->esp, TYPE_SYSBUS_ESP);
 }
 
+/*
+ * The ESP's registers behind the ESC: a byte access goes to the ESP, any
+ * other size is answered with an error acknowledge and sets the slave
+ * size error bit, as for the ESC's own registers.
+ */
+static MemTxResult esc_esp_read(void *opaque, hwaddr addr, uint64_t *data,
+                                unsigned size, MemTxAttrs attrs)
+{
+    ESPDMADeviceState *es = opaque;
+    DMADeviceState *s = SPARC32_DMA_DEVICE(es);
+
+    if (size != 1) {
+        s->dmaregs[0] |= DMA_SLAVE_ERR;
+        trace_sparc32_dma_esc_esp_size_error(addr, size);
+        return MEMTX_ERROR;
+    }
+    *data = esp_reg_read(&es->esp.esp, addr >> es->esp.it_shift);
+    return MEMTX_OK;
+}
+
+static MemTxResult esc_esp_write(void *opaque, hwaddr addr, uint64_t data,
+                                 unsigned size, MemTxAttrs attrs)
+{
+    ESPDMADeviceState *es = opaque;
+    DMADeviceState *s = SPARC32_DMA_DEVICE(es);
+
+    if (size != 1) {
+        s->dmaregs[0] |= DMA_SLAVE_ERR;
+        trace_sparc32_dma_esc_esp_size_error(addr, size);
+        return MEMTX_ERROR;
+    }
+    esp_reg_write(&es->esp.esp, addr >> es->esp.it_shift, data);
+    return MEMTX_OK;
+}
+
+static const MemoryRegionOps esc_esp_ops = {
+    .read_with_attrs = esc_esp_read,
+    .write_with_attrs = esc_esp_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid = {
+        .min_access_size = 1,
+        .max_access_size = 8,
+    },
+    .impl = {
+        .min_access_size = 1,
+        .max_access_size = 8,
+    },
+};
+
 static void sparc32_espdma_device_realize(DeviceState *dev, Error **errp)
 {
+    DMADeviceState *s = SPARC32_DMA_DEVICE(dev);
     ESPDMADeviceState *es = SPARC32_ESPDMA_DEVICE(dev);
     SysBusESPState *sysbus = SYSBUS_ESP(&es->esp);
     ESPState *esp = &sysbus->esp;
+
+    memory_region_init_io(&s->iomem, OBJECT(s),
+                          s->esc ? &esc_mem_ops : &dma_mem_ops, s,
+                          "espdma-mmio", DMA_SIZE);
 
     esp->dma_memory_read = espdma_memory_read;
     esp->dma_memory_write = espdma_memory_write;
     esp->dma_opaque = SPARC32_DMA_DEVICE(dev);
     sysbus->it_shift = 2;
     esp->dma_enabled = 1;
+    if (s->esc) {
+        /* the boot PROM tests the DMA with the ESP in target test mode */
+        qdev_prop_set_bit(DEVICE(sysbus), "target-test", true);
+    }
     sysbus_realize(SYS_BUS_DEVICE(sysbus), &error_fatal);
+
+    if (s->esc) {
+        memory_region_init_io(&es->esc_esp, OBJECT(s), &esc_esp_ops, es,
+                              "esc-esp", ESP_REGS << sysbus->it_shift);
+        sysbus_init_mmio(SYS_BUS_DEVICE(dev), &es->esc_esp);
+    }
 }
 
 static void sparc32_espdma_device_class_init(ObjectClass *klass,
@@ -364,6 +557,23 @@ static void sparc32_ledma_device_realize(DeviceState *dev, Error **errp)
 {
     LEDMADeviceState *s = SPARC32_LEDMA_DEVICE(dev);
     SysBusPCNetState *lance = SYSBUS_PCNET(&s->lance);
+
+    if (s->lebuffer_size) {
+        if (!is_power_of_2(s->lebuffer_size) ||
+            s->lebuffer_size > 0x1000000) {
+            error_setg(errp, "lebuffer-size must be a power of 2 up to 16 MB");
+            return;
+        }
+        if (!memory_region_init_ram(&s->lebuffer, OBJECT(dev), "lebuffer",
+                                    s->lebuffer_size, errp)) {
+            return;
+        }
+        address_space_init(&s->lebuffer_as, &s->lebuffer, "lebuffer");
+        /* the CPU's view of it: an alias, as the region roots that space */
+        memory_region_init_alias(&s->lebuffer_alias, OBJECT(dev),
+                                 "lebuffer-alias", &s->lebuffer, 0,
+                                 s->lebuffer_size);
+    }
 
     object_property_set_link(OBJECT(lance), "dma", OBJECT(dev), &error_abort);
     sysbus_realize(SYS_BUS_DEVICE(lance), &error_fatal);
@@ -414,7 +624,10 @@ static void sparc32_dma_realize(DeviceState *dev, Error **errp)
 
     ledma = DEVICE(&s->ledma);
     object_property_set_link(OBJECT(ledma), "iommu", iommu, &error_abort);
-    sysbus_realize(SYS_BUS_DEVICE(ledma), &error_fatal);
+    s->ledma.lebuffer_size = s->lebuffer_size;
+    if (!sysbus_realize(SYS_BUS_DEVICE(ledma), errp)) {
+        return;
+    }
 
     lance = DEVICE(object_resolve_path_component(OBJECT(ledma), "lance"));
     sbd = SYS_BUS_DEVICE(lance);
@@ -424,6 +637,10 @@ static void sparc32_dma_realize(DeviceState *dev, Error **errp)
     sbd = SYS_BUS_DEVICE(ledma);
     memory_region_add_subregion(&s->dmamem, 0x10,
                                 sysbus_mmio_get_region(sbd, 0));
+    if (s->ledma.lebuffer_size) {
+        /* the lebuffer: MMIO region 1, for the board to map */
+        sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->ledma.lebuffer_alias);
+    }
 
     /* Add ledma alias to handle SunOS 5.7 - Solaris 9 invalid access bug */
     memory_region_init_alias(&s->ledma_alias, OBJECT(dev), "ledma-alias",
@@ -445,11 +662,17 @@ static void sparc32_dma_init(Object *obj)
                             TYPE_SPARC32_LEDMA_DEVICE);
 }
 
+static const Property sparc32_dma_properties[] = {
+    /* the size of the lance's buffer memory (lebuffer); 0: none, DVMA */
+    DEFINE_PROP_UINT32("lebuffer-size", SPARC32DMAState, lebuffer_size, 0),
+};
+
 static void sparc32_dma_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
 
     dc->realize = sparc32_dma_realize;
+    device_class_set_props(dc, sparc32_dma_properties);
 }
 
 static const TypeInfo sparc32_dma_info = {

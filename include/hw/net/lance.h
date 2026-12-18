@@ -43,6 +43,7 @@ struct SysBusPCNetState {
     SysBusDevice parent_obj;
 
     PCNetState state;
+    uint32_t rap_mask;  /* the bits the register address port keeps */
 };
 
 #endif
