@@ -383,6 +383,7 @@ static void dev_idd(HP300HIState *s, HILDev *d)
         mlc_hil_write(s, id | 0x12);    /* two axes */
         mlc_hil_write(s, id | 0xc2);    /* resolution */
         mlc_hil_write(s, id | 0x1e);
+        mlc_hil_write(s, id | 0x03);    /* three buttons */
     }
 }
 
