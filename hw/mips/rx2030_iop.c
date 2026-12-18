@@ -54,10 +54,12 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-properties-system.h"
 #include "hw/core/sysbus.h"
+#include "hw/input/ps2.h"
 #include "migration/vmstate.h"
 #include "system/address-spaces.h"
 #include "system/rtc.h"
 #include "system/system.h"
+#include "ui/input.h"
 #include "trace.h"
 
 #include "nec_v50.h"
@@ -121,15 +123,26 @@ struct RX2030IOPState {
     Notifier exit_notifier;
 
     /* 8042 keyboard controller and keyboard */
-    uint8_t kbc_cmdbyte, kbc_outport, kbc_last;
-    bool kbc_sys, kbc_a2;
-    uint8_t kbc_q[32];
+    PS2KbdState *kbd;
+    uint8_t kbc_cmdbyte, kbc_outport, kbc_obuf;
+    bool kbc_sys, kbc_a2, kbc_obf;
+    uint8_t kbc_q[8];           /* the controller's own answers */
     unsigned kbc_qh, kbc_qt;
     uint8_t kbc_expect;         /* controller command waiting for its data */
-    uint8_t kbd_expect;         /* keyboard command waiting for its parameter */
+    uint64_t kbd_bat_due;       /* V50 cycle the keyboard ends its self-test */
 
     /* Z85C30: 0 = channel A, 1 = channel B */
     SCCChannel scc[2];
+
+    /* RS2030 mouse on SCC channel A */
+    QemuInputHandlerState *mouse;
+    int mouse_dx, mouse_dy;
+    uint8_t mouse_btn, mouse_sent_btn;
+    uint8_t mouse_btnq[16];     /* button states not sent yet, in order */
+    unsigned mouse_btnq_len;
+    uint8_t mouse_pkt[5];
+    unsigned mouse_pos, mouse_len;
+    uint64_t mouse_next;        /* V50 cycle of the next byte */
 
     /* Am7990 */
     uint16_t lance_rap, lance_csr[4];
@@ -378,6 +391,13 @@ static void rx2030_iop_exit(Notifier *n, void *data)
 
 /* ---- 8042 keyboard controller and keyboard ----------------------------- */
 
+/*
+ * The firmware polls the 8042; its interrupt goes nowhere. The output
+ * buffer takes the controller's own answers first, then keyboard bytes.
+ * The 8042 runs MIPS's own program and does not translate scan codes: the
+ * firmware sets the translate bit of the command byte, but it also puts
+ * the keyboard in scan code set 1.
+ */
 static void kbc_push(RX2030IOPState *s, uint8_t val)
 {
     unsigned next = (s->kbc_qt + 1) % ARRAY_SIZE(s->kbc_q);
@@ -388,63 +408,64 @@ static void kbc_push(RX2030IOPState *s, uint8_t val)
     }
 }
 
-/* a byte sent to the keyboard; it is always there and always answers */
-static void kbd_byte(RX2030IOPState *s, uint8_t val)
+static void kbc_fill(RX2030IOPState *s)
 {
-    if (s->kbd_expect) {
-        trace_rx2030_iop_kbd(s->kbd_expect, val);
-        kbc_push(s, 0xfa);
-        if (s->kbd_expect == 0xf0 && val == 0) {
-            kbc_push(s, 0x02);              /* scan code set 2 */
-        }
-        s->kbd_expect = 0;
+    PS2State *kbd = PS2_DEVICE(s->kbd);
+
+    if (s->kbc_obf) {
         return;
     }
-    trace_rx2030_iop_kbd(val, 0);
-    switch (val) {
-    case 0xff:                              /* reset: ack, self-test passed */
-        kbc_push(s, 0xfa);
-        kbc_push(s, 0xaa);
-        break;
-    case 0xfe:                              /* resend */
-        kbc_push(s, s->kbc_last);
-        break;
-    case 0xf2:                              /* read ID */
-        kbc_push(s, 0xfa);
-        kbc_push(s, 0xab);
-        kbc_push(s, 0x83);
-        break;
-    case 0xee:                              /* echo */
-        kbc_push(s, 0xee);
-        break;
-    case 0xed:                              /* commands with a parameter */
-    case 0xf0:
-    case 0xf3:
-    case 0xfb:
-    case 0xfc:
-    case 0xfd:
-        kbc_push(s, 0xfa);
-        s->kbd_expect = val;
-        break;
-    default:
-        kbc_push(s, 0xfa);
-        break;
+    if (s->kbc_qh != s->kbc_qt) {
+        s->kbc_obuf = s->kbc_q[s->kbc_qh];
+        s->kbc_qh = (s->kbc_qh + 1) % ARRAY_SIZE(s->kbc_q);
+        s->kbc_obf = true;
+    } else if (!(s->kbc_cmdbyte & 0x10) && !ps2_queue_empty(kbd)) {
+        s->kbc_obuf = ps2_read_data(kbd);
+        s->kbc_obf = true;
     }
 }
 
 static uint8_t kbc_read_data(RX2030IOPState *s)
 {
-    if (s->kbc_qh != s->kbc_qt) {
-        s->kbc_last = s->kbc_q[s->kbc_qh];
-        s->kbc_qh = (s->kbc_qh + 1) % ARRAY_SIZE(s->kbc_q);
-    }
-    return s->kbc_last;
+    kbc_fill(s);
+    s->kbc_obf = false;
+    return s->kbc_obuf;
 }
 
 static uint8_t kbc_read_status(RX2030IOPState *s)
 {
-    return (s->kbc_qh != s->kbc_qt ? 0x01 : 0) | (s->kbc_sys ? 0x04 : 0) |
+    kbc_fill(s);
+    return (s->kbc_obf ? 0x01 : 0) | (s->kbc_sys ? 0x04 : 0) |
            (s->kbc_a2 ? 0x08 : 0) | 0x10;
+}
+
+/*
+ * A real keyboard answers a reset at once, but sends the end of its
+ * self-test (0xaa) only some 300 ms later. RISC/os sends its next command
+ * at once, and an early 0xaa makes the kernel and the IOP wait for each
+ * other forever.
+ */
+#define KBD_BAT_CYCLES  (IOP_HZ * 3 / 10)
+
+static void kbd_delay_bat(RX2030IOPState *s)
+{
+    PS2State *kbd = PS2_DEVICE(s->kbd);
+
+    while (!ps2_queue_empty(kbd)) {
+        uint8_t b = ps2_read_data(kbd);
+
+        if (b == 0xaa) {
+            s->kbd_bat_due = s->cycles + KBD_BAT_CYCLES;
+        } else {
+            kbc_push(s, b);
+        }
+    }
+}
+
+static void kbd_tick(RX2030IOPState *s)
+{
+    s->kbd_bat_due = 0;
+    ps2_queue(PS2_DEVICE(s->kbd), 0xaa);
 }
 
 static void kbc_write_data(RX2030IOPState *s, uint8_t val)
@@ -459,7 +480,11 @@ static void kbc_write_data(RX2030IOPState *s, uint8_t val)
         s->kbc_outport = val;
         break;
     default:
-        kbd_byte(s, val);
+        trace_rx2030_iop_kbd(val);
+        ps2_write_keyboard(s->kbd, val);
+        if (val == 0xff) {
+            kbd_delay_bat(s);
+        }
         break;
     }
     s->kbc_expect = 0;
@@ -681,6 +706,114 @@ static void scc_write_data(RX2030IOPState *s, int n, uint8_t val)
     }
     ch->tx_ip = true;
     scc_update(s);
+}
+
+/* ---- the RS2030 mouse, on SCC channel A (tty0) ----------------------- */
+
+/*
+ * A Mouse Systems mouse, as RISCwindows' X server reads it from
+ * /dev/mouse (tty0): 1200 baud, 5 bytes a report:
+ *   1 0 0 0 0 L M R        buttons, 0 = down
+ *   X1, Y1, X2, Y2         signed counts; right and up are positive
+ * Motion adds up while a report is on the line, so none is lost; each
+ * change of the buttons gets a report of its own, so no click is lost.
+ */
+#define MOUSE_BYTE_CYCLES   (IOP_HZ / 120)
+
+static void iop_mouse_event(DeviceState *dev, QemuConsole *src,
+                            QemuInputEvent *evt)
+{
+    static const uint8_t bits[INPUT_BUTTON__MAX] = {
+        [INPUT_BUTTON_LEFT] = 0x04,
+        [INPUT_BUTTON_MIDDLE] = 0x02,
+        [INPUT_BUTTON_RIGHT] = 0x01,
+    };
+    RX2030IOPState *s = RX2030_IOP(dev);
+
+    switch (evt->type) {
+    case INPUT_EVENT_KIND_REL:
+        if (evt->rel.axis == INPUT_AXIS_X) {
+            s->mouse_dx += evt->rel.value;
+        } else if (evt->rel.axis == INPUT_AXIS_Y) {
+            s->mouse_dy -= evt->rel.value;
+        }
+        break;
+    case INPUT_EVENT_KIND_BTN:
+        if (evt->btn.down) {
+            s->mouse_btn |= bits[evt->btn.button];
+        } else {
+            s->mouse_btn &= ~bits[evt->btn.button];
+        }
+        if (s->mouse_btnq_len < ARRAY_SIZE(s->mouse_btnq)) {
+            s->mouse_btnq[s->mouse_btnq_len++] = s->mouse_btn;
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+/* motion not sent to the guest yet, the report on the line included */
+static int iop_mouse_backlog(DeviceState *dev)
+{
+    RX2030IOPState *s = RX2030_IOP(dev);
+    int n = abs(s->mouse_dx) + abs(s->mouse_dy);
+    unsigned i;
+
+    for (i = MAX(s->mouse_pos, 1); i < s->mouse_len; i++) {
+        n += abs((int8_t)s->mouse_pkt[i]);
+    }
+    return n;
+}
+
+static const QemuInputHandler iop_mouse_handler = {
+    .name = "RS2030 mouse",
+    .mask = INPUT_EVENT_MASK_BTN | INPUT_EVENT_MASK_REL,
+    .event = iop_mouse_event,
+    .backlog = iop_mouse_backlog,
+};
+
+/*
+ * At most 127 counts a byte, and at least -120: 0x80-0x87 would look like
+ * the first byte of a report.
+ */
+static int mouse_take(int *count)
+{
+    int n = MAX(-120, MIN(127, *count));
+
+    *count -= n;
+    return n;
+}
+
+static void mouse_tick(RX2030IOPState *s)
+{
+    SCCChannel *ch = &s->scc[0];
+
+    s->mouse_next = s->cycles + MOUSE_BYTE_CYCLES;
+    if (s->mouse_pos == s->mouse_len) {
+        uint8_t btn = s->mouse_sent_btn;
+
+        if (s->mouse_btnq_len) {
+            btn = s->mouse_btnq[0];
+            memmove(s->mouse_btnq, s->mouse_btnq + 1, --s->mouse_btnq_len);
+        } else if (!s->mouse_dx && !s->mouse_dy) {
+            return;
+        }
+        s->mouse_sent_btn = btn;
+        s->mouse_pkt[0] = 0x80 | (~btn & 7);
+        s->mouse_pkt[1] = mouse_take(&s->mouse_dx);
+        s->mouse_pkt[2] = mouse_take(&s->mouse_dy);
+        s->mouse_pkt[3] = mouse_take(&s->mouse_dx);
+        s->mouse_pkt[4] = mouse_take(&s->mouse_dy);
+        s->mouse_pos = 0;
+        s->mouse_len = 5;
+    }
+    /* the byte is lost if the receiver is off, as on the real line */
+    if (ch->wr[3] & 0x01) {
+        scc_rx_push(ch, s->mouse_pkt[s->mouse_pos]);
+        scc_update(s);
+    }
+    s->mouse_pos++;
 }
 
 /* ---- Am7990 LANCE (registers only) ------------------------------------- */
@@ -1188,6 +1321,12 @@ static void rx2030_iop_run(void *opaque)
         if (s->cycles >= s->rtc_next) {
             rtc_tick(s);
         }
+        if (s->kbd_bat_due && s->cycles >= s->kbd_bat_due) {
+            kbd_tick(s);
+        }
+        if (s->mouse && s->cycles >= s->mouse_next) {
+            mouse_tick(s);
+        }
         if (s->v.cpu.stop) {
             error_report("rx2030-iop: the V50 stopped at %04x:%04x; "
                          "see the log (-d guest_errors)",
@@ -1220,10 +1359,17 @@ static void rx2030_iop_reset_hold(Object *obj, ResetType type)
     s->rtc_addr = 0;
     s->rtc[0x0c] = 0;
 
-    s->kbc_cmdbyte = s->kbc_outport = s->kbc_last = 0;
-    s->kbc_sys = s->kbc_a2 = false;
+    s->kbc_cmdbyte = s->kbc_outport = s->kbc_obuf = 0;
+    s->kbc_sys = s->kbc_a2 = s->kbc_obf = false;
     s->kbc_qh = s->kbc_qt = 0;
-    s->kbc_expect = s->kbd_expect = 0;
+    s->kbc_expect = 0;
+    s->kbd_bat_due = 0;
+
+    s->mouse_dx = s->mouse_dy = 0;
+    s->mouse_btn = s->mouse_sent_btn = 0;
+    s->mouse_btnq_len = 0;
+    s->mouse_pos = s->mouse_len = 0;
+    s->mouse_next = 0;
 
     for (i = 0; i < 2; i++) {
         scc_reset_chan(&s->scc[i]);
@@ -1316,6 +1462,15 @@ static void rx2030_iop_realize(DeviceState *dev, Error **errp)
     if (s->nvram_file) {
         s->exit_notifier.notify = rx2030_iop_exit;
         qemu_add_exit_notifier(&s->exit_notifier);
+    }
+
+    s->kbd = PS2_KBD_DEVICE(qdev_new(TYPE_PS2_KBD_DEVICE));
+    if (!sysbus_realize_and_unref(SYS_BUS_DEVICE(s->kbd), errp)) {
+        return;
+    }
+
+    if (s->video) {
+        s->mouse = qemu_input_handler_register(DEVICE(s), &iop_mouse_handler);
     }
 
     v50_init(&s->v, &board);

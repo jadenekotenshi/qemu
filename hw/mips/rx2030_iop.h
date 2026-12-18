@@ -13,9 +13,10 @@
  * Properties:
  *   romfile  256 KiB EPROM image (the four 27C512 chips, interleaved)
  *   nvram    file for the 64 bytes of DS1287 clock and NVRAM
- *   video    graphics board present (RS2030)
- *   chrA     SCC channel A (tty0; the mouse port on the RS2030)
- *   chrB     SCC channel B (tty1; the console on the RC2030)
+ *   video    RS2030: graphics board present, and a mouse on SCC channel A
+ *            (it takes QEMU's relative mouse events; chrA is not used)
+ *   chrA     SCC channel A (tty0; the console on the RC2030)
+ *   chrB     SCC channel B (tty1)
  *
  * MMIO region 0: the IOP command and status register, 4 bytes; the R2000
  * uses the byte at offset 3.
