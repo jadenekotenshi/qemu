@@ -1,0 +1,199 @@
+/*
+ * QTest testcase for the Apple Macintosh IIx (-M macii)
+ *
+ * The Macintosh II Video Card (video=toby), the ADB keyboard's register 2,
+ * and -kernel with an A/UX COFF kernel that runs the 68851's pmove #imm
+ * and pflushr.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+#include "qemu/osdep.h"
+#include "libqtest-single.h"
+#include "qobject/qdict.h"
+
+#define TOBY_BASE       0xf9000000u
+#define TOBY_ROM_TOP    (TOBY_BASE + 0xfffffc)
+#define TOBY_CLUT_ADDR  (TOBY_BASE + 0x9001c)
+#define TOBY_CLUT_DATA  (TOBY_BASE + 0x90018)
+
+#define VIA1_BASE       0x50000000u
+#define VIA_ORB         (VIA1_BASE + 0x0000)
+#define VIA_DDRB        (VIA1_BASE + 0x0400)
+#define VIA_SR          (VIA1_BASE + 0x1400)
+#define VIA_ACR         (VIA1_BASE + 0x1600)
+
+/* byte i of the 4 KB Declaration ROM, on byte lane 0 */
+static uint8_t toby_rom(QTestState *qts, int i)
+{
+    return qtest_readb(qts, TOBY_ROM_TOP - (0xfff - i) * 4);
+}
+
+static void test_toby_rom(void)
+{
+    QTestState *qts = qtest_init("-M macii,video=toby");
+    uint32_t dir = 0, crc = 0;
+    int i;
+
+    /* the directory offset A/UX 0.7 looks for, at 0xfsffffb0 */
+    for (i = 0; i < 4; i++) {
+        dir = dir << 8 | qtest_readb(qts, TOBY_BASE + 0xffffb0 + i * 4);
+    }
+    g_assert_cmphex(dir, ==, 0x00fff014);
+    /* byte lanes, test pattern, and the other lanes empty */
+    g_assert_cmphex(toby_rom(qts, 0xfff), ==, 0xe1);
+    g_assert_cmphex(toby_rom(qts, 0xffa), ==, 0x5a);
+    g_assert_cmphex(toby_rom(qts, 0xffd), ==, 0xc7);
+    g_assert_cmphex(qtest_readb(qts, TOBY_ROM_TOP + 3), ==, 0xff);
+    /* the directory at the start: the board sResource first */
+    g_assert_cmphex(toby_rom(qts, 0), ==, 0x01);
+    /* the CRC */
+    for (i = 0; i < 0x1000; i++) {
+        crc = (crc << 1) | (crc >> 31);
+        if (i < 0xff4 || i >= 0xff8) {
+            crc += toby_rom(qts, i);
+        }
+    }
+    g_assert_cmphex(crc, ==, (uint32_t)toby_rom(qts, 0xff4) << 24 |
+                    toby_rom(qts, 0xff5) << 16 | toby_rom(qts, 0xff6) << 8 |
+                    toby_rom(qts, 0xff7));
+    qtest_quit(qts);
+}
+
+static void test_toby_regs(void)
+{
+    QTestState *qts = qtest_init("-M macii,video=toby");
+    int i;
+
+    /* VRAM keeps what the CPU writes */
+    qtest_writel(qts, TOBY_BASE + 0x1000, 0xdeadbeef);
+    g_assert_cmphex(qtest_readl(qts, TOBY_BASE + 0x1000), ==, 0xdeadbeef);
+
+    /*
+     * The Bt453: three bytes to an entry, read back as written. The card
+     * inverts the data lines, so the address goes down as it goes up.
+     */
+    qtest_writeb(qts, TOBY_CLUT_ADDR, 0xfa);
+    for (i = 0; i < 6; i++) {
+        qtest_writeb(qts, TOBY_CLUT_DATA, 0x12 + i * 0x11);
+    }
+    g_assert_cmphex(qtest_readb(qts, TOBY_CLUT_ADDR), ==, 0xf8);
+    qtest_writeb(qts, TOBY_CLUT_ADDR, 0xfa);
+    for (i = 0; i < 6; i++) {
+        g_assert_cmphex(qtest_readb(qts, TOBY_CLUT_DATA), ==, 0x12 + i * 0x11);
+    }
+    qtest_quit(qts);
+}
+
+/* An ADB talk, through the VIA1 shift register and state lines */
+static uint16_t adb_talk(QTestState *qts, uint8_t cmd)
+{
+    uint16_t r;
+
+    qtest_writeb(qts, VIA_ORB, 0x30);           /* idle */
+    qtest_writeb(qts, VIA_ACR, 0x1c);           /* shift out */
+    qtest_writeb(qts, VIA_SR, cmd);
+    qtest_writeb(qts, VIA_ORB, 0x00);           /* new: the command */
+    qtest_writeb(qts, VIA_ACR, 0x0c);           /* shift in */
+    qtest_writeb(qts, VIA_ORB, 0x10);           /* even */
+    r = qtest_readb(qts, VIA_SR) << 8;
+    qtest_writeb(qts, VIA_ORB, 0x20);           /* odd */
+    r |= qtest_readb(qts, VIA_SR);
+    qtest_writeb(qts, VIA_ORB, 0x30);
+    return r;
+}
+
+static void send_key(QTestState *qts, const char *key, bool down)
+{
+    QDict *rsp = qtest_qmp(qts, "{'execute': 'input-send-event',"
+                           " 'arguments': {'events': [{'type': 'key',"
+                           " 'data': {'down': %i, 'key': {'type': 'qcode',"
+                           " 'data': %s}}}]}}", down, key);
+
+    g_assert(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
+}
+
+static void test_adb_kbd_reg2(void)
+{
+    QTestState *qts = qtest_init("-M macii,video=toby");
+
+    qtest_writeb(qts, VIA_DDRB, 0x30);
+    /* talk register 2 of the keyboard (address 2): no key down */
+    g_assert_cmphex(adb_talk(qts, 0x2e), ==, 0xffff);
+    send_key(qts, "ctrl", true);
+    g_assert_cmphex(adb_talk(qts, 0x2e), ==, 0xf7ff);
+    send_key(qts, "shift", true);
+    g_assert_cmphex(adb_talk(qts, 0x2e), ==, 0xf3ff);
+    send_key(qts, "ctrl", false);
+    send_key(qts, "shift", false);
+    g_assert_cmphex(adb_talk(qts, 0x2e), ==, 0xffff);
+    qtest_quit(qts);
+}
+
+static void put16(uint8_t *p, uint16_t v)
+{
+    p[0] = v >> 8;
+    p[1] = v;
+}
+
+static void put32(uint8_t *p, uint32_t v)
+{
+    put16(p, v >> 16);
+    put16(p + 2, v);
+}
+
+static void test_kernel_coff(void)
+{
+    static const uint8_t code[] = {
+        0xf0, 0x3c, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, /* pmove #0,%tc */
+        0xf0, 0x3c, 0xa0, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, /* pflushr #0 */
+        0x23, 0xfc, 0x12, 0x34, 0x56, 0x78,             /* move.l #,0x2000 */
+        0x00, 0x00, 0x20, 0x00,
+        0x60, 0xfe,                                     /* bra.s . */
+    };
+    uint8_t f[88 + sizeof(code)] = { 0 };
+    g_autofree char *path = NULL;
+    QTestState *qts;
+    GError *err = NULL;
+    int fd, i;
+
+    put16(f, 0x0150);                   /* COFF, mc68k (A/UX) */
+    put16(f + 2, 1);                    /* one section */
+    put16(f + 16, 28);                  /* the a.out header */
+    put16(f + 20, 0x0107);
+    put32(f + 24, sizeof(code));        /* tsize */
+    put32(f + 36, 0x1000);              /* entry */
+    memcpy(f + 48, ".text", 5);
+    put32(f + 56, 0x1000);              /* paddr */
+    put32(f + 60, 0x1000);              /* vaddr */
+    put32(f + 64, sizeof(code));
+    put32(f + 68, 88);                  /* file offset */
+    put32(f + 84, 0x20);                /* STYP_TEXT */
+    memcpy(f + 88, code, sizeof(code));
+
+    fd = g_file_open_tmp("macii-kernel-XXXXXX", &path, &err);
+    g_assert_no_error(err);
+    g_assert(write(fd, f, sizeof(f)) == sizeof(f));
+    close(fd);
+
+    qts = qtest_initf("-M macii,video=toby -accel tcg -kernel %s", path);
+    for (i = 0; i < 100 && qtest_readl(qts, 0x2000) != 0x12345678; i++) {
+        g_usleep(10000);
+    }
+    g_assert_cmphex(qtest_readl(qts, 0x2000), ==, 0x12345678);
+    qtest_quit(qts);
+    unlink(path);
+}
+
+int main(int argc, char **argv)
+{
+    g_test_init(&argc, &argv, NULL);
+
+    qtest_add_func("/macii/toby/rom", test_toby_rom);
+    qtest_add_func("/macii/toby/regs", test_toby_regs);
+    qtest_add_func("/macii/adb/kbd-reg2", test_adb_kbd_reg2);
+    qtest_add_func("/macii/kernel/coff", test_kernel_coff);
+
+    return g_test_run();
+}
