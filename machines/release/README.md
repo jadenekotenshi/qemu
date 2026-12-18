@@ -27,6 +27,7 @@ compiles the same code 15 times, with slightly different features.
 | qemu-system-sparc | sunos414, sol21-ss20 to sol26-ss20, sol7-ss20, sol8-ss20, sol9-ss20 | `../sun4m/release/mkrelease.sh` |
 | qemu-system-sparc64 | sol7-ultra, sol8-ultra, sol9-ultra | `../sun4u/release/mkrelease.sh` |
 | qemu-system-m68k | aux311q800, machten23q800 | `../q800/release/mkrelease.sh` |
+| qemu-system-m68k | aux20macii | `../macii/release/mkrelease.sh` |
 | qemu-system-m68k | hpux910-hp9k370 | `../hp300/release/mkrelease.sh` |
 | qemu-system-m68k | ataritt-asv1106-ultimate | `../ataritt/release/mkrelease.sh` |
 | qemu-system-m68k | ns08computer, ns09computer, ns10computer, ns10acomputer, ns20cube, ns21color, ns22computer, ns30station, ns31turbo, ns32cube, ns33station, ns33turbocolor, os40cubeturbo, os42color | `../next/release/mkrelease.sh` |
@@ -172,6 +173,7 @@ these folders in place of their own build, for example:
     sh ../sun4u/release/mkrelease.sh sol9 VMDIR STAGE/sparc64 sol9-ultra-lemu.tar.lz
     sh ../q800/release/mkrelease.sh aux311 VMDIR STAGE/m68k aux311q800-lemu.tar.lz
     sh ../q800/release/mkrelease.sh machten23 VMDIR STAGE/m68k machten23q800-lemu.tar.lz
+    sh ../macii/release/mkrelease.sh aux20 VMDIR STAGE/m68k aux20macii-lemu.tar.lz
     sh ../mac99/release/mkrelease.sh machten414 VMDIR STAGE/ppc machten414mac99-lemu.tar.lz
     sh ../next/release/mkrelease.sh ns33station VMDIR STAGE/m68k ns33station-lemu.tar.lz
     sh ../ataritt/release/mkrelease.sh asv VMDIR STAGE/m68k ataritt-asv1106-ultimate-lemu.tar.lz

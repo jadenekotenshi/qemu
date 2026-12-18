@@ -18,7 +18,8 @@
  *
  * The telnet test plays a telnet server: "serial-connect" must answer
  * its options and take the telnet commands out of what it sends, and
- * what is typed must have IAC doubled and a lone CR followed by NUL.
+ * what is typed must have IAC doubled and a lone CR followed by NUL,
+ * or alone once binary is on, as QEMU's -serial telnet server asks.
  * The bridge's "vm-wait" until port must answer the options of a
  * telnetd that shows its login banner only then, and match expect on
  * the text.
@@ -1847,6 +1848,57 @@ static void test_pointer_accel(void)
 }
 
 /*
+ * A guest that sped the pointer up while lemu calibrated, as a busy X
+ * may: moves after fall short.  A move without a click looks while the
+ * gain is unsure: two looks set it right, the third agrees, and then
+ * moves land without a look.
+ */
+static void test_pointer_regain(void)
+{
+    FakeGuest g;
+    QDict *rsp;
+    const char *summary;
+
+    fake_init(&g, 1.15, 0);
+    fake_move(&g, 100, 80, 1, "a count moves 1.15 px");
+    g.gain = 1;
+    fake_move(&g, 500, 400, 1, "lost motion; corrected");
+    fake_move(&g, 120, 300, 1, "a count moves 1.00 px, not 1.15");
+    g_test_message("now it looks no more, nor homes");
+    fake_move(&g, 560, 120, 1, NULL);
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
+                   " {'x': 100, 'y': 420}}");
+    summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+    g_test_message("to 100,420, the guest has %d,%d: %s", g.x, g.y, summary);
+    g_assert(!strstr(summary, "looked") && !strstr(summary, "homed"));
+    g_assert_cmpint(abs(g.x - 100), <=, 1);
+    g_assert_cmpint(abs(g.y - 420), <=, 1);
+    qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
+ * When lemu placed the pointer more than 10 s ago, a move looks where
+ * it is first, and homes only if the look fails: homing takes 10 s on
+ * A/UX.  The guest moved the pointer itself in the meantime.
+ */
+static void test_pointer_stale(void)
+{
+    FakeGuest g;
+
+    fake_init(&g, 1, 0);
+    fake_move(&g, 100, 80, 1, "a count moves 1.00 px");
+    g_test_message("the guest moves the pointer, then 10 s go by");
+    g.fx = 300;
+    g.fy = 200;
+    fake_draw(&g, 300, 200);
+    g_usleep(10200 * 1000);
+    fake_move(&g, 500, 400, 1, "the guest had moved it");
+    fake_move(&g, 120, 300, 1, NULL);
+    screen_free(&g.s);
+}
+
+/*
  * mouse-click at @x, @y, with the arguments @opts too, must leave the
  * pointer exactly there
  */
@@ -2603,6 +2655,7 @@ static void test_serial_run_cancel(void)
 #define TN_SB      "\xfa"
 #define TN_NOP     "\xf1"
 #define TN_SE      "\xf0"
+#define TN_BINARY  "\x00"
 #define TN_ECHO    "\x01"
 #define TN_SGA     "\x03"
 #define TN_TTYPE   "\x18"
@@ -2714,9 +2767,20 @@ static gpointer telnet_server(gpointer opaque)
     TN_SEND(fd, "bye\r\n");
     close(fd);
 
-    /* the second session ends from the client's side */
+    /*
+     * The second session asks for binary, as QEMU's telnet server does:
+     * a CR goes alone.  Then it ends from the client's side.
+     */
     fd = telnet_accept(ts->fd);
-    TN_SEND(fd, "again\r\nlogin: ");
+    TN_SEND(fd, TN_IAC TN_WILL TN_ECHO TN_IAC TN_WILL TN_SGA
+                TN_IAC TN_WILL TN_BINARY TN_IAC TN_DO TN_BINARY
+                "again\r\nlogin: ");
+    if (!TN_EXPECT(ts, fd, "binary answers",
+                   TN_IAC TN_DO TN_ECHO TN_IAC TN_DO TN_SGA
+                   TN_IAC TN_DO TN_BINARY TN_IAC TN_WILL TN_BINARY) ||
+        !TN_EXPECT(ts, fd, "a CR alone", "root\r")) {
+        goto out;
+    }
     if (recv(fd, &c, 1, 0) != 0) {
         ts->failed = g_strdup("serial-connect close left the session open");
     }
@@ -2862,11 +2926,14 @@ static void test_serial_telnet(void)
     ret = telnet_ok(qts, "serial-read", args);
     telnet_summary(ret, "line1\r\na\rb\xef\xbf\xbd" "c\r\nlogin: bye\r\n");
 
-    /* a new session on the same port, then closed from here */
+    /* a new session on the same port, in binary, then closed from here */
     ret = telnet_ok(qts, "serial-connect",
                     telnet_args("address", addr, NULL, NULL));
     g_assert_cmpstr(qdict_get_str(ret, "port"), ==, "telnet0");
     telnet_summary(ret, "again");
+    qobject_unref(telnet_ok(qts, "serial-write",
+                            telnet_args("port", "telnet0", "text",
+                                        "root\\r")));
     args = telnet_args("address", addr, NULL, NULL);
     qdict_put_bool(args, "close", true);
     telnet_summary(telnet_ok(qts, "serial-connect", args),
@@ -7134,6 +7201,8 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/here", test_pointer_here);
     qtest_add_func("/mcp/pointer/fast", test_pointer_fast);
     qtest_add_func("/mcp/pointer/accel", test_pointer_accel);
+    qtest_add_func("/mcp/pointer/regain", test_pointer_regain);
+    qtest_add_func("/mcp/pointer/stale", test_pointer_stale);
     qtest_add_func("/mcp/pointer/natural", test_pointer_natural);
     qtest_add_func("/mcp/pointer/natural-fast", test_pointer_natural_fast);
     qtest_add_func("/mcp/pointer/busy", test_pointer_busy);

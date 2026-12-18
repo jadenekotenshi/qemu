@@ -738,7 +738,11 @@
 #     travel lemu looks where the pointer is (it nudges the mouse and
 #     finds what moved) and hops to the target if it is off: some
 #     guests lose motion while they are busy, such as X over a window.
-#     The hop learns how far a count goes there.  A natural move looks
+#     The hop learns how far a count goes there.  After calibration a
+#     move with no click looks too, until a look finds that a count
+#     goes as far as calibration measured: a busy guest may speed the
+#     pointer up just then (X merges packets).  Two looks in a row
+#     that agree with each other set it.  A natural move looks
 #     on the way instead, with no nudge to see: at the stop after its
 #     first fast part; when that saw the pointer near, and the guest
 #     lost little of what that look saw, the rest goes in one quick
@@ -781,7 +785,10 @@
 # @McpPointerHome:
 #     When to push the pointer into a corner to learn where it is.
 #
-# @auto: when its position is unknown or older than 10 seconds
+# @auto: when its position is unknown; or when it is older than 10
+#     seconds and, with method auto, a look does not find the
+#     pointer.  Natural motion and a move with a button held trust
+#     an old position
 #
 # @always: every time
 #

@@ -381,7 +381,18 @@ static void pram_update(MOS6522Q800VIA1State *v1s)
  * The letter x indicates don't care
  * The letter a indicates bits whose value depend on what parameter
  * RAM byte you want to address
+ *
+ * The RTC with 256 bytes keeps the 20 bytes of the old RTC at the same
+ * place as the Mac OS sees them in extended PRAM: RAM addresses
+ * $00-$0F at $10-$1F and $10-$13 at $08-$0B. The Mac II ROM writes
+ * the 20 bytes with the old commands, then A/UX reads them as extended
+ * PRAM: DoubleTime and CaretTime come from extended byte $09.
  */
+static int via1_rtc_pram_addr(int addr)
+{
+    return addr < 0x10 ? 0x10 + addr : 0x08 + (addr - 0x10);
+}
+
 static int via1_rtc_compact_cmd(uint8_t value)
 {
     uint8_t read = value & 0x80;
@@ -481,10 +492,11 @@ static void via1_rtc_update(MOS6522Q800VIA1State *v1s)
                 break;
             case REG_PRAM_ADDR...REG_PRAM_ADDR_LAST:
                 /* PRAM address 0x00 -> 0x13 */
-                v1s->data_in = v1s->PRAM[(cmd & 0x7f) - REG_PRAM_ADDR];
+                addr = via1_rtc_pram_addr((cmd & 0x7f) - REG_PRAM_ADDR);
+                v1s->data_in = v1s->PRAM[addr];
                 v1s->data_in_cnt = 8;
                 trace_via1_rtc_cmd_pram_read((cmd & 0x7f) - REG_PRAM_ADDR,
-                                             v1s->data_in);
+                                             addr, v1s->data_in);
                 break;
             case REG_PRAM_SECT...REG_PRAM_SECT_LAST:
                 /*
@@ -531,9 +543,10 @@ static void via1_rtc_update(MOS6522Q800VIA1State *v1s)
             break;
         case REG_PRAM_ADDR...REG_PRAM_ADDR_LAST:
             /* PRAM address 0x00 -> 0x13 */
-            trace_via1_rtc_cmd_pram_write(v1s->cmd - REG_PRAM_ADDR,
+            addr = via1_rtc_pram_addr(v1s->cmd - REG_PRAM_ADDR);
+            trace_via1_rtc_cmd_pram_write(v1s->cmd - REG_PRAM_ADDR, addr,
                                           v1s->data_out);
-            v1s->PRAM[v1s->cmd - REG_PRAM_ADDR] = v1s->data_out;
+            v1s->PRAM[addr] = v1s->data_out;
             pram_update(v1s);
             v1s->cmd = REG_EMPTY;
             break;

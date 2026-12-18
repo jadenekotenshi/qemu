@@ -617,12 +617,11 @@ static G_NORETURN void mmu030_config_exception(CPUM68KState *env,
  * PMOVE: ext gives the register and the direction; addr the memory;
  * next_pc is the instruction after it
  */
-void HELPER(pmove)(CPUM68KState *env, uint32_t ext, uint32_t addr,
-                   uint32_t next_pc)
+/* PMOVE into an MMU register: val holds the 16, 32 or 64 bits */
+static void mmu030_pmove_load(CPUM68KState *env, uint32_t ext, uint64_t val,
+                              uint32_t next_pc, uintptr_t ra)
 {
     CPUState *cs = env_cpu(env);
-    uintptr_t ra = GETPC();
-    bool to_mem = ext & 0x0200;
     bool flush = !(ext & 0x0100);
     int type = ext >> 13;
     int preg = (ext >> 10) & 7;
@@ -632,58 +631,94 @@ void HELPER(pmove)(CPUM68KState *env, uint32_t ext, uint32_t addr,
         if (preg != 2 && preg != 3) {
             break;
         }
-        if (to_mem) {
-            cpu_stl_be_data_ra(env, addr, env->mmu030.tt[preg - 2], ra);
-        } else {
-            env->mmu030.tt[preg - 2] = cpu_ldl_be_data_ra(env, addr, ra);
-            if (flush) {
-                tlb_flush(cs);
-            }
+        env->mmu030.tt[preg - 2] = val;
+        if (flush) {
+            tlb_flush(cs);
         }
         return;
     case 2:     /* TC, SRP, CRP */
         if (preg == 0) {
-            if (to_mem) {
-                cpu_stl_be_data_ra(env, addr, env->mmu030.tc, ra);
-            } else {
-                env->mmu030.tc = cpu_ldl_be_data_ra(env, addr, ra);
-                tlb_flush(cs);
-                if ((env->mmu030.tc & TC_E) &&
-                    !mmu030_tc_valid(env->mmu030.tc)) {
-                    /* the MMU stays off */
-                    env->mmu030.tc &= ~TC_E;
-                    mmu030_config_exception(env, next_pc, ra);
-                }
+            env->mmu030.tc = val;
+            tlb_flush(cs);
+            if ((env->mmu030.tc & TC_E) && !mmu030_tc_valid(env->mmu030.tc)) {
+                /* the MMU stays off */
+                env->mmu030.tc &= ~TC_E;
+                mmu030_config_exception(env, next_pc, ra);
             }
             return;
         }
         if (preg == 2 || preg == 3) {
-            uint64_t *rp = preg == 2 ? &env->mmu030.srp : &env->mmu030.crp;
-
-            if (to_mem) {
-                cpu_stl_be_data_ra(env, addr, *rp >> 32, ra);
-                cpu_stl_be_data_ra(env, addr + 4, *rp, ra);
-            } else {
-                uint64_t hi = cpu_ldl_be_data_ra(env, addr, ra);
-
-                *rp = (hi << 32) | cpu_ldl_be_data_ra(env, addr + 4, ra);
-                if (flush) {
-                    tlb_flush(cs);
-                }
+            *(preg == 2 ? &env->mmu030.srp : &env->mmu030.crp) = val;
+            if (flush) {
+                tlb_flush(cs);
             }
             return;
         }
         break;
     case 3:     /* MMUSR */
-        if (to_mem) {
-            cpu_stw_be_data_ra(env, addr, env->mmu030.mmusr, ra);
-        } else {
-            env->mmu030.mmusr = cpu_lduw_be_data_ra(env, addr, ra);
-        }
+        env->mmu030.mmusr = val;
         return;
     }
     qemu_log_mask(LOG_GUEST_ERROR, "pmove: unknown register (ext %04x)\n",
                   ext);
+}
+
+void HELPER(pmove)(CPUM68KState *env, uint32_t ext, uint32_t addr,
+                   uint32_t next_pc)
+{
+    uintptr_t ra = GETPC();
+    int type = ext >> 13;
+    int preg = (ext >> 10) & 7;
+    uint64_t val;
+
+    if (!(ext & 0x0200)) {
+        if (type == 3) {
+            val = cpu_lduw_be_data_ra(env, addr, ra);
+        } else if (type == 2 && preg >= 2) {
+            val = (uint64_t)cpu_ldl_be_data_ra(env, addr, ra) << 32;
+            val |= cpu_ldl_be_data_ra(env, addr + 4, ra);
+        } else {
+            val = cpu_ldl_be_data_ra(env, addr, ra);
+        }
+        mmu030_pmove_load(env, ext, val, next_pc, ra);
+        return;
+    }
+    switch (type) {
+    case 0:     /* TT0, TT1 */
+        if (preg != 2 && preg != 3) {
+            break;
+        }
+        cpu_stl_be_data_ra(env, addr, env->mmu030.tt[preg - 2], ra);
+        return;
+    case 2:     /* TC, SRP, CRP */
+        if (preg == 0) {
+            cpu_stl_be_data_ra(env, addr, env->mmu030.tc, ra);
+            return;
+        }
+        if (preg == 2 || preg == 3) {
+            uint64_t rp = preg == 2 ? env->mmu030.srp : env->mmu030.crp;
+
+            cpu_stl_be_data_ra(env, addr, rp >> 32, ra);
+            cpu_stl_be_data_ra(env, addr + 4, rp, ra);
+            return;
+        }
+        break;
+    case 3:     /* MMUSR */
+        cpu_stw_be_data_ra(env, addr, env->mmu030.mmusr, ra);
+        return;
+    }
+    qemu_log_mask(LOG_GUEST_ERROR, "pmove: unknown register (ext %04x)\n",
+                  ext);
+}
+
+/*
+ * PMOVE #imm into an MMU register: the 68851 has it, the 68030 does not.
+ * A/UX 0.7, written for the 68851, loads the TC so.
+ */
+void HELPER(pmove_imm)(CPUM68KState *env, uint32_t ext, uint32_t hi,
+                       uint32_t lo, uint32_t next_pc)
+{
+    mmu030_pmove_load(env, ext, (uint64_t)hi << 32 | lo, next_pc, GETPC());
 }
 
 /* PFLUSH and PLOAD */

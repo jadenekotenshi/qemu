@@ -62,7 +62,7 @@ only when exactly one VM is running and you started it.
 | `key` | Press keys and key combinations |
 | `type-text` | Type a string, in the guest's keyboard layout |
 | `mouse-move`, `mouse-click`, `mouse-drag`, `mouse-button`, `mouse-wheel` | Use the mouse, also in guests with a relative mouse |
-| `pointer-locate` | Find where the guest's mouse pointer really is, or, with `x` and `y`, tell lemu where you see it. Clicks on a relative mouse look by themselves after long moves |
+| `pointer-locate` | Find where the guest's mouse pointer really is, or, with `x` and `y`, tell lemu where you see it. Clicks on a relative mouse look by themselves after long moves; after calibration, moves look too, until a look agrees with how far a count was measured to go |
 | `serial-read`, `serial-write`, `serial-expect` | Read, write and wait for serial port text |
 | `serial-run` | Run a command in a shell on a serial port: get its output and exit status in one call |
 | `serial-connect` | Open a telnet session to the guest and use it like a serial port |
@@ -202,7 +202,8 @@ Use these:
   `telnet0`. With user networking, use the host port that is forwarded
   to the guest's port 23; to add one in a running VM, use `hmp`
   `hostfwd_add tcp:127.0.0.1:2323-:23`. lemu answers the telnet options
-  itself (terminal type VT100), so the guest's telnetd needs no setup.
+  itself (terminal type VT100, and binary when the server asks, as
+  QEMU's `-serial telnet:` does), so the guest's telnetd needs no setup.
   When the guest ends the session, the serial tools say so at once;
   `serial-connect` again opens a new one on the same port name.
   `vm-wait` until `port` answers the options the same way, so `expect`
@@ -258,8 +259,10 @@ Use these:
   `0x657500000000+r26` when the register holds only the offset in a
   space or segment (take the base from the register dump). Names are
   GDB's; CPUs without names there (alpha, hppa, mips) take `rN`, which
-  is the general register N on most CPUs. `string: true` shows the C
-  string there.
+  is the general register N on most CPUs. On the 680x0, `usp`, `isp`
+  and `msp` are the stack pointers that are not in `sp` now (a7), as
+  `usp` in a trap handler, and `vbr`, `cacr`, `sfc` and `dfc` the
+  control registers. `string: true` shows the C string there.
 - **What writes this memory?** `debug-run` with `watch` (`address`,
   `length`, and `write`, `read` or `access`) stops right after a CPU
   touches it, and shows the instruction that did it. With an

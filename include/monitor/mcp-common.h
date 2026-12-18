@@ -54,11 +54,13 @@ GString *mcp_unescape(const char *text);
 /*
  * The client side of telnet, for serial-connect and vm-wait.  It takes
  * the telnet commands out of what a server sends and answers its option
- * requests: it sends terminal type VT100 and lets the server echo and
- * drop go-aheads; everything else it turns down, so the server needs no
- * reply it waits for (RFC 854).
+ * requests: it sends terminal type VT100, lets the server echo and
+ * drop go-aheads, and takes binary both ways (RFC 856), as QEMU's own
+ * telnet server asks; everything else it turns down, so the server needs
+ * no reply it waits for (RFC 854).
  */
 #define MCP_TELNET_IAC          255
+#define MCP_TELNET_BINARY       0       /* the option */
 #define MCP_TELNET_SB_MAX       64      /* longest subnegotiation kept */
 
 typedef struct McpTelnetRx {

@@ -4784,7 +4784,8 @@ DISAS_INSN(ptest)
 /*
  * 68030 MMU instructions: coprocessor 0, general type, with an extension
  * word: PMOVE (types 0, 2 and 3), PFLUSH and PLOAD (type 1) and PTEST
- * (type 4).
+ * (type 4). The 68851's PFLUSHS (type 1, modes 5 and 7) flushes all, as
+ * any PFLUSH here does, and its PFLUSHR (type 5) too.
  */
 DISAS_INSN(mmu030)
 {
@@ -4808,6 +4809,19 @@ DISAS_INSN(mmu030)
             size = 8;
         } else if (type == 3) {
             size = 2;
+        }
+        if (mode == 7 && reg0 == 4 && !(ext & 0x0200)) {
+            /* #imm, as on the 68851: 16, 32 or 64 bits */
+            uint32_t hi = 0, lo;
+
+            if (size == 8) {
+                hi = read_im32(env, s);
+            }
+            lo = size == 2 ? read_im16(env, s) : read_im32(env, s);
+            gen_helper_pmove_imm(tcg_env, tcg_constant_i32(ext),
+                                 tcg_constant_i32(hi), tcg_constant_i32(lo),
+                                 tcg_constant_i32(s->pc));
+            break;
         }
         if (mode == 3) {        /* (An)+ */
             addr = tcg_temp_new();
@@ -4847,6 +4861,21 @@ DISAS_INSN(mmu030)
             return;
         }
         gen_helper_ptest030(tcg_env, tcg_constant_i32(ext), addr);
+        break;
+    case 5:
+        /*
+         * PFLUSHR: the 68851 flushes the entries of the root pointer that
+         * its 64-bit operand names. The 68030 lacks it, but A/UX 0.7,
+         * written for the 68851, uses it: flush all, a superset.
+         */
+        if (mode == 7 && reg0 == 4) {
+            s->pc += 8;         /* #imm: the root pointer, 2 longs */
+        } else if (IS_NULL_QREG(gen_lea_mode(env, s, mode, reg0, OS_LONG))) {
+            gen_addr_fault(s);
+            return;
+        }
+        gen_helper_pflush030(tcg_env, tcg_constant_i32(0x0400),
+                             tcg_constant_i32(0));
         break;
     default:
         gen_exception(s, s->base.pc_next, EXCP_LINEF);
