@@ -189,7 +189,37 @@ static void m68k_cpu_disas_set_info(const CPUState *cs, disassemble_info *info)
 
     info->print_insn = print_insn_m68k;
     info->endian = BFD_ENDIAN_BIG;
-    info->mach = 0;
+
+    /*
+     * Decode only the opcodes of this CPU's family. With all of them,
+     * a 680x0's A-line traps (0xAxxx, Mac OS calls) show as ColdFire
+     * MAC instructions.
+     */
+    if (m68k_feature(env, M68K_FEATURE_M68K)) {
+        if (m68k_feature(env, M68K_FEATURE_M68060)) {
+            info->mach = bfd_mach_m68060;
+        } else if (m68k_feature(env, M68K_FEATURE_M68040)) {
+            info->mach = bfd_mach_m68040;
+        } else if (m68k_feature(env, M68K_FEATURE_M68030)) {
+            info->mach = bfd_mach_m68030;
+        } else if (m68k_feature(env, M68K_FEATURE_M68020)) {
+            info->mach = bfd_mach_m68020;
+        } else if (m68k_feature(env, M68K_FEATURE_M68010)) {
+            info->mach = bfd_mach_m68010;
+        } else {
+            info->mach = bfd_mach_m68000;
+        }
+    } else if (m68k_feature(env, M68K_FEATURE_CF_EMAC_B)) {
+        info->mach = 0;                 /* "any": every opcode */
+    } else if (m68k_feature(env, M68K_FEATURE_CF_FPU)) {
+        info->mach = bfd_mach_mcfv4e;
+    } else if (m68k_feature(env, M68K_FEATURE_CF_EMAC)) {
+        info->mach = bfd_mach_mcf528x;
+    } else if (m68k_feature(env, M68K_FEATURE_CF_MAC)) {
+        info->mach = bfd_mach_mcf5307;
+    } else {
+        info->mach = bfd_mach_mcf5200;
+    }
 
     /* m68k support in capstone prior to v6 is unusably bad */
     if (CS_API_MAJOR < 6) {

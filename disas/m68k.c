@@ -2039,7 +2039,8 @@ print_insn_m68k (bfd_vma memaddr, disassemble_info *info)
     }
 
   /* Handle undefined instructions.  */
-  info->fprintf_func (info->stream, "0%o", (buffer[0] << 8) + buffer[1]);
+  info->fprintf_func (info->stream, ".short 0x%04x",
+                      (buffer[0] << 8) + buffer[1]);
   return 2;
 }
 /* **** End of m68k-dis.c */
