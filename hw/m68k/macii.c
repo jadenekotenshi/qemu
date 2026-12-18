@@ -5,8 +5,9 @@
  *
  * A 68030 with its 68882, the GLUE, two VIAs, the SCC, the NCR 5380, the
  * ASC, six NuBus slots and an Apple Macintosh Display Card 8*24 in slot
- * 9. It runs Apple's ROM of the IIx, IIcx and SE/30 (97221136), so Mac
- * OS and A/UX 1.x to 3.x start as on the real machine.
+ * 9 (video=toby: the first Macintosh II Video Card). It runs Apple's ROM
+ * of the IIx, IIcx and SE/30 (97221136), so Mac OS and A/UX 1.x to 3.x
+ * start as on the real machine.
  *
  *   0x00000000  RAM: banks A and B, as the GLUE's RAM size bits place them
  *               (with the ROM over it after a reset, until VIA1 PA4 goes
@@ -134,6 +135,7 @@ struct MacIIMachineState {
 
     /* options */
     char *vrom;
+    char *video_card;
     uint8_t monitor;
 
     /* -kernel: an A/UX COFF kernel */
@@ -701,6 +703,19 @@ static void macii_init(MachineState *machine)
     }
     nubus = NUBUS_BUS(qdev_get_child_bus(dev, "nubus-bus.0"));
 
+    if (s->video_card && !strcmp(s->video_card, "toby")) {
+        /* Macintosh II Video Card in slot 9, for A/UX 0.7 */
+        dev = qdev_new("nubus-toby");
+        s->video = dev;
+        qdev_prop_set_int32(dev, "slot", 9);
+        qdev_realize_and_unref(dev, BUS(nubus), &error_fatal);
+        return;
+    }
+    if (s->video_card && strcmp(s->video_card, "mdc824")) {
+        error_report("macii: video must be mdc824 or toby");
+        exit(1);
+    }
+
     /* Macintosh Display Card 8*24 in slot 9 */
     dev = qdev_new("nubus-mdc824");
     s->video = dev;
@@ -708,6 +723,19 @@ static void macii_init(MachineState *machine)
     qdev_prop_set_string(dev, "romfile", s->vrom ?: "341-0868.bin");
     qdev_prop_set_uint8(dev, "monitor", s->monitor);
     qdev_realize_and_unref(dev, BUS(nubus), &error_fatal);
+}
+
+static char *macii_get_video(Object *obj, Error **errp)
+{
+    return g_strdup(MACII_MACHINE(obj)->video_card);
+}
+
+static void macii_set_video(Object *obj, const char *value, Error **errp)
+{
+    MacIIMachineState *s = MACII_MACHINE(obj);
+
+    g_free(s->video_card);
+    s->video_card = g_strdup(value);
 }
 
 static char *macii_get_vrom(Object *obj, Error **errp)
@@ -783,6 +811,12 @@ static void macii_class_init(ObjectClass *oc, const void *data)
     compat_props_add(mc->compat_props, hw_compat_macii,
                      G_N_ELEMENTS(hw_compat_macii));
 
+    object_class_property_add_str(oc, "video", macii_get_video,
+                                  macii_set_video);
+    object_class_property_set_description(oc, "video",
+        "video card in slot 9: mdc824, the Macintosh Display Card 8*24 "
+        "(default), or toby, the Macintosh II Video Card of 1987 (640x480, "
+        "for A/UX 0.7)");
     object_class_property_add_str(oc, "vrom", macii_get_vrom,
                                   macii_set_vrom);
     object_class_property_set_description(oc, "vrom",
