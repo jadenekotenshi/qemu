@@ -19,7 +19,10 @@ sni_xtimer(uint64_t period) "period %" PRIu64 " ns"
 # rx2030_iop.c
 rx2030_iop_led(uint8_t val) "LED 0x%02x"
 rx2030_iop_cpu_interface(uint8_t val) "V50 command %u to the R2000 side"
-rx2030_iop_cmdreg(uint8_t val) "R2000 command %u to the IOP"
+rx2030_iop_cmdreg(uint8_t val, uint64_t cycles) "R2000 command %u to the IOP at V50 cycle %" PRIu64
+rx2030_iop_sem(int iocb, int byte, uint8_t val, uint64_t cycles) "V50 sets IOCB %d semaphore byte %d = 0x%02x at cycle %" PRIu64
+rx2030_iop_aic_caller(uint8_t reg, uint16_t cs, uint16_t ret) "AIC-6250 register 0x%x from the call before %04x:%04x"
+rx2030_iop_slice(uint16_t cs, uint16_t ip, int halted) "V50 at %04x:%04x, halted %d"
 rx2030_iop_r2000_irq(int n, int level) "R2000 interrupt %d = %d"
 rx2030_iop_r2000_reset(int held) "R2000 held in reset = %d"
 rx2030_iop_kbc(uint8_t cmd) "8042 command 0x%02x"
@@ -27,3 +30,16 @@ rx2030_iop_kbd(uint8_t cmd, uint8_t param) "keyboard command 0x%02x, parameter 0
 rx2030_iop_fdc(uint8_t cmd, int nres) "floppy command 0x%02x, %d result bytes"
 rx2030_iop_lance(const char *what) "LANCE %s"
 rx2030_iop_scu_tx(uint8_t val) "V50 serial unit sends 0x%02x"
+
+# aic6250.c
+aic6250_read(int reg, uint8_t val) "reg 0x%x -> 0x%02x"
+aic6250_write(int reg, uint8_t val) "reg 0x%x = 0x%02x"
+aic6250_select(int target) "select target %d"
+aic6250_bus(uint8_t signals) "bus signals 0x%02x"
+aic6250_bus_reset(void) "SCSI bus reset"
+aic6250_irq(int level, uint8_t sr0, uint8_t sr1) "irq %d, status 0x%02x 0x%02x"
+aic6250_pio(uint8_t phase, uint8_t latch) "automatic PIO in phase 0x%02x, latch 0x%02x"
+aic6250_dma(int out, uint32_t count) "DMA %d (1 = out), %u bytes"
+aic6250_message_out(uint8_t msg, int len) "message out 0x%02x, %d bytes"
+aic6250_command(int target, int lun, uint8_t op, int len) "target %d lun %d command 0x%02x (%d bytes)"
+aic6250_status(int status, size_t resid) "status 0x%02x, residue %zu"

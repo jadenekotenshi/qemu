@@ -521,7 +521,7 @@ void v50_scu_rx(v50 *v, uint8_t byte)
     scu_update(v);
 }
 
-/* ---- DMAU (uPD71071 registers, no transfers yet) ----------------------- */
+/* ---- DMAU (uPD71071 registers; the board moves the data) --------------- */
 
 static uint8_t dmau_read(v50 *v, int reg)
 {
@@ -551,8 +551,12 @@ static uint8_t dmau_read(v50 *v, int reg)
         return d->devctl_hi;
     case 0xa:
         return ch->mode;
-    case 0xb:
-        return d->status;
+    case 0xb: {
+        uint8_t st = d->status;
+
+        d->status &= 0xf0;              /* reading clears terminal count */
+        return st;
+    }
     case 0xc:
         return d->temp_lo;
     case 0xd:
@@ -616,6 +620,7 @@ static void dmau_write(v50 *v, int reg, uint8_t val)
         break;
     case 0xa:
         ch->mode = val;
+        d->status &= ~(1 << d->chan_sel);
         break;
     case 0xc:
         d->temp_lo = val;
@@ -630,6 +635,49 @@ static void dmau_write(v50 *v, int reg, uint8_t val)
         d->mask = val & 0x0f;
         break;
     }
+}
+
+int v50_dma_cycle(v50 *v, int n, uint32_t *addr)
+{
+    v50_dmau *d = &v->dmau;
+    v50_dmau_chan *ch = &d->ch[n];
+    int kind, size;
+
+    if ((d->mask & (1 << n)) || (d->devctl_lo & 0x04)) {
+        return 0;                       /* masked, or the DMAU is disabled */
+    }
+    switch ((ch->mode >> 2) & 3) {
+    case 1:
+        kind = V50_DMA_TO_MEM;
+        break;
+    case 2:
+        kind = V50_DMA_FROM_MEM;
+        break;
+    default:
+        return 0;                       /* verify cycles move nothing */
+    }
+    size = (ch->mode & 1) ? 2 : 1;
+    if (size == 2) {
+        kind |= V50_DMA_WORD;
+    }
+    *addr = ch->cur_addr & 0xfffff;
+    if (ch->mode & 0x20) {
+        ch->cur_addr -= size;
+    } else {
+        ch->cur_addr += size;
+    }
+    if (ch->cur_count-- == 0) {         /* count + 1 cycles in all */
+        kind |= V50_DMA_TC;
+        d->status |= 1 << n;
+        d->request &= ~(1 << n);
+        if (ch->mode & 0x10) {          /* autoinitialize */
+            ch->cur_addr = ch->base_addr;
+            ch->cur_count = ch->base_count;
+        } else {
+            d->mask |= 1 << n;
+        }
+    }
+    return kind;
 }
 
 /* ---- I/O decode -------------------------------------------------------- */

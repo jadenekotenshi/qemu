@@ -4,7 +4,7 @@
  *   ICU   interrupt controller   (8259A equivalent)
  *   TCU   timer/counter unit     (8254 subset)
  *   SCU   serial control unit    (8251 subset, async only)
- *   DMAU  DMA control unit       (uPD71071 equivalent; registers only so far)
+ *   DMAU  DMA control unit       (uPD71071 equivalent; the board moves the data)
  *
  * The peripherals sit in a 256-byte window of I/O space chosen by OPHA and
  * the xULA registers; the control registers are fixed at 0xFFF0-0xFFFE.
@@ -98,5 +98,19 @@ int  v50_step(v50 *v);
 /* sets the level of the external interrupt pin INTPn, n = 1..7 */
 void v50_set_intp(v50 *v, int n, int level);
 void v50_scu_rx(v50 *v, uint8_t byte);
+
+/*
+ * DMA: the board moves the data, one bus cycle at a time, while a device
+ * requests it. v50_dma_cycle() returns 0 if channel n does not run now
+ * (masked, disabled, or never programmed). Otherwise it fills *addr with the
+ * memory address of this cycle, steps the address and count, sets terminal
+ * count at the end, and returns the cycle's kind: V50_DMA_TO_MEM or
+ * V50_DMA_FROM_MEM, with V50_DMA_WORD for a 16-bit cycle.
+ */
+#define V50_DMA_TO_MEM      1       /* I/O to memory ("write" transfer) */
+#define V50_DMA_FROM_MEM    2       /* memory to I/O ("read" transfer) */
+#define V50_DMA_WORD        4
+#define V50_DMA_TC          8       /* this was the last cycle */
+int  v50_dma_cycle(v50 *v, int n, uint32_t *addr);
 
 #endif

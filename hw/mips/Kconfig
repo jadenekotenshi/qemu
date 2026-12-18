@@ -113,3 +113,4 @@ config MIPS_RX2030
     default y
     depends on MIPS && TARGET_BIG_ENDIAN
     select UNIMP
+    select SCSI

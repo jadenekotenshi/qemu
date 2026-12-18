@@ -61,6 +61,7 @@
 #include "trace.h"
 
 #include "nec_v50.h"
+#include "aic6250.h"
 #include "rx2030_iop.h"
 
 #define IOP_HZ          10000000        /* 20 MHz crystal, divided by 2 */
@@ -80,11 +81,13 @@
 OBJECT_DECLARE_SIMPLE_TYPE(RX2030IOPState, RX2030_IOP)
 
 typedef struct SCCChannel {
+    RX2030IOPState *iop;
     CharFrontend chr;
     uint8_t wr[16];
     uint8_t ptr;
     uint8_t rxq[SCC_RXQ_SIZE];
     unsigned rxh, rxt;
+    bool tx_ip;                 /* transmit buffer empty interrupt pending */
 } SCCChannel;
 
 struct RX2030IOPState {
@@ -138,7 +141,8 @@ struct RX2030IOPState {
     uint8_t fdc_st0, fdc_pcn[4], fdc_dor;
 
     /* AIC-6250 */
-    uint8_t aic_addr, aic_reg[16];
+    AIC6250State aic;
+    bool dma_busy, dma_again;
 
     /* Z8038 */
     uint8_t fio_reg[64];
@@ -157,6 +161,9 @@ static uint8_t r2k_read(RX2030IOPState *s, uint32_t pa)
 
 static void r2k_write(RX2030IOPState *s, uint32_t pa, uint8_t val)
 {
+    if (pa >= 0x1000 && pa < 0x1180 && (pa & 0xc) == 0x8) {
+        trace_rx2030_iop_sem((pa - 0x1000) >> 4, pa & 3, val, s->cycles);
+    }
     address_space_stb(&address_space_memory, pa, val,
                       MEMTXATTRS_UNSPECIFIED, NULL);
 }
@@ -497,6 +504,60 @@ static void kbc_write_cmd(RX2030IOPState *s, uint8_t val)
 
 /* ---- Z85C30 serial ports ----------------------------------------------- */
 
+/*
+ * Interrupts without INTACK cycles: the firmware polls RR3 and RR2, so the
+ * interrupt-under-service latches never set. Characters go out at once, so
+ * the transmit buffer is always empty and TX IP sets after each one.
+ */
+static bool scc_rx_ip(SCCChannel *ch)
+{
+    int mode = (ch->wr[1] >> 3) & 3;
+
+    return ch->rxh != ch->rxt && mode != 0 && mode != 3;
+}
+
+static bool scc_tx_ip(SCCChannel *ch)
+{
+    return ch->tx_ip && (ch->wr[1] & 0x02);
+}
+
+/* RR3 on channel A: B ext, B TX, B RX, A ext, A TX, A RX */
+static uint8_t scc_rr3(RX2030IOPState *s)
+{
+    return (scc_tx_ip(&s->scc[1]) ? 0x02 : 0) |
+           (scc_rx_ip(&s->scc[1]) ? 0x04 : 0) |
+           (scc_tx_ip(&s->scc[0]) ? 0x10 : 0) |
+           (scc_rx_ip(&s->scc[0]) ? 0x20 : 0);
+}
+
+/* RR2 on channel B: the vector with the highest pending source in it */
+static uint8_t scc_rr2_b(RX2030IOPState *s)
+{
+    uint8_t rr3 = scc_rr3(s), vec = s->scc[0].wr[2];
+    int code = 3;                           /* nothing pending */
+
+    if (rr3 & 0x20) {
+        code = 6;                           /* A receive */
+    } else if (rr3 & 0x10) {
+        code = 4;                           /* A transmit */
+    } else if (rr3 & 0x04) {
+        code = 2;                           /* B receive */
+    } else if (rr3 & 0x02) {
+        code = 0;                           /* B transmit */
+    }
+    if (s->scc[0].wr[9] & 0x10) {           /* status high: bits 4-6, reversed */
+        int rev = ((code & 1) << 2) | (code & 2) | ((code >> 2) & 1);
+
+        return (vec & ~0x70) | (rev << 4);
+    }
+    return (vec & ~0x0e) | (code << 1);
+}
+
+static void scc_update(RX2030IOPState *s)
+{
+    v50_set_intp(&s->v, 3, (s->scc[0].wr[9] & 0x08) && scc_rr3(s));
+}
+
 static int scc_can_receive(void *opaque)
 {
     SCCChannel *ch = opaque;
@@ -522,6 +583,7 @@ static void scc_receive(void *opaque, const uint8_t *buf, int size)
     for (i = 0; i < size; i++) {
         scc_rx_push(ch, buf[i]);
     }
+    scc_update(ch->iop);
 }
 
 static void scc_reset_chan(SCCChannel *ch)
@@ -529,6 +591,7 @@ static void scc_reset_chan(SCCChannel *ch)
     memset(ch->wr, 0, sizeof(ch->wr));
     ch->ptr = 0;
     ch->rxh = ch->rxt = 0;
+    ch->tx_ip = false;
 }
 
 static uint8_t scc_read_ctl(RX2030IOPState *s, int n)
@@ -543,7 +606,9 @@ static uint8_t scc_read_ctl(RX2030IOPState *s, int n)
     case 1:
         return 0x01;            /* all sent */
     case 2:
-        return s->scc[0].wr[2];
+        return n ? scc_rr2_b(s) : s->scc[0].wr[2];
+    case 3:
+        return n ? 0 : scc_rr3(s);
     case 12:
     case 13:
     case 15:
@@ -559,8 +624,14 @@ static void scc_write_ctl(RX2030IOPState *s, int n, uint8_t val)
 
     if (ch->ptr == 0) {
         ch->ptr = val & 7;
-        if (((val >> 3) & 7) == 1) {
+        switch ((val >> 3) & 7) {
+        case 1:
             ch->ptr |= 8;       /* point high */
+            break;
+        case 5:
+            ch->tx_ip = false;  /* reset TX interrupt pending */
+            scc_update(s);
+            break;
         }
         return;
     }
@@ -581,6 +652,7 @@ static void scc_write_ctl(RX2030IOPState *s, int n, uint8_t val)
         s->scc[0].wr[9] = s->scc[1].wr[9] = val & 0x3f;
     }
     ch->ptr = 0;
+    scc_update(s);
 }
 
 static uint8_t scc_read_data(RX2030IOPState *s, int n)
@@ -592,6 +664,7 @@ static uint8_t scc_read_data(RX2030IOPState *s, int n)
         val = ch->rxq[ch->rxh];
         ch->rxh = (ch->rxh + 1) % SCC_RXQ_SIZE;
         qemu_chr_fe_accept_input(&ch->chr);
+        scc_update(s);
     }
     return val;
 }
@@ -602,10 +675,12 @@ static void scc_write_data(RX2030IOPState *s, int n, uint8_t val)
 
     if (ch->wr[14] & 0x10) {    /* local loopback */
         scc_rx_push(ch, val);
-        return;
+    } else {
+        /* XXX blocks the main loop; fine for a console at 9600 baud */
+        qemu_chr_fe_write_all(&ch->chr, &val, 1);
     }
-    /* XXX blocks the main loop; fine for a console at 9600 baud */
-    qemu_chr_fe_write_all(&ch->chr, &val, 1);
+    ch->tx_ip = true;
+    scc_update(s);
 }
 
 /* ---- Am7990 LANCE (registers only) ------------------------------------- */
@@ -785,42 +860,57 @@ static void fdc_write_dor(RX2030IOPState *s, uint8_t val)
     s->fdc_dor = val;
 }
 
-/* ---- AIC-6250 SCSI (registers only) ------------------------------------ */
+/* ---- AIC-6250 SCSI: interrupt on INTP7, DMA on channel 1 -------------- */
 
-static uint8_t aic_read(RX2030IOPState *s)
+static void iop_aic_irq(void *opaque, int level)
 {
-    int reg = s->aic_addr & 0x0f;
-    uint8_t val;
+    RX2030IOPState *s = opaque;
 
-    switch (reg) {
-    case 0x5:                               /* FIFO status: empty */
-        val = 0x10;
-        break;
-    case 0x6:                               /* revision */
-    case 0x8:                               /* status 1 */
-        val = 0x00;
-        break;
-    case 0x7:                               /* status 0: DMA count zero */
-        val = (s->aic_reg[0] | s->aic_reg[1] | s->aic_reg[2]) ? 0 : 0x01;
-        break;
-    default:
-        val = s->aic_reg[reg];
-        break;
-    }
-    if (reg < 8) {
-        s->aic_addr = (s->aic_addr + 1) & 0x0f;
-    }
-    return val;
+    v50_set_intp(&s->v, 7, level);
 }
 
-static void aic_write(RX2030IOPState *s, uint8_t val)
+/*
+ * Move DMA data between the AIC-6250 and R2000 RAM while the chip asks for
+ * it and channel 1 runs. DMA always goes through the R2000 window: address
+ * bits 16-12 pick the window register, as for the V50's own accesses.
+ */
+static void iop_aic_kick_dma(void *opaque)
 {
-    int reg = s->aic_addr & 0x0f;
+    RX2030IOPState *s = opaque;
 
-    s->aic_reg[reg] = val;
-    if (reg < 8) {
-        s->aic_addr = (s->aic_addr + 1) & 0x0f;
+    if (s->dma_busy) {
+        s->dma_again = true;
+        return;
     }
+    s->dma_busy = true;
+    do {
+        s->dma_again = false;
+        while (aic6250_breq(&s->aic)) {
+            uint32_t addr, pa;
+            int kind = v50_dma_cycle(&s->v, 1, &addr);
+
+            if (!kind) {
+                break;
+            }
+            pa = window_pa(s, addr);
+            if (kind & V50_DMA_TO_MEM) {
+                uint16_t w = aic6250_dma_read16(&s->aic);
+
+                r2k_write(s, pa, w);
+                if (kind & V50_DMA_WORD) {
+                    r2k_write(s, pa + 1, w >> 8);
+                }
+            } else {
+                uint16_t w = r2k_read(s, pa);
+
+                if (kind & V50_DMA_WORD) {
+                    w |= r2k_read(s, pa + 1) << 8;
+                }
+                aic6250_dma_write16(&s->aic, w);
+            }
+        }
+    } while (s->dma_again);
+    s->dma_busy = false;
 }
 
 /* ---- the link between the V50 and the R2000 ---------------------------- */
@@ -867,7 +957,7 @@ static void cmdreg_write(void *opaque, hwaddr addr, uint64_t val,
     if (addr + size != 4) {
         return;
     }
-    trace_rx2030_iop_cmdreg(cmd);
+    trace_rx2030_iop_cmdreg(cmd, s->cycles);
     switch (cmd) {
     case 0: case 1: case 2: case 3:
         trace_rx2030_iop_r2000_irq(r2k_int[cmd], 0);
@@ -924,9 +1014,9 @@ static uint8_t iop_io_read8(void *opaque, uint16_t port)
     case 0x042:
         return fdc_read_data(s);
     case 0x080:
-        return s->aic_addr;
+        return aic6250_read(&s->aic, 0);
     case 0x082:
-        return aic_read(s);
+        return aic6250_read(&s->aic, 1);
     case 0x0c0:
         return kbc_read_data(s);
     case 0x0c4:
@@ -986,10 +1076,18 @@ static void iop_io_write8(void *opaque, uint16_t port, uint8_t val)
     case 0x048: /* floppy CCR: data rate */
         return;
     case 0x080:
-        s->aic_addr = val & 0x0f;
+        if (trace_event_get_state_backends(TRACE_RX2030_IOP_AIC_CALLER)) {
+            /* the firmware's register helpers: push bp; push dx; out */
+            uint32_t sp = (s->v.cpu.s[2] << 4) + s->v.cpu.r[4] + 4;
+
+            trace_rx2030_iop_aic_caller(val, s->v.cpu.op_cs,
+                                        iop_mem_read8(s, sp) |
+                                        iop_mem_read8(s, sp + 1) << 8);
+        }
+        aic6250_write(&s->aic, 0, val);
         return;
     case 0x082:
-        aic_write(s, val);
+        aic6250_write(&s->aic, 1, val);
         return;
     case 0x0c0:
         kbc_write_data(s, val);
@@ -1084,6 +1182,9 @@ static void rx2030_iop_run(void *opaque)
 
     while (s->cycles < target) {
         s->cycles += v50_step(&s->v);
+        if (aic6250_breq(&s->aic)) {
+            iop_aic_kick_dma(s);        /* the firmware may have set up DMA */
+        }
         if (s->cycles >= s->rtc_next) {
             rtc_tick(s);
         }
@@ -1097,6 +1198,7 @@ static void rx2030_iop_run(void *opaque)
     if (s->nvram_dirty) {
         nvram_save(s);
     }
+    trace_rx2030_iop_slice(s->v.cpu.op_cs, s->v.cpu.op_ip, s->v.cpu.halted);
     timer_mod(s->timer, now + IOP_SLICE_NS);
 }
 
@@ -1136,8 +1238,7 @@ static void rx2030_iop_reset_hold(Object *obj, ResetType type)
     s->fdc_st0 = s->fdc_dor = 0;
     memset(s->fdc_pcn, 0, sizeof(s->fdc_pcn));
 
-    s->aic_addr = 0;
-    memset(s->aic_reg, 0, sizeof(s->aic_reg));
+    aic6250_reset(&s->aic);
     memset(s->fio_reg, 0, sizeof(s->fio_reg));
 }
 
@@ -1212,7 +1313,13 @@ static void rx2030_iop_realize(DeviceState *dev, Error **errp)
     }
 
     v50_init(&s->v, &board);
+    s->aic.opaque = s;
+    s->aic.set_irq = iop_aic_irq;
+    s->aic.kick_dma = iop_aic_kick_dma;
+    aic6250_init(&s->aic, DEVICE(s));
+    scsi_bus_legacy_handle_cmdline(&s->aic.bus);
     for (i = 0; i < 2; i++) {
+        s->scc[i].iop = s;
         qemu_chr_fe_set_handlers(&s->scc[i].chr, scc_can_receive, scc_receive,
                                  NULL, NULL, &s->scc[i], NULL, true);
     }
