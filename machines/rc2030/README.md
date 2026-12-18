@@ -182,6 +182,9 @@ layout comes from MAME's `src/mame/mips/mips.cpp` (BSD-3-Clause).
   when it reads them back. LEMU keeps only such bad bytes, and sends the
   uncached accesses to their pages through a checking region
   (`target/mips/system/r3000.c`).
+- When RISC/os reboots, the IOP firmware holds the R2000 in reset (V50
+  command 6 on port 0x2c0), copies the PROM into R2000 RAM again and lets
+  the R2000 go (command 4). Command 7 is not known; LEMU ignores it.
 - The Z8038 FIO is modelled on the V50's side only (port 1): its
   registers and FIFO, enough for the power-on test. Nothing drains the
   FIFO, and it raises no interrupts.

@@ -1097,6 +1097,17 @@ static void cpu_interface_write(RX2030IOPState *s, uint8_t val)
         }
         s->iop_if = (s->iop_if | IF_IOP_IACK) & ~IF_IOP_IRQ;
         break;
+    case 6:
+        /*
+         * Hold the R2000 in reset: the firmware does this before it copies
+         * the PROM into R2000 RAM, at power-on and when RISC/os reboots.
+         */
+        if (!s->r2k_held) {
+            s->r2k_held = true;
+            trace_rx2030_iop_r2000_reset(1);
+            qemu_irq_raise(s->r2k_reset);
+        }
+        break;
     }
 }
 
