@@ -308,7 +308,8 @@ qtests_sparc64 = \
   ['prom-env-test', 'boot-serial-test', 'sun4u-cmd646-test',
    'sun4u-idprom-test', 'sun4u-softint-test', 'sun4u-idle-test',
    'sun4u-sabre-irq-test', 'sun4u-sabre-reset-test',
-   'sun4u-migration-test', 'sun4u-ultra5-test'] +   (host_os != 'windows' ? ['sun4u-sunhme-reset-test', 'sun4u-sab82532-test'] : [])
+   'sun4u-migration-test', 'sun4u-ultra5-test',
+   'sun4u-tick-disable-test'] +   (host_os != 'windows' ? ['sun4u-sunhme-reset-test', 'sun4u-sab82532-test'] : [])
 
 qtests_npcm7xx = \
   ['npcm7xx_adc-test',
