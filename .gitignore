@@ -20,4 +20,5 @@ GTAGS
 *.depend_raw
 *.swp
 *.patch
+!/machines/openbios/patches/*.patch
 *.gcov

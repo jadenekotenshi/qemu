@@ -6,3 +6,4 @@ alpha_cpu_irq_set_state(int cpu, const char *name, int level) "cpu=%d name=\"%s\
 
 # nt_idle.c
 alpha_nt_idle(int cpu, uint64_t pc) "cpu=%d halt at pc=0x%" PRIx64
+alpha_osf_idle(int cpu, uint64_t pc) "cpu=%d halt at pc=0x%" PRIx64

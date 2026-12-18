@@ -3,6 +3,9 @@ m68k_ss.add(when: 'CONFIG_AN5206', if_true: files('an5206.c', 'mcf5206.c'))
 m68k_ss.add(when: 'CONFIG_MCF5208', if_true: files('mcf5208.c', 'mcf_intc.c'))
 m68k_ss.add(when: 'CONFIG_NEXTCUBE', if_true: files('next-cube.c', 'next-scsi.c', 'next-tmc.c', 'next-ncc.c'))
 m68k_ss.add(when: 'CONFIG_Q800', if_true: files('q800.c', 'q800-glue.c'))
+m68k_ss.add(when: 'CONFIG_MACII', if_true: files('macii.c', 'macii-scsi.c'))
+m68k_ss.add(when: 'CONFIG_HP300', if_true: files('hp300.c', 'hp300-hi.c', 'upi41.c', 'hp98644.c', 'hp98620.c', 'hp98265a.c', 'hp98643.c', 'hp300-topcat.c', 'hp300-catseye.c'))
+m68k_ss.add(when: 'CONFIG_ATARI_TT', if_true: files('atari-tt.c', 'atari-mfp.c', 'atari-ikbd.c', 'atari-ttvideo.c', 'atari-rtc.c', 'atari-fdc.c', 'atari-scsi.c', 'atari-riebl.c'))
 m68k_ss.add(when: 'CONFIG_M68K_VIRT', if_true: files('virt.c'))
 
 hw_arch += {'m68k': m68k_ss}

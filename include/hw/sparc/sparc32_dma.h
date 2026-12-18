@@ -20,6 +20,12 @@ struct DMADeviceState {
     qemu_irq irq;
     void *iommu;
     qemu_irq gpio[2];
+    /*
+     * The SCSI DMA is the ESC gate array (the SPARCserver 600MP's), not
+     * the DMA2: another device ID and register bits, and a slave size
+     * error for an access other than a word.
+     */
+    bool esc;
 };
 
 #define TYPE_SPARC32_ESPDMA_DEVICE "sparc32-espdma"
@@ -29,6 +35,11 @@ struct ESPDMADeviceState {
     DMADeviceState parent_obj;
 
     SysBusESPState esp;
+    /*
+     * With the ESC: the ESP's registers as the board maps them, behind
+     * the ESC, which takes only byte accesses there (sysbus MMIO 1).
+     */
+    MemoryRegion esc_esp;
 };
 
 #define TYPE_SPARC32_LEDMA_DEVICE "sparc32-ledma"
@@ -38,6 +49,15 @@ struct LEDMADeviceState {
     DMADeviceState parent_obj;
 
     SysBusPCNetState lance;
+    /*
+     * lebuffer_size > 0: the lance works in a buffer memory of its own (an
+     * "lebuffer", as on the SPARCserver 600MP), not through the DMA engine
+     * and the IOMMU.
+     */
+    uint32_t lebuffer_size;
+    MemoryRegion lebuffer;
+    MemoryRegion lebuffer_alias;    /* what the board maps */
+    AddressSpace lebuffer_as;
 };
 
 #define TYPE_SPARC32_DMA "sparc32-dma"
@@ -50,12 +70,13 @@ struct SPARC32DMAState {
     MemoryRegion ledma_alias;
     ESPDMADeviceState espdma;
     LEDMADeviceState ledma;
+    uint32_t lebuffer_size;
 };
 
 /* sparc32_dma.c */
-void ledma_memory_read(void *opaque, hwaddr addr,
+bool ledma_memory_read(void *opaque, hwaddr addr,
                        uint8_t *buf, int len, int do_bswap);
-void ledma_memory_write(void *opaque, hwaddr addr,
+bool ledma_memory_write(void *opaque, hwaddr addr,
                         uint8_t *buf, int len, int do_bswap);
 void espdma_memory_read(void *opaque, uint8_t *buf, int len);
 void espdma_memory_write(void *opaque, uint8_t *buf, int len);

@@ -64,6 +64,16 @@
 #define IOMMU_PGFLUSH       (0x0018 >> 2)
 #define IOMMU_PGFLUSH_MASK  0xffffffff
 
+/*
+ * The TLB's 16 tags and data entries, which the boot PROMs reach with the
+ * diagnostic access bit (bit 1, NetBSD's IOMMU_CTL_DE) of the control
+ * register set. QEMU has no TLB:
+ * they are storage, and nothing reads them but the PROM's tests.
+ */
+#define IOMMU_TLB_TAG       (0x0100 >> 2)
+#define IOMMU_TLB_DATA      (0x0200 >> 2)
+#define IOMMU_TLB_ENTRIES   16
+
 #define IOMMU_AFSR          (0x1000 >> 2)
 #define IOMMU_AFSR_ERR      0x80000000 /* LE, TO, or BE asserted */
 #define IOMMU_AFSR_LE       0x40000000 /* SBUS reports error after
@@ -194,7 +204,7 @@ static void iommu_mem_write(void *opaque, hwaddr addr,
         s->regs[saddr] = ((val & IOMMU_CTRL_MASK) | s->version);
         break;
     case IOMMU_BASE:
-        s->regs[saddr] = val & IOMMU_BASE_MASK;
+        s->regs[saddr] = val & s->base_mask;
         break;
     case IOMMU_TLBFLUSH:
         trace_sun4m_iommu_mem_writel_tlbflush(val);
@@ -219,7 +229,7 @@ static void iommu_mem_write(void *opaque, hwaddr addr,
     case IOMMU_SBCFG1:
     case IOMMU_SBCFG2:
     case IOMMU_SBCFG3:
-        s->regs[saddr] = val & IOMMU_SBCFG_MASK;
+        s->regs[saddr] = val & s->sbcfg_mask;
         break;
     case IOMMU_ARBEN:
         /* XXX implement SBus probing: fault when reading unmapped
@@ -228,6 +238,9 @@ static void iommu_mem_write(void *opaque, hwaddr addr,
         break;
     case IOMMU_MASK_ID:
         s->regs[saddr] |= val & IOMMU_MASK_ID_MASK;
+        break;
+    case IOMMU_TLB_DATA ... IOMMU_TLB_DATA + IOMMU_TLB_ENTRIES - 1:
+        s->regs[saddr] = val & s->tlb_data_mask;
         break;
     default:
         s->regs[saddr] = val;
@@ -251,7 +264,7 @@ static uint32_t iommu_page_get_flags(IOMMUState *s, hwaddr addr)
     hwaddr iopte;
     hwaddr pa = addr;
 
-    iopte = s->regs[IOMMU_BASE] << 4;
+    iopte = (hwaddr)s->regs[IOMMU_BASE] << 4;
     addr &= ~s->iostart;
     iopte += (addr >> (IOMMU_PAGE_SHIFT - 2)) & ~3;
     ret = address_space_ldl_be(&address_space_memory, iopte,
@@ -270,6 +283,49 @@ static hwaddr iommu_translate_pa(hwaddr addr,
     return pa;
 }
 
+/*
+ * A CPU store to the SBus that the SBus answered with an error acknowledge
+ * (nothing at the address, or a size the device doesn't take), as the M-to-S
+ * interface reports it: an asynchronous write error in the AFSR and AFAR and
+ * the interrupt. The AFSR takes the error and bus error bits, the size of
+ * the MBus transaction, supervisor mode, the CPU's module ID, the address
+ * bits 4-0, the SBus size of the transfer (SunOS's async.h, MTSAFSR_*) and
+ * the physical address bits 35-32; the AFAR the address bits 31-0. A second
+ * error before the AFSR is cleared only sets the multiple error bit.
+ */
+void sun4m_iommu_cpu_write_error(IOMMUState *s, hwaddr addr, unsigned size,
+                                 unsigned mid, bool supervisor)
+{
+    uint32_t sbus_size;
+
+    if (s->regs[IOMMU_AFSR] & IOMMU_AFSR_ERR) {
+        s->regs[IOMMU_AFSR] |= IOMMU_AFSR_ME;
+        trace_sun4m_iommu_cpu_write_error(addr, size, s->regs[IOMMU_AFSR]);
+        return;
+    }
+    switch (size) {
+    case 1:
+        sbus_size = 1;          /* byte */
+        break;
+    case 2:
+        sbus_size = 2;          /* halfword */
+        break;
+    case 8:
+        sbus_size = 7;          /* two-word burst */
+        break;
+    default:
+        sbus_size = 0;          /* word */
+        break;
+    }
+    s->regs[IOMMU_AFSR] = IOMMU_AFSR_ERR | IOMMU_AFSR_BE |
+        (ctz32(size) << 25) | (supervisor ? IOMMU_AFSR_S : 0) |
+        ((mid & 0xf) << 20) | ((addr & 0x1f) << 12) | (sbus_size << 9) |
+        ((addr >> 32) & 0xf);
+    s->regs[IOMMU_AFAR] = addr;
+    trace_sun4m_iommu_cpu_write_error(addr, size, s->regs[IOMMU_AFSR]);
+    qemu_irq_raise(s->irq);
+}
+
 static void iommu_bad_addr(IOMMUState *s, hwaddr addr,
                            int is_write)
 {
@@ -280,7 +336,15 @@ static void iommu_bad_addr(IOMMUState *s, hwaddr addr,
         s->regs[IOMMU_AFSR] |= IOMMU_AFSR_RD;
     }
     s->regs[IOMMU_AFAR] = addr;
-    qemu_irq_raise(s->irq);
+    /*
+     * A failed read is reported to the bus master (which gets an error
+     * acknowledge) and needs no help from the CPU; only a failed write,
+     * which the master has already completed, is reported asynchronously.
+     * read-fault-irq, on by default, keeps the interrupt for reads as well.
+     */
+    if (is_write || s->read_fault_irq) {
+        qemu_irq_raise(s->irq);
+    }
 }
 
 /* Called from RCU critical section */
@@ -302,6 +366,15 @@ static IOMMUTLBEntry sun4m_translate_iommu(IOMMUMemoryRegion *iommu,
     };
 
     page = addr & IOMMU_PAGE_MASK;
+    if (is->enable_bit && !(is->regs[IOMMU_CTRL] & IOMMU_CTRL_ENAB)) {
+        /* Turned off: DVMA addresses are physical addresses */
+        trace_sun4m_iommu_bypass(addr);
+        ret.iova = page;
+        ret.translated_addr = page;
+        ret.addr_mask = ~IOMMU_PAGE_MASK;
+        ret.perm = IOMMU_RW;
+        return ret;
+    }
     pte = iommu_page_get_flags(is, page);
     if (!(pte & IOPTE_VALID)) {
         iommu_bad_addr(is, page, is_write);
@@ -371,6 +444,13 @@ static void iommu_realize(DeviceState *ds, Error **errp)
 
 static const Property iommu_properties[] = {
     DEFINE_PROP_UINT32("version", IOMMUState, version, 0),
+    DEFINE_PROP_BOOL("read-fault-irq", IOMMUState, read_fault_irq, true),
+    DEFINE_PROP_UINT32("base-mask", IOMMUState, base_mask, IOMMU_BASE_MASK),
+    DEFINE_PROP_UINT32("sbcfg-mask", IOMMUState, sbcfg_mask,
+                       IOMMU_SBCFG_MASK),
+    DEFINE_PROP_UINT32("tlb-data-mask", IOMMUState, tlb_data_mask, 0xffffffff),
+    /* the control register's enable bit turns translation on and off */
+    DEFINE_PROP_BOOL("enable-bit", IOMMUState, enable_bit, false),
 };
 
 static void iommu_class_init(ObjectClass *klass, const void *data)

@@ -196,6 +196,7 @@ typedef struct DisasContext {
 #ifdef TARGET_SPARC64
     bool hypervisor;
     bool idle_halt;
+    bool hv_native;     /* the sun4v-ldom machine: QEMU is the hypervisor */
 #else
     bool fsr_qne;
     bool fp_pending;
@@ -1577,6 +1578,7 @@ typedef enum {
     GET_ASI_SHORT,
     GET_ASI_BCOPY,
     GET_ASI_BFILL,
+    GET_ASI_PST,
 } ASIType;
 
 typedef struct {
@@ -1725,6 +1727,12 @@ static DisasASI resolve_asi(DisasContext *dc, int asi, MemOp memop)
         case ASI_FL16_S:
         case ASI_FL16_SL:
         case ASI_MON_S:
+        case ASI_PST8_S:
+        case ASI_PST8_SL:
+        case ASI_PST16_S:
+        case ASI_PST16_SL:
+        case ASI_PST32_S:
+        case ASI_PST32_SL:
             if (mem_idx == MMU_USER_IDX) {
                 mem_idx = MMU_USER_SECONDARY_IDX;
             } else if (mem_idx == MMU_KERNEL_IDX) {
@@ -1813,6 +1821,21 @@ static DisasASI resolve_asi(DisasContext *dc, int asi, MemOp memop)
         case ASI_FL16_PL:
             memop = MO_BEUW;
             type = GET_ASI_SHORT;
+            break;
+        case ASI_PST8_P:
+        case ASI_PST8_S:
+        case ASI_PST8_PL:
+        case ASI_PST8_SL:
+        case ASI_PST16_P:
+        case ASI_PST16_S:
+        case ASI_PST16_PL:
+        case ASI_PST16_SL:
+        case ASI_PST32_P:
+        case ASI_PST32_S:
+        case ASI_PST32_PL:
+        case ASI_PST32_SL:
+            memop = MO_BEUQ;
+            type = GET_ASI_PST;
             break;
         }
         /* The little-endian asis all have bit 3 set.  */
@@ -1993,6 +2016,50 @@ static void gen_st_asi(DisasContext *dc, DisasASI *da, TCGv src, TCGv addr)
     }
 }
 
+/*
+ * Native sun4v hypervisor: tell the MMU fill that the memory access that
+ * follows is an atomic, which faults on a non-cacheable page (hv_translate()).
+ * The generated code costs two stores to env, and only on that machine.
+ */
+static void gen_hv_atomic(DisasContext *dc, bool on)
+{
+#if defined(TARGET_SPARC64) && !defined(CONFIG_USER_ONLY)
+    if (dc->hv_native) {
+        tcg_gen_st_i32(tcg_constant_i32(on), tcg_env,
+                       offsetof(CPUSPARCState, hv_atomic));
+    }
+#endif
+}
+
+/*
+ * An atomic (swapa, casa, casxa) with an ASI that cannot do atomics.  A
+ * hyperprivileged ASI (0x30-0x7f) used from privileged mode is a
+ * privileged_action first: the T2 RTL (lsu_dcc_ctl.v priv_action) covers every
+ * alternate-space load and store, atomics included, and it outranks the
+ * access exception.  Anything else is an invalid ASI: data_access_exception
+ * with fault type 10 for the native hypervisor machine (the hardware's
+ * DAE_invalid_asi); the other machines keep what they always raised.
+ */
+static void gen_atomic_bad_asi(DisasContext *dc, DisasASI *da, TCGv addr)
+{
+#if defined(TARGET_SPARC64) && !defined(CONFIG_USER_ONLY)
+    if (da->asi >= 0x30 && da->asi < 0x80 && !dc->hypervisor &&
+        (dc->def->features & CPU_FEATURE_HYPV)) {
+        gen_exception(dc, TT_PRIV_ACT);
+        return;
+    }
+    if (dc->hv_native) {
+        finishing_insn(dc);
+        save_state(dc);
+        gen_helper_atomic_bad_asi(tcg_env, addr);
+        dc->base.is_jmp = DISAS_NORETURN;
+        return;
+    }
+#endif
+    /* ??? Should be DAE_invalid_asi.  */
+    gen_exception(dc, TT_DATA_ACCESS);
+}
+
 static void gen_swap_asi(DisasContext *dc, DisasASI *da,
                          TCGv dst, TCGv src, TCGv addr)
 {
@@ -2000,12 +2067,13 @@ static void gen_swap_asi(DisasContext *dc, DisasASI *da,
     case GET_ASI_EXCP:
         break;
     case GET_ASI_DIRECT:
+        gen_hv_atomic(dc, true);
         tcg_gen_atomic_xchg_tl(dst, addr, src,
                                da->mem_idx, da->memop | MO_ALIGN);
+        gen_hv_atomic(dc, false);
         break;
     default:
-        /* ??? Should be DAE_invalid_asi.  */
-        gen_exception(dc, TT_DATA_ACCESS);
+        gen_atomic_bad_asi(dc, da, addr);
         break;
     }
 }
@@ -2017,12 +2085,13 @@ static void gen_cas_asi(DisasContext *dc, DisasASI *da,
     case GET_ASI_EXCP:
         return;
     case GET_ASI_DIRECT:
+        gen_hv_atomic(dc, true);
         tcg_gen_atomic_cmpxchg_tl(oldv, addr, cmpv, newv,
                                   da->mem_idx, da->memop | MO_ALIGN);
+        gen_hv_atomic(dc, false);
         break;
     default:
-        /* ??? Should be DAE_invalid_asi.  */
-        gen_exception(dc, TT_DATA_ACCESS);
+        gen_atomic_bad_asi(dc, da, addr);
         break;
     }
 }
@@ -2033,8 +2102,10 @@ static void gen_ldstub_asi(DisasContext *dc, DisasASI *da, TCGv dst, TCGv addr)
     case GET_ASI_EXCP:
         break;
     case GET_ASI_DIRECT:
+        gen_hv_atomic(dc, true);
         tcg_gen_atomic_xchg_tl(dst, addr, tcg_constant_tl(0xff),
                                da->mem_idx, MO_UB);
+        gen_hv_atomic(dc, false);
         break;
     default:
         /* ??? In theory, this should be raise DAE_invalid_asi.
@@ -3059,6 +3130,19 @@ static TCGv do_rdfprs(DisasContext *dc, TCGv dst)
 
 TRANS(RDFPRS, 64, do_rd_special, true, a->rd, do_rdfprs)
 
+/*
+ * The UltraSPARC Dispatch Control Register (%asr18): branch and return
+ * prediction, single issue. Nothing to do for TCG; it reads back as
+ * written. Sun's OpenBoot sets it at power-on.
+ */
+static TCGv do_rddcr(DisasContext *dc, TCGv dst)
+{
+    tcg_gen_ld_tl(dst, tcg_env, env64_field_offsetof(dcr));
+    return dst;
+}
+
+TRANS(RDDCR, 64, do_rd_special, supervisor(dc), a->rd, do_rddcr)
+
 static TCGv do_rdgsr(DisasContext *dc, TCGv dst)
 {
     gen_trap_ifnofpu(dc);
@@ -3474,6 +3558,13 @@ static void do_wrgsr(DisasContext *dc, TCGv src)
 }
 
 TRANS(WRGSR, 64, do_wr_special, a, true, do_wrgsr)
+
+static void do_wrdcr(DisasContext *dc, TCGv src)
+{
+    tcg_gen_st_tl(src, tcg_env, env64_field_offsetof(dcr));
+}
+
+TRANS(WRDCR, 64, do_wr_special, a, supervisor(dc), do_wrdcr)
 
 static void do_wrsoftint_set(DisasContext *dc, TCGv src)
 {
@@ -4259,10 +4350,12 @@ static bool do_shift_r(DisasContext *dc, arg_shiftr *a, bool l, bool u)
     dst = gen_dest_gpr(dc, a->rd);
 
     if (l) {
+        /*
+         * V9: SLL shifts all 64 bits, as SLLX does, with a 5-bit count.
+         * Sun's OpenBoot builds 64-bit numbers with it (the year of its
+         * version) and printed 0/07/25 for 2001/07/25 when it was cut.
+         */
         tcg_gen_shl_tl(dst, src1, src2);
-        if (!a->x) {
-            tcg_gen_ext32u_tl(dst, dst);
-        }
     } else if (u) {
         if (!a->x) {
             tcg_gen_ext32u_tl(dst, src1);
@@ -4306,7 +4399,8 @@ static bool do_shift_i(DisasContext *dc, arg_shifti *a, bool l, bool u)
         }
     } else {
         if (l) {
-            tcg_gen_deposit_z_tl(dst, src1, a->i, 32 - a->i);
+            /* V9: all 64 bits, see do_shift_r */
+            tcg_gen_shli_tl(dst, src1, a->i);
         } else if (u) {
             tcg_gen_extract_tl(dst, src1, a->i, 32 - a->i);
         } else {
@@ -4693,10 +4787,60 @@ TRANS(LDFA, 64, do_ld_fpr, a, MO_32)
 TRANS(LDDFA, 64, do_ld_fpr, a, MO_64)
 TRANS(LDQFA, 64, do_ld_fpr, a, MO_128)
 
+#ifdef TARGET_SPARC64
+static bool asi_is_pst(int asi)
+{
+    return (asi & 0xf0) == 0xc0 && (asi & 7) <= 5;
+}
+
+/*
+ * VIS partial store: stda %fN, [rs1] rs2, ASI_PST*.  The address is
+ * R[rs1] alone; R[rs2] holds the mask of the elements to write.  The
+ * Ultra 5 has one CPU, so a read, a merge and a write of the doubleword
+ * do the job.  Little-endian ASIs store the merged doubleword swapped.
+ */
+static bool do_st_pst(DisasContext *dc, arg_r_r_ri_asi *a, int asi)
+{
+    static const uint8_t esize[3] = { 1, 2, 4 };
+    TCGv addr = gen_ldst_addr(dc, a->rs1, true, 0);
+    TCGv_i64 bm, old, d;
+    DisasASI da;
+
+    if (gen_trap_ifnofpu(dc) || gen_trap_iffppending(dc, addr, 7)) {
+        return true;
+    }
+    da = resolve_asi(dc, asi, MO_BEUQ);
+    if (da.type == GET_ASI_EXCP) {
+        return advance_pc(dc);
+    }
+    bm = tcg_temp_new_i64();
+    gen_helper_pst_mask(bm, gen_load_gpr(dc, a->rs2_or_imm & 31),
+                        tcg_constant_i32(esize[(asi >> 1) & 3]));
+    old = tcg_temp_new_i64();
+    tcg_gen_qemu_ld_i64(old, addr, da.mem_idx, da.memop | MO_ALIGN);
+    d = tcg_temp_new_i64();
+    tcg_gen_and_i64(d, gen_load_fpr_D(dc, a->rd), bm);
+    tcg_gen_andc_i64(old, old, bm);
+    tcg_gen_or_i64(d, d, old);
+    tcg_gen_qemu_st_i64(d, addr, da.mem_idx, da.memop | MO_ALIGN);
+    return advance_pc(dc);
+}
+#endif
+
 static bool do_st_fpr(DisasContext *dc, arg_r_r_ri_asi *a, MemOp sz)
 {
-    TCGv addr = gen_ldst_addr(dc, a->rs1, a->imm, a->rs2_or_imm);
+    TCGv addr;
     DisasASI da;
+
+#ifdef TARGET_SPARC64
+    if (sz == MO_64 && a->asi != -1) {
+        int asi = a->asi < 0 ? dc->asi : a->asi;
+        if (asi_is_pst(asi)) {
+            return do_st_pst(dc, a, asi);
+        }
+    }
+#endif
+    addr = gen_ldst_addr(dc, a->rs1, a->imm, a->rs2_or_imm);
 
     if (addr == NULL) {
         return false;
@@ -5891,6 +6035,7 @@ static void sparc_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
     dc->hypervisor = (dc->base.tb->flags & TB_FLAG_HYPER) != 0;
     dc->idle_halt = cpu_env(cs)->idle_halt && dc->supervisor &&
                     !(tb_cflags(dc->base.tb) & CF_SINGLE_STEP);
+    dc->hv_native = cpu_env(cs)->hv_native;
 # else
     dc->fsr_qne = (dc->base.tb->flags & TB_FLAG_FSR_QNE) != 0;
     dc->fp_pending = (dc->base.tb->flags & TB_FLAG_FP_PENDING) != 0;
@@ -6301,6 +6446,125 @@ static void gen_solaris_idle_mp(DisasContext *dc, CPUSPARCState *env,
         gen_helper_solaris_idle_mp(tcg_env, tcg_constant_tl(dc->pc), addr);
         return;
     }
+}
+
+/*
+ * Solaris 2.1 and 2.2 have no idle_cpu: their idle loop spins on the
+ * dispatcher's own state; see solaris_idle.c. Each loop ends with an
+ * annulled branch back to its top. These are the branches, and the
+ * number of words from the top of the loop to the branch's delay slot.
+ */
+#define SOL21_IDLE_BRANCH       0x22bffffb  /* be,a top (5 words back) */
+#define SOL21_IDLE_LEN          7
+#define SOL22_IDLE_BRANCH       0x22bffff8  /* be,a top (8 words back) */
+#define SOL22_IDLE_LEN          10
+
+/* The address that the sethi in hi and the load with simm13 in lo make */
+static target_ulong sol_early_addr(uint32_t hi, uint32_t lo)
+{
+    return (extract32(hi, 0, 22) << 10) + sextract32(lo, 0, 13);
+}
+
+/*
+ * At the branch back to the top of the idle loop of Solaris 2.1 or 2.2,
+ * let helper_solaris_early_idle() halt the CPU
+ */
+static void gen_solaris_early_idle(DisasContext *dc, CPUSPARCState *env,
+                                   uint32_t insn)
+{
+    int len = insn == SOL21_IDLE_BRANCH ? SOL21_IDLE_LEN : SOL22_IDLE_LEN;
+    target_ulong top = dc->pc + 4 * sextract32(insn, 0, 22);
+    target_ulong ncpus = 0;
+    uint32_t w[SOL22_IDLE_LEN];
+    TCGv work, mask;
+    int i;
+
+    /* The branch is not in a delay slot */
+    if (dc->npc != dc->pc + 4) {
+        return;
+    }
+    /* Off RAM, translator_ldl_end() would record these words as code */
+    if (tb_page_addr0(dc->base.tb) == -1 ||
+        !translator_is_same_page(&dc->base, top) ||
+        !translator_is_same_page(&dc->base, dc->pc + 4)) {
+        return;
+    }
+    for (i = 0; i < len; i++) {
+        w[i] = top + 4 * i == dc->pc ? insn :
+               translator_ldl_end(env, &dc->base, top + 4 * i, MO_BE);
+    }
+
+    if (insn == SOL21_IDLE_BRANCH) {
+        /*
+         * top:  ldub  [%a], %b          CPU->cpu_id
+         *       ld    [%c + lo], %c     dqactmap
+         *       mov   1, %d
+         *       sll   %d, %b, %d
+         *       btst  %c, %d
+         *       be,a  top               no thread for this CPU
+         *        sethi %hi(dqactmap), %c
+         */
+        int b = extract32(w[0], 25, 5), c = extract32(w[1], 25, 5);
+        int d = extract32(w[2], 25, 5);
+
+        if ((w[0] & 0xc1f83fff) != 0xc0080000 ||
+            (w[1] & 0xc1f82000) != 0xc0002000 ||
+            extract32(w[1], 14, 5) != c ||
+            (w[2] & 0xc1ffffff) != 0x80102001 ||
+            (w[3] & 0xc1f83fe0) != 0x81280000 ||
+            extract32(w[3], 25, 5) != d || extract32(w[3], 14, 5) != d ||
+            extract32(w[3], 0, 5) != b ||
+            (w[4] & 0xfff83fe0) != 0x80880000 ||
+            !((extract32(w[4], 14, 5) == c && extract32(w[4], 0, 5) == d) ||
+              (extract32(w[4], 14, 5) == d && extract32(w[4], 0, 5) == c)) ||
+            (w[6] & 0xc1c00000) != 0x01000000 ||
+            extract32(w[6], 25, 5) != c) {
+            return;
+        }
+        work = tcg_constant_tl(sol_early_addr(w[6], w[1]));
+        mask = gen_load_gpr(dc, d);
+        trace_sparc_solaris_early_idle_match("2.1", dc->pc, -1, 0,
+                                             sol_early_addr(w[6], w[1]));
+    } else {
+        /*
+         * top:  tst   %x                CPU->cpu_disp.disp_nrunnable
+         *       be,a  idle
+         *        sethi %hi(ncpus), %y
+         *       call  swtch
+         *        nop
+         *       sethi %hi(ncpus), %y
+         * idle: ld    [%y + lo], %y
+         *       cmp   %y, 1
+         *       be,a  top               still one CPU
+         *        ld    [%z + off], %x
+         * The call keeps only the local and in registers: %z is one.
+         */
+        int x = extract32(w[0], 0, 5), y = extract32(w[5], 25, 5);
+        int z = extract32(w[9], 14, 5);
+        int32_t off = sextract32(w[9], 0, 13);
+
+        if ((w[0] & 0xffffffe0) != 0x80900000 ||
+            w[1] != 0x22800005 || w[2] != w[5] ||
+            (w[3] & 0xc0000000) != 0x40000000 || w[4] != 0x01000000 ||
+            (w[5] & 0xc1c00000) != 0x01000000 ||
+            (w[6] & 0xc1f82000) != 0xc0002000 ||
+            extract32(w[6], 25, 5) != y || extract32(w[6], 14, 5) != y ||
+            w[7] != (0x80a02001 | (y << 14)) ||
+            (w[9] & 0xc1f82000) != 0xc0002000 ||
+            extract32(w[9], 25, 5) != x || z < 16 || z == x || z == y) {
+            return;
+        }
+        ncpus = sol_early_addr(w[5], w[6]);
+        trace_sparc_solaris_early_idle_match("2.2", dc->pc, z, off, 0);
+        work = tcg_temp_new();
+        tcg_gen_addi_tl(work, gen_load_gpr(dc, z), off);
+        mask = tcg_constant_tl(0xffffffff);
+    }
+
+    /* The helper reads the clock */
+    translator_io_start(&dc->base);
+    gen_helper_solaris_early_idle(tcg_env, tcg_constant_tl(dc->pc), work,
+                                  mask, tcg_constant_tl(ncpus));
 }
 #endif
 
@@ -6994,6 +7258,10 @@ static void sparc_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
     if ((insn & SOLARIS_CALL_DISP_MASK) == SOLARIS_CALL_DISP &&
         dc->solaris_idle_mp) {
         gen_solaris_idle_mp(dc, cpu_env(cs), insn);
+    }
+    if ((insn == SOL21_IDLE_BRANCH || insn == SOL22_IDLE_BRANCH) &&
+        dc->solaris_idle) {
+        gen_solaris_early_idle(dc, cpu_env(cs), insn);
     }
 #endif
 #if !defined(CONFIG_USER_ONLY) && defined(TARGET_SPARC64)

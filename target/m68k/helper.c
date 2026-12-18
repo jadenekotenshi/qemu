@@ -31,6 +31,8 @@
 #include "gdbstub/helpers.h"
 #include "fpu/softfloat.h"
 #include "qemu/qemu-print.h"
+#include "qemu/main-loop.h"
+#include "hw/core/irq.h"
 
 #define SIGNBIT (1u << 31)
 
@@ -124,6 +126,86 @@ static int m68k_fpu_gdb_set_reg(CPUState *cs, uint8_t *mem_buf, int n)
     return 0;
 }
 
+#ifndef CONFIG_USER_ONLY
+/*
+ * m68k-sys.xml: usp, isp, msp. a7 is the stack pointer of the state the
+ * CPU is in; env->sp[] keeps the others. A CPU without MSP has one
+ * supervisor stack, M68K_SSP, shown as isp; with MSP, M68K_SSP is the
+ * master stack and M68K_ISP the interrupt stack.
+ */
+static uint32_t *m68k_sys_gdb_sp(CPUM68KState *env, int n)
+{
+    bool msp = m68k_feature(env, M68K_FEATURE_MSP);
+    int i;
+
+    switch (n) {
+    case 0:
+        i = M68K_USP;
+        break;
+    case 1:
+        i = msp ? M68K_ISP : M68K_SSP;
+        break;
+    case 2:
+        if (!msp) {
+            return NULL;
+        }
+        i = M68K_SSP;
+        break;
+    default:
+        return NULL;
+    }
+    return env->current_sp == i ? &env->aregs[7] : &env->sp[i];
+}
+
+static int m68k_sys_gdb_get_reg(CPUState *cs, GByteArray *mem_buf, int n)
+{
+    CPUM68KState *env = cpu_env(cs);
+    uint32_t *sp = m68k_sys_gdb_sp(env, n);
+
+    switch (n) {
+    case 0 ... 2:
+        return gdb_get_reg32(mem_buf, sp ? *sp : 0);
+    case 3:
+        return gdb_get_reg32(mem_buf, env->vbr);
+    case 4:
+        return gdb_get_reg32(mem_buf, env->cacr);
+    case 5:
+        return gdb_get_reg32(mem_buf, env->sfc);
+    case 6:
+        return gdb_get_reg32(mem_buf, env->dfc);
+    }
+    return 0;
+}
+
+static int m68k_sys_gdb_set_reg(CPUState *cs, uint8_t *mem_buf, int n)
+{
+    CPUM68KState *env = cpu_env(cs);
+    uint32_t *sp = m68k_sys_gdb_sp(env, n);
+    uint32_t val = ldl_be_p(mem_buf);
+
+    switch (n) {
+    case 0 ... 2:
+        if (sp) {
+            *sp = val;
+        }
+        return 4;
+    case 3:
+        env->vbr = val;
+        return 4;
+    case 4:
+        env->cacr = val;
+        return 4;
+    case 5:
+        env->sfc = val & 7;
+        return 4;
+    case 6:
+        env->dfc = val & 7;
+        return 4;
+    }
+    return 0;
+}
+#endif
+
 void m68k_cpu_init_gdb(M68kCPU *cpu)
 {
     CPUState *cs = CPU(cpu);
@@ -136,6 +218,13 @@ void m68k_cpu_init_gdb(M68kCPU *cpu)
         gdb_register_coprocessor(cs, m68k_fpu_gdb_get_reg, m68k_fpu_gdb_set_reg,
                                  gdb_find_static_feature("m68k-fp.xml"));
     }
+#ifndef CONFIG_USER_ONLY
+    if (m68k_feature(env, M68K_FEATURE_M68K)) {
+        gdb_register_coprocessor(cs, m68k_sys_gdb_get_reg,
+                                 m68k_sys_gdb_set_reg,
+                                 gdb_find_static_feature("m68k-sys.xml"));
+    }
+#endif
     /* TODO: Add [E]MAC registers.  */
 }
 
@@ -169,6 +258,15 @@ static void raise_exception_ra(CPUM68KState *env, int tt, uintptr_t raddr)
 
     cs->exception_index = tt;
     cpu_loop_exit_restore(cs, raddr);
+}
+
+/* The TLB holds translations that a transparent translation register made */
+static void m68k_set_ttr(CPUM68KState *env, int ttr, uint32_t val)
+{
+    if (env->mmu.ttr[ttr] != val) {
+        env->mmu.ttr[ttr] = val;
+        tlb_flush(env_cpu(env));
+    }
 }
 
 void HELPER(m68k_movec_to)(CPUM68KState *env, uint32_t reg, uint32_t val)
@@ -205,7 +303,15 @@ void HELPER(m68k_movec_to)(CPUM68KState *env, uint32_t reg, uint32_t val)
     case M68K_CR_TC:
         if (m68k_feature(env, M68K_FEATURE_M68040)
          || m68k_feature(env, M68K_FEATURE_M68060)) {
-            env->mmu.tcr = val;
+            /*
+             * The 68040 does not look in its ATCs while translation is
+             * off, so a kernel may turn it off without PFLUSH, as HP-UX
+             * does to reboot. QEMU's TLB keeps translations: drop them.
+             */
+            if (env->mmu.tcr != val) {
+                env->mmu.tcr = val;
+                tlb_flush(env_cpu(env));
+            }
             return;
         }
         break;
@@ -257,28 +363,28 @@ void HELPER(m68k_movec_to)(CPUM68KState *env, uint32_t reg, uint32_t val)
     /* MC68040/MC68LC040 */
     case M68K_CR_ITT0: /* MC68EC040 only: M68K_CR_IACR0 */
         if (m68k_feature(env, M68K_FEATURE_M68040)) {
-            env->mmu.ttr[M68K_ITTR0] = val;
+            m68k_set_ttr(env, M68K_ITTR0, val);
             return;
         }
         break;
     /* MC68040/MC68LC040 */
     case M68K_CR_ITT1: /* MC68EC040 only: M68K_CR_IACR1 */
         if (m68k_feature(env, M68K_FEATURE_M68040)) {
-            env->mmu.ttr[M68K_ITTR1] = val;
+            m68k_set_ttr(env, M68K_ITTR1, val);
             return;
         }
         break;
     /* MC68040/MC68LC040 */
     case M68K_CR_DTT0: /* MC68EC040 only: M68K_CR_DACR0 */
         if (m68k_feature(env, M68K_FEATURE_M68040)) {
-            env->mmu.ttr[M68K_DTTR0] = val;
+            m68k_set_ttr(env, M68K_DTTR0, val);
             return;
         }
         break;
     /* MC68040/MC68LC040 */
     case M68K_CR_DTT1: /* MC68EC040 only: M68K_CR_DACR1 */
         if (m68k_feature(env, M68K_FEATURE_M68040)) {
-            env->mmu.ttr[M68K_DTTR1] = val;
+            m68k_set_ttr(env, M68K_DTTR1, val);
             return;
         }
         break;
@@ -849,10 +955,18 @@ static int get_physical_address(CPUM68KState *env, hwaddr *physical,
         return -1;
     }
     if (M68K_PDT_INDIRECT(next)) {
-        next = address_space_ldl(cs->as, M68K_INDIRECT_POINTER(next),
-                                 MEMTXATTRS_UNSPECIFIED, &txres);
+        /*
+         * The used and modified bits go to the page descriptor the
+         * indirect one points at; the indirect descriptor stays as it is
+         */
+        entry = M68K_INDIRECT_POINTER(next);
+        next = address_space_ldl(cs->as, entry, MEMTXATTRS_UNSPECIFIED,
+                                 &txres);
         if (txres != MEMTX_OK) {
             goto txfail;
+        }
+        if (!M68K_PDT_VALID(next) || M68K_PDT_INDIRECT(next)) {
+            return -1;
         }
     }
     if (access_type & ACCESS_STORE) {
@@ -1549,6 +1663,8 @@ void HELPER(pflush)(CPUM68KState *env, uint32_t addr, uint32_t opmode)
 
 void HELPER(reset)(CPUM68KState *env)
 {
-    /* FIXME: reset all except CPU */
+    /* RESET resets the devices on the bus, not the CPU */
+    BQL_LOCK_GUARD();
+    qemu_irq_pulse(env_archcpu(env)->reset_out);
 }
 #endif /* !CONFIG_USER_ONLY */

@@ -14,6 +14,7 @@ mmu_helper_mmu_fault(uint64_t address, uint64_t paddr, int mmu_idx, uint32_t tl,
 # ldst_helper.c
 sparc_mmu_ctrl_flush(uint32_t old, uint32_t val) "MMU control register 0x%08x -> 0x%08x: TLB flush"
 sparc_bus_error_access_exc(uint64_t addr, int tt) "bus error at 0x%"PRIx64" taken as trap 0x%x"
+sparc_bus_error_load_trap(uint64_t addr, unsigned size, uint32_t sfsr) "load bus error at 0x%"PRIx64" size %u, sfsr 0x%x"
 
 # int32_helper.c
 sun4m_cpu_interrupt(unsigned int level) "Set CPU IRQ %d"
@@ -33,6 +34,7 @@ sparc64_idle(uint64_t pc) "idle loop halt, go on at 0x%"PRIx64
 # translate.c
 sparc64_idle_match(const char *kernel, uint64_t pc, int reg, int off, int off2) "%s idle loop: call at 0x%"PRIx64", the word that says there is work at register %d offset %d or at offset %d past the pointer there (-1: not a pointer)"
 sparc_solaris_idle_mp_match(const char *kernel, uint32_t pc, int reg, int off) "Solaris multiprocessor idle loop (%s): disp_getwork call at 0x%08x, disp_nrunnable at register %d offset %d"
+sparc_solaris_early_idle_match(const char *kernel, uint32_t pc, int reg, int off, uint32_t addr) "Solaris %s idle loop: branch at 0x%08x, the word that says there is work at register %d offset %d, or at 0x%08x (register -1)"
 sparc_solaris_idle_match(const char *kernel, uint32_t pc, int reg, int off) "Solaris idle loop (%s): idle_cpu call at 0x%08x, disp_nrunnable at register %d offset %d"
 sparc_sunos_idle_match(uint32_t pc, uint32_t top, uint32_t nrunnable, uint32_t whichqs, uint32_t qrunflag) "SunOS idle loop: branch at 0x%08x to 0x%08x, Nrunnable 0x%08x whichqs 0x%08x qrunflag 0x%08x"
 

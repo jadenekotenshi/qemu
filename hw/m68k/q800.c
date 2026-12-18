@@ -243,6 +243,28 @@ static const MemoryRegionOps ramio_ops = {
     },
 };
 
+/*
+ * The CPU's RESET instruction resets the cards in the NuBus slots, as the
+ * NuBus /RESET line does. The ROM runs it at every start, also when a
+ * guest restarts without a power cycle, so a card stops its interrupts
+ * before its driver is loaded again. The built-in video (slot 9) is left
+ * alone: the ROM sets it up itself.
+ */
+static void q800_reset_insn(void *opaque, int n, int level)
+{
+    NubusBus *nubus = opaque;
+    BusChild *kid;
+
+    if (!level) {
+        return;
+    }
+    QTAILQ_FOREACH(kid, &BUS(nubus)->children, sibling) {
+        if (NUBUS_DEVICE(kid->child)->slot != 9) {
+            device_cold_reset(kid->child);
+        }
+    }
+}
+
 static void q800_machine_init(MachineState *machine)
 {
     Q800MachineState *m = Q800_MACHINE(machine);
@@ -516,6 +538,29 @@ static void q800_machine_init(MachineState *machine)
     sysbus_realize(sysbus, &error_fatal);
     memory_region_add_subregion(&m->macio, SWIM_BASE - IO_BASE,
                                 sysbus_mmio_get_region(sysbus, 0));
+    qdev_connect_gpio_out_named(DEVICE(&m->via1), "headsel", 0,
+                                qdev_get_gpio_in_named(DEVICE(&m->swim),
+                                                       "headsel", 0));
+
+    /*
+     * The internal SuperDrive (unit 0) is always there, empty or not, and
+     * takes its disk from -drive if=floppy.  A second, external one is
+     * there when -drive if=floppy,index=1 or -device swim-drive asks for
+     * it.
+     */
+    for (i = 0; i < SWIM_MAX_FD; i++) {
+        dinfo = drive_get(IF_FLOPPY, 0, i);
+        if (!dinfo && i > 0) {
+            continue;
+        }
+        dev = qdev_new(TYPE_SWIM_DRIVE);
+        qdev_prop_set_int32(dev, "unit", i);
+        if (dinfo) {
+            qdev_prop_set_drive_err(dev, "drive", blk_by_legacy_dinfo(dinfo),
+                                    &error_fatal);
+        }
+        qdev_realize_and_unref(dev, BUS(&m->swim.ctrl.bus), &error_fatal);
+    }
 
     /* NuBus */
 
@@ -553,6 +598,8 @@ static void q800_machine_init(MachineState *machine)
                                                  VIA2_NUBUS_IRQ_9));
 
     nubus = NUBUS_BUS(qdev_get_child_bus(dev, "nubus-bus.0"));
+    qdev_connect_gpio_out_named(DEVICE(&m->cpu), "reset-out", 0,
+                                qemu_allocate_irq(q800_reset_insn, nubus, 0));
 
     /* framebuffer in nubus slot #9 */
 
@@ -563,6 +610,9 @@ static void q800_machine_init(MachineState *machine)
     qdev_prop_set_uint32(dev, "width", graphic_width ?: 800);
     qdev_prop_set_uint32(dev, "height", graphic_height ?: 600);
     qdev_prop_set_uint8(dev, "depth", graphic_depth ?: 8);
+    if (!m->builtin_video) {
+        qdev_prop_set_uint8(dev, "display", MACFB_DISPLAY_NONE);
+    }
     qdev_realize(dev, BUS(nubus), &error_fatal);
 
     macfb_mode = (NUBUS_MACFB(dev)->macfb).mode;
@@ -598,12 +648,14 @@ static void q800_machine_init(MachineState *machine)
         BOOTINFO1(param_ptr,
                   BI_MAC_MEMSIZE, ram_size >> 20); /* in MB */
         BOOTINFO2(param_ptr, BI_MEMCHUNK, 0, ram_size);
-        BOOTINFO1(param_ptr, BI_MAC_VADDR,
-                  VIDEO_BASE + macfb_mode->offset);
-        BOOTINFO1(param_ptr, BI_MAC_VDEPTH, macfb_mode->depth);
-        BOOTINFO1(param_ptr, BI_MAC_VDIM,
-                  (graphic_height << 16) | macfb_mode->width);
-        BOOTINFO1(param_ptr, BI_MAC_VROW, macfb_mode->stride);
+        if (macfb_mode) {
+            BOOTINFO1(param_ptr, BI_MAC_VADDR,
+                      VIDEO_BASE + macfb_mode->offset);
+            BOOTINFO1(param_ptr, BI_MAC_VDEPTH, macfb_mode->depth);
+            BOOTINFO1(param_ptr, BI_MAC_VDIM,
+                      (graphic_height << 16) | macfb_mode->width);
+            BOOTINFO1(param_ptr, BI_MAC_VROW, macfb_mode->stride);
+        }
         BOOTINFO1(param_ptr, BI_MAC_SCCBASE, SCC_BASE);
 
         memory_region_init_ram_ptr(&m->rom, NULL, "m68k_fake_mac.rom",
@@ -700,12 +752,23 @@ static void q800_set_easc(Object *obj, bool value, Error **errp)
     ms->easc = value;
 }
 
+static bool q800_get_builtin_video(Object *obj, Error **errp)
+{
+    return Q800_MACHINE(obj)->builtin_video;
+}
+
+static void q800_set_builtin_video(Object *obj, bool value, Error **errp)
+{
+    Q800_MACHINE(obj)->builtin_video = value;
+}
+
 static void q800_init(Object *obj)
 {
     Q800MachineState *ms = Q800_MACHINE(obj);
 
     /* Default to EASC */
     ms->easc = true;
+    ms->builtin_video = true;
 }
 
 static GlobalProperty hw_compat_q800[] = {
@@ -746,6 +809,12 @@ static void q800_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_bool(oc, "easc", q800_get_easc, q800_set_easc);
     object_class_property_set_description(oc, "easc",
         "Set to off to use ASC rather than EASC");
+    object_class_property_add_bool(oc, "builtin-video",
+                                   q800_get_builtin_video,
+                                   q800_set_builtin_video);
+    object_class_property_set_description(oc, "builtin-video",
+        "Set to off for no monitor on the built-in video port: then a NuBus "
+        "video card is the only screen");
 }
 
 static const TypeInfo q800_machine_typeinfo = {

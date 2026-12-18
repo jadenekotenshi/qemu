@@ -48,6 +48,7 @@ struct Q800MachineState {
     MachineState parent_obj;
 
     bool easc;
+    bool builtin_video;
     M68kCPU cpu;
     MemoryRegion rom;
     MemoryRegion rom_alias;

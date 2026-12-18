@@ -8,9 +8,10 @@ Linux-x86_64) q=bin/linux-x86_64/qemu-system-i386 ;;
 Linux-aarch64) q=bin/linux-aarch64/qemu-system-i386 ;;
 *) echo "No QEMU binary for $(uname -sm)" >&2; exit 1 ;;
 esac
-# A 486 PC AT: 16 MB, an ET3000 Super VGA and a Sigma Designs LaserView
-# Plus (1664x1200 black and white: it takes the window while its X server
-# runs), a 504 MB IDE disk, a 1.44 MB 3.5" floppy drive and a WD8003E
+# A 486 PC AT: 16 MB, a Tseng ET4000 Super VGA (1024x768 in 256 colours),
+# a Sigma Designs LaserView Plus (1664x1200 black and white: it takes the
+# window while its X server runs), a 504 MB IDE disk, a 1.44 MB 3.5"
+# floppy drive and a WD8003E
 # Ethernet card (IRQ 3, 0x280, 0xd0000) on QEMU's user network.
 # cmd-during-drq: the IDE driver sends the next command before it reads
 # IDENTIFY's data. cmd-delay-us: the disk stays busy 1 ms after a command
@@ -21,7 +22,7 @@ exec "$q" \
  -M isapc,fd-bootchk=off -cpu 486 -m 16 \
  -rtc base=localtime \
  -global i8042.kbd-reply-us=1000 \
- -vga none -device et3000 -device laserview \
+ -vga none -device et4000 -device laserview \
  -drive file=isc40.qcow2,if=none,id=hd0,format=qcow2 \
  -device ide-hd,drive=hd0,bus=ide.0,unit=0,cyls=1024,heads=16,secs=63,bios-chs-trans=none,cmd-during-drq=on,cmd-delay-us=1000 \
  -drive if=floppy,index=0,id=fd0 -global isa-fdc.fallback=144 \

@@ -619,6 +619,8 @@ void bmdma_init(IDEBus *bus, BMDMAState *bm, PCIIDEState *d)
     }
 
     bus->strict_ata = d->strict_ata;
+    bus->srst_busy = d->srst_busy;
+    bus->sync_pio = d->sync_pio;
     bm->dma.ops = &bmdma_ops;
     bus->dma = &bm->dma;
     bm->irq = bus->irq;
@@ -630,6 +632,10 @@ void bmdma_init(IDEBus *bus, BMDMAState *bm, PCIIDEState *d)
 static const Property pci_ide_properties[] = {
     /* see IDEBus.strict_ata */
     DEFINE_PROP_BOOL("strict-ata", PCIIDEState, strict_ata, false),
+    /* see IDEBus.srst_busy */
+    DEFINE_PROP_BOOL("srst-busy", PCIIDEState, srst_busy, false),
+    /* see IDEBus.sync_pio */
+    DEFINE_PROP_BOOL("sync-pio", PCIIDEState, sync_pio, false),
 };
 
 static void pci_ide_class_init(ObjectClass *klass, const void *data)

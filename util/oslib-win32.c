@@ -549,7 +549,13 @@ int qemu_close_socket_osfhandle(int fd)
     __except1 {
     }
 
-    if (!SetHandleInformation((HANDLE)s, flags, flags)) {
+    /*
+     * The mask says which flags to change: give back the old protection,
+     * or closesocket() cannot close the handle, and the socket and its
+     * connection stay open until the process ends
+     */
+    if (!SetHandleInformation((HANDLE)s, HANDLE_FLAG_PROTECT_FROM_CLOSE,
+                              flags & HANDLE_FLAG_PROTECT_FROM_CLOSE)) {
         errno = EACCES;
         return -1;
     }

@@ -1,35 +1,25 @@
 /*
  * Telnet sessions for MCP clients (see serial-connect in qapi/mcp.json)
  *
- * A small telnet client.  It answers the server's option requests: it
- * sends terminal type VT100 and lets the server echo and drop go-aheads;
- * everything else it turns down, so the server needs no reply it waits
- * for.  What the server sends goes into a CharTap with the telnet
- * commands taken out, like what a guest writes to a serial port.  What
- * is typed gets IAC doubled and a lone CR followed by NUL (RFC 854).
+ * A small telnet client.  It answers the server's option requests the
+ * way mcp_telnet_rx() does, which vm-wait shares.  What the server sends
+ * goes into a CharTap with the telnet commands taken out, like what a
+ * guest writes to a serial port.  What is typed gets IAC doubled and a
+ * lone CR followed by NUL (RFC 854), until the server takes binary: then
+ * a CR goes alone (RFC 856).  QEMU's -serial telnet server asks for
+ * binary and passes a NUL on to the guest, where A/UX's getty takes it
+ * for a break.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
 #include "qemu/osdep.h"
 #include "io/channel-socket.h"
+#include "monitor/mcp-common.h"
 #include "qapi/error.h"
 #include "system/mcp-telnet.h"
 
 #define TELNET_OUT_MAX  65536   /* bytes queued for the socket */
-#define TELNET_SB_MAX   64      /* longest subnegotiation kept */
-
-enum {
-    T_SE = 240, T_SB = 250, T_WILL = 251, T_WONT = 252, T_DO = 253,
-    T_DONT = 254, T_IAC = 255,
-};
-
-enum { OPT_ECHO = 1, OPT_SGA = 3, OPT_TTYPE = 24 };
-enum { TTYPE_IS = 0, TTYPE_SEND = 1 };
-
-typedef enum McpTelnetRx {
-    RX_DATA, RX_CR, RX_IAC, RX_OPT, RX_SB, RX_SB_IAC,
-} McpTelnetRx;
 
 struct McpTelnet {
     char *host, *port, *address;
@@ -40,12 +30,7 @@ struct McpTelnet {
     guint rd_watch, wr_watch;
     GByteArray *out;            /* waits for the socket */
     uint64_t received;
-    McpTelnetRx rx;
-    uint8_t cmd;                /* WILL, WONT, DO or DONT before an option */
-    uint8_t sb[TELNET_SB_MAX];
-    size_t sb_len;
-    bool us[256];               /* options we do */
-    bool him[256];              /* options the server does */
+    McpTelnetRx rx;             /* the telnet commands in what came */
 };
 
 void mcp_telnet_set_address(McpTelnet *t, const char *host, const char *port)
@@ -138,130 +123,16 @@ static gboolean mcp_telnet_writable(QIOChannel *ioc, GIOCondition cond,
     return G_SOURCE_REMOVE;
 }
 
-static void mcp_telnet_send(McpTelnet *t, const uint8_t *buf, size_t len)
-{
-    g_byte_array_append(t->out, buf, len);
-    mcp_telnet_flush(t);
-}
-
-static void mcp_telnet_reply(McpTelnet *t, uint8_t cmd, uint8_t opt)
-{
-    uint8_t r[3] = { T_IAC, cmd, opt };
-
-    mcp_telnet_send(t, r, sizeof(r));
-}
-
 /*
- * Answer a request only when it changes something, so the two ends
- * cannot keep answering each other (RFC 854).
+ * Take the telnet commands out of what came and send their answers; the
+ * rest goes to the tap
  */
-static void mcp_telnet_option(McpTelnet *t, uint8_t cmd, uint8_t opt)
-{
-    switch (cmd) {
-    case T_DO:
-        if (!t->us[opt]) {
-            t->us[opt] = opt == OPT_TTYPE || opt == OPT_SGA;
-            mcp_telnet_reply(t, t->us[opt] ? T_WILL : T_WONT, opt);
-        }
-        break;
-    case T_DONT:
-        if (t->us[opt]) {
-            t->us[opt] = false;
-            mcp_telnet_reply(t, T_WONT, opt);
-        }
-        break;
-    case T_WILL:
-        if (!t->him[opt]) {
-            t->him[opt] = opt == OPT_ECHO || opt == OPT_SGA;
-            mcp_telnet_reply(t, t->him[opt] ? T_DO : T_DONT, opt);
-        }
-        break;
-    case T_WONT:
-        if (t->him[opt]) {
-            t->him[opt] = false;
-            mcp_telnet_reply(t, T_DONT, opt);
-        }
-        break;
-    }
-}
-
-static void mcp_telnet_sub(McpTelnet *t)
-{
-    static const uint8_t ttype[] = {
-        T_IAC, T_SB, OPT_TTYPE, TTYPE_IS, 'V', 'T', '1', '0', '0', T_IAC, T_SE
-    };
-
-    if (t->sb_len >= 2 && t->sb[0] == OPT_TTYPE && t->sb[1] == TTYPE_SEND &&
-        t->us[OPT_TTYPE]) {
-        mcp_telnet_send(t, ttype, sizeof(ttype));
-    }
-}
-
-/* Take the telnet commands out of what came; the rest goes to the tap */
 static void mcp_telnet_recv(McpTelnet *t, const uint8_t *buf, size_t len)
 {
     g_autofree uint8_t *text = g_malloc(len);
-    size_t n = 0, i;
+    size_t n = mcp_telnet_rx(&t->rx, buf, len, text, t->out);
 
-    for (i = 0; i < len; i++) {
-        uint8_t c = buf[i];
-
-        switch (t->rx) {
-        case RX_CR:
-            t->rx = RX_DATA;
-            if (c == 0) {
-                break;          /* CR NUL is a lone CR */
-            }
-            /* fall through */
-        case RX_DATA:
-            if (c == T_IAC) {
-                t->rx = RX_IAC;
-                break;
-            }
-            text[n++] = c;
-            if (c == '\r') {
-                t->rx = RX_CR;
-            }
-            break;
-        case RX_IAC:
-            t->rx = RX_DATA;
-            if (c == T_IAC) {
-                text[n++] = c;
-            } else if (c >= T_WILL) {
-                t->cmd = c;
-                t->rx = RX_OPT;
-            } else if (c == T_SB) {
-                t->sb_len = 0;
-                t->rx = RX_SB;
-            }
-            /* NOP, GA, DM, AYT and the like need nothing */
-            break;
-        case RX_OPT:
-            t->rx = RX_DATA;
-            mcp_telnet_option(t, t->cmd, c);
-            break;
-        case RX_SB:
-            if (c == T_IAC) {
-                t->rx = RX_SB_IAC;
-            } else if (t->sb_len < TELNET_SB_MAX) {
-                t->sb[t->sb_len++] = c;
-            }
-            break;
-        case RX_SB_IAC:
-            if (c == T_IAC) {
-                if (t->sb_len < TELNET_SB_MAX) {
-                    t->sb[t->sb_len++] = c;
-                }
-                t->rx = RX_SB;
-                break;
-            }
-            t->rx = RX_DATA;
-            if (c == T_SE) {
-                mcp_telnet_sub(t);
-            }
-            break;
-        }
-    }
+    mcp_telnet_flush(t);
     if (n) {
         qemu_chr_tap_append(t->tap, text, n);
     }
@@ -339,9 +210,7 @@ void mcp_telnet_open(McpTelnet *t)
     g_clear_pointer(&t->reason, g_free);
     t->state = MCP_TELNET_CONNECTING;
     t->received = 0;
-    t->rx = RX_DATA;
-    memset(t->us, 0, sizeof(t->us));
-    memset(t->him, 0, sizeof(t->him));
+    mcp_telnet_rx_reset(&t->rx);
     g_byte_array_set_size(t->out, 0);
     t->sioc = qio_channel_socket_new();
     qio_channel_set_name(QIO_CHANNEL(t->sioc), "mcp-telnet");
@@ -396,9 +265,10 @@ void mcp_telnet_write(McpTelnet *t, const uint8_t *buf, size_t len, int next)
         int after = i + 1 < len ? buf[i + 1] : next;
 
         g_byte_array_append(t->out, &buf[i], 1);
-        if (buf[i] == T_IAC) {
+        if (buf[i] == MCP_TELNET_IAC) {
             g_byte_array_append(t->out, &buf[i], 1);
-        } else if (buf[i] == '\r' && after != '\n') {
+        } else if (buf[i] == '\r' && after != '\n' &&
+                   !t->rx.us[MCP_TELNET_BINARY]) {
             g_byte_array_append(t->out, &nul, 1);
         }
     }

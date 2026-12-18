@@ -50,6 +50,7 @@ struct SerialState {
     uint8_t modem_inputs; /* MSR input levels when the backend has none */
     bool loopback_msr;    /* loopback changes set the MSR delta bits */
     bool thre_defer;      /* raise THRE after a THR write a moment later */
+    bool fifo;            /* off: a 16450, without FIFOs and FCR */
     QEMUBH *thre_bh;
     uint8_t scr;
     uint8_t fcr;

@@ -3,6 +3,7 @@
  *
  * Copyright (c) 2011-2018 Laurent Vivier
  * Copyright (c) 2018 Mark Cave-Ayland
+ * Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
  *
  * Some parts from hw/misc/macio/cuda.c
  *
@@ -380,7 +381,18 @@ static void pram_update(MOS6522Q800VIA1State *v1s)
  * The letter x indicates don't care
  * The letter a indicates bits whose value depend on what parameter
  * RAM byte you want to address
+ *
+ * The RTC with 256 bytes keeps the 20 bytes of the old RTC at the same
+ * place as the Mac OS sees them in extended PRAM: RAM addresses
+ * $00-$0F at $10-$1F and $10-$13 at $08-$0B. The Mac II ROM writes
+ * the 20 bytes with the old commands, then A/UX reads them as extended
+ * PRAM: DoubleTime and CaretTime come from extended byte $09.
  */
+static int via1_rtc_pram_addr(int addr)
+{
+    return addr < 0x10 ? 0x10 + addr : 0x08 + (addr - 0x10);
+}
+
 static int via1_rtc_compact_cmd(uint8_t value)
 {
     uint8_t read = value & 0x80;
@@ -480,10 +492,11 @@ static void via1_rtc_update(MOS6522Q800VIA1State *v1s)
                 break;
             case REG_PRAM_ADDR...REG_PRAM_ADDR_LAST:
                 /* PRAM address 0x00 -> 0x13 */
-                v1s->data_in = v1s->PRAM[(cmd & 0x7f) - REG_PRAM_ADDR];
+                addr = via1_rtc_pram_addr((cmd & 0x7f) - REG_PRAM_ADDR);
+                v1s->data_in = v1s->PRAM[addr];
                 v1s->data_in_cnt = 8;
                 trace_via1_rtc_cmd_pram_read((cmd & 0x7f) - REG_PRAM_ADDR,
-                                             v1s->data_in);
+                                             addr, v1s->data_in);
                 break;
             case REG_PRAM_SECT...REG_PRAM_SECT_LAST:
                 /*
@@ -530,9 +543,10 @@ static void via1_rtc_update(MOS6522Q800VIA1State *v1s)
             break;
         case REG_PRAM_ADDR...REG_PRAM_ADDR_LAST:
             /* PRAM address 0x00 -> 0x13 */
-            trace_via1_rtc_cmd_pram_write(v1s->cmd - REG_PRAM_ADDR,
+            addr = via1_rtc_pram_addr(v1s->cmd - REG_PRAM_ADDR);
+            trace_via1_rtc_cmd_pram_write(v1s->cmd - REG_PRAM_ADDR, addr,
                                           v1s->data_out);
-            v1s->PRAM[v1s->cmd - REG_PRAM_ADDR] = v1s->data_out;
+            v1s->PRAM[addr] = v1s->data_out;
             pram_update(v1s);
             v1s->cmd = REG_EMPTY;
             break;
@@ -861,6 +875,30 @@ static void via1_adb_update(MOS6522Q800VIA1State *v1s)
     }
 }
 
+/* PA5 is the SEL line of the floppy drives, through the SWIM */
+static void via1_headsel_update(MOS6522Q800VIA1State *v1s)
+{
+    MOS6522State *s = MOS6522(v1s);
+    int level = ((s->a & s->dira) | ~s->dira) & VIA1A_vHeadSel ? 1 : 0;
+
+    if (level != v1s->last_headsel) {
+        v1s->last_headsel = level;
+        qemu_set_irq(v1s->headsel_irq, level);
+    }
+}
+
+/* PA4 is the ROM overlay on the Mac II family; an input pin reads high */
+static void via1_overlay_update(MOS6522Q800VIA1State *v1s)
+{
+    MOS6522State *s = MOS6522(v1s);
+    int level = ((s->a & s->dira) | ~s->dira) & VIA1A_vOverlay ? 1 : 0;
+
+    if (level != v1s->last_overlay) {
+        v1s->last_overlay = level;
+        qemu_set_irq(v1s->overlay_irq, level);
+    }
+}
+
 static void via1_auxmode_update(MOS6522Q800VIA1State *v1s)
 {
     MOS6522State *s = MOS6522(v1s);
@@ -1041,8 +1079,8 @@ static uint64_t mos6522_q800_via1_read(void *opaque, hwaddr addr, unsigned size)
     switch (addr) {
     case VIA_REG_A:
     case VIA_REG_ANH:
-        /* Quadra 800 Id */
-        ret = (ret & ~VIA1A_CPUID_MASK) | VIA1A_CPUID_Q800;
+        /* the machine ID: Quadra 800 unless the board says otherwise */
+        ret = (ret & ~s->id_mask) | (s->id_bits & s->id_mask);
         break;
     case VIA_REG_T2CH:
         if (s->timer_hack_state == 6) {
@@ -1080,6 +1118,13 @@ static void mos6522_q800_via1_write(void *opaque, hwaddr addr, uint64_t val,
     mos6522_write(ms, addr, val, size);
 
     switch (addr) {
+    case VIA_REG_A:
+    case VIA_REG_ANH:
+    case VIA_REG_DIRA:
+        via1_headsel_update(v1s);
+        via1_overlay_update(v1s);
+        break;
+
     case VIA_REG_B:
         via1_rtc_update(v1s);
         via1_adb_update(v1s);
@@ -1132,6 +1177,8 @@ static const MemoryRegionOps mos6522_q800_via1_ops = {
     },
 };
 
+static void mos6522_q800_via2_ramsize_update(MOS6522Q800VIA2State *v2s);
+
 static uint64_t mos6522_q800_via2_read(void *opaque, hwaddr addr, unsigned size)
 {
     MOS6522Q800VIA2State *s = MOS6522_Q800_VIA2(opaque);
@@ -1149,14 +1196,27 @@ static uint64_t mos6522_q800_via2_read(void *opaque, hwaddr addr, unsigned size)
          * latched as it would be on a real VIA so do the same here.
          *
          * Note: DRQ is negative edge triggered
+         *
+         * A real 6522, as on the Mac II family, latches it (live-drq off).
          */
-        val &= ~VIA2_IRQ_SCSI_DATA;
-        val |= (~ms->last_irq_levels & VIA2_IRQ_SCSI_DATA);
+        if (s->live_drq) {
+            val &= ~VIA2_IRQ_SCSI_DATA;
+            val |= (~ms->last_irq_levels & VIA2_IRQ_SCSI_DATA);
+        }
+        break;
+    case VIA_REG_B:
+        if (s->portb_mask) {
+            uint8_t in = s->portb_mask & ~ms->dirb;
+
+            val = (val & ~in) | (s->portb_bits & in);
+        }
         break;
     }
 
     return val;
 }
+
+static void mos6522_q800_via2_portB_write(MOS6522State *s);
 
 static void mos6522_q800_via2_write(void *opaque, hwaddr addr, uint64_t val,
                                     unsigned size)
@@ -1166,6 +1226,16 @@ static void mos6522_q800_via2_write(void *opaque, hwaddr addr, uint64_t val,
 
     addr = (addr >> 9) & 0xf;
     mos6522_write(ms, addr, val, size);
+    if (addr == VIA_REG_DIRA) {
+        mos6522_q800_via2_ramsize_update(s);
+    }
+    /*
+     * The Mac II family's ROM writes PB2 low first, then makes it an
+     * output: power goes off on that DDRB write.
+     */
+    if (addr == VIA_REG_DIRB && s->ddrb_power) {
+        mos6522_q800_via2_portB_write(ms);
+    }
 }
 
 static const MemoryRegionOps mos6522_q800_via2_ops = {
@@ -1224,6 +1294,9 @@ static void mos6522_q800_via1_reset_hold(Object *obj, ResetType type)
 
     /* Timer calibration hack */
     v1s->timer_hack_state = 0;
+
+    /* all pins are inputs again: the overlay comes back */
+    via1_overlay_update(v1s);
 }
 
 static void mos6522_q800_via1_realize(DeviceState *dev, Error **errp)
@@ -1283,6 +1356,13 @@ static void mos6522_q800_via1_init(Object *obj)
 
     /* A/UX mode */
     qdev_init_gpio_out(DEVICE(obj), &v1s->auxmode_irq, 1);
+
+    /* Floppy head select */
+    qdev_init_gpio_out_named(DEVICE(obj), &v1s->headsel_irq, "headsel", 1);
+    v1s->last_headsel = -1;
+
+    qdev_init_gpio_out_named(DEVICE(obj), &v1s->overlay_irq, "overlay", 1);
+    v1s->last_overlay = -1;
 }
 
 static const VMStateDescription vmstate_q800_via1 = {
@@ -1324,6 +1404,10 @@ static const VMStateDescription vmstate_q800_via1 = {
 
 static const Property mos6522_q800_via1_properties[] = {
     DEFINE_PROP_DRIVE("drive", MOS6522Q800VIA1State, blk),
+    DEFINE_PROP_UINT8("id-mask", MOS6522Q800VIA1State, id_mask,
+                      VIA1A_CPUID_MASK),
+    DEFINE_PROP_UINT8("id-bits", MOS6522Q800VIA1State, id_bits,
+                      VIA1A_CPUID_Q800),
 };
 
 static void mos6522_q800_via1_class_init(ObjectClass *oc, const void *data)
@@ -1356,6 +1440,23 @@ static void mos6522_q800_via2_portB_write(MOS6522State *s)
     }
 }
 
+/* PA7-PA6: the RAM size bits of the Mac II family's GLUE */
+static void mos6522_q800_via2_ramsize_update(MOS6522Q800VIA2State *v2s)
+{
+    MOS6522State *s = MOS6522(v2s);
+    int level = (((s->a & s->dira) | ~s->dira) & 0xc0) >> 6;
+
+    if (level != v2s->last_ramsize) {
+        v2s->last_ramsize = level;
+        qemu_set_irq(v2s->ramsize_irq, level);
+    }
+}
+
+static void mos6522_q800_via2_portA_write(MOS6522State *s)
+{
+    mos6522_q800_via2_ramsize_update(MOS6522_Q800_VIA2(s));
+}
+
 static void mos6522_q800_via2_reset_hold(Object *obj, ResetType type)
 {
     MOS6522State *ms = MOS6522(obj);
@@ -1372,6 +1473,8 @@ static void mos6522_q800_via2_reset_hold(Object *obj, ResetType type)
     ms->b = 0;
     ms->dira = 0;
     ms->a = 0x7f;
+
+    mos6522_q800_via2_ramsize_update(MOS6522_Q800_VIA2(obj));
 }
 
 static void via2_nubus_irq_request(void *opaque, int n, int level)
@@ -1402,7 +1505,16 @@ static void mos6522_q800_via2_init(Object *obj)
 
     qdev_init_gpio_in_named(DEVICE(obj), via2_nubus_irq_request, "nubus-irq",
                             VIA2_NUBUS_IRQ_NB);
+    qdev_init_gpio_out_named(DEVICE(obj), &v2s->ramsize_irq, "ram-size", 1);
+    v2s->last_ramsize = -1;
 }
+
+static const Property mos6522_q800_via2_properties[] = {
+    DEFINE_PROP_UINT8("portb-mask", MOS6522Q800VIA2State, portb_mask, 0),
+    DEFINE_PROP_UINT8("portb-bits", MOS6522Q800VIA2State, portb_bits, 0),
+    DEFINE_PROP_BOOL("live-drq", MOS6522Q800VIA2State, live_drq, true),
+    DEFINE_PROP_BOOL("ddrb-power", MOS6522Q800VIA2State, ddrb_power, false),
+};
 
 static const VMStateDescription vmstate_q800_via2 = {
     .name = "q800-via2",
@@ -1424,7 +1536,9 @@ static void mos6522_q800_via2_class_init(ObjectClass *oc, const void *data)
     resettable_class_set_parent_phases(rc, NULL, mos6522_q800_via2_reset_hold,
                                        NULL, &mdc->parent_phases);
     dc->vmsd = &vmstate_q800_via2;
+    device_class_set_props(dc, mos6522_q800_via2_properties);
     mdc->portB_write = mos6522_q800_via2_portB_write;
+    mdc->portA_write = mos6522_q800_via2_portA_write;
 }
 
 static const TypeInfo mos6522_q800_via2_type_info = {

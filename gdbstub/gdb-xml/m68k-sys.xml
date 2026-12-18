@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<!--
+  SPDX-License-Identifier: GPL-2.0-or-later
+
+  The 680x0 registers that only the supervisor sees: the stack pointers
+  that are not in a7 now (usp while the CPU is in the supervisor state,
+  isp and msp while it is in the user state), VBR, CACR, SFC and DFC.
+-->
+<!DOCTYPE feature SYSTEM "gdb-target.dtd">
+<feature name="org.qemu.m68k.system">
+  <reg name="usp" bitsize="32" type="data_ptr" group="system"/>
+  <reg name="isp" bitsize="32" type="data_ptr" group="system"/>
+  <reg name="msp" bitsize="32" type="data_ptr" group="system"/>
+  <reg name="vbr" bitsize="32" type="data_ptr" group="system"/>
+  <reg name="cacr" bitsize="32" group="system"/>
+  <reg name="sfc" bitsize="32" group="system"/>
+  <reg name="dfc" bitsize="32" group="system"/>
+</feature>

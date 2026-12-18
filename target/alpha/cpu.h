@@ -32,6 +32,7 @@
  */
 #define CPU_INTERRUPT_ASTIRQ    CPU_INTERRUPT_TGT_INT_0
 #define CPU_INTERRUPT_SIRQ      CPU_INTERRUPT_TGT_INT_1
+#define CPU_INTERRUPT_ARITH     CPU_INTERRUPT_TGT_INT_2
 
 /*
  * Alpha exception vector definitions.
@@ -140,6 +141,8 @@ typedef struct CPUArchState {
     uint32_t fpcr;              /* floating point control register */
     uint32_t fpcr_dyn_round;
     bool fpcr_flush_to_zero;
+    /* ieee_input() saw a denormal operand that DNZ did not flush */
+    bool fp_denormal_input;
     float_status fp_status;     /* floating point execution context */
 
     /* Load locked/store conditional state. */
@@ -184,6 +187,8 @@ typedef struct CPUArchState {
         uint64_t dtb_tag[2];
         uint64_t exc_addr;
         uint64_t exc_mask;
+        /* 21064: the bit of exc_mask that EXC_SUM<33> shows next */
+        int64_t exc_mask_bit;
         uint64_t exc_sum;
         uint64_t hier;
         union {
@@ -232,6 +237,15 @@ typedef struct CPUArchState {
 
     /* TLB context, only relevant for full system emulation. */
     CPUAlphaTLBContext tlb[2];
+
+    /*
+     * 21064 arithmetic trap with software completion (/S) that waits for
+     * the end of its trap shadow: the EXC_SUM bits, the register write
+     * mask, and what to add to the PC of the instruction that ends it.
+     */
+    uint32_t arith_pend_iss;
+    uint64_t arith_pend_mask;
+    uint32_t arith_pend_adj;
 
     /* Fields up to this point are cleared by a CPU reset. */
     struct {} end_reset_fields;
@@ -312,6 +326,8 @@ struct ArchCPU {
 
     /* Halt in the Windows NT idle loop, set by the board (nt_idle.c) */
     bool nt_idle;
+    /* Halt in the DEC OSF/1 idle loop, set by the board (nt_idle.c) */
+    bool osf_idle;
     int64_t nt_idle_since;
     int64_t nt_idle_last;
 };

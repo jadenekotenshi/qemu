@@ -176,6 +176,18 @@ static void sabre_config_write(void *opaque, hwaddr addr,
         }
         break;
     case 0x2000 ... 0x202f: /* PCI control */
+        /*
+         * The error bits are write-one-to-clear, and nothing here sets
+         * them: SERR and SBH_ERR (bits 34 and 35) of the PCI control and
+         * status register, and the PCI AFSR. Sun's OpenBoot writes them
+         * to clear them, and Solaris then warned "pcipsy0: SERR asserted
+         * on pci bus".
+         */
+        if (addr == 0x2000) {
+            val &= ~0xcU;
+        } else if (addr >= 0x2010 && addr < 0x2018) {
+            val = 0;
+        }
         s->pci_control[(addr & 0x3f) >> 2] = val;
         break;
     case 0xf020 ... 0xf027: /* Reset control */
@@ -191,10 +203,13 @@ static void sabre_config_write(void *opaque, hwaddr addr,
             }
         }
         break;
+    case 0xf000 ... 0xf01f: /* FFB config, memory control */
+        /* kept: Sun's OpenBoot changes bits of the memory control */
+        s->mem_control[(addr & 0x1f) >> 2] = val;
+        break;
     case 0x5000 ... 0x51cf: /* PIO/DMA diagnostics */
     case 0xa400 ... 0xa67f: /* IOMMU diagnostics */
     case 0xa800 ... 0xa80f: /* Interrupt diagnostics */
-    case 0xf000 ... 0xf01f: /* FFB config, memory control */
         /* we don't care */
     default:
         break;
@@ -234,10 +249,12 @@ static uint64_t sabre_config_read(void *opaque,
             val = s->reset_control;
         }
         break;
+    case 0xf000 ... 0xf01f: /* FFB config, memory control */
+        val = s->mem_control[(addr & 0x1f) >> 2];
+        break;
     case 0x5000 ... 0x51cf: /* PIO/DMA diagnostics */
     case 0xa400 ... 0xa67f: /* IOMMU diagnostics */
     case 0xa800 ... 0xa80f: /* Interrupt diagnostics */
-    case 0xf000 ... 0xf01f: /* FFB config, memory control */
         /* we don't care */
     default:
         break;
@@ -298,6 +315,25 @@ static int pci_simbaA_map_irq(PCIDevice *pci_dev, int irq_num)
     }
 
     return ((PCI_SLOT(pci_dev->devfn) << 2) + irq_num) & 0x1f;
+}
+
+/*
+ * The INOs as the Ultra 5/10 board wires them, and as Sun's OpenBoot
+ * gives them to Solaris in the interrupt-map of each simba: the Rage Pro
+ * (device 2 of bus A) has INO 0x0f, and device n of bus B INOs
+ * 0x10 + (n - 1) * 4 + pin.
+ */
+static int pci_simbaA_map_irq_ultra5(PCIDevice *pci_dev, int irq_num)
+{
+    if (PCI_SLOT(pci_dev->devfn) == 2) {
+        return 0x0f;
+    }
+    return pci_simbaA_map_irq(pci_dev, irq_num);
+}
+
+static int pci_simbaB_map_irq_ultra5(PCIDevice *pci_dev, int irq_num)
+{
+    return (0x10 + ((PCI_SLOT(pci_dev->devfn) - 1) << 2) + irq_num) & 0x1f;
 }
 
 static int pci_simbaB_map_irq(PCIDevice *pci_dev, int irq_num)
@@ -367,6 +403,7 @@ static void sabre_reset(DeviceState *d)
      * asserted on pci bus".
      */
     memset(s->pci_control, 0, sizeof(s->pci_control));
+    memset(s->mem_control, 0, sizeof(s->mem_control));
 
     if (s->nr_resets++ == 0) {
         /* Power on reset */
@@ -415,12 +452,14 @@ static void sabre_realize(DeviceState *dev, Error **errp)
     /* APB secondary busses */
     pci_dev = pci_new_multifunction(PCI_DEVFN(1, 0), TYPE_SIMBA_PCI_BRIDGE);
     s->bridgeB = PCI_BRIDGE(pci_dev);
-    pci_bridge_map_irq(s->bridgeB, "pciB", pci_simbaB_map_irq);
+    pci_bridge_map_irq(s->bridgeB, "pciB", s->ultra5_irqs ?
+                       pci_simbaB_map_irq_ultra5 : pci_simbaB_map_irq);
     pci_realize_and_unref(pci_dev, phb->bus, &error_fatal);
 
     pci_dev = pci_new_multifunction(PCI_DEVFN(1, 1), TYPE_SIMBA_PCI_BRIDGE);
     s->bridgeA = PCI_BRIDGE(pci_dev);
-    pci_bridge_map_irq(s->bridgeA, "pciA", pci_simbaA_map_irq);
+    pci_bridge_map_irq(s->bridgeA, "pciA", s->ultra5_irqs ?
+                       pci_simbaA_map_irq_ultra5 : pci_simbaA_map_irq);
     pci_realize_and_unref(pci_dev, phb->bus, &error_fatal);
 }
 
@@ -555,6 +594,8 @@ static const VMStateDescription vmstate_sabre = {
 static const Property sabre_properties[] = {
     DEFINE_PROP_UINT64("special-base", SabreState, special_base, 0),
     DEFINE_PROP_UINT64("mem-base", SabreState, mem_base, 0),
+    /* see pci_simbaA_map_irq_ultra5 */
+    DEFINE_PROP_BOOL("ultra5-irqs", SabreState, ultra5_irqs, false),
 };
 
 static void sabre_class_init(ObjectClass *klass, const void *data)

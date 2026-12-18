@@ -53,7 +53,8 @@ libui = static_library('qemuui', libui_sources + genh,
   build_by_default: false)
 ui = declare_dependency(objects: libui.extract_all_objects(recursive: false), dependencies: [pixman])
 system_ss.add(png)
-system_ss.add(when: pixman, if_true: [files('avi.c', 'frames.c', 'png.c', 'pointer.c',
+system_ss.add(when: pixman, if_true: [files('avi.c', 'frames.c', 'mcp-layout.c',
+                                             'png.c', 'pointer.c',
                                              'record.c', 'ui-mcp-cmds.c'),
                                        zlib])
 system_ss.add(files(

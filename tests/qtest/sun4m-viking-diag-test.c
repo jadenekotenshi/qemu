@@ -12,6 +12,11 @@
  * sets DONE. The migration case writes, sets DONE to 1, waits for GO on
  * the destination, then reads back and sets DONE to 2.
  *
+ * The stream cases: Solaris 2.x, booted by that PROM, zeroes and copies
+ * pages with the MXCC's stream registers and then polls the stream
+ * destination register until RDY (bit 63) is set. Both stream registers
+ * read back as the address last written with RDY set.
+ *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
@@ -380,8 +385,56 @@ static void test_migrate(void)
     unlink(prom);
 }
 
+/* A stream block moved to and from physical memory here */
+#define STREAM_PA       0x3000u
+#define STREAM_RDY      0x8000000000000000ULL
+
+static const Op stream_ops[] = {
+    { ST64, 0x02, 0x01c00000, PAT },
+    { ST64, 0x02, 0x01c00008, ONES },
+    { ST64, 0x02, 0x01c00010, ~PAT },
+    { ST64, 0x02, 0x01c00018, 0x5a5a5a5a5a5a5a5aULL },
+    { ST64, 0x02, 0x01c00200, STREAM_PA },          /* stream destination */
+    { LD64, 0x02, 0x01c00200 },
+    { ST64, 0x02, 0x01c00000, 0 },
+    { ST64, 0x02, 0x01c00100, STREAM_PA },          /* stream source */
+    { LD64, 0x02, 0x01c00100 },
+    { LD64, 0x02, 0x01c00008 },                     /* data 1 read back */
+};
+
+typedef struct {
+    const char *name;
+    const char *machine;
+} StreamCase;
+
+static void test_stream(const void *data)
+{
+    const StreamCase *t = data;
+    g_autofree char *prom = write_prom(stream_ops, ARRAY_SIZE(stream_ops));
+    QTestState *qts = qtest_initf("-machine %s -accel tcg -m 64 -bios %s",
+                                  t->machine, prom);
+    uint64_t want = STREAM_RDY | STREAM_PA;
+
+    wait_done(qts, 2);
+    /* the block went to memory and came back */
+    g_assert_cmphex(qtest_readq(qts, STREAM_PA), ==, PAT);
+    g_assert_cmphex(qtest_readq(qts, STREAM_PA + 8), ==, ONES);
+    g_assert_cmphex(qtest_readq(qts, STREAM_PA + 16), ==, ~PAT);
+    g_assert_cmphex(result(qts, 2), ==, ONES);
+    /* destination, then source */
+    g_assert_cmphex(result(qts, 0), ==, want);
+    g_assert_cmphex(result(qts, 1), ==, want);
+    qtest_quit(qts);
+    unlink(prom);
+}
+
 int main(int argc, char **argv)
 {
+    static const StreamCase stream_cases[] = {
+        { "ss600mp", "SS-600MP" },
+        { "ss10", "SS-10" },
+        { "ss20", "SS-20" },
+    };
     static const TestCase cases[] = {
         { "ss600mp", "SS-600MP", NULL, true, true, true },
         { "ss10", "SS-10", NULL, true, true, true },
@@ -403,6 +456,12 @@ int main(int argc, char **argv)
             qtest_add_data_func(name, &cases[i], test_diag);
         }
         qtest_add_func("sun4m-viking-diag/ss600mp/migrate", test_migrate);
+        for (i = 0; i < ARRAY_SIZE(stream_cases); i++) {
+            g_autofree char *name =
+                g_strdup_printf("sun4m-viking-diag/stream/%s",
+                                stream_cases[i].name);
+            qtest_add_data_func(name, &stream_cases[i], test_stream);
+        }
     }
 
     return g_test_run();

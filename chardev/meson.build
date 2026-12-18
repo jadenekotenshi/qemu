@@ -32,6 +32,7 @@ chardev_ss = chardev_ss.apply({})
 
 system_ss.add(files(
     'msmouse.c',
+    'sunkbd.c',
     'wctablet.c',
     'testdev.c'))
 

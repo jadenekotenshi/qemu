@@ -1,0 +1,43 @@
+From 150b65636915b5cd7c3e47f657c44b4315a9fe9a Mon Sep 17 00:00:00 2001
+From: Antoni Sawicki <as@tenoware.com>
+Date: Sun, 13 Dec 2026 22:54:42 -0800
+Subject: [PATCH] sparc64: poll the ide status every 10 us
+
+ob_ide_wait_stat waited 1 ms each time it found the drive busy, and
+a drive is busy between the sectors of a multi-sector read. Solaris
+10's boot block reads its 96 MB boot archive through read-blocks, so
+the firmware spent 78 s of the boot in that delay loop on QEMU.
+
+Poll every 10 us instead, for the same 5 s in all.
+---
+ drivers/ide.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/ide.c b/drivers/ide.c
+index ebdc990..40e349c 100644
+--- a/drivers/ide.c
++++ b/drivers/ide.c
+@@ -242,12 +242,18 @@ ob_ide_wait_stat(struct ide_drive *drive, unsigned char ok_stat,
+ 
+ 	ob_ide_400ns_delay(drive);
+ 
+-	for (i = 0; i < 5000; i++) {
++	/*
++	 * Poll every 10 us, for the same 5 s in all. A disk is busy for
++	 * microseconds between the sectors of a read, and a 1 ms wait there
++	 * made the read of a large file, such as the boot archive of
++	 * Solaris 10, many times slower.
++	 */
++	for (i = 0; i < 500000; i++) {
+ 		stat = ob_ide_pio_readb(drive, IDEREG_STATUS);
+ 		if (!(stat & BUSY_STAT))
+ 			break;
+ 
+-		udelay(1000);
++		udelay(10);
+ 	}
+ 
+ 	if (ret_stat)
+-- 
+2.54.0 (Apple Git-157)
+

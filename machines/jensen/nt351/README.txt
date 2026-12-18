@@ -4,7 +4,7 @@ Run ./run.sh (macOS 26+ arm64 or 13+ x86_64, Linux x86_64/aarch64 with glibc 2.3
 NT logs on automatically as Administrator (password: password). Extra QEMU options are passed through, e.g. ./run.sh -display vnc=:1.
 The firmware takes about a minute to show its boot menu, then boots NT by itself.
 Mouse: the vmmouse driver (LEMU machines/vmmouse) is installed, so the pointer moves in and out of the window without a grab. NT 3.51 has no wheel support.
-The screen is 1280x1024 with 65536 colours (S3 86C928, 4 MB).
+The screen is 1280x1024 with 256 colours: a Number Nine #9GXE (S3 86C928, Bt485, 4 MB) with its DEC BIOS 1.15.15s, which has no 1280x1024 mode with more colours.
 C: is the 10 MB FAT system partition, NT is in D:\WINNT35 (NTFS), the CD-ROM is E:.
 Compilers: Visual C++ 4.1 for Alpha (cl 10.10) in D:\MSDEV and the Win32 SDK of August 1996 in D:\MSTOOLS. cl and nmake work in any new Command Prompt.
 APPVER=3.51 makes the SDK's win32.mak build programs for NT 3.51. The SDK tools need MSVCRT.DLL 4.20 and MFC42.DLL: NT 3.51 has neither, so both are in D:\MSTOOLS\BIN.

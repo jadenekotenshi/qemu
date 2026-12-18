@@ -5,6 +5,7 @@ NT logs on automatically as Administrator (password: password). Extra QEMU optio
 Mouse: the vmmouse driver (LEMU machines/vmmouse) is installed, so the pointer moves in and out of the window without a grab.
 Press a key during the firmware's 5 s countdown for the ARC menus. Its "NVRAM inconsistent" warning is harmless.
 NT's boot screen stays blank until the desktop appears.
+The screen is 1280x1024 with 256 colours: a Number Nine #9GXE (S3 86C928, Bt485, 4 MB) with its DEC BIOS 1.15.15s.
 QEMU halts the CPU while NT is idle, so an idle VM uses about 2% of a host core.
 The clock runs 28 years behind (the firmware rejects current years). Network is QEMU user mode NAT.
 Compiler: the Win32 SDK for NT 3.1 (1993) in D:\MSTOOLS. The NT 3.1 SDK compilers need -Od, not -Ox.

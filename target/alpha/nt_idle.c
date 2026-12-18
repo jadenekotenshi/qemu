@@ -1,5 +1,5 @@
 /*
- * Alpha: halt the vCPU in the Windows NT idle loop
+ * Alpha: halt the vCPU in the Windows NT and DEC OSF/1 idle loops
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -18,7 +18,10 @@
 #include "cpu.h"
 #include "internals.h"
 #include "accel/tcg/cpu-loop.h"
+#include "accel/tcg/probe.h"
 #include "exec/helper-proto.h"
+#include "exec/tlb-flags.h"
+#include "qemu/bswap.h"
 #include "system/memory.h"
 #include "trace.h"
 
@@ -54,6 +57,40 @@ static uint64_t nt_idle_addr(CPUAlphaState *env, uint32_t insn)
 }
 
 /*
+ * Whether interrupts are enabled and none is waiting. Any IRQ line wakes
+ * a halted vCPU, even a masked one.
+ */
+static bool alpha_idle_enabled(CPUAlphaState *env)
+{
+    return alpha_get_eien(env) && !alpha_get_eir(env) &&
+           !(alpha_get_sir(env) & alpha_get_sien(env)) &&
+           !alpha_pending_ast(env);
+}
+
+/* Whether to spin on for now; with -icount this is the TB's last insn */
+static bool alpha_idle_poll(CPUAlphaState *env)
+{
+    AlphaCPU *cpu = env_archcpu(env);
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    if (now - cpu->nt_idle_last > NT_IDLE_GAP_NS) {
+        cpu->nt_idle_since = now;
+    }
+    cpu->nt_idle_last = now;
+    return now - cpu->nt_idle_since < NT_IDLE_POLL_NS;
+}
+
+/* Halt until the next interrupt, after cpu_restore_state() */
+static G_NORETURN void alpha_idle_halt(CPUAlphaState *env)
+{
+    CPUState *cs = env_cpu(env);
+
+    cs->halted = 1;
+    cs->exception_index = EXCP_HLT;
+    cpu_loop_exit(cs);
+}
+
+/*
  * The idle loop runs with interrupts enabled at this instruction. If
  * there is no work, halt until the next interrupt: no interrupt pending,
  * the DPC queue that the ldl dpc loads from is empty and the next thread
@@ -65,16 +102,11 @@ static uint64_t nt_idle_addr(CPUAlphaState *env, uint32_t insn)
 void HELPER(nt_idle)(CPUAlphaState *env, uint32_t dpc, uint32_t next,
                      uint32_t list)
 {
-    AlphaCPU *cpu = env_archcpu(env);
     CPUState *cs = env_cpu(env);
     uint64_t dpc_addr = nt_idle_addr(env, dpc);
     uint32_t val;
-    int64_t now;
 
-    /* Any IRQ line wakes a halted vCPU, even a masked one */
-    if (!alpha_get_eien(env) || alpha_get_eir(env) ||
-        (alpha_get_sir(env) & alpha_get_sien(env)) ||
-        alpha_pending_ast(env)) {
+    if (!alpha_idle_enabled(env)) {
         return;
     }
     if (!nt_idle_read(env, dpc_addr, &val) ||
@@ -85,19 +117,86 @@ void HELPER(nt_idle)(CPUAlphaState *env, uint32_t dpc, uint32_t next,
         return;
     }
 
-    /* With -icount, the translator made this the last insn of its TB */
-    now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-    if (now - cpu->nt_idle_last > NT_IDLE_GAP_NS) {
-        cpu->nt_idle_since = now;
-    }
-    cpu->nt_idle_last = now;
-    if (now - cpu->nt_idle_since < NT_IDLE_POLL_NS) {
+    if (alpha_idle_poll(env)) {
         return;
     }
-
-    cs->halted = 1;
-    cs->exception_index = EXCP_HLT;
     cpu_restore_state(cs, GETPC());
     trace_alpha_nt_idle(cs->cpu_index, env->pc);
-    cpu_loop_exit(cs);
+    alpha_idle_halt(env);
+}
+
+/*
+ * DEC OSF/1's idle_thread() spins at IPL 0 on a few words: a hook flag
+ * (the loop calls the hook while it is set), the next thread (a quad),
+ * two run queue counts and a context switch flag; V3.0 also a page
+ * zeroing flag. w0 to w5 say where they are (OSF_IDLE_WORD). With all
+ * of them 0 and no interrupt pending there is no work: halt until the
+ * next interrupt.
+ */
+static bool osf_idle_zero(CPUAlphaState *env, uint64_t word)
+{
+    int reg = extract64(word, 32, 5);
+    bool quad = extract64(word, 37, 1);
+    uint64_t va;
+    uint64_t val;
+    MemTxResult res;
+    void *host;
+    int flags;
+
+    if (reg == 31) {
+        return true;
+    }
+    va = (env->gpregs[reg] & ~extract64(word, 40, 16)) + (int32_t)word;
+    if (va & (quad ? 7 : 3)) {
+        return false;
+    }
+
+    /* Most of it is in KSEG, the superpage of physical memory */
+    if ((va >> 41) == 0x7ffffe) {
+        va &= MAKE_64BIT_MASK(0, 34);
+        if (quad) {
+            val = address_space_ldq_le(env_cpu(env)->as, va,
+                                       MEMTXATTRS_UNSPECIFIED, &res);
+        } else {
+            val = address_space_ldl_le(env_cpu(env)->as, va,
+                                       MEMTXATTRS_UNSPECIFIED, &res);
+        }
+        return res == MEMTX_OK && val == 0;
+    }
+
+    /*
+     * V3.0's context switch flag is on the kernel stack, in mapped kernel
+     * space. The loop reads it each round, so the TLB has it; don't fault.
+     */
+    flags = probe_access_flags(env, va, quad ? 8 : 4, MMU_DATA_LOAD,
+                               AlphaMMUIdx_Kernel, true, &host, 0);
+    if (!host || (flags & (TLB_INVALID_MASK | TLB_MMIO))) {
+        return false;
+    }
+    return (quad ? ldq_le_p(host) : ldl_le_p(host)) == 0;
+}
+
+/* Whether the word is 0, for the words that do not fit helper_osf_idle() */
+uint32_t HELPER(osf_idle_word)(CPUAlphaState *env, uint64_t word)
+{
+    return osf_idle_zero(env, word);
+}
+
+void HELPER(osf_idle)(CPUAlphaState *env, uint64_t w0, uint64_t w1,
+                      uint64_t w2, uint64_t w3, uint64_t w4, uint64_t w5)
+{
+    CPUState *cs = env_cpu(env);
+
+    if (!alpha_idle_enabled(env) ||
+        !osf_idle_zero(env, w0) || !osf_idle_zero(env, w1) ||
+        !osf_idle_zero(env, w2) || !osf_idle_zero(env, w3) ||
+        !osf_idle_zero(env, w4) || !osf_idle_zero(env, w5)) {
+        return;
+    }
+    if (alpha_idle_poll(env)) {
+        return;
+    }
+    cpu_restore_state(cs, GETPC());
+    trace_alpha_osf_idle(cs->cpu_index, env->pc);
+    alpha_idle_halt(env);
 }

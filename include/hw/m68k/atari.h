@@ -1,0 +1,67 @@
+/*
+ * Atari TT030 devices
+ *
+ * Copyright (c) 2026 LEMU contributors
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+#ifndef HW_M68K_ATARI_H
+#define HW_M68K_ATARI_H
+
+#include "hw/core/sysbus.h"
+
+/*
+ * MC68901 MFP. Registers at the odd bytes, register n at 2n + 1.
+ * GPIO in 0-7: the GPIP lines (level). GPIO out "irq": the IRQ line,
+ * active high. atari_mfp_iack() is the IACK cycle: it returns the
+ * vector, or -1 when the MFP has no request.
+ */
+#define TYPE_ATARI_MFP "atari-mfp"
+int atari_mfp_iack(DeviceState *dev);
+bool atari_mfp_irq_pending(DeviceState *dev);
+
+/*
+ * The two MC6850 ACIAs at 0xfffc00 (keyboard, with the IKBD behind it,
+ * and MIDI). GPIO out "irq": the two IRQ lines ORed, active high (the
+ * board inverts it for MFP GPIP4).
+ */
+#define TYPE_ATARI_IKBD "atari-ikbd"
+
+/*
+ * TT video: the shifter registers at 0xff8200 (region 0) and the TT
+ * palette at 0xff8400 (region 1). GPIO out "vbl" and "hbl" pulse at the
+ * start of each frame and line. GPIO out "mono" is the monitor type
+ * line for MFP GPIP7 (0: monochrome).
+ */
+#define TYPE_ATARI_TTVIDEO "atari-ttvideo"
+
+/*
+ * MC146818 RTC and NVRAM at 0xff8960. GPIO out "irq" active high (the
+ * board inverts it for TT MFP GPIP6).
+ */
+#define TYPE_ATARI_RTC "atari-rtc"
+
+/*
+ * NCR 5380 SCSI (region 0 at 0xff8780) and the TT SCSI DMA (region 1 at
+ * 0xff8700). GPIO out "irq" (5380, active high, TT MFP GPIP7) and
+ * "dma-irq" (active high, inverted to TT MFP GPIP5).
+ */
+#define TYPE_ATARI_TTSCSI "atari-ttscsi"
+
+/*
+ * ST DMA, WD1772 floppy controller and ACSI at 0xff8600. GPIO out "irq"
+ * active high (inverted to MFP GPIP5).
+ */
+#define TYPE_ATARI_FDC "atari-fdc"
+
+/*
+ * Riebl Ethernet card on the VME bus: an Am7990 LANCE with 64 KB of
+ * RAM on the card. Region 0: the registers (RDP at 0, RAP at 2) and,
+ * from 0x10, the card's 64 KB of RAM. GPIO out "irq": VME IRQ 5. The
+ * driver writes the vector to the last byte of the RAM.
+ */
+#define TYPE_ATARI_RIEBL "atari-riebl"
+uint8_t atari_riebl_vector(DeviceState *dev);
+
+#endif

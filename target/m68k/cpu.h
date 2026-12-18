@@ -149,6 +149,16 @@ typedef struct CPUArchState {
         uint64_t srp;
         uint32_t tt[2];
         uint16_t mmusr;
+        /*
+         * A data cycle of a format $B fault that the handler did itself:
+         * it cleared DF. The restarted instruction gets it from here.
+         */
+        bool df_on;             /* the restarted access is still to come */
+        bool df_mapped;         /* its page is in the TLB, on the df page */
+        bool df_write;
+        bool df_user;
+        uint32_t df_addr;
+        uint32_t df_data;
     } mmu030;
 
     /* Control registers.  */
@@ -188,6 +198,20 @@ struct ArchCPU {
 
     /* M68K_FEATURE_FPU_PACKED: on, off, or as the model has it */
     OnOffAuto packed_decimal;
+
+    /* The RESET instruction pulses this line; a board resets its devices */
+    qemu_irq reset_out;
+
+    /*
+     * Interrupt acknowledge: when set, the CPU calls it as it takes an
+     * interrupt and uses the vector it returns, as the IACK cycle of a
+     * real CPU does. The board may change the request in it.
+     */
+    int (*iack)(void *opaque, int level);
+    void *iack_opaque;
+
+    /* 68030: the page of address space 1 that serves a cleared-DF cycle */
+    MemoryRegion *df_mr;
 };
 
 /*
@@ -601,6 +625,10 @@ bool m68k_mmu030_get_phys(CPUM68KState *env, uint32_t addr, int access_type,
 bool m68k_mmu030_tlb_fill(CPUState *cs, vaddr address, int size,
                           MMUAccessType qemu_access_type, int mmu_idx,
                           bool probe, uintptr_t retaddr);
+void m68k_mmu030_df_init(M68kCPU *cpu);
+void m68k_mmu030_df_rte(CPUM68KState *env, uint16_t ssw, uint32_t addr,
+                        uint32_t dib);
+void m68k_mmu030_df_flush(CPUM68KState *env);
 void m68k_mmu030_fault_ssw(CPUM68KState *env, uint32_t addr, int size,
                            MMUAccessType qemu_access_type, int mmu_idx);
 #endif

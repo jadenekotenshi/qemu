@@ -79,7 +79,8 @@ depending on the guest architecture.
     - Yes
     - A 32 bit RISC embedded CPU developed by Hitachi
   * - SPARC (sparc, sparc64)
-    - :ref:`Yes<Sparc32-System-emulator>`
+    - :ref:`Yes<Sparc32-System-emulator>` (sparc),
+      :ref:`Yes<Sparc64-System-emulator>` (sparc64)
     - Yes
     - A RISC ISA originally developed by Sun Microsystems
   * - Tricore

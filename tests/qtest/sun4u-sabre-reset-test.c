@@ -33,10 +33,21 @@ static void test_pci_control_reset(void)
         g_assert_cmphex(qtest_readl(qts, addr), ==, 0);
     }
 
-    /* What a guest writes: error bits and its own settings */
+    /*
+     * What a guest writes: error bits and its own settings. The error bits
+     * are write-one-to-clear: SERR and SBH_ERR (bits 34 and 35) and the
+     * PCI AFSR at 0x2010 stay 0.
+     */
     for (addr = PCI_CONTROL; addr < PCI_CONTROL_END; addr += 4) {
+        uint32_t expect = 0xffffffff;
+
+        if (addr == PCI_CONTROL) {
+            expect = 0xfffffff3;
+        } else if (addr == PCI_CONTROL + 0x10 || addr == PCI_CONTROL + 0x14) {
+            expect = 0;
+        }
         qtest_writel(qts, addr, 0xffffffff);
-        g_assert_cmphex(qtest_readl(qts, addr), ==, 0xffffffff);
+        g_assert_cmphex(qtest_readl(qts, addr), ==, expect);
     }
 
     qtest_system_reset(qts);

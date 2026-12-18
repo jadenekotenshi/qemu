@@ -114,6 +114,12 @@ config P9100
     default y if PCI_DEVICES
     depends on PCI
 
+config CG14
+    bool
+
+config CG6
+    bool
+
 config ARTIST
     bool
     depends on PCI
@@ -165,6 +171,10 @@ config ATI_VGA
     select VGA
     select BITBANG_I2C
     select DDC
+
+config ATI_RAGE_PRO
+    bool
+    depends on PCI
 
 config S3_VGA
     bool

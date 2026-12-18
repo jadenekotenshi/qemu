@@ -7,13 +7,19 @@
  * user, mode 0700, not a symlink.  Only that user can connect, and that
  * user can already control the VM process.
  *
+ * On Windows the folder is %LOCALAPPDATA%\lemu and the socket is an
+ * AF_UNIX one too (Windows 10 1803 and later).  The profile's own
+ * permissions keep other users out of it; it must not be a link.
+ *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
 #include "qemu/osdep.h"
+#include <glib/gstdio.h>
 #include "chardev/char.h"
 #include "hw/core/boards.h"
 #include "monitor/mcp.h"
+#include "monitor/mcp-common.h"
 #include "qapi/error.h"
 #include "qapi/qapi-commands-char.h"
 #include "qemu/config-file.h"
@@ -81,7 +87,23 @@ bool lemu_registry_names_me(QObject *vm)
     return !strcmp(name, lemu_registry_name());
 }
 
-#ifdef CONFIG_POSIX
+#ifdef _WIN32
+
+static bool registry_make_dir(const char *dir, Error **errp)
+{
+    if (g_mkdir(dir, 0700) < 0 && errno != EEXIST) {
+        error_setg_errno(errp, errno, "cannot create %s", dir);
+        return false;
+    }
+    if (g_file_test(dir, G_FILE_TEST_IS_SYMLINK) ||
+        !g_file_test(dir, G_FILE_TEST_IS_DIR)) {
+        error_setg(errp, "%s is not a folder", dir);
+        return false;
+    }
+    return true;
+}
+
+#else
 
 static bool registry_make_dir(const char *dir, Error **errp)
 {
@@ -111,6 +133,8 @@ static bool registry_make_dir(const char *dir, Error **errp)
     return true;
 }
 
+#endif
+
 /* Drop the files of VMs that died without cleaning up */
 static void registry_drop_stale(const char *dir)
 {
@@ -130,14 +154,29 @@ static void registry_drop_stale(const char *dir)
             (strcmp(end, ".json") && strcmp(end, ".sock"))) {
             continue;
         }
-        /* signal 0 only checks that the process exists */
-        if (kill(pid, 0) == 0 || errno != ESRCH) {
+        if (mcp_pid_exists(pid)) {
             continue;
         }
         path = g_build_filename(dir, name, NULL);
         unlink(path);
     }
 }
+
+#ifdef _WIN32
+
+static char *registry_binary_path(const char *argv0)
+{
+    wchar_t buf[MAX_PATH];
+    DWORD n = GetModuleFileNameW(NULL, buf, MAX_PATH);
+    char *path = NULL;
+
+    if (n > 0 && n < MAX_PATH) {
+        path = g_utf16_to_utf8(buf, n, NULL, NULL, NULL);
+    }
+    return path ? path : g_strdup(argv0);
+}
+
+#else
 
 static char *registry_binary_path(const char *argv0)
 {
@@ -155,6 +194,8 @@ static char *registry_binary_path(const char *argv0)
     }
     return g_strdup(argv0);
 }
+
+#endif
 
 static const char *registry_chardev_file(ChardevInfoList *chardevs,
                                          const char *label)
@@ -258,7 +299,7 @@ static void registry_write(Notifier *n, void *data)
     if (!g_file_set_contents_full(tmp, json->str, json->len,
                                   G_FILE_SET_CONTENTS_CONSISTENT, 0600,
                                   &err) ||
-        rename(tmp, registry_json) < 0) {
+        g_rename(tmp, registry_json) < 0) {
         warn_report("MCP registry: cannot write %s: %s", registry_json,
                     err ? err->message : g_strerror(errno));
         unlink(tmp);
@@ -280,18 +321,19 @@ void lemu_registry_init(bool default_socket, const char *argv0,
 {
     ERRP_GUARD();
     g_autoptr(GDateTime) now = g_date_time_new_now_utc();
+    g_autofree char *json = g_strdup_printf("%d.json", getpid());
 
-    registry_dir = g_strdup_printf("/tmp/lemu-%u", (unsigned)getuid());
+    registry_dir = mcp_registry_dir();
     if (!registry_make_dir(registry_dir, errp)) {
         return;
     }
     registry_drop_stale(registry_dir);
-    registry_json = g_strdup_printf("%s/%d.json", registry_dir, getpid());
+    registry_json = g_build_filename(registry_dir, json, NULL);
 
     if (default_socket) {
         g_autofree char *spec = NULL;
-        g_autofree char *path = g_strdup_printf("%s/%d.sock", registry_dir,
-                                                getpid());
+        g_autofree char *sock = g_strdup_printf("%d.sock", getpid());
+        g_autofree char *path = g_build_filename(registry_dir, sock, NULL);
         QemuOpts *opts;
 
         /* a dead VM with our PID may have left it */
@@ -316,13 +358,3 @@ void lemu_registry_init(bool default_socket, const char *argv0,
     registry_exit.notify = registry_cleanup;
     qemu_add_exit_notifier(&registry_exit);
 }
-
-#else
-
-void lemu_registry_init(bool default_socket, const char *argv0,
-                        Error **errp)
-{
-    error_setg(errp, "the MCP registry is not supported on this host yet");
-}
-
-#endif

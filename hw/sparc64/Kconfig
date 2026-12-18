@@ -7,10 +7,12 @@ config SUN4U
     imply TEST_DEVICES
     imply PARALLEL
     select M48T59
+    select ATI_RAGE_PRO
     select ISA_BUS
     select FDC_ISA
     select SERIAL_ISA
     select SERIAL_MM
+    select SAB82532
     select PCI_SABRE
     select IDE_CMD646
     select PCKBD
@@ -24,3 +26,9 @@ config NIAGARA
     select EMPTY_SLOT
     select SUN4V_RTC
     select UNIMP
+
+config SUN4V_LDOM
+    bool
+    default y
+    depends on SPARC64
+    select SUN4V_VDISK

@@ -343,7 +343,7 @@ static void de422_trace_dma(bool write, hwaddr addr, const uint8_t *buf,
 }
 
 /* The LANCE's view of memory: the board RAM, low 16 address bits. */
-static void de422_ram_read(void *opaque, hwaddr addr, uint8_t *buf, int len,
+static bool de422_ram_read(void *opaque, hwaddr addr, uint8_t *buf, int len,
                            int do_bswap)
 {
     JensenDE422 *s = JENSEN_DE422(opaque);
@@ -353,9 +353,10 @@ static void de422_ram_read(void *opaque, hwaddr addr, uint8_t *buf, int len,
         buf[i] = ram[(addr + i) & (DE422_RAM_SIZE - 1)];
     }
     de422_trace_dma(false, addr, buf, len);
+    return true;
 }
 
-static void de422_ram_write(void *opaque, hwaddr addr, uint8_t *buf, int len,
+static bool de422_ram_write(void *opaque, hwaddr addr, uint8_t *buf, int len,
                             int do_bswap)
 {
     JensenDE422 *s = JENSEN_DE422(opaque);
@@ -366,6 +367,7 @@ static void de422_ram_write(void *opaque, hwaddr addr, uint8_t *buf, int len,
         ram[(addr + i) & (DE422_RAM_SIZE - 1)] = buf[i];
     }
     memory_region_set_dirty(&s->ram, 0, DE422_RAM_SIZE);
+    return true;
 }
 
 /*

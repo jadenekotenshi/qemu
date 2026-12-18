@@ -37,15 +37,25 @@ typedef enum {
     QEMU_INPUT_ITEM_DELAY = 1,
     QEMU_INPUT_ITEM_EVENT,
     QEMU_INPUT_ITEM_SYNC,
+    QEMU_INPUT_ITEM_NOTE,
+    QEMU_INPUT_ITEM_TAKEN,
     QEMU_INPUT_ITEM_END,
 } QemuInputItemType;
+
+#define QEMU_INPUT_TAKEN_POLL_MS  5
+#define QEMU_INPUT_TAKEN_STUCK_MS 500   /* a guest that reads no more */
 
 typedef struct QemuInputItem {
     QemuInputItemType type;
     uint64_t batch;             /* 0 for the legacy send-key interface */
-    uint32_t delay_ms;
+    uint32_t delay_ms;          /* DELAY; TAKEN: the most it waits */
+    int64_t until_ms;           /* TAKEN: it gives up then, once begun */
+    int64_t stuck_ms;           /* ... or then, if the guest reads none */
+    int backlog;                /* ... of this */
     QemuConsole *src;
     QemuInputEvent evt;
+    QemuInputNote *note;        /* NOTE: call it with @note_x, @note_y */
+    int note_x, note_y;
     QSIMPLEQ_ENTRY(QemuInputItem) node;
 } QemuInputItem;
 
@@ -69,7 +79,8 @@ typedef struct QemuInputLane {
     QemuConsole *con;
     QemuInputItemList items;
     QEMUTimer *timer;
-    bool waiting;               /* the head DELAY item is running */
+    bool waiting;               /* the head DELAY or TAKEN item runs */
+    int stuck_backlog;          /* a TAKEN item gave up on this much */
     QTAILQ_ENTRY(QemuInputLane) node;
 } QemuInputLane;
 
@@ -333,11 +344,59 @@ static void qemu_input_lane_timer(void *opaque)
     QemuInputLane *lane = opaque;
     QemuInputItem *item = QSIMPLEQ_FIRST(&lane->items);
 
-    g_assert(lane->waiting && item && item->type == QEMU_INPUT_ITEM_DELAY);
+    g_assert(lane->waiting && item && (item->type == QEMU_INPUT_ITEM_DELAY ||
+                                       item->type == QEMU_INPUT_ITEM_TAKEN));
     lane->waiting = false;
-    QSIMPLEQ_REMOVE_HEAD(&lane->items, node);
-    g_free(item);
+    if (item->type == QEMU_INPUT_ITEM_DELAY) {
+        QSIMPLEQ_REMOVE_HEAD(&lane->items, node);
+        g_free(item);
+    }
+    /* a TAKEN item looks again */
     qemu_input_lane_run(lane);
+}
+
+/* Mouse counts the relative mouse of @con holds for the guest */
+static int qemu_input_rel_backlog(QemuConsole *con)
+{
+    QemuInputHandlerState *s = qemu_input_find_handler(INPUT_EVENT_MASK_REL,
+                                                       con);
+
+    return s && s->handler->backlog ? s->handler->backlog(s->dev) : 0;
+}
+
+/* True while a TAKEN item at the head of @lane must wait on */
+static bool qemu_input_lane_taking(QemuInputLane *lane, QemuInputItem *item)
+{
+    int64_t now = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL);
+    int left = qemu_input_rel_backlog(item->src);
+
+    if (!left) {
+        lane->stuck_backlog = 0;
+        return false;
+    }
+    if (!item->until_ms) {
+        /* the guest read none the last time: wait again once it reads */
+        if (lane->stuck_backlog && left >= lane->stuck_backlog) {
+            return false;
+        }
+        lane->stuck_backlog = 0;
+        item->until_ms = now + item->delay_ms;
+        item->backlog = INT_MAX;
+    }
+    if (left < item->backlog) {
+        item->backlog = left;
+        item->stuck_ms = now + QEMU_INPUT_TAKEN_STUCK_MS;
+    }
+    if (now >= item->stuck_ms) {
+        lane->stuck_backlog = left;
+        return false;
+    }
+    if (now >= item->until_ms) {
+        return false;
+    }
+    lane->waiting = true;
+    timer_mod(lane->timer, now + QEMU_INPUT_TAKEN_POLL_MS);
+    return true;
 }
 
 static void qemu_input_vm_state(void *opaque, bool running, RunState state)
@@ -484,6 +543,14 @@ static void qemu_input_lane_run(QemuInputLane *lane)
             qemu_input_event_sync();
             input_scheduler_delivering--;
             break;
+        case QEMU_INPUT_ITEM_NOTE:
+            item->note(item->src, item->note_x, item->note_y);
+            break;
+        case QEMU_INPUT_ITEM_TAKEN:
+            if (qemu_input_lane_taking(lane, item)) {
+                return;
+            }
+            break;
         case QEMU_INPUT_ITEM_END:
             break;
         }
@@ -571,6 +638,15 @@ void qemu_input_batch_delay(QemuInputBatch *b, uint32_t delay_ms)
     qemu_input_batch_append(b, item);
 }
 
+void qemu_input_batch_taken(QemuInputBatch *b, uint32_t max_ms)
+{
+    QemuInputItem *item = qemu_input_item_new(QEMU_INPUT_ITEM_TAKEN);
+
+    item->src = b->con;
+    item->delay_ms = max_ms;
+    qemu_input_batch_append(b, item);
+}
+
 void qemu_input_batch_key(QemuInputBatch *b, unsigned int lnx, bool down)
 {
     QemuInputEvent evt = {
@@ -605,6 +681,18 @@ void qemu_input_batch_move(QemuInputBatch *b, InputEventKind kind,
     evt.rel.value = y;
     qemu_input_batch_event(b, &evt);
     qemu_input_batch_sync(b);
+}
+
+void qemu_input_batch_note(QemuInputBatch *b, QemuInputNote *fn, int x,
+                           int y)
+{
+    QemuInputItem *item = qemu_input_item_new(QEMU_INPUT_ITEM_NOTE);
+
+    item->src = b->con;
+    item->note = fn;
+    item->note_x = x;
+    item->note_y = y;
+    qemu_input_batch_append(b, item);
 }
 
 size_t qemu_input_batch_length(QemuInputBatch *b)
@@ -747,6 +835,18 @@ void qemu_input_release_owner(void *owner)
 bool qemu_input_scheduler_delivering(void)
 {
     return input_scheduler_delivering > 0;
+}
+
+bool qemu_input_button_held(QemuConsole *con)
+{
+    QemuInputHeld *h;
+
+    QTAILQ_FOREACH(h, &input_held, node) {
+        if (h->is_button && h->src == con) {
+            return true;
+        }
+    }
+    return false;
 }
 
 uint64_t qemu_input_foreign_mouse_count(void)

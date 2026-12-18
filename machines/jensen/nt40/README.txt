@@ -5,7 +5,7 @@ NT logs on automatically as Administrator (password: password). Extra QEMU optio
 Mouse: the vmmouse driver (LEMU machines/vmmouse) is installed, so the pointer moves in and out of the window without a grab, and the wheel scrolls.
 Press a key during the firmware's 5 s countdown for the ARC menus. Its "NVRAM inconsistent" warning is harmless.
 The ARC boot menu still lists the NT 3.1 entry this disk was set up from; NT 4.0 is the default.
-The screen is 1280x1024 with 65536 colours (S3 86C928, 4 MB).
+The screen is 1280x1024 with 256 colours: a Number Nine #9GXE (S3 86C928, Bt485, 4 MB) with its DEC BIOS 1.15.15s, which has no 1280x1024 mode with more colours.
 QEMU halts the CPU while NT is idle, so an idle VM uses about 2% of a host core.
 The clock runs 28 years behind (the firmware rejects current years). Network is QEMU user mode NAT (NE2000, 10.0.2.15).
 Compilers: Visual C++ 4.1 for Alpha (cl 10.10) in D:\MSDEV and the Win32 SDK of August 1996 in D:\MSTOOLS. cl and nmake work in any Command Prompt and over rsh.

@@ -1172,14 +1172,19 @@ static void fdctrl_seek_timer(void *opaque)
     fdctrl_raise_irq(opaque);
 }
 
-static void fdctrl_seek_done(FDCtrl *fdctrl)
+static void fdctrl_raise_irq_after(FDCtrl *fdctrl, uint32_t us)
 {
-    if (!fdctrl->seek_latency_us) {
+    if (!us) {
         fdctrl_raise_irq(fdctrl);
         return;
     }
-    timer_mod(fdctrl->seek_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-              fdctrl->seek_latency_us * SCALE_US);
+    timer_mod(fdctrl->seek_timer,
+              qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + us * SCALE_US);
+}
+
+static void fdctrl_seek_done(FDCtrl *fdctrl)
+{
+    fdctrl_raise_irq_after(fdctrl, fdctrl->seek_latency_us);
 }
 
 /* Reset controller */
@@ -1526,6 +1531,7 @@ static void fdctrl_stop_transfer(FDCtrl *fdctrl, uint8_t status0,
                                  uint8_t status1, uint8_t status2)
 {
     FDrive *cur_drv;
+    bool dma;
     cur_drv = get_cur_drv(fdctrl);
 
     fdctrl->status0 &= ~(FD_SR0_DS0 | FD_SR0_DS1 | FD_SR0_HEAD);
@@ -1545,7 +1551,8 @@ static void fdctrl_stop_transfer(FDCtrl *fdctrl, uint8_t status0,
     fdctrl->fifo[5] = cur_drv->sect;
     fdctrl->fifo[6] = FD_SECTOR_SC;
     fdctrl->data_dir = FD_DIR_READ;
-    if (fdctrl->dma_chann != -1 && !(fdctrl->msr & FD_MSR_NONDMA)) {
+    dma = fdctrl->dma_chann != -1 && !(fdctrl->msr & FD_MSR_NONDMA);
+    if (dma) {
         IsaDmaClass *k = ISADMA_GET_CLASS(fdctrl->dma);
         k->release_DREQ(fdctrl->dma, fdctrl->dma_chann);
     }
@@ -1553,7 +1560,13 @@ static void fdctrl_stop_transfer(FDCtrl *fdctrl, uint8_t status0,
     fdctrl->msr &= ~FD_MSR_NONDMA;
 
     fdctrl_to_result_phase(fdctrl, 7);
-    fdctrl_raise_irq(fdctrl);
+    /*
+     * The DMA transfer is done at once. A real drive needs the sectors to
+     * go by first, and the DEC OSF/1 floppy driver counts on that: it starts
+     * a READ from its motor timer and clears its motor callback only after
+     * the command is out.
+     */
+    fdctrl_raise_irq_after(fdctrl, dma ? fdctrl->dma_latency_us : 0);
 }
 
 /* Prepare a data transfer (either DMA or FIFO) */

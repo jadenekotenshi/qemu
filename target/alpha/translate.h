@@ -49,6 +49,7 @@ typedef struct DisasContext {
     bool fp_enabled;
     bool insn_start_updated;
     bool nt_idle;
+    bool osf_idle;
 } DisasContext;
 
 /*

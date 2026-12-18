@@ -3927,10 +3927,8 @@ endif
 common_ss.add(files('cpu-common.c'))
 user_ss.add(files('cpu-target.c'))
 system_ss.add(files('cpu-target.c'))
-if host_os != 'windows'
-  # every system emulator is also the MCP bridge: qemu-system-* -mcp-bridge
-  system_ss.add(files('tools/lemu-mcp/lemu-mcp.c'))
-endif
+# every system emulator is also the MCP bridge: qemu-system-* -mcp-bridge
+system_ss.add(files('tools/lemu-mcp/lemu-mcp.c'))
 
 # Work around a gcc bug/misfeature wherein constant propagation looks
 # through an alias:
@@ -4708,9 +4706,7 @@ if have_tools
     subdir('tools/qemu-vnc')
   endif
 
-  if host_os != 'windows'
-    subdir('tools/lemu-mcp')
-  endif
+  subdir('tools/lemu-mcp')
 endif
 
 # vmnet without sudo: a setuid root helper, see lemu-vmnet.c. Plain C,

@@ -809,15 +809,21 @@ void ps2_write_keyboard(PS2KbdState *s, int val)
             ps2_cqueue_1(ps2, KBD_REPLY_ACK);
             break;
         case KBD_CMD_RESET_DISABLE:
+        case KBD_CMD_RESET_ENABLE: {
+            /*
+             * Default Disable and Set Default load the default key types
+             * and typematic rate, but keep the scancode set: the key types
+             * matter only in set 3.  The DEC OSF/1 X server selects set 3,
+             * then sends Set Default.
+             */
+            int set = s->scancode_set;
+
             ps2_reset_keyboard(s);
-            s->scan_enabled = 0;
+            s->scancode_set = set;
+            s->scan_enabled = val == KBD_CMD_RESET_ENABLE;
             ps2_cqueue_1(ps2, KBD_REPLY_ACK);
             break;
-        case KBD_CMD_RESET_ENABLE:
-            ps2_reset_keyboard(s);
-            s->scan_enabled = 1;
-            ps2_cqueue_1(ps2, KBD_REPLY_ACK);
-            break;
+        }
         case KBD_CMD_RESET:
             ps2_reset_keyboard(s);
             ps2_cqueue_2(ps2,

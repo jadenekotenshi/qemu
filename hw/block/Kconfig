@@ -37,3 +37,6 @@ config VHOST_USER_BLK
 
 config SWIM
     bool
+
+config SUN4V_VDISK
+    bool

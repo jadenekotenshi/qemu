@@ -1,0 +1,75 @@
+From 2bda87c408996c4d045458de93bff91c1f4deba7 Mon Sep 17 00:00:00 2001
+From: Antoni Sawicki <as@tenoware.com>
+Date: Fri, 11 Dec 2026 05:13:58 -0800
+Subject: [PATCH] sparc64: clear the memory a client releases
+
+The firmware clears all RAM at power-on, and clients count on free
+memory being zero, as it is on a Sun after POST. Memory that a client
+releases went back to the free list with its old contents: Solaris 7's
+boot block reads UFS inodes into claimed buffers and releases them, and
+the 64-bit kernel later takes that memory for its nucleus hme blocks
+without clearing it. A stale inode word there reads as a valid TTE, and
+the kernel panics with "map_prom: mapping conflict".
+
+Clear the physical memory of both release services, /memory release and
+the client interface's release, before it goes back to the free list.
+---
+ arch/sparc64/lib.c | 28 ++++++++++++++++++++++++++++
+ 1 file changed, 28 insertions(+)
+
+diff --git a/arch/sparc64/lib.c b/arch/sparc64/lib.c
+index 822d999..3be7dd5 100644
+--- a/arch/sparc64/lib.c
++++ b/arch/sparc64/lib.c
+@@ -384,6 +384,24 @@ mem_claim( void )
+     PUSH(phys >> 32);
+ }
+ 
++/* Clear physical memory that a client gives back. The firmware clears
++   all RAM at power-on, and clients count on free memory being zero, as
++   it is on a Sun after POST: Solaris 7 takes its nucleus hme blocks from
++   the firmware and does not clear them, so a stale word there reads as a
++   valid TTE ("map_prom: mapping conflict"). Memory comes back dirty when
++   the boot block or the boot program uses it for buffers and releases
++   it. */
++static void
++clear_phys( phys_addr_t phys, ucell size )
++{
++    phys_addr_t pa, end = phys + size;
++
++    for (pa = phys & ~7ULL; pa < end; pa += 8) {
++        asm volatile("stxa %%g0, [%0] %1"
++                     : : "r" (pa), "i" (ASI_PHYS_USE_EC) : "memory");
++    }
++}
++
+ /* ( phys size --- ) */
+ static void
+ mem_release( void )
+@@ -396,6 +414,7 @@ mem_release( void )
+     phys <<= 32;
+     phys |= POP();
+ 
++    clear_phys(phys, size);
+     ofmem_release_phys(phys, size);
+ }
+ 
+@@ -442,6 +461,15 @@ ciface_release( void )
+ {
+ 	ucell size = POP();
+ 	ucell virt = POP();
++	ucell va, mode;
++	phys_addr_t phys;
++
++	for (va = virt & PAGE_MASK; va < virt + size; va += PAGE_SIZE) {
++		phys = ofmem_translate(va, &mode);
++		if (phys != (phys_addr_t)-1) {
++			clear_phys(phys, PAGE_SIZE);
++		}
++	}
+ 	ofmem_release(virt, size);
+ }
+ 
+-- 
+2.54.0 (Apple Git-157)
+

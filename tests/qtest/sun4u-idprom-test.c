@@ -39,7 +39,9 @@ static void read_idprom(const char *args, uint8_t *idprom)
     QTestState *qts;
     int i;
 
-    qts = qtest_initf("-machine sun4u -nodefaults %s", args);
+    /* The NVRAM where OpenBIOS has it: Sun's OpenBoot has its own layout */
+    qts = qtest_initf("-machine sun4u -nodefaults -bios openbios-sparc64 %s",
+                      args);
 
     /* Bus 1 behind 00:01.1, its I/O window over 0x2000-0x3fff */
     cfg_writeb(qts, 0, DEVFN_SIMBA_A, PCI_SECONDARY_BUS, 1);

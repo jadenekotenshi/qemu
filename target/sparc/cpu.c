@@ -209,7 +209,7 @@ static void sparc_cpu_parse_features(const char *typename, char *features,
 void cpu_sparc_set_id(CPUSPARCState *env, unsigned int cpu)
 {
 #if !defined(TARGET_SPARC64)
-    env->mxccregs[7] = ((cpu + 8) & 0xf) << 24;
+    env->mxccregs[7] = (((cpu + 8) & 0xf) << 24) | env->def.mxcc_version;
 #endif
 }
 
@@ -584,6 +584,7 @@ static const char * const feature_name[] = {
     [CPU_FEATURE_BIT_BOOT_MODE_IFETCH] = "boot-mode-ifetch",
     [CPU_FEATURE_BIT_SBUF_DIAG] = "sbuf-diag",
     [CPU_FEATURE_BIT_CACHE_DIAG] = "cache-diag",
+    [CPU_FEATURE_BIT_BUSERR_TRAP] = "buserr-trap",
 #endif
 };
 
@@ -908,7 +909,6 @@ static void sparc_cpu_realizefn(DeviceState *dev, Error **errp)
 #if !defined(TARGET_SPARC64)
     env->mmuregs[0] |= env->def.mmu_version;
     cpu_sparc_set_id(env, 0);
-    env->mxccregs[7] |= env->def.mxcc_version;
 #else
     env->mmu_version = env->def.mmu_version;
     env->maxtl = env->def.maxtl;
@@ -1032,6 +1032,8 @@ static const Property sparc_cpu_properties[] = {
                     CPU_FEATURE_BIT_SBUF_DIAG, false),
     DEFINE_PROP_BIT("cache-diag", SPARCCPU, env.def.features,
                     CPU_FEATURE_BIT_CACHE_DIAG, false),
+    DEFINE_PROP_BIT("buserr-trap", SPARCCPU, env.def.features,
+                    CPU_FEATURE_BIT_BUSERR_TRAP, false),
 #endif
     DEFINE_PROP_UNSIGNED("iu-version", SPARCCPU, env.def.iu_version, 0,
                          qdev_prop_uint64, target_ulong),

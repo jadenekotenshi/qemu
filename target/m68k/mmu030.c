@@ -10,7 +10,8 @@
  * optionally after a level indexed by the function code, with short
  * (4-byte) or long (8-byte) descriptors; a page descriptor above the
  * last level ends the walk early, and an indirect descriptor at the last
- * level points at the page descriptor. Written from the MC68030 User's
+ * level points at the page descriptor (by an address in bits 31-2, with
+ * no status bits: HP-UX uses them). Written from the MC68030 User's
  * Manual, chapter 9.
  *
  * QEMU's TLB caches the translations, so PFLUSH and changes to the
@@ -70,6 +71,7 @@
 #define MMUSR_T         0x0040
 
 /* 68030 special status word, in the format $A and $B frames */
+#define SSW030_FC       0x8000
 #define SSW030_FB       0x4000
 #define SSW030_RB       0x1000
 #define SSW030_DF       0x0100
@@ -234,6 +236,39 @@ static uint16_t mmu030_walk(CPUM68KState *env, uint32_t addr, int access_type,
             mmusr |= MMUSR_I;
             goto done;
         }
+        if (dt != DT_PAGE && l == nlevels - 1) {
+            /*
+             * Indirect: the descriptor holds only the address of the page
+             * descriptor (bits 31-2) and its size (DT); no U or WP bits
+             */
+            int psize = dt == DT_LONG ? 8 : 4;
+            uint32_t pa = (size == 8 ? d1 : d0) & 0xFFFFFFFC;
+
+            *desc = pa;
+            if (!mmu030_read(env, pa, &d0) ||
+                (psize == 8 && !mmu030_read(env, pa + 4, &d1))) {
+                mmusr |= MMUSR_B | MMUSR_I;
+                goto done;
+            }
+            if ((d0 & 3) != DT_PAGE) {
+                mmusr |= MMUSR_I;
+                goto done;
+            }
+            wp |= d0 & DESC_WP;
+            if (psize == 8) {
+                sonly |= d0 & DESC_S;
+            }
+            if (update && !(d0 & DESC_U)) {
+                mmu030_write(env, pa, d0 | DESC_U);
+                d0 |= DESC_U;
+            }
+            page = psize == 8 ? d1 : d0;
+            ci = d0 & DESC_CI;
+            modified = d0 & DESC_M;
+            page_desc_addr = pa;
+            dt = DT_PAGE;
+            break;
+        }
         wp |= d0 & DESC_WP;
         if (size == 8) {
             sonly |= d0 & DESC_S;
@@ -254,35 +289,6 @@ static uint16_t mmu030_walk(CPUM68KState *env, uint32_t addr, int access_type,
             break;
         }
         table = (size == 8 ? d1 : d0) & 0xFFFFFFF0;
-        if (l == nlevels - 1) {
-            /* indirect: the descriptor points at the page descriptor */
-            int psize = dt == DT_LONG ? 8 : 4;
-
-            *desc = table;
-            if (!mmu030_read(env, table, &d0) ||
-                (psize == 8 && !mmu030_read(env, table + 4, &d1))) {
-                mmusr |= MMUSR_B | MMUSR_I;
-                goto done;
-            }
-            if ((d0 & 3) != DT_PAGE) {
-                mmusr |= MMUSR_I;
-                goto done;
-            }
-            wp |= d0 & DESC_WP;
-            if (psize == 8) {
-                sonly |= d0 & DESC_S;
-            }
-            if (update && !(d0 & DESC_U)) {
-                mmu030_write(env, table, d0 | DESC_U);
-                d0 |= DESC_U;
-            }
-            page = psize == 8 ? d1 : d0;
-            ci = d0 & DESC_CI;
-            modified = d0 & DESC_M;
-            page_desc_addr = table;
-            dt = DT_PAGE;
-            break;
-        }
     }
 
     if (dt == DT_INVALID) {
@@ -390,6 +396,104 @@ bool m68k_mmu030_get_phys(CPUM68KState *env, uint32_t addr, int access_type,
                             &page_size, NULL);
 }
 
+/*
+ * A fault handler that does the data cycle itself clears DF in the frame,
+ * puts the data of a read in the data input buffer, and returns. The 68030
+ * then goes on after the cycle. QEMU restarts the whole instruction, so
+ * the restarted access to the fault address is mapped, once, to a page of
+ * the CPU's address space 1, which gives the read the buffer's data and
+ * drops the write. Atari System V does this for user reads of page 0.
+ */
+static MemTxResult mmu030_df_read(void *opaque, hwaddr addr, uint64_t *data,
+                                  unsigned size, MemTxAttrs attrs)
+{
+    CPUM68KState *env = &((M68kCPU *)opaque)->env;
+
+    if (!env->mmu030.df_on || env->mmu030.df_write ||
+        addr != (env->mmu030.df_addr & ~TARGET_PAGE_MASK)) {
+        return MEMTX_DECODE_ERROR;
+    }
+    env->mmu030.df_on = false;
+    *data = extract32(env->mmu030.df_data, 0, size * 8);
+    return MEMTX_OK;
+}
+
+static MemTxResult mmu030_df_write(void *opaque, hwaddr addr, uint64_t data,
+                                   unsigned size, MemTxAttrs attrs)
+{
+    CPUM68KState *env = &((M68kCPU *)opaque)->env;
+
+    if (!env->mmu030.df_on || !env->mmu030.df_write ||
+        addr != (env->mmu030.df_addr & ~TARGET_PAGE_MASK)) {
+        return MEMTX_DECODE_ERROR;
+    }
+    env->mmu030.df_on = false;
+    return MEMTX_OK;
+}
+
+static const MemoryRegionOps mmu030_df_ops = {
+    .read_with_attrs = mmu030_df_read,
+    .write_with_attrs = mmu030_df_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4,
+               .unaligned = true },
+    .impl = { .min_access_size = 1, .max_access_size = 4,
+              .unaligned = true },
+};
+
+void m68k_mmu030_df_init(M68kCPU *cpu)
+{
+    cpu->df_mr = g_new0(MemoryRegion, 1);
+    memory_region_init_io(cpu->df_mr, OBJECT(cpu), &mmu030_df_ops, cpu,
+                          "m68k-df", TARGET_PAGE_SIZE);
+}
+
+/* the page of the last cleared-DF cycle goes back to the MMU */
+void m68k_mmu030_df_flush(CPUM68KState *env)
+{
+    if (env->mmu030.df_mapped) {
+        tlb_flush_page(env_cpu(env), env->mmu030.df_addr);
+        env->mmu030.df_mapped = false;
+    }
+    env->mmu030.df_on = false;
+}
+
+/* RTE of a format $B frame */
+void m68k_mmu030_df_rte(CPUM68KState *env, uint16_t ssw, uint32_t addr,
+                        uint32_t dib)
+{
+    if (ssw & (SSW030_FC | SSW030_FB | SSW030_DF)) {
+        return;
+    }
+    env->mmu030.df_on = true;
+    env->mmu030.df_write = !(ssw & SSW030_RW);
+    env->mmu030.df_user = !(ssw & 4);
+    env->mmu030.df_addr = addr;
+    env->mmu030.df_data = dib;
+    /* the restarted access must come to the TLB fill, also where RAM is */
+    tlb_flush_page(env_cpu(env), addr);
+}
+
+static bool mmu030_df_fill(CPUState *cs, vaddr address,
+                           MMUAccessType qemu_access_type, int mmu_idx)
+{
+    CPUM68KState *env = cpu_env(cs);
+    MemTxAttrs attrs = { .secure = 1 };
+
+    if (!env->mmu030.df_on ||
+        ((address ^ env->mmu030.df_addr) & TARGET_PAGE_MASK) ||
+        qemu_access_type != (env->mmu030.df_write ? MMU_DATA_STORE
+                                                  : MMU_DATA_LOAD) ||
+        (mmu_idx == MMU_USER_IDX) != env->mmu030.df_user) {
+        return false;
+    }
+    tlb_set_page_with_attrs(cs, address & TARGET_PAGE_MASK, 0, attrs,
+                            env->mmu030.df_write ? PAGE_WRITE : PAGE_READ,
+                            mmu_idx, TARGET_PAGE_SIZE);
+    env->mmu030.df_mapped = true;
+    return true;
+}
+
 void m68k_mmu030_fault_ssw(CPUM68KState *env, uint32_t addr, int size,
                            MMUAccessType qemu_access_type, int mmu_idx)
 {
@@ -425,6 +529,9 @@ bool m68k_mmu030_tlb_fill(CPUState *cs, vaddr address, int size,
     int prot;
     target_ulong page_size;
 
+    if (!probe && mmu030_df_fill(cs, address, qemu_access_type, mmu_idx)) {
+        return true;
+    }
     if (!m68k_mmu030_enabled(env)) {
         tlb_set_page(cs, address & TARGET_PAGE_MASK,
                      address & TARGET_PAGE_MASK,
@@ -457,6 +564,17 @@ bool m68k_mmu030_tlb_fill(CPUState *cs, vaddr address, int size,
         return false;
     }
 
+    if (qemu_loglevel_mask(CPU_LOG_MMU)) {
+        uint16_t mmusr;
+        uint32_t desc;
+
+        mmusr = mmu030_walk(env, address, access_type, 7, false, &phys, &prot,
+                            &page_size, &desc);
+        qemu_log("mmu030: fault %08x type %x pc %08x mmusr %04x desc %08x "
+                 "tc %08x crp %016" PRIx64 " srp %016" PRIx64 "\n",
+                 (uint32_t)address, access_type, env->pc, mmusr, desc,
+                 env->mmu030.tc, env->mmu030.crp, env->mmu030.srp);
+    }
     m68k_mmu030_fault_ssw(env, address, size, qemu_access_type, mmu_idx);
     cs->exception_index = EXCP_ACCESS;
     cpu_loop_exit_restore(cs, retaddr);
@@ -499,12 +617,11 @@ static G_NORETURN void mmu030_config_exception(CPUM68KState *env,
  * PMOVE: ext gives the register and the direction; addr the memory;
  * next_pc is the instruction after it
  */
-void HELPER(pmove)(CPUM68KState *env, uint32_t ext, uint32_t addr,
-                   uint32_t next_pc)
+/* PMOVE into an MMU register: val holds the 16, 32 or 64 bits */
+static void mmu030_pmove_load(CPUM68KState *env, uint32_t ext, uint64_t val,
+                              uint32_t next_pc, uintptr_t ra)
 {
     CPUState *cs = env_cpu(env);
-    uintptr_t ra = GETPC();
-    bool to_mem = ext & 0x0200;
     bool flush = !(ext & 0x0100);
     int type = ext >> 13;
     int preg = (ext >> 10) & 7;
@@ -514,58 +631,94 @@ void HELPER(pmove)(CPUM68KState *env, uint32_t ext, uint32_t addr,
         if (preg != 2 && preg != 3) {
             break;
         }
-        if (to_mem) {
-            cpu_stl_be_data_ra(env, addr, env->mmu030.tt[preg - 2], ra);
-        } else {
-            env->mmu030.tt[preg - 2] = cpu_ldl_be_data_ra(env, addr, ra);
-            if (flush) {
-                tlb_flush(cs);
-            }
+        env->mmu030.tt[preg - 2] = val;
+        if (flush) {
+            tlb_flush(cs);
         }
         return;
     case 2:     /* TC, SRP, CRP */
         if (preg == 0) {
-            if (to_mem) {
-                cpu_stl_be_data_ra(env, addr, env->mmu030.tc, ra);
-            } else {
-                env->mmu030.tc = cpu_ldl_be_data_ra(env, addr, ra);
-                tlb_flush(cs);
-                if ((env->mmu030.tc & TC_E) &&
-                    !mmu030_tc_valid(env->mmu030.tc)) {
-                    /* the MMU stays off */
-                    env->mmu030.tc &= ~TC_E;
-                    mmu030_config_exception(env, next_pc, ra);
-                }
+            env->mmu030.tc = val;
+            tlb_flush(cs);
+            if ((env->mmu030.tc & TC_E) && !mmu030_tc_valid(env->mmu030.tc)) {
+                /* the MMU stays off */
+                env->mmu030.tc &= ~TC_E;
+                mmu030_config_exception(env, next_pc, ra);
             }
             return;
         }
         if (preg == 2 || preg == 3) {
-            uint64_t *rp = preg == 2 ? &env->mmu030.srp : &env->mmu030.crp;
-
-            if (to_mem) {
-                cpu_stl_be_data_ra(env, addr, *rp >> 32, ra);
-                cpu_stl_be_data_ra(env, addr + 4, *rp, ra);
-            } else {
-                uint64_t hi = cpu_ldl_be_data_ra(env, addr, ra);
-
-                *rp = (hi << 32) | cpu_ldl_be_data_ra(env, addr + 4, ra);
-                if (flush) {
-                    tlb_flush(cs);
-                }
+            *(preg == 2 ? &env->mmu030.srp : &env->mmu030.crp) = val;
+            if (flush) {
+                tlb_flush(cs);
             }
             return;
         }
         break;
     case 3:     /* MMUSR */
-        if (to_mem) {
-            cpu_stw_be_data_ra(env, addr, env->mmu030.mmusr, ra);
-        } else {
-            env->mmu030.mmusr = cpu_lduw_be_data_ra(env, addr, ra);
-        }
+        env->mmu030.mmusr = val;
         return;
     }
     qemu_log_mask(LOG_GUEST_ERROR, "pmove: unknown register (ext %04x)\n",
                   ext);
+}
+
+void HELPER(pmove)(CPUM68KState *env, uint32_t ext, uint32_t addr,
+                   uint32_t next_pc)
+{
+    uintptr_t ra = GETPC();
+    int type = ext >> 13;
+    int preg = (ext >> 10) & 7;
+    uint64_t val;
+
+    if (!(ext & 0x0200)) {
+        if (type == 3) {
+            val = cpu_lduw_be_data_ra(env, addr, ra);
+        } else if (type == 2 && preg >= 2) {
+            val = (uint64_t)cpu_ldl_be_data_ra(env, addr, ra) << 32;
+            val |= cpu_ldl_be_data_ra(env, addr + 4, ra);
+        } else {
+            val = cpu_ldl_be_data_ra(env, addr, ra);
+        }
+        mmu030_pmove_load(env, ext, val, next_pc, ra);
+        return;
+    }
+    switch (type) {
+    case 0:     /* TT0, TT1 */
+        if (preg != 2 && preg != 3) {
+            break;
+        }
+        cpu_stl_be_data_ra(env, addr, env->mmu030.tt[preg - 2], ra);
+        return;
+    case 2:     /* TC, SRP, CRP */
+        if (preg == 0) {
+            cpu_stl_be_data_ra(env, addr, env->mmu030.tc, ra);
+            return;
+        }
+        if (preg == 2 || preg == 3) {
+            uint64_t rp = preg == 2 ? env->mmu030.srp : env->mmu030.crp;
+
+            cpu_stl_be_data_ra(env, addr, rp >> 32, ra);
+            cpu_stl_be_data_ra(env, addr + 4, rp, ra);
+            return;
+        }
+        break;
+    case 3:     /* MMUSR */
+        cpu_stw_be_data_ra(env, addr, env->mmu030.mmusr, ra);
+        return;
+    }
+    qemu_log_mask(LOG_GUEST_ERROR, "pmove: unknown register (ext %04x)\n",
+                  ext);
+}
+
+/*
+ * PMOVE #imm into an MMU register: the 68851 has it, the 68030 does not.
+ * A/UX 0.7, written for the 68851, loads the TC so.
+ */
+void HELPER(pmove_imm)(CPUM68KState *env, uint32_t ext, uint32_t hi,
+                       uint32_t lo, uint32_t next_pc)
+{
+    mmu030_pmove_load(env, ext, (uint64_t)hi << 32 | lo, next_pc, GETPC());
 }
 
 /* PFLUSH and PLOAD */
