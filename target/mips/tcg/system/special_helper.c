@@ -128,7 +128,7 @@ void HELPER(rfe)(CPUMIPSState *env)
      * MIPS-I returns by rotating the current/previous KU/IE pairs and
      * leaves the old pair (KUo/IEo) alone.
      */
-    env->CP0_Status = (env->CP0_Status & ~0x3c) |
+    env->CP0_Status = (env->CP0_Status & ~0x0f) |
                       ((env->CP0_Status >> 2) & 0x0f);
     compute_hflags(env);
 }
