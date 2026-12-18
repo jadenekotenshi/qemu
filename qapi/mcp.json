@@ -1201,6 +1201,10 @@
 #
 # @strip-ansi: remove terminal escape sequences (default: true)
 #
+# @tail: read the last max-bytes the port printed, such as the end of
+#     a log a command is still writing, instead of reading on from
+#     the cursor (default: false)
+#
 # Features:
 #
 # @mcp: offered as an MCP tool
@@ -1211,7 +1215,7 @@
 ##
 { 'command': 'serial-read',
   'data': { '*port': 'str', '*cursor': 'int', '*max-bytes': 'int',
-            '*strip-ansi': 'bool' },
+            '*strip-ansi': 'bool', '*tail': 'bool' },
   'returns': 'McpSerialResult',
   'features': [ 'mcp', 'mcp-read-only' ] }
 
@@ -1384,8 +1388,9 @@
 #     one, use hmp "hostfwd_add tcp:127.0.0.1:2323-:23".  lemu answers
 #     the telnet options itself (terminal type VT100).  When the guest
 #     ends the session, the serial tools say so; connect again for a
-#     new one.  The summary shows what the guest sent first, such as
-#     its login prompt.
+#     new one.  After a guest reset, connecting again replaces the old
+#     session, which died with the guest.  The summary shows what the
+#     guest sent first, such as its login prompt.
 #
 # @address: host:port, a host (port 23), or just a port on 127.0.0.1
 #

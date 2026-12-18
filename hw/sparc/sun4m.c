@@ -24,6 +24,8 @@
 
 #include "qemu/osdep.h"
 #include "qemu/units.h"
+#include "qemu/cutils.h"
+#include "qemu/log.h"
 #include "qapi/error.h"
 #include "qemu/datadir.h"
 #include "target/sparc/cpu.h"
@@ -89,6 +91,8 @@
 #define MAX_CPUS 16
 #define MAX_PILS 16
 #define MAX_VSIMMS 4
+/* the SPARCserver 600MP's on-board lance buffer: 128 KB below the lance */
+#define SUN4M_LEBUFFER_SIZE 0x20000
 
 /* A real cg3 has 1 MB of video RAM; its SBus slot has room for 8 MB */
 #define CG3_VRAM_SIZE        (1 * MiB)
@@ -103,6 +107,8 @@ struct sun4m_hwdef {
     hwaddr afx_base, idreg_base, dma_base, esp_base, le_base;
     hwaddr tcx_base, cs_base, apc_base, aux1_base, aux2_base;
     hwaddr bpp_base, dbri_base, sx_base, cg6_base, mctl_base;
+    hwaddr vme_base, lebuffer_base;
+    hwaddr amd_audio_base;      /* if set: the AMD 79C30's 8 registers */
     struct {
         hwaddr reg_base, vram_base;
     } vsimm[MAX_VSIMMS];
@@ -111,9 +117,21 @@ struct sun4m_hwdef {
     uint64_t max_ram;   /* if set: the RAM the memory controller takes */
     uint32_t ecc_version;
     uint32_t iommu_version;
+    uint32_t iommu_base_mask;   /* if set: the bits the base register keeps */
+    uint32_t iommu_sbcfg_mask;  /* if set: the bits the slot registers keep */
+    uint32_t iommu_tlb_data_mask; /* if set: the bits its TLB data keeps */
+    bool iommu_enable_bit;      /* the IOMMU's enable bit turns it off */
+    uint32_t le_rap_mask;       /* if set: the bits the lance's RAP keeps */
+    bool le_am7990;             /* the lance receives as the Am7990 */
     uint16_t machine_id;
     uint8_t nvram_machine_id;
     bool timer_read_ahead;      /* a counter read moves on (slavio_timer) */
+    bool sbus_bus_errors;       /* buserr-trap, SBus write errors (M-to-S) */
+    bool esp_dma_esc;           /* the SCSI DMA is the ESC gate array */
+    uint8_t esp_cfg2_mask;      /* if set: the bits the ESP's config 2 keeps */
+    bool esp_cdb_lun;           /* no IDENTIFY: the ESP's LUN from the CDB */
+    bool mbus_mxcc;             /* an MXCC's registers in its MBus space */
+    bool prom_config;           /* Sun's PROM: its configuration area */
 };
 
 struct Sun4mMachineClass {
@@ -152,11 +170,91 @@ static void fw_cfg_boot_set(void *opaque, const char *boot_device,
     fw_cfg_modify_i16(opaque, FW_CFG_BOOT_DEVICE, boot_device[0]);
 }
 
+/*
+ * The configuration area Sun's SPARCserver 600MP boot PROM (ROM Rev. 2.14)
+ * keeps in the first 6 KB of the M48T08, worked out in the lab from the
+ * bytes its "setenv" changes. Bytes 1-4 are flags its power-on self test
+ * reads (diag-switch?, mfg-switch?, skip-vme-loopback?), outside the
+ * checksum. Byte 0 is the checksum: the XOR of bytes 0x20-0x17ff and 0xd2.
+ * A boolean is 0xff (true) or 0, a number a byte, a string a length byte,
+ * the characters and a NUL. Anything not set here is 0: false, empty or
+ * none. Above 0x1800 the PROM keeps scratch data of its self test.
+ */
+#define SS600MP_CFG_CKSUM       0x000
+#define SS600MP_CFG_DIAG        0x001   /* diag-switch? */
+#define SS600MP_CFG_SKIP_VME    0x004   /* skip-vme-loopback? */
+#define SS600MP_CFG_START       0x020   /* the checksummed bytes */
+#define SS600MP_CFG_END         0x1800
+#define SS600MP_CFG_SEED        0xd2
+#define SS600MP_CFG_BOOT_DEV    0x29f   /* boot-device */
+#define SS600MP_CFG_DIAG_DEV    0x423   /* diag-device */
+#define SS600MP_CFG_AUTO_BOOT   0x5a8   /* auto-boot? */
+#define SS600MP_CFG_SBUS_PROBE  0x5a9   /* sbus-probe-list */
+#define SS600MP_CFG_SCSI_ID     0x5b3   /* scsi-initiator-id */
+#define SS600MP_CFG_SELFTEST    0x5b7   /* selftest-#megs */
+#define SS600MP_CFG_ROWS        0x5b8   /* screen-#rows */
+#define SS600MP_CFG_COLUMNS     0x5b9   /* screen-#columns */
+#define SS600MP_CFG_TTYA_MODE   0x5bc   /* ttya-mode */
+#define SS600MP_CFG_TTYB_MODE   0x5ce   /* ttyb-mode */
+#define SS600MP_CFG_TTYA_CD     0x5e0   /* ttya-ignore-cd */
+#define SS600MP_CFG_TTYB_CD     0x5e2   /* ttyb-ignore-cd */
+#define SS600MP_CFG_INPUT       0x769   /* input-device */
+#define SS600MP_CFG_OUTPUT      0x78b   /* output-device */
+
+static void ss600mp_cfg_string(uint8_t *image, unsigned int offset,
+                               const char *value)
+{
+    size_t len = strlen(value);
+
+    image[offset] = len;
+    memcpy(&image[offset + 1], value, len);
+    image[offset + 1 + len] = '\0';
+}
+
+/*
+ * The PROM's own defaults, with three exceptions. With a configuration
+ * that fails its checksum (OpenBIOS's layout, which QEMU writes otherwise)
+ * the PROM sets its defaults and diag-switch? true, then boots from the
+ * network and retries forever. Here diag-switch? and auto-boot? are false,
+ * so it stops at "ok". skip-vme-loopback? is true: QEMU has no VMEbus, and
+ * the self test's VME loopback test, which runs once the configuration is
+ * valid, loops on its failure without a word.
+ */
+static void ss600mp_prom_config(uint8_t *image)
+{
+    uint8_t sum = SS600MP_CFG_SEED;
+    unsigned int i;
+
+    memset(image, 0, SS600MP_CFG_END);
+    image[SS600MP_CFG_DIAG] = 0x00;
+    image[SS600MP_CFG_SKIP_VME] = 0xff;
+    ss600mp_cfg_string(image, SS600MP_CFG_BOOT_DEV, "ipi disk net");
+    ss600mp_cfg_string(image, SS600MP_CFG_DIAG_DEV, "net");
+    image[SS600MP_CFG_AUTO_BOOT] = 0x00;
+    ss600mp_cfg_string(image, SS600MP_CFG_SBUS_PROBE, "f0123");
+    image[SS600MP_CFG_SCSI_ID] = 7;
+    image[SS600MP_CFG_SELFTEST] = 1;
+    image[SS600MP_CFG_ROWS] = 34;
+    image[SS600MP_CFG_COLUMNS] = 80;
+    ss600mp_cfg_string(image, SS600MP_CFG_TTYA_MODE, "9600,8,n,1,-");
+    ss600mp_cfg_string(image, SS600MP_CFG_TTYB_MODE, "9600,8,n,1,-");
+    image[SS600MP_CFG_TTYA_CD] = 0xff;
+    image[SS600MP_CFG_TTYB_CD] = 0xff;
+    ss600mp_cfg_string(image, SS600MP_CFG_INPUT, "keyboard");
+    ss600mp_cfg_string(image, SS600MP_CFG_OUTPUT, "screen");
+
+    for (i = SS600MP_CFG_START; i < SS600MP_CFG_END; i++) {
+        sum ^= image[i];
+    }
+    image[SS600MP_CFG_CKSUM] = sum;
+}
+
 static void nvram_init(Nvram *nvram, uint8_t *macaddr,
                        const char *cmdline, const char *boot_devices,
                        ram_addr_t RAM_size, uint32_t kernel_size,
                        int width, int height, int depth,
-                       int nvram_machine_id, const char *arch)
+                       int nvram_machine_id, const char *arch,
+                       bool prom_config)
 {
     unsigned int i, start;
     int sysp_end;
@@ -169,20 +267,31 @@ static void nvram_init(Nvram *nvram, uint8_t *macaddr,
      * or OpenBIOS's variables. Leave it, and write only the IDPROM, the
      * machine's identity, which comes from the command line (machine type,
      * MAC address) on every start. With -prom-env the OpenBIOS partitions
-     * are written on every start too, as without an image.
+     * are written on every start too, as without an image (not for the
+     * SS-600MP's own PROM, whose configuration is never OpenBIOS's).
      */
     start = 0;
-    if (m48t59_nvram_restored(nvram) && nb_prom_envs == 0) {
+    if (m48t59_nvram_restored(nvram) && (nb_prom_envs == 0 || prom_config)) {
         start = 0x1fd8;
     }
 
     memset(image, '\0', sizeof(image));
 
-    /* OpenBIOS nvram variables partition */
-    sysp_end = chrp_nvram_create_system_partition(image, 0, 0x1fd0, "system");
+    if (prom_config) {
+        if (nb_prom_envs > 0) {
+            warn_report("-prom-env is for OpenBIOS: the SS-600MP boot PROM "
+                        "keeps its own configuration in the NVRAM");
+        }
+        ss600mp_prom_config(image);
+    } else {
+        /* OpenBIOS nvram variables partition */
+        sysp_end = chrp_nvram_create_system_partition(image, 0, 0x1fd0,
+                                                      "system");
 
-    /* Free space partition */
-    chrp_nvram_create_free_partition(&image[sysp_end], 0x1fd0 - sysp_end);
+        /* Free space partition */
+        chrp_nvram_create_free_partition(&image[sysp_end],
+                                         0x1fd0 - sysp_end);
+    }
 
     Sun_init_header((struct Sun_nvram *)&image[0x1fd8], macaddr,
                     nvram_machine_id);
@@ -297,13 +406,27 @@ static unsigned long sun4m_load_kernel(const char *kernel_filename,
     return kernel_size;
 }
 
-static void *iommu_init(hwaddr addr, uint32_t version, qemu_irq irq)
+static void *iommu_init(hwaddr addr, uint32_t version, uint32_t base_mask,
+                        uint32_t sbcfg_mask, uint32_t tlb_data_mask,
+                        bool enable_bit, qemu_irq irq)
 {
     DeviceState *dev;
     SysBusDevice *s;
 
     dev = qdev_new(TYPE_SUN4M_IOMMU);
     qdev_prop_set_uint32(dev, "version", version);
+    if (base_mask) {
+        qdev_prop_set_uint32(dev, "base-mask", base_mask);
+    }
+    if (sbcfg_mask) {
+        qdev_prop_set_uint32(dev, "sbcfg-mask", sbcfg_mask);
+    }
+    if (tlb_data_mask) {
+        qdev_prop_set_uint32(dev, "tlb-data-mask", tlb_data_mask);
+    }
+    if (enable_bit) {
+        qdev_prop_set_bit(dev, "enable-bit", true);
+    }
     s = SYS_BUS_DEVICE(dev);
     sysbus_realize_and_unref(s, &error_fatal);
     sysbus_connect_irq(s, 0, irq);
@@ -315,6 +438,9 @@ static void *iommu_init(hwaddr addr, uint32_t version, qemu_irq irq)
 static void *sparc32_dma_init(hwaddr dma_base,
                               hwaddr esp_base, qemu_irq espdma_irq,
                               hwaddr le_base, qemu_irq ledma_irq,
+                              hwaddr lebuffer_base, uint32_t le_rap_mask,
+                              bool le_am7990, bool esp_dma_esc,
+                              uint8_t esp_cfg2_mask, bool esp_cdb_lun,
                               MACAddr *mac)
 {
     DeviceState *dma;
@@ -344,7 +470,28 @@ static void *sparc32_dma_init(hwaddr dma_base,
         qdev_prop_set_macaddr(DEVICE(lance), "mac", mac->a);
     }
 
+    if (lebuffer_base) {
+        qdev_prop_set_uint32(dma, "lebuffer-size", SUN4M_LEBUFFER_SIZE);
+    }
+    if (le_rap_mask) {
+        qdev_prop_set_uint32(DEVICE(lance), "rap-mask", le_rap_mask);
+    }
+    if (le_am7990) {
+        qdev_prop_set_bit(DEVICE(lance), "am7990", true);
+    }
+    if (esp_dma_esc) {
+        qdev_prop_set_bit(DEVICE(espdma), "esc", true);
+    }
+    if (esp_cfg2_mask) {
+        qdev_prop_set_uint8(DEVICE(esp), "cfg2-mask", esp_cfg2_mask);
+    }
+    if (esp_cdb_lun) {
+        qdev_prop_set_bit(DEVICE(esp), "cdb-lun", true);
+    }
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dma), &error_fatal);
+    if (lebuffer_base) {
+        sysbus_mmio_map(SYS_BUS_DEVICE(dma), 1, lebuffer_base);
+    }
 
     sysbus_connect_irq(SYS_BUS_DEVICE(espdma), 0, espdma_irq);
 
@@ -352,7 +499,12 @@ static void *sparc32_dma_init(hwaddr dma_base,
 
     sysbus_mmio_map(SYS_BUS_DEVICE(dma), 0, dma_base);
 
-    sysbus_mmio_map(SYS_BUS_DEVICE(esp), 0, esp_base);
+    if (esp_dma_esc) {
+        /* the ESP's registers are reached through the ESC */
+        sysbus_mmio_map(SYS_BUS_DEVICE(espdma), 1, esp_base);
+    } else {
+        sysbus_mmio_map(SYS_BUS_DEVICE(esp), 0, esp_base);
+    }
     scsi_bus_legacy_handle_cmdline(&esp->esp.bus);
 
     sysbus_mmio_map(SYS_BUS_DEVICE(lance), 0, le_base);
@@ -643,6 +795,178 @@ struct AFXState {
     MemoryRegion mem;
 };
 
+/*
+ * The SPARCserver 600MP's VMEbus interface registers: control, AFAR and
+ * AFSR (NetBSD's vmereg.h). The control register keeps its four enable
+ * bits: I/O cache, VME slave, loopback and VMEbus reset (bits 31-28);
+ * its implementation number (bits 3-0) reads 0. The boot PROM writes a
+ * walking one and all ones to it and wants these bits back. There is no
+ * VMEbus or I/O cache behind them; the fault registers read 0 and the
+ * rest of the page is ignored, as before.
+ *
+ * The I/O cache's tags and data, 64 KB below the registers (SunOS's
+ * sun4m iocache.h): 1024 lines of 32 bytes, a tag per line at its line
+ * offset in the first 32 KB (bits 31-20: the address tag and the line's
+ * valid and writable bits), the data in the next 32 KB. The boot PROM
+ * writes and reads back both; they are storage, no cache acts on them.
+ */
+#define TYPE_SUN4M_VME "sun4m-vme"
+OBJECT_DECLARE_SIMPLE_TYPE(Sun4mVMEState, SUN4M_VME)
+
+#define VME_REGS_SIZE   0x1000
+#define VME_CR          0x0
+#define VME_CR_MASK     0xf0000000
+
+#define VME_IOC_SIZE        0x10000     /* MMIO region 1, the tags and data */
+#define VME_IOC_LINES       0x400
+#define VME_IOC_LINE_SHIFT  5
+#define VME_IOC_DATA        0x8000
+#define VME_IOC_TAG_MASK    0xfff00000
+
+struct Sun4mVMEState {
+    SysBusDevice parent_obj;
+
+    MemoryRegion iomem;
+    MemoryRegion ioc;
+    uint32_t cr;
+    uint32_t ioc_tags[VME_IOC_LINES];
+    uint32_t ioc_data[VME_IOC_DATA / 4];
+};
+
+static uint64_t sun4m_vme_read(void *opaque, hwaddr addr, unsigned size)
+{
+    Sun4mVMEState *s = opaque;
+
+    return addr == VME_CR ? s->cr : 0;
+}
+
+static void sun4m_vme_write(void *opaque, hwaddr addr, uint64_t val,
+                            unsigned size)
+{
+    Sun4mVMEState *s = opaque;
+
+    if (addr == VME_CR) {
+        s->cr = val & VME_CR_MASK;
+    }
+}
+
+static const MemoryRegionOps sun4m_vme_ops = {
+    .read = sun4m_vme_read,
+    .write = sun4m_vme_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid = {
+        .min_access_size = 1,
+        .max_access_size = 8,
+    },
+    .impl = {
+        .min_access_size = 4,
+        .max_access_size = 4,
+    },
+};
+
+static uint64_t sun4m_vme_ioc_read(void *opaque, hwaddr addr, unsigned size)
+{
+    Sun4mVMEState *s = opaque;
+
+    if (addr >= VME_IOC_DATA) {
+        return s->ioc_data[(addr - VME_IOC_DATA) >> 2];
+    }
+    return s->ioc_tags[addr >> VME_IOC_LINE_SHIFT];
+}
+
+static void sun4m_vme_ioc_write(void *opaque, hwaddr addr, uint64_t val,
+                                unsigned size)
+{
+    Sun4mVMEState *s = opaque;
+
+    if (addr >= VME_IOC_DATA) {
+        s->ioc_data[(addr - VME_IOC_DATA) >> 2] = val;
+    } else {
+        s->ioc_tags[addr >> VME_IOC_LINE_SHIFT] = val & VME_IOC_TAG_MASK;
+    }
+}
+
+static const MemoryRegionOps sun4m_vme_ioc_ops = {
+    .read = sun4m_vme_ioc_read,
+    .write = sun4m_vme_ioc_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid = {
+        .min_access_size = 1,
+        .max_access_size = 8,
+    },
+    .impl = {
+        .min_access_size = 4,
+        .max_access_size = 4,
+    },
+};
+
+static void sun4m_vme_reset(DeviceState *d)
+{
+    SUN4M_VME(d)->cr = 0;
+}
+
+static void sun4m_vme_init(Object *obj)
+{
+    Sun4mVMEState *s = SUN4M_VME(obj);
+
+    memory_region_init_io(&s->iomem, obj, &sun4m_vme_ops, s, "sun-vme",
+                          VME_REGS_SIZE);
+    sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->iomem);
+    memory_region_init_io(&s->ioc, obj, &sun4m_vme_ioc_ops, s, "sun-vme-ioc",
+                          VME_IOC_SIZE);
+    sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->ioc);
+}
+
+static bool sun4m_vme_ioc_needed(void *opaque)
+{
+    Sun4mVMEState *s = opaque;
+
+    return !buffer_is_zero(s->ioc_tags, sizeof(s->ioc_tags)) ||
+           !buffer_is_zero(s->ioc_data, sizeof(s->ioc_data));
+}
+
+static const VMStateDescription vmstate_sun4m_vme_ioc = {
+    .name = TYPE_SUN4M_VME "/ioc",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = sun4m_vme_ioc_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32_ARRAY(ioc_tags, Sun4mVMEState, VME_IOC_LINES),
+        VMSTATE_UINT32_ARRAY(ioc_data, Sun4mVMEState, VME_IOC_DATA / 4),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static const VMStateDescription vmstate_sun4m_vme = {
+    .name = TYPE_SUN4M_VME,
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32(cr, Sun4mVMEState),
+        VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_sun4m_vme_ioc,
+        NULL
+    }
+};
+
+static void sun4m_vme_class_init(ObjectClass *oc, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(oc);
+
+    device_class_set_legacy_reset(dc, sun4m_vme_reset);
+    dc->vmsd = &vmstate_sun4m_vme;
+}
+
+static const TypeInfo sun4m_vme_info = {
+    .name          = TYPE_SUN4M_VME,
+    .parent        = TYPE_SYS_BUS_DEVICE,
+    .instance_size = sizeof(Sun4mVMEState),
+    .instance_init = sun4m_vme_init,
+    .class_init    = sun4m_vme_class_init,
+};
+
 /* SS-5 TCX AFX register */
 static void afx_init(hwaddr addr)
 {
@@ -872,8 +1196,23 @@ static void sun4m_set_solaris_smp_idle(Object *obj, bool value, Error **errp)
     sun4m_solaris_smp_idle = value;
 }
 
+/*
+ * On the SS-600MP a CPU store to the SBus that the SBus answers with an error
+ * acknowledge comes back as an M-to-S write error in the IOMMU's AFSR and
+ * AFAR, with an interrupt; the CPU reports nothing itself.
+ */
+static bool sun4m_cpu_store_error(void *opaque, hwaddr addr, unsigned size,
+                                  unsigned mid, bool supervisor)
+{
+    if ((addr >> 32) != 0xe) {
+        return false;
+    }
+    sun4m_iommu_cpu_write_error(opaque, addr, size, mid, supervisor);
+    return true;
+}
+
 static DeviceState *cpu_devinit(const char *cpu_type, unsigned int id,
-                                uint64_t prom_addr)
+                                uint64_t prom_addr, bool buserr_trap)
 {
     SPARCCPU *cpu;
     CPUSPARCState *env;
@@ -886,6 +1225,10 @@ static DeviceState *cpu_devinit(const char *cpu_type, unsigned int id,
     qemu_register_reset(sun4m_cpu_reset, cpu);
     object_property_set_bool(OBJECT(cpu), "start-powered-off", id != 0,
                              &error_abort);
+    if (buserr_trap) {
+        object_property_set_bool(OBJECT(cpu), "buserr-trap", true,
+                                 &error_abort);
+    }
     qdev_init_gpio_in_named(cpudev, cpu_set_irq, "pil", MAX_PILS);
     qdev_realize_and_unref(cpudev, NULL, &error_fatal);
     cpu_sparc_set_id(env, id);
@@ -971,6 +1314,100 @@ static const MemoryRegionOps dbri_prom_ops = {
         .max_access_size = 4,
     },
 };
+
+/*
+ * A SuperSPARC module with an MXCC answers in its MBus module space too:
+ * module ID n has the 16 MB at 0xf.f000_0000 + (n << 24), and the MXCC's
+ * registers, which its CPU reaches through ASI 2 at 0x01c0_0000, are at
+ * offset 0x00c0_0000 there. SunOS's sun4m mmu.h has the control register
+ * at ASI 2 0x01c0_0a04 (MXCC_CNTL) and the error register at 0x01c0_0e00
+ * (MXCC_ERROR). The SS-600MP's boot PROM reads and writes the control
+ * register of the module it runs on at 0xf.f8c0_0a04 through the MMU
+ * bypass ASI. This is the state ASI 2 reaches: the control, error,
+ * module reset and port address registers; the rest reads 0.
+ */
+#define MXCC_MBUS_BASE      0xff0000000ULL
+#define MXCC_MBUS_OFFSET    0x00c00000
+#define MXCC_MBUS_SIZE      0x1000
+
+static uint64_t *mxcc_mbus_reg(CPUSPARCState *env, hwaddr addr)
+{
+    switch (addr & ~7) {
+    case 0xa00:     /* control */
+        return &env->mxccregs[3];
+    case 0xc00:     /* module reset */
+        return &env->mxccregs[5];
+    case 0xe00:     /* error */
+        return &env->mxccregs[6];
+    case 0xf00:     /* MBus port address */
+        return &env->mxccregs[7];
+    default:
+        return NULL;
+    }
+}
+
+static uint64_t mxcc_mbus_read(void *opaque, hwaddr addr, unsigned size)
+{
+    CPUSPARCState *env = &SPARC_CPU(opaque)->env;
+    uint64_t *reg = mxcc_mbus_reg(env, addr);
+    uint64_t val = 0;
+
+    if (!reg) {
+        qemu_log_mask(LOG_UNIMP, "mxcc-mbus: read of unimplemented "
+                      "register 0x%" HWADDR_PRIx "\n", addr);
+    } else if (size == 8) {
+        val = *reg;
+    } else {
+        val = extract64(*reg, (addr & 4) ? 0 : 32, 32);
+    }
+    trace_sun4m_mxcc_mbus_read(addr, size, val);
+    return val;
+}
+
+static void mxcc_mbus_write(void *opaque, hwaddr addr, uint64_t val,
+                            unsigned size)
+{
+    CPUSPARCState *env = &SPARC_CPU(opaque)->env;
+    uint64_t *reg = mxcc_mbus_reg(env, addr);
+    uint64_t mask = size == 8 ? ~0ULL :
+                    (addr & 4) ? 0xffffffffULL : 0xffffffff00000000ULL;
+
+    trace_sun4m_mxcc_mbus_write(addr, size, val);
+    if (size == 4 && !(addr & 4)) {
+        val <<= 32;
+    }
+    if (!reg || reg == &env->mxccregs[5]) {
+        qemu_log_mask(LOG_UNIMP, "mxcc-mbus: write of unimplemented "
+                      "register 0x%" HWADDR_PRIx "\n", addr);
+    } else if (reg == &env->mxccregs[6]) {
+        /* writing a 1 clears an error bit, as through ASI 2 */
+        *reg &= ~(val & mask);
+    } else {
+        *reg = (*reg & ~mask) | (val & mask);
+    }
+}
+
+static const MemoryRegionOps mxcc_mbus_ops = {
+    .read = mxcc_mbus_read,
+    .write = mxcc_mbus_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid = {
+        .min_access_size = 4,
+        .max_access_size = 8,
+    },
+};
+
+static void mxcc_mbus_init(SPARCCPU *cpu)
+{
+    CPUSPARCState *env = &cpu->env;
+    MemoryRegion *mr = g_new(MemoryRegion, 1);
+    unsigned int mid = (env->mxccregs[7] >> 24) & 0xf;
+
+    memory_region_init_io(mr, OBJECT(cpu), &mxcc_mbus_ops, cpu, "mxcc-mbus",
+                          MXCC_MBUS_SIZE);
+    memory_region_add_subregion(get_system_memory(), MXCC_MBUS_BASE +
+                                ((hwaddr)mid << 24) + MXCC_MBUS_OFFSET, mr);
+}
 
 static void dummy_fdc_tc(void *opaque, int irq, int level)
 {
@@ -1062,7 +1499,8 @@ static void sun4m_hw_init(MachineState *machine)
 
     /* init CPUs */
     for(i = 0; i < smp_cpus; i++) {
-        cpus[i] = cpu_devinit(machine->cpu_type, i, hwdef->slavio_base);
+        cpus[i] = cpu_devinit(machine->cpu_type, i, hwdef->slavio_base,
+                              hwdef->sbus_bus_errors);
         /* With more CPUs, one gives another work without an interrupt */
         SPARC_CPU(cpus[i])->env.sunos_idle = sun4m_sunos_idle && smp_cpus == 1;
         SPARC_CPU(cpus[i])->env.solaris_idle = sun4m_solaris_idle &&
@@ -1070,6 +1508,9 @@ static void sun4m_hw_init(MachineState *machine)
         /* That loop wakes a CPU when another queues work for it */
         SPARC_CPU(cpus[i])->env.solaris_idle_mp = sun4m_solaris_smp_idle &&
                                                   smp_cpus > 1;
+        if (hwdef->mbus_mxcc && SPARC_CPU(cpus[i])->env.def.mxcc_version) {
+            mxcc_mbus_init(SPARC_CPU(cpus[i]));
+        }
     }
 
     /* Create and map RAM frontend */
@@ -1108,9 +1549,18 @@ static void sun4m_hw_init(MachineState *machine)
     }
 
     iommu = iommu_init(hwdef->iommu_base, hwdef->iommu_version,
+                       hwdef->iommu_base_mask, hwdef->iommu_sbcfg_mask,
+                       hwdef->iommu_tlb_data_mask, hwdef->iommu_enable_bit,
                        slavio_irq[30]);
     sun4m_iommu_dev = iommu;
     memcpy(sun4m_slavio_irq, slavio_irq, sizeof(slavio_irq));
+
+    if (hwdef->sbus_bus_errors) {
+        for (i = 0; i < smp_cpus; i++) {
+            SPARC_CPU(cpus[i])->store_error = sun4m_cpu_store_error;
+            SPARC_CPU(cpus[i])->store_error_opaque = iommu;
+        }
+    }
 
     if (hwdef->iommu_pad_base) {
         /* On the real hardware (SS-5, LX) the MMU is not padded, but aliased.
@@ -1123,7 +1573,10 @@ static void sun4m_hw_init(MachineState *machine)
 
     sparc32_dma_init(hwdef->dma_base,
                      hwdef->esp_base, slavio_irq[18],
-                     hwdef->le_base, slavio_irq[16], &hostid);
+                     hwdef->le_base, slavio_irq[16],
+                     hwdef->lebuffer_base, hwdef->le_rap_mask,
+                     hwdef->le_am7990, hwdef->esp_dma_esc,
+                     hwdef->esp_cfg2_mask, hwdef->esp_cdb_lun, &hostid);
 
     /* SBus level 5 is shared by the framebuffer and the audio chip */
     sbus5_orgate = qdev_new(TYPE_OR_IRQ);
@@ -1435,6 +1888,25 @@ static void sun4m_hw_init(MachineState *machine)
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     }
 
+    if (hwdef->amd_audio_base) {
+        create_unimplemented_device("sun-audio", hwdef->amd_audio_base, 8);
+    }
+
+    if (hwdef->vme_base) {
+        /*
+         * The SPARCserver 600MP's VMEbus interface registers (control,
+         * AFSR, AFAR), which SunOS 4.1.2 sets up through the MMU bypass
+         * before its banner. No VMEbus model: the control register keeps
+         * its enable bits (TYPE_SUN4M_VME), the VMEbus spaces themselves
+         * stay empty, so the kernel's probes for VME devices find none.
+         * The I/O cache's tags and data are 64 KB below the registers.
+         */
+        SysBusDevice *vme = SYS_BUS_DEVICE(
+            sysbus_create_simple(TYPE_SUN4M_VME, hwdef->vme_base, NULL));
+
+        sysbus_mmio_map(vme, 1, hwdef->vme_base - VME_IOC_SIZE);
+    }
+
     if (hwdef->bpp_base) {
         /* parallel port */
         sysbus_create_simple("sun-bpp", hwdef->bpp_base, NULL);
@@ -1445,10 +1917,21 @@ static void sun4m_hw_init(MachineState *machine)
                                     machine->initrd_filename,
                                     machine->ram_size, &initrd_size);
 
-    nvram_init(nvram, hostid.a, machine->kernel_cmdline,
-               machine->boot_config.order, machine->ram_size, kernel_size,
-               graphic_width, graphic_height, graphic_depth,
-               hwdef->nvram_machine_id, "Sun4m");
+    {
+        g_autofree char *prom = g_path_get_basename(machine->firmware ?:
+                                                    PROM_FILENAME);
+
+        /*
+         * Sun's own PROM on the SS-600MP gets a configuration area it
+         * accepts; OpenBIOS, and the Sun PROMs of the other machines, get
+         * OpenBIOS's partitions as before.
+         */
+        nvram_init(nvram, hostid.a, machine->kernel_cmdline,
+                   machine->boot_config.order, machine->ram_size, kernel_size,
+                   graphic_width, graphic_height, graphic_depth,
+                   hwdef->nvram_machine_id, "Sun4m",
+                   hwdef->prom_config && !g_str_has_prefix(prom, "openbios"));
+    }
 
     if (hwdef->ecc_base) {
         uint32_t ecc_version = hwdef->ecc_version;
@@ -1749,6 +2232,22 @@ static void ss600mp_class_init(ObjectClass *oc, const void *data)
         .aux2_base    = 0xff1a01000ULL, /* XXX should not exist */
         .ecc_base     = 0xf00000000ULL,
         .ecc_version  = 0x00000000, /* version 0, implementation 0 */
+        .vme_base     = 0xfdf010000ULL,
+        .lebuffer_base = 0xef0040000ULL,
+        /*
+         * Its boot PROM has an "audio" node at obio 0x500000 (an AMD
+         * 79C30, eight byte registers), and SunOS 4.1.2's audio driver
+         * attaches to it and writes the chip's registers; QEMU has no
+         * model of the chip. OpenBIOS makes no such node.
+         */
+        .amd_audio_base = 0xff1500000ULL,
+        /*
+         * Its boot PROM finds OpenBIOS's NVRAM layout invalid, sets
+         * diag-switch? and boots from the network forever: with that PROM
+         * (any firmware but OpenBIOS) a blank NVRAM gets the PROM's own
+         * configuration area instead.
+         */
+        .prom_config = true,
         .nvram_machine_id = 0x71,
         .machine_id = ss600mp_id,
         /*
@@ -1757,7 +2256,82 @@ static void ss600mp_class_init(ObjectClass *oc, const void *data)
          * where a read takes longer than the 500 ns tick.
          */
         .timer_read_ahead = true,
+        /*
+         * Its boot PROM reads and writes the offsets of the lance's page
+         * the lance doesn't decode and wants each load to trap with a bus
+         * error in the SFSR, with the MMU off and through the MMU bypass
+         * ASIs, and each store to come back as an M-to-S write error in
+         * the IOMMU's AFSR and AFAR with a level 15 interrupt.
+         */
+        .sbus_bus_errors = true,
         .iommu_version = 0x01000000,
+        /*
+         * Its IOMMU keeps all of the page table base address (bits 31-10,
+         * physical address bits 35-14, NetBSD's IOMMU_BAR_IBA) and bits
+         * 17-15 and 3-0 of each SBus slot's configuration register. The
+         * boot PROM writes 0x5a5a5a5a and 0xa5a5a5a5 to them and wants
+         * these bits back; the default masks are the microSPARC-II's (a
+         * 31-bit physical address) and the bits Linux names (SA30, BA8,
+         * bypass). Nothing in QEMU acts on bits 17, 15 and 3 of the slot
+         * registers.
+         */
+        .iommu_base_mask = 0xfffffc00,
+        .iommu_sbcfg_mask = 0x0003800f,
+        .iommu_tlb_data_mask = 0xffffff86,
+        /*
+         * Its boot PROM's ESP DMA read test turns the IOMMU off and gives
+         * the ESC physical addresses. The other machines translate
+         * whatever the enable bit says (their firmware and OSes turn the
+         * IOMMU on before any DVMA).
+         */
+        .iommu_enable_bit = true,
+        /*
+         * Its lance's register address port keeps bits 1-0, as on the
+         * Am7990 (CSR0-CSR3): the boot PROM writes a walking one to it and
+         * wants them back. The other machines keep the PCnet core's 7 bits
+         * (the drivers select only CSR0-CSR3 either way).
+         */
+        .le_rap_mask = 0x3,
+        /*
+         * Its boot PROM's lance loopback test leaves garbage in the
+         * receive descriptor's message count word and gives a 40-byte
+         * buffer for a 32-byte frame: the lance receives as the Am7990,
+         * which ignores that word and doesn't pad a loopback frame. The
+         * other machines keep QEMU's receive path: with it the SS-5 and
+         * SS-20 PROMs' loopback test fails, so with a blank NVRAM their
+         * default network boot gives up and they reach "ok".
+         */
+        .le_am7990 = true,
+        /*
+         * Its on-board SCSI DMA is the ESC gate array (device ID 4, as
+         * SunOS's esp driver knows it), not the DMA2: the boot PROM
+         * writes a walking one to its registers, wants the ESC's bits
+         * back, and wants a byte, halfword or doubleword access to trap
+         * and set the slave size error bit.
+         */
+        .esp_dma_esc = true,
+        /*
+         * Its ESP doesn't keep bit 5 of configuration register 2: the
+         * boot PROM writes a walking one and all ones to it and wants each
+         * back without that bit. SunOS's esp driver tells the chips apart
+         * by bits 3-0 of that register and by configuration register 3,
+         * so it sees the same chip as before. The other machines keep all
+         * eight bits.
+         */
+        .esp_cfg2_mask = 0xdf,
+        /*
+         * Its boot PROM's probe-scsi selects each target without ATN, so
+         * without an IDENTIFY message, and asks each LUN with an INQUIRY
+         * that has the LUN in its CDB. The other machines keep the LUN
+         * of the last IDENTIFY, as before.
+         */
+        .esp_cdb_lun = true,
+        /*
+         * Its boot PROM reads and writes the MXCC control register of the
+         * module it runs on through the module's MBus space. The other
+         * machines' boot PROMs and OSes use ASI 2 only.
+         */
+        .mbus_mxcc = true,
         .max_mem = 0xf00000000ULL,
     };
 
@@ -2050,6 +2624,7 @@ static void sun4m_register_types(void)
 {
     type_register_static(&idreg_info);
     type_register_static(&afx_info);
+    type_register_static(&sun4m_vme_info);
     type_register_static(&prom_info);
     type_register_static(&ram_info);
 }

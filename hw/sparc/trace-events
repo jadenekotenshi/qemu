@@ -3,6 +3,8 @@
 # sun4m.c
 sun4m_cpu_set_irq_raise(int level) "Raise CPU IRQ %d"
 sun4m_cpu_set_irq_lower(int level) "Lower CPU IRQ %d"
+sun4m_mxcc_mbus_read(uint64_t addr, unsigned size, uint64_t val) "MXCC reg[0x%"PRIx64"] size %u read 0x%"PRIx64
+sun4m_mxcc_mbus_write(uint64_t addr, unsigned size, uint64_t val) "MXCC reg[0x%"PRIx64"] size %u write 0x%"PRIx64
 
 
 # sun4m_iommu.c
@@ -14,6 +16,8 @@ sun4m_iommu_mem_writel_pgflush(uint32_t val) "page flush 0x%x"
 sun4m_iommu_page_get_flags(uint64_t pa, uint64_t iopte, uint32_t ret) "get flags addr 0x%"PRIx64" => pte 0x%"PRIx64", *pte = 0x%x"
 sun4m_iommu_translate_pa(uint64_t addr, uint64_t pa, uint32_t iopte) "xlate dva 0x%"PRIx64" => pa 0x%"PRIx64" iopte = 0x%x"
 sun4m_iommu_bad_addr(uint64_t addr) "bad addr 0x%"PRIx64
+sun4m_iommu_bypass(uint64_t addr) "untranslated DVMA 0x%"PRIx64
+sun4m_iommu_cpu_write_error(uint64_t addr, unsigned size, uint32_t afsr) "cpu write error at 0x%"PRIx64" size %u, afsr 0x%x"
 
 # leon3.c
 leon3_set_irq(int intno) "Set CPU IRQ %d"

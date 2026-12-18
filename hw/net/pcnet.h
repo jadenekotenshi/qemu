@@ -94,6 +94,13 @@ struct PCNetState_st {
     struct _eeprom_t *eeprom;
     uint16_t mii_cas, mii_addr;
     uint16_t phy[32];
+    /*
+     * Receive as the Am7990 (the sysbus lance's am7990 property): it
+     * doesn't check the reserved bits of a receive descriptor's message
+     * count word, which it writes itself, and in loopback it receives a
+     * frame at the length it sent it.
+     */
+    bool am7990;
 };
 
 void pcnet_h_reset(void *opaque);

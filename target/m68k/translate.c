@@ -1813,6 +1813,71 @@ DISAS_INSN(sbcd_mem)
     bcd_flags(dest);
 }
 
+/*
+ * PACK and UNPK convert between a packed byte and two unpacked bytes.
+ * The immediate is added before packing, or after unpacking.
+ * Neither instruction changes the condition codes.
+ */
+DISAS_INSN(pack)
+{
+    uint16_t adj = read_im16(env, s);
+    TCGv src, high, low, result = tcg_temp_new();
+
+    if (insn & 8) {
+        /* Read the low byte first, with two separate predecrements. */
+        low = gen_ea_mode(env, s, 4, REG(insn, 0), OS_BYTE,
+                          NULL_QREG, NULL, EA_LOADU, IS_USER(s));
+        high = gen_ea_mode(env, s, 4, REG(insn, 0), OS_BYTE,
+                           NULL_QREG, NULL, EA_LOADU, IS_USER(s));
+        src = tcg_temp_new();
+        tcg_gen_deposit_i32(src, low, high, 8, 8);
+    } else {
+        src = gen_extend(s, DREG(insn, 0), OS_WORD, 0);
+    }
+
+    tcg_gen_addi_i32(result, src, adj);
+    high = tcg_temp_new();
+    tcg_gen_extract_i32(high, result, 8, 4);
+    tcg_gen_andi_i32(result, result, 0xf);
+    tcg_gen_deposit_i32(result, result, high, 4, 4);
+
+    if (insn & 8) {
+        gen_ea_mode(env, s, 4, REG(insn, 9), OS_BYTE, result,
+                    NULL, EA_STORE, IS_USER(s));
+    } else {
+        gen_partset_reg(OS_BYTE, DREG(insn, 9), result);
+    }
+}
+
+DISAS_INSN(unpk)
+{
+    uint16_t adj = read_im16(env, s);
+    TCGv src, high = tcg_temp_new(), result = tcg_temp_new();
+
+    if (insn & 8) {
+        src = gen_ea_mode(env, s, 4, REG(insn, 0), OS_BYTE,
+                          NULL_QREG, NULL, EA_LOADU, IS_USER(s));
+    } else {
+        src = gen_extend(s, DREG(insn, 0), OS_BYTE, 0);
+    }
+
+    tcg_gen_extract_i32(high, src, 4, 4);
+    tcg_gen_andi_i32(result, src, 0xf);
+    tcg_gen_deposit_i32(result, result, high, 8, 8);
+    tcg_gen_addi_i32(result, result, adj);
+
+    if (insn & 8) {
+        /* Low byte first; byte addressing also handles the A7 stride. */
+        gen_ea_mode(env, s, 4, REG(insn, 9), OS_BYTE, result,
+                    NULL, EA_STORE, IS_USER(s));
+        tcg_gen_shri_i32(high, result, 8);
+        gen_ea_mode(env, s, 4, REG(insn, 9), OS_BYTE, high,
+                    NULL, EA_STORE, IS_USER(s));
+    } else {
+        gen_partset_reg(OS_WORD, DREG(insn, 9), result);
+    }
+}
+
 DISAS_INSN(nbcd)
 {
     TCGv src, dest;
@@ -6199,6 +6264,17 @@ void register_m68k_insns (CPUM68KState *env)
     BASE(divw,      80c0, f0c0);
     INSN(sbcd_reg,  8100, f1f8, M68K);
     INSN(sbcd_mem,  8108, f1f8, M68K);
+    /* Do not let these encodings fall through to OR. */
+    INSN(undef,     8140, f1f0, M68K);
+    INSN(undef,     8180, f1f0, M68K);
+    INSN(pack,      8140, f1f0, M68020);
+    INSN(unpk,      8180, f1f0, M68020);
+    INSN(pack,      8140, f1f0, M68030);
+    INSN(unpk,      8180, f1f0, M68030);
+    INSN(pack,      8140, f1f0, M68040);
+    INSN(unpk,      8180, f1f0, M68040);
+    INSN(pack,      8140, f1f0, M68060);
+    INSN(unpk,      8180, f1f0, M68060);
     BASE(addsub,    9000, f000);
     INSN(undef,     90c0, f0c0, CF_ISA_A);
     INSN(subx_reg,  9180, f1f8, CF_ISA_A);

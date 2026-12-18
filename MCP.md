@@ -174,7 +174,7 @@ Use these:
 | Run a command in the guest, get its output and exit status | `serial-run` (log in on a serial port first) |
 | Type into a serial console | `serial-write` (old Unix wants `\r`) |
 | Wait for serial text | `serial-expect` |
-| Read what a serial port printed | `serial-read` |
+| Read what a serial port printed | `serial-read`; its last lines (a log `tail -f` still writes): `serial-read` with `tail` |
 | Log in over the network, when the console is the screen | `serial-connect`, then the serial tools on the port it names |
 | Wait for the screen | `wait-screen` |
 | Wait for words on a text screen (a BIOS, a boot menu) | `wait-screen` until `text`, or a key's `then` with `wait: text` |
@@ -205,7 +205,9 @@ Use these:
   itself (terminal type VT100, and binary when the server asks, as
   QEMU's `-serial telnet:` does), so the guest's telnetd needs no setup.
   When the guest ends the session, the serial tools say so at once;
-  `serial-connect` again opens a new one on the same port name.
+  `serial-connect` again opens a new one on the same port name. After a
+  guest reset the old session is dead, though nothing says so with user
+  networking: `serial-connect` then closes it and opens a new one.
   `vm-wait` until `port` answers the options the same way, so `expect`
   `login:` on that port waits for the guest's login banner.
 - **A login in one call:** `steps` with this list types the user name,

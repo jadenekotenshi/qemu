@@ -383,6 +383,7 @@ static void dev_idd(HP300HIState *s, HILDev *d)
         mlc_hil_write(s, id | 0x12);    /* two axes */
         mlc_hil_write(s, id | 0xc2);    /* resolution */
         mlc_hil_write(s, id | 0x1e);
+        mlc_hil_write(s, id | 0x03);    /* three buttons */
     }
 }
 
@@ -978,10 +979,10 @@ static void hi_input_event(DeviceState *dev, QemuConsole *src,
             b = 0;
             break;
         case INPUT_BUTTON_RIGHT:
-            b = 1;
+            b = 2;
             break;
         case INPUT_BUTTON_MIDDLE:
-            b = 2;
+            b = 1;
             break;
         default:
             return;

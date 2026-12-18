@@ -479,6 +479,43 @@ static void ce_draw_line(HPCatseyeState *s, int plane, int idx)
     }
 }
 
+/* Experimental patterned vector: hardware phase/count semantics TBD. */
+static void ce_draw_patterned_line(HPCatseyeState *s, int plane, int idx)
+{
+    CatseyePlane *p = &s->p[plane];
+    int x = p->wmsourcex, y = p->wmsourcey;
+    int x2 = p->wmdestx, y2 = p->wmdesty;
+    int dx = abs(x2 - x), dy = -abs(y2 - y);
+    int sx = x < x2 ? 1 : -1, sy = y < y2 ? 1 : -1;
+    int err = dx + dy;
+    /* Hypothesis: repeat field is a 4-bit up-counter preload. */
+    int repeat = 16 - ((p->linetype >> 8) & 15);
+    int bit = (p->linetype >> 4) & 15;
+    int count = (p->linetype & 15) % repeat;
+
+    for (;;) {
+        if (p->linepath & (1u << bit)) {
+            ce_draw_pixel(s, plane, idx, x, y, p->color[idx] >> 8);
+        }
+        if (++count == repeat) {
+            count = 0;
+            bit = (bit + 15) & 15;
+        }
+        if (x == x2 && y == y2) {
+            break;
+        }
+        int e2 = 2 * err;
+        if (e2 >= dy) {
+            err += dy;
+            x += sx;
+        }
+        if (e2 <= dx) {
+            err += dx;
+            y += sy;
+        }
+    }
+}
+
 /* a write to a TWM register starts the RUG on the enabled planes */
 static void ce_trigger(HPCatseyeState *s, int idx)
 {
@@ -492,6 +529,18 @@ static void ce_trigger(HPCatseyeState *s, int idx)
         }
         if ((p->vb[idx] & VB_VECTOR) && p->rugsc == 0x10) {
             ce_draw_line(s, i, idx);
+        } else if ((p->vb[idx] & VB_VECTOR) && p->rugsc == 0x50) {
+            ce_draw_patterned_line(s, i, idx);
+        } else if (p->rugsc == 0x90 && (p->vb[idx] & VB_VECTOR) &&
+                   !(p->trrctl[idx] & 0x100)) {
+            /* Experimental vector-mode solid rectangle. */
+            int xmax = MIN(p->wmdestx + p->wmwidth, CE_FB_WIDTH);
+            int ymax = MIN(p->wmdesty + p->wmheight, CE_FB_ROWS);
+            for (int y = p->wmdesty; y < ymax; y++) {
+                for (int x = p->wmdestx; x < xmax; x++) {
+                    ce_draw_pixel(s, i, idx, x, y, p->color[idx] >> 8);
+                }
+            }
         } else if (p->rugsc == 0x90) {
             moves |= 1 << i;
         } else {

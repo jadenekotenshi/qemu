@@ -2569,6 +2569,24 @@ static void test_serial_run(void)
     g_assert_cmpint(qdict_get_int(ret, "lines"), ==, 0);
     qobject_unref(rsp);
 
+    /* an escaped ";" or "&" at the end stays: it is a word, not an operator */
+    rsp = run(qts, "{'command': 'find . -exec ls {} \\\\;'}",
+              "@0__\r\n$ ", &line);
+    g_assert(g_str_has_prefix(line, "find . -exec ls {} \\; ; echo __lemu"));
+    g_free(line);
+    qobject_unref(rsp);
+    rsp = run(qts, "{'command': 'echo one \\\\&'}", "one &\r\n@0__\r\n$ ",
+              &line);
+    g_assert(g_str_has_prefix(line, "echo one \\& ; echo __lemu"));
+    g_free(line);
+    qobject_unref(rsp);
+    /* after "\\" the ";" is the operator again */
+    rsp = run(qts, "{'command': 'echo a\\\\\\\\;'}", "a\\\r\n@0__\r\n$ ",
+              &line);
+    g_assert(g_str_has_prefix(line, "echo a\\\\; echo __lemu"));
+    g_free(line);
+    qobject_unref(rsp);
+
     /* csh reads "$?__" as "is __ set?"; the agent is told to say csh */
     rsp = run(qts, "{'command': 'true'}", "@0\r\n% ", NULL);
     ret = qdict_get_qdict(rsp, "return");
@@ -2603,6 +2621,29 @@ static void test_serial_run(void)
     g_assert_cmpint(g_get_monotonic_time() - t0, >=, 80 * 1000);
     g_free(shell_answer(qts, "@0__\r\n$ "));
     qobject_unref(wait_reply(qts));
+
+    /*
+     * An old sh leaves out the rest of a line after an error in cd: its
+     * prompt comes back with no end marker, and that ends the command
+     */
+    uart_puts(qts, "\r\nhost # ");
+    rsp = run(qts, "{'command': 'cd /nope && ls', 'timeout-ms': 20000}",
+              "/nope: bad directory\r\nhost # ", NULL);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(qdict_get_bool(ret, "done"));
+    g_assert(!qdict_haskey(ret, "exit-status"));
+    g_assert(strstr(qdict_get_str(ret, "summary"), "back at the prompt"));
+    g_assert(g_str_has_suffix(qdict_get_str(ret, "summary"),
+                              ", 1 line:\n/nope: bad directory"));
+    qobject_unref(rsp);
+
+    /* the same prompt in the middle of the output does not end it */
+    rsp = run(qts, "{'command': 'cat f'}", "host # \r\nx\r\n@0__\r\nhost # ",
+              NULL);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert_cmpint(qdict_get_int(ret, "exit-status"), ==, 0);
+    g_assert_cmpint(qdict_get_int(ret, "lines"), ==, 2);
+    qobject_unref(rsp);
 
     /* a command that is still running at the timeout */
     rsp = run(qts, "{'command': 'sleep 99', 'timeout-ms': 300}", "", NULL);
@@ -2970,6 +3011,18 @@ static void test_serial_telnet(void)
     qdict_put_bool(args, "strip-ansi", false);
     ret = telnet_ok(qts, "serial-read", args);
     telnet_summary(ret, "line1\r\na\rb\xef\xbf\xbd" "c\r\nlogin: bye\r\n");
+
+    /* tail: the last bytes the port printed, whatever the cursor is */
+    args = telnet_args("port", "telnet0", NULL, NULL);
+    qdict_put_int(args, "max-bytes", 5);
+    qdict_put_bool(args, "tail", true);
+    qdict_put_bool(args, "strip-ansi", false);
+    ret = telnet_ok(qts, "serial-read", args);
+    telnet_summary(ret, ":\nbye\r\n");
+    args = telnet_args("port", "telnet0", NULL, NULL);
+    qdict_put_int(args, "cursor", 0);
+    qdict_put_bool(args, "tail", true);
+    telnet_error(qts, "serial-read", args, "give cursor or tail, not both");
 
     /* a new session on the same port, in binary, then closed from here */
     ret = telnet_ok(qts, "serial-connect",

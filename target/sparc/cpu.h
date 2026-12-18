@@ -787,6 +787,18 @@ struct ArchCPU {
     CPUState parent_obj;
 
     CPUSPARCState env;
+#if !defined(TARGET_SPARC64) && !defined(CONFIG_USER_ONLY)
+    /*
+     * With buserr-trap: the board's handler for a store that failed on the
+     * bus, which the board reports asynchronously (the SS-600MP's M-to-S
+     * write error), given the physical address, the size, the CPU's MBus
+     * module ID and whether it was in supervisor mode. Returns false for an
+     * address the board doesn't report on.
+     */
+    bool (*store_error)(void *opaque, hwaddr addr, unsigned size,
+                        unsigned mid, bool supervisor);
+    void *store_error_opaque;
+#endif
 };
 
 /**
