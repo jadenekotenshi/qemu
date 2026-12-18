@@ -32,7 +32,7 @@
  *   0140-0142  Am7990 LANCE: RDP, RAP (16 bit)
  *   0180-018a  Ethernet address PROM
  *   01c0       interface status (both bytes)
- *   0200-0202  Z8038 FIO
+ *   0200-0202  Z8038 FIO: FIFO, control
  *   0241/0281  DS1287 address/data (high byte)
  *   02c0       command to the R2000 side
  *   0381       LED (high byte)
@@ -159,8 +159,15 @@ struct RX2030IOPState {
     AIC6250State aic;
     bool dma_busy, dma_again;
 
-    /* Z8038 */
-    uint8_t fio_reg[64];
+    /* Z8038 FIO, port 1 side */
+    struct {
+        uint8_t cr0, cr1, cr2, cr3, isr[4], ivr, bcc, msg_out, msg_in;
+        uint8_t pm, pmask, buf;
+        uint8_t ptr;                /* register pointer */
+        bool sel;                   /* the next control write is data */
+        uint8_t fifo[128];
+        unsigned head, len;
+    } fio;
 
     /* log the first accesses to each unknown port only */
     uint8_t unknown_seen[0x400];
@@ -1138,6 +1145,258 @@ static const MemoryRegionOps cmdreg_ops = {
     .valid.max_access_size = 4,
 };
 
+/* ---- Z8038 FIO ---------------------------------------------------------- */
+
+/*
+ * The parallel port. The V50 is port 1 of the FIO: 0x200 is the FIFO,
+ * 0x202 the control port, where a write selects a register and the next
+ * write or a read reaches it. Port 2 (the printer side) is not there: the
+ * FIFO only fills, and the FIO raises no interrupts. That is enough for
+ * the power-on Parallel Port Register Test. Register behaviour as in
+ * MAME's src/devices/machine/z8038.cpp (BSD-3-Clause, Patrick Mackinlay).
+ */
+#define FIO_CR0_RESET   0x01
+#define FIO_CR0_P2M_IO  0x08
+#define FIO_CR0_MIE     0x80
+#define FIO_CR1_FBCR    0x40
+#define FIO_CR3_DIR     0x10
+#define FIO_CR3_P2DIR   0x20
+#define FIO_CR3_CLR     0x40
+#define FIO_CR3_P2CLR   0x80
+#define FIO_ISR0_MIP    0x20
+#define FIO_ISR1_PMIP   0x02
+#define FIO_ISR1_PMF    0x01
+#define FIO_ISR2_EIP    0x02
+#define FIO_ISR2_UF     0x01
+#define FIO_ISR2_OF     0x10
+#define FIO_ISR2_BCCIP  0x20
+#define FIO_ISR3_BE     0x01
+#define FIO_ISR3_EIP    0x02
+#define FIO_ISR3_BF     0x10
+#define FIO_ISR3_FIP    0x20
+
+static void fio_update(RX2030IOPState *s)
+{
+    if ((s->fio.buf & ~s->fio.pmask) == (s->fio.pm & ~s->fio.pmask)) {
+        s->fio.isr[1] |= FIO_ISR1_PMIP | FIO_ISR1_PMF;
+    } else {
+        s->fio.isr[1] &= ~FIO_ISR1_PMF;
+    }
+    if (s->fio.len == s->fio.bcc) {
+        s->fio.isr[2] |= FIO_ISR2_BCCIP;
+    }
+    if (s->fio.len == sizeof(s->fio.fifo)) {
+        s->fio.isr[3] |= FIO_ISR3_BF | FIO_ISR3_FIP;
+    }
+    if (!s->fio.len) {
+        s->fio.isr[3] |= FIO_ISR3_BE | FIO_ISR3_EIP;
+    }
+}
+
+static void fio_clear(RX2030IOPState *s)
+{
+    s->fio.head = s->fio.len = 0;
+    fio_update(s);
+}
+
+static uint8_t fio_fifo_read(RX2030IOPState *s)
+{
+    if (s->fio.len) {
+        s->fio.buf = s->fio.fifo[s->fio.head];
+        s->fio.head = (s->fio.head + 1) % sizeof(s->fio.fifo);
+        s->fio.len--;
+        fio_update(s);
+    } else {
+        s->fio.isr[2] |= FIO_ISR2_UF | FIO_ISR2_EIP;
+    }
+    return s->fio.buf;
+}
+
+static void fio_fifo_write(RX2030IOPState *s, uint8_t val)
+{
+    if (s->fio.len < sizeof(s->fio.fifo)) {
+        s->fio.buf = val;
+        s->fio.fifo[(s->fio.head + s->fio.len) % sizeof(s->fio.fifo)] = val;
+        s->fio.len++;
+        fio_update(s);
+    } else {
+        s->fio.isr[2] |= FIO_ISR2_OF | FIO_ISR2_EIP;
+    }
+}
+
+static void fio_reset(RX2030IOPState *s)
+{
+    s->fio.cr0 = FIO_CR0_RESET;
+    s->fio.cr1 = s->fio.cr2 = s->fio.cr3 = 0;
+    fio_clear(s);
+}
+
+static uint8_t fio_ctl_read(RX2030IOPState *s)
+{
+    uint8_t v = 0;
+
+    /* in the reset state only control register 0 answers */
+    if (s->fio.cr0 & FIO_CR0_RESET) {
+        return s->fio.cr0;
+    }
+    switch (s->fio.ptr) {
+    case 0:
+        v = s->fio.cr0;
+        break;
+    case 1:
+        v = s->fio.cr1;
+        break;
+    case 2 ... 5:
+        v = s->fio.isr[s->fio.ptr - 2];
+        break;
+    case 6:                                 /* no interrupt pending: code 0 */
+        v = s->fio.cr0 & FIO_CR0_MIE ? s->fio.ivr & 0xf1 : s->fio.ivr;
+        break;
+    case 7:
+        v = s->fio.len;
+        s->fio.cr1 &= ~FIO_CR1_FBCR;
+        break;
+    case 8:
+        v = s->fio.bcc;
+        break;
+    case 9:
+        v = s->fio.cr2;
+        break;
+    case 10:                                /* direction as port 1 sees it */
+        v = s->fio.cr3 & FIO_CR3_P2DIR ? s->fio.cr3 ^ FIO_CR3_DIR : s->fio.cr3;
+        break;
+    case 11:
+        v = s->fio.msg_out;
+        break;
+    case 12:
+        v = s->fio.msg_in;
+        s->fio.isr[0] &= ~FIO_ISR0_MIP;
+        break;
+    case 13:
+        v = s->fio.pm;
+        break;
+    case 14:
+        v = s->fio.pmask;
+        break;
+    case 15:
+        v = fio_fifo_read(s);
+        break;
+    }
+    s->fio.sel = false;
+    return v;
+}
+
+/* the interrupt status commands in bits 7-5 (and 3-1 for registers 1-3) */
+static uint8_t fio_isr_cmd(uint8_t isr, uint8_t cmd, uint8_t ius, uint8_t ip,
+                           uint8_t ie)
+{
+    switch (cmd) {
+    case 1:
+        return isr & ~(ius | ip);
+    case 2:
+        return isr | ius;
+    case 3:
+        return isr & ~ius;
+    case 4:
+        return isr | ip;
+    case 5:
+        return isr & ~ip;
+    case 6:
+        return isr | ie;
+    case 7:
+        return isr & ~ie;
+    }
+    return isr;
+}
+
+static void fio_cr3_write(RX2030IOPState *s, uint8_t val)
+{
+    uint8_t mask;
+
+    if (s->fio.cr0 & FIO_CR0_P2M_IO) {
+        /* port 2 is in i/o mode: all but the unused and input bits */
+        s->fio.cr3 = val & ~0x05;
+        if (!(s->fio.cr3 & (FIO_CR3_P2CLR | FIO_CR3_CLR))) {
+            fio_clear(s);
+        }
+        return;
+    }
+    /* clear and direction only while port 1 controls them */
+    mask = FIO_CR3_P2CLR | FIO_CR3_P2DIR | 0x0a |
+           (val & FIO_CR3_P2CLR ? 0 : FIO_CR3_CLR) |
+           (val & FIO_CR3_P2DIR ? 0 : FIO_CR3_DIR);
+    s->fio.cr3 = (s->fio.cr3 & ~mask) | (val & mask);
+    if (!(s->fio.cr3 & (FIO_CR3_P2CLR | FIO_CR3_CLR))) {
+        fio_clear(s);
+    }
+}
+
+static void fio_ctl_write(RX2030IOPState *s, uint8_t val)
+{
+    uint8_t *isr;
+
+    /* writing 00 leaves the reset state */
+    if (s->fio.cr0 & FIO_CR0_RESET) {
+        if (!val) {
+            s->fio.cr0 = 0;
+            s->fio.ptr = 0;
+            s->fio.sel = false;
+        }
+        return;
+    }
+    s->fio.sel = !s->fio.sel;
+    if (s->fio.sel) {
+        s->fio.ptr = val & 0xf;
+        return;
+    }
+    switch (s->fio.ptr) {
+    case 0:
+        if (val & FIO_CR0_RESET) {
+            fio_reset(s);
+        } else {
+            s->fio.cr0 = val;
+        }
+        break;
+    case 1:
+        s->fio.cr1 = val & 0x4f;
+        break;
+    case 2 ... 5:
+        isr = &s->fio.isr[s->fio.ptr - 2];
+        *isr = fio_isr_cmd(*isr, val >> 5, 0x80, 0x20, 0x40);
+        if (s->fio.ptr != 2) {
+            *isr = fio_isr_cmd(*isr, (val >> 1) & 7, 0x08, 0x02, 0x04);
+        }
+        break;
+    case 6:
+        s->fio.ivr = val;
+        break;
+    case 8:
+        s->fio.bcc = val & 0x7f;
+        if (s->fio.len == s->fio.bcc) {
+            s->fio.isr[2] |= FIO_ISR2_BCCIP;
+        }
+        break;
+    case 9:
+        s->fio.cr2 = val & 0x03;
+        break;
+    case 10:
+        fio_cr3_write(s, val);
+        break;
+    case 11:                                /* to port 2's message in */
+        s->fio.msg_out = val;
+        break;
+    case 13:
+        s->fio.pm = val;
+        break;
+    case 14:
+        s->fio.pmask = val;
+        break;
+    case 15:
+        fio_fifo_write(s, val);
+        break;
+    }
+}
+
 /* ---- V50 I/O ports ----------------------------------------------------- */
 
 static void unknown_port(RX2030IOPState *s, bool write, uint16_t port,
@@ -1193,12 +1452,10 @@ static uint8_t iop_io_read8(void *opaque, uint16_t port)
     case 0x1c0:
     case 0x1c1:
         return s->iop_if;
-    case 0x200:                             /* Z8038 stub: logged, as unknown */
-        unknown_port(s, false, port, 0);
-        return 0;
+    case 0x200:
+        return fio_fifo_read(s);
     case 0x202:
-        unknown_port(s, false, port, s->fio_reg[0]);
-        return s->fio_reg[0];
+        return fio_ctl_read(s);
     case 0x281:
         return rtc_read(s);
     }
@@ -1266,9 +1523,12 @@ static void iop_io_write8(void *opaque, uint16_t port, uint8_t val)
     case 0x142:
         lance_write(s, 1, val);
         return;
+    case 0x200:
+        fio_fifo_write(s, val);
+        return;
     case 0x202:
-        s->fio_reg[0] = val;
-        break;                              /* and log it below */
+        fio_ctl_write(s, val);
+        return;
     case 0x241:
         s->rtc_addr = val;
         return;
@@ -1403,7 +1663,8 @@ static void rx2030_iop_reset_hold(Object *obj, ResetType type)
     memset(s->fdc_pcn, 0, sizeof(s->fdc_pcn));
 
     aic6250_reset(&s->aic);
-    memset(s->fio_reg, 0, sizeof(s->fio_reg));
+    memset(&s->fio, 0, sizeof(s->fio));
+    fio_reset(s);
 }
 
 static void rx2030_iop_reset_exit(Object *obj, ResetType type)
