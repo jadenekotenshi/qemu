@@ -1847,6 +1847,36 @@ static void test_pointer_accel(void)
 }
 
 /*
+ * A guest that sped the pointer up while lemu calibrated, as a busy X
+ * may: moves after fall short.  A move without a click looks while the
+ * gain is unsure: two looks set it right, the third agrees, and then
+ * moves land without a look.
+ */
+static void test_pointer_regain(void)
+{
+    FakeGuest g;
+    QDict *rsp;
+    const char *summary;
+
+    fake_init(&g, 1.15, 0);
+    fake_move(&g, 100, 80, 1, "a count moves 1.15 px");
+    g.gain = 1;
+    fake_move(&g, 500, 400, 1, "lost motion; corrected");
+    fake_move(&g, 120, 300, 1, "a count moves 1.00 px, not 1.15");
+    g_test_message("now it looks no more, nor homes");
+    fake_move(&g, 560, 120, 1, NULL);
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
+                   " {'x': 100, 'y': 420}}");
+    summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+    g_test_message("to 100,420, the guest has %d,%d: %s", g.x, g.y, summary);
+    g_assert(!strstr(summary, "looked") && !strstr(summary, "homed"));
+    g_assert_cmpint(abs(g.x - 100), <=, 1);
+    g_assert_cmpint(abs(g.y - 420), <=, 1);
+    qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
  * mouse-click at @x, @y, with the arguments @opts too, must leave the
  * pointer exactly there
  */
@@ -7134,6 +7164,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/here", test_pointer_here);
     qtest_add_func("/mcp/pointer/fast", test_pointer_fast);
     qtest_add_func("/mcp/pointer/accel", test_pointer_accel);
+    qtest_add_func("/mcp/pointer/regain", test_pointer_regain);
     qtest_add_func("/mcp/pointer/natural", test_pointer_natural);
     qtest_add_func("/mcp/pointer/natural-fast", test_pointer_natural_fast);
     qtest_add_func("/mcp/pointer/busy", test_pointer_busy);

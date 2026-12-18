@@ -88,6 +88,14 @@
 #define POINTER_GAIN_MIN        0.05    /* px per count we believe */
 #define POINTER_GAIN_MAX        20.0
 #define POINTER_GAIN_FIRST      0.25    /* the first homing covers this */
+#define POINTER_GAIN_LEARN_PX   160     /* px of travel on an axis a look
+                                           checks the gain by */
+#define POINTER_GAIN_AGREE      0.03    /* a part the gain may be off, and
+                                           what the looks see, for it to
+                                           agree */
+#define POINTER_GAIN_FIX_MAX    1.25    /* looks change it this much at most */
+#define POINTER_GAIN_SNAP       0.01    /* ... to a simple fraction this near */
+#define POINTER_GAIN_LOOKS      4       /* looks that check it, at most */
 #define POINTER_SHAPES          16      /* cursor images it keeps hotspots of */
 #define POINTER_PROBES          4       /* closed loop: steps sent again */
 #define POINTER_HOT_HOMINGS     2       /* closed loop: homings in one move */
@@ -158,6 +166,19 @@ typedef struct QemuPointer {
     double err_x, err_y;        /* how far off the gain may be, as a part */
     double drift;               /* px the position may be off, from that */
     int cal_w, cal_h;           /* the screen size it was measured at */
+    /*
+     * open loop: the moves since the pointer was at a known place, for
+     * a look to check the gain by: that place, px it may be off, and the
+     * counts sent since, added up with and without their sign.  False
+     * once anything else moved the pointer, as a hop or a natural move.
+     */
+    bool meas;
+    int meas_x, meas_y, meas_slack;
+    int meas_nx, meas_ny, meas_ax, meas_ay;
+    double meas_g;              /* px a count across that the last look
+                                   which disagreed saw; 0: none */
+    bool gain_sure;             /* a look agreed with the gain */
+    int gain_looks;             /* looks that checked it */
     /*
      * closed loop: px a count moved, across and down, in steps whose
      * bigger axis had n counts; 0: not seen.  A guest that speeds up
@@ -297,6 +318,20 @@ static void pointer_set(QemuPointer *p, int x, int y, int w, int h,
     p->live_known = true;
     p->live_x = x;
     p->live_y = y;
+    p->meas = false;
+}
+
+/*
+ * The pointer is at @x, @y, give or take @slack px: moves from here
+ * count for checking the gain
+ */
+static void pointer_meas_start(QemuPointer *p, int x, int y, int slack)
+{
+    p->meas = true;
+    p->meas_x = x;
+    p->meas_y = y;
+    p->meas_slack = slack;
+    p->meas_nx = p->meas_ny = p->meas_ax = p->meas_ay = 0;
 }
 
 /* A batch got to a step that should have put the pointer at @x, @y */
@@ -353,6 +388,7 @@ static void pointer_found(QemuPointer *p, int x, int y, int w, int h)
     p->looks++;
     p->unseen = 0;
     pointer_set(p, x, y, w, h, QEMU_POINTER_OPEN_LOOP);
+    pointer_meas_start(p, x, y, POINTER_CHECK_CORNER);
 }
 
 /*
@@ -381,6 +417,7 @@ void qemu_pointer_opts_init(QemuPointerOpts *o)
     o->scatter_px = 0;
     o->dragging = false;
     o->check = false;
+    o->check_unsure = false;
     o->look = true;
 }
 
@@ -3094,6 +3131,9 @@ static bool coroutine_fn pointer_co_calibrate(QemuPointer *p,
     p->lose = 0;
     p->gain_x = p->gain_y = 0;
     p->err_x = p->err_y = 0;
+    p->meas_g = 0;
+    p->gain_sure = false;
+    p->gain_looks = 0;
 
     /* A lands POINTER_CAL_DIST counts from the corner, B as far again */
     pointer_add_homing(b, w, h, -1, POINTER_GAIN_FIRST, o->step_delay_ms);
@@ -4343,7 +4383,8 @@ static bool coroutine_fn pointer_co_open_loop(QemuPointer *p,
     int step = MAX(1, o->step_px);
     QemuInputBatch *b;
     double gx, gy, ex, ey, drift;
-    int fx, fy, nx, ny;
+    int fx, fy, nx, ny, cnx, cny;
+    bool meas;
 
     p->way = false;
     switch (o->home) {
@@ -4418,6 +4459,14 @@ static bool coroutine_fn pointer_co_open_loop(QemuPointer *p,
     ny = (int)lround((y - fy) / gy);
     x = MAX(0, MIN(w - 1, (int)lround(fx + nx * gx)));
     y = MAX(0, MIN(h - 1, (int)lround(fy + ny * gy)));
+    /*
+     * a plain move's counts add up, for a look to check the gain; not
+     * to an edge, where the guest may stop the pointer short
+     */
+    meas = !o->natural && !o->dragging && (res->homed || p->meas) &&
+           !(nx && (x == 0 || x == w - 1)) && !(ny && (y == 0 || y == h - 1));
+    cnx = nx;
+    cny = ny;
     if (o->natural && (nx || ny)) {
         unsigned looks = p->looks;
         bool look = o->look && o->method == QEMU_POINTER_AUTO;
@@ -4480,7 +4529,17 @@ static bool coroutine_fn pointer_co_open_loop(QemuPointer *p,
         p->known = false;
         return false;
     }
+    if (meas && res->homed) {
+        pointer_meas_start(p, 0, 0, 2);
+    }
     pointer_set(p, x, y, w, h, QEMU_POINTER_OPEN_LOOP);
+    if (meas) {
+        p->meas = true;
+        p->meas_nx += cnx;
+        p->meas_ny += cny;
+        p->meas_ax += abs(cnx);
+        p->meas_ay += abs(cny);
+    }
     p->drift = drift;
     p->check_travel += abs(x - fx) + abs(y - fy);
     p->unseen = (res->homed ? 0 : p->unseen) + abs(x - fx) + abs(y - fy);
@@ -4530,6 +4589,123 @@ static void pointer_cap_step(QemuPointer *p, int travel, int off)
 }
 
 /*
+ * Travel of the plain moves since the pointer was at a known place, in
+ * px, on axis @a (1: down), as lemu meant it; 0 if a look cannot check
+ * the gain by it: too short, or back and forth
+ */
+static double pointer_meas_px(QemuPointer *p, int a)
+{
+    int n = a ? p->meas_ny : p->meas_nx;
+    int all = a ? p->meas_ay : p->meas_ax;
+    double px = fabs(n * (a ? p->gain_y : p->gain_x));
+
+    return p->meas && px >= POINTER_GAIN_LEARN_PX && abs(n) * 10 >= all * 9 ?
+           px : 0;
+}
+
+/* A look now could check the gain */
+static bool pointer_gain_unsure(QemuPointer *p, int w, int h)
+{
+    return pointer_cal_valid(p, w, h) && p->cal_step && !p->gain_sure &&
+           p->gain_looks < POINTER_GAIN_LOOKS &&
+           (pointer_meas_px(p, 0) > 0 || pointer_meas_px(p, 1) > 0);
+}
+
+/*
+ * A sure look found the pointer at @fx, @fy after plain moves alone
+ * since a known place: does the gain agree with how far it went?
+ * Calibration may measure a guest that speeds the pointer up just then
+ * (X that merges packets while busy), and then each move falls short,
+ * or goes too far, by a part of its length.  A look that agrees makes
+ * the gain sure.  Two looks in a row that disagree, but agree with
+ * each other, set it to what the last saw, across and down alike, as
+ * speeding up does; a guest that loses motion in one place (X busy over
+ * a window) seldom shows the same in two.  At most POINTER_GAIN_LOOKS
+ * looks.  True if the gain changed.
+ */
+static bool pointer_gain_check(QemuPointer *p, int fx, int fy, int w, int h,
+                               QemuPointerResult *res)
+{
+    double r[2] = { 0, 0 }, px[2], sum = 0, ratio = 0, least = 0, tol;
+    double seen, f, err;
+    int a, n = 0;
+
+    if (!pointer_gain_unsure(p, w, h)) {
+        return false;
+    }
+    for (a = 0; a < 2; a++) {
+        int got = a ? fy - p->meas_y : fx - p->meas_x;
+        int at = a ? fy : fx, lim = a ? h : w;
+
+        px[a] = pointer_meas_px(p, a);
+        if (!px[a] || at <= 0 || at >= lim - 1) {
+            continue;
+        }
+        r[a] = got / ((a ? p->meas_ny : p->meas_nx) *
+                      (a ? p->gain_y : p->gain_x));
+        ratio += r[a] * px[a];
+        sum += px[a];
+        least = n ? MIN(least, px[a]) : px[a];
+        n++;
+    }
+    if (!n) {
+        return false;
+    }
+    ratio /= sum;
+    /* what the looks see, at both ends, on the shorter axis checked */
+    tol = POINTER_GAIN_AGREE + (p->meas_slack + 2) / least;
+    trace_pointer_gain_check((int)lround(ratio * 1000),
+                             (int)lround(tol * 1000), n);
+    if (n == 2 && fabs(r[0] - r[1]) > 2 * tol) {
+        return false;           /* not as speeding up does */
+    }
+    if (fabs(ratio - 1) <= tol) {
+        p->gain_sure = true;
+        p->meas_g = 0;
+        return false;
+    }
+    if (ratio < 1 / POINTER_GAIN_FIX_MAX || ratio > POINTER_GAIN_FIX_MAX) {
+        p->meas_g = 0;          /* more than a calibration gets wrong */
+        return false;
+    }
+    seen = ratio * p->gain_x;
+    if (!p->meas_g || fabs(seen / p->meas_g - 1) > tol) {
+        p->meas_g = seen;
+        return false;
+    }
+    /*
+     * what the last look saw: the guest may change as it gets less
+     * busy; a simple fraction if it is one
+     */
+    f = seen;
+    err = (p->meas_slack + 2) / least / 2;
+    for (a = 1; a <= 4; a++) {
+        double q = (double)lround(f * a) / a;
+
+        if (q > 0 && fabs(q / f - 1) <= POINTER_GAIN_SNAP) {
+            f = q;
+            err = 0;
+            break;
+        }
+    }
+    f /= p->gain_x;
+    res->gain_was = p->gain_x;
+    p->gain_x = MAX(POINTER_GAIN_MIN, MIN(POINTER_GAIN_MAX, p->gain_x * f));
+    p->gain_y = MAX(POINTER_GAIN_MIN, MIN(POINTER_GAIN_MAX, p->gain_y * f));
+    p->err_x = p->err_y = err;
+    p->meas_g = 0;
+    /* the looks found a gain off, not motion lost */
+    p->step_cap = p->cap_clean = 0;
+    p->tick_slow = false;
+    res->gain_x = p->gain_x;
+    res->gain_y = p->gain_y;
+    trace_pointer_gain_fix((int)lround(res->gain_was * 1000),
+                           (int)lround(p->gain_x * 1000),
+                           (int)lround(p->gain_y * 1000));
+    return true;
+}
+
+/*
  * Open loop, before a click at @x, @y: after long travel, find the
  * pointer on the screen and hop to @x, @y if it is off, or with !@hop
  * just learn where it is.  Some guests
@@ -4551,10 +4727,16 @@ static bool coroutine_fn pointer_co_check(QemuPointer *p, QemuInputCtx *ctx,
     double gy = pointer_gain(p, w, h, true);
     int step = MAX(1, o->step_px), px = 0, py = 0, pnx = 0, pny = 0, round;
     int travel;
+    bool unsure;
 
     if (!o->check || !pointer_valid(p, w, h) ||
-        p->method != QEMU_POINTER_OPEN_LOOP || p->way ||
-        p->check_travel < p->check_every) {
+        p->method != QEMU_POINTER_OPEN_LOOP || p->way) {
+        return true;
+    }
+    /* a look now may tell whether the gain calibration measured is right */
+    unsure = pointer_gain_unsure(p, w, h);
+    if (o->check_unsure ? !unsure :
+        !unsure && p->check_travel < p->check_every) {
         return true;
     }
     if (o->step_auto && pointer_cal_valid(p, w, h) && p->cal_step) {
@@ -4562,6 +4744,9 @@ static bool coroutine_fn pointer_co_check(QemuPointer *p, QemuInputCtx *ctx,
     }
     travel = p->check_travel;
     p->check_travel = 0;
+    if (unsure) {
+        p->gain_looks++;
+    }
     for (round = 0; round < POINTER_CHECK_ROUNDS; round++) {
         Error *local_err = NULL;
         QemuInputBatch *b;
@@ -4579,12 +4764,23 @@ static bool coroutine_fn pointer_co_check(QemuPointer *p, QemuInputCtx *ctx,
                 error_propagate(errp, local_err);
                 return false;
             }
-            g_strlcpy(res->check_error, error_get_pretty(local_err),
-                      sizeof(res->check_error));
+            if (!o->check_unsure) {     /* a move did not ask to look */
+                g_strlcpy(res->check_error, error_get_pretty(local_err),
+                          sizeof(res->check_error));
+            }
             error_free(local_err);
+            if (unsure) {
+                p->gain_looks = POINTER_GAIN_LOOKS;     /* no use */
+            }
+            if (o->check_unsure) {
+                p->check_travel = travel;   /* a click still looks */
+            }
             break;
         }
-        if (!round && o->step_auto && p->cal_step) {
+        if (!round && sure && pointer_gain_check(p, fx, fy, w, h, res)) {
+            gx = p->gain_x;
+            gy = p->gain_y;
+        } else if (!round && o->step_auto && p->cal_step) {
             /* a guest that lost much: smaller steps, also to hop */
             pointer_cap_step(p, travel, abs(fx - x) + abs(fy - y));
             step = MIN(step, pointer_auto_step(p));
@@ -4592,6 +4788,9 @@ static bool coroutine_fn pointer_co_check(QemuPointer *p, QemuInputCtx *ctx,
         if (!sure && abs(fx - x) <= POINTER_CHECK_CORNER &&
             abs(fy - y) <= POINTER_CHECK_CORNER) {
             res->checked = true;    /* close enough, as far as it can tell */
+            if (!p->meas) {         /* a hop moved it: count from here */
+                pointer_meas_start(p, p->x, p->y, POINTER_CHECK_CORNER);
+            }
             break;
         }
         if (!hop) {
@@ -4599,6 +4798,7 @@ static bool coroutine_fn pointer_co_check(QemuPointer *p, QemuInputCtx *ctx,
             res->check_dx = fx - x;
             res->check_dy = fy - y;
             pointer_found(p, fx, fy, w, h);
+            p->meas_slack = sure ? 2 : POINTER_CHECK_CORNER;
             break;
         }
         if (!round) {
@@ -4615,6 +4815,7 @@ static bool coroutine_fn pointer_co_check(QemuPointer *p, QemuInputCtx *ctx,
             }
         }
         pointer_found(p, fx, fy, w, h);
+        p->meas_slack = sure ? 2 : POINTER_CHECK_CORNER;
         if (abs(fx - x) <= POINTER_CHECK_SLACK &&
             abs(fy - y) <= POINTER_CHECK_SLACK) {
             break;
@@ -5371,6 +5572,7 @@ bool coroutine_fn qemu_pointer_co_move_by(QemuConsole *con, QemuInputCtx *ctx,
          * the pointer to the edge, where lemu thinks it is.
          */
         step = res->step_px ? res->step_px : step;
+        p->meas = false;
         nx = (int)lround(ox / (res->gain_x > 0 ? res->gain_x : 1.0));
         ny = (int)lround(oy / (res->gain_y > 0 ? res->gain_y : 1.0));
         b = qemu_input_batch_new(con);

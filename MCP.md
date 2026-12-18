@@ -62,7 +62,7 @@ only when exactly one VM is running and you started it.
 | `key` | Press keys and key combinations |
 | `type-text` | Type a string, in the guest's keyboard layout |
 | `mouse-move`, `mouse-click`, `mouse-drag`, `mouse-button`, `mouse-wheel` | Use the mouse, also in guests with a relative mouse |
-| `pointer-locate` | Find where the guest's mouse pointer really is, or, with `x` and `y`, tell lemu where you see it. Clicks on a relative mouse look by themselves after long moves |
+| `pointer-locate` | Find where the guest's mouse pointer really is, or, with `x` and `y`, tell lemu where you see it. Clicks on a relative mouse look by themselves after long moves; after calibration, moves look too, until a look agrees with how far a count was measured to go |
 | `serial-read`, `serial-write`, `serial-expect` | Read, write and wait for serial port text |
 | `serial-run` | Run a command in a shell on a serial port: get its output and exit status in one call |
 | `serial-connect` | Open a telnet session to the guest and use it like a serial port |
