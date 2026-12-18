@@ -164,6 +164,7 @@ void sync_c0_status(const CPUMIPSState *env, CPUMIPSState *cpu, int tc);
 void r3000_cache_init(MIPSCPU *cpu);
 void r3000_cache_reset(MIPSCPU *cpu);
 void r3000_cache_unisolate(MIPSCPU *cpu);
+void r3000_dcache_user_access(MIPSCPU *cpu);
 uint32_t r3000_icache_fetch(MIPSCPU *cpu, target_ulong pc, uint32_t insn);
 bool r3000_parity_page(MIPSCPU *cpu, hwaddr addr);
 void cpu_mips_store_status(CPUMIPSState *env, target_ulong val);

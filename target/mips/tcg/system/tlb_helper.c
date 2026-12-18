@@ -1102,6 +1102,10 @@ bool mips_cpu_tlb_fill(CPUState *cs, vaddr address, int size,
         /* R3000 caches: see target/mips/system/r3000.c */
         hwaddr base = mmu_idx == MMU_ISC_IDX ? R3000_ISC_BASE : R3000_DC_BASE;
 
+        if (mmu_idx == MMU_DC_USER_IDX) {
+            r3000_dcache_user_access(env_archcpu(env));
+        }
+
         tlb_set_page(cs, address & TARGET_PAGE_MASK,
                      base + (physical & 0xfffff000),
                      prot & (PAGE_READ | PAGE_WRITE), mmu_idx,

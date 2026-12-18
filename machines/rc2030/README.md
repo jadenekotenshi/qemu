@@ -111,7 +111,8 @@ other lets you choose:
 | `-bios FILE` | The 256 KiB EPROM image from `mkrom.py` |
 | `-m 4`, `8`, `12` or `16` | R2000 RAM in MiB (default 16) |
 | `-cpu R2000` or `R3000` | The CPU (default R2000A with R2010A FPU) |
-| `-global mips64-cpu.r3000-dcache=off` | No data cache model: faster, but the PROM cache tests fail |
+| `-global mips64-cpu.r3000-dcache=off` | No data cache model: the PROM cache tests fail |
+| `-global mips64-cpu.r3000-dcache-user=on` | Keep the data cache model when user programs run. By default it stops at the first user program, since only the power-on tests need it, and starts again at the next reset. With it on, RISC/os runs several times slower |
 | first `-serial` | RC2030: SCC channel A (tty0), the console of the PROM and RISC/os. RS2030: SCC channel B (tty1) |
 | second `-serial` | RC2030: SCC channel B (tty1), a terminal port |
 | `-nic ...` | The Am7990 Ethernet (model `lance`); RISC/os calls it `la0` |

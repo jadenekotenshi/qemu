@@ -9,6 +9,9 @@
  * check this, so the data cache is modelled: cached loads and stores
  * (MMU_DC_KERNEL_IDX, MMU_DC_USER_IDX) go through the region at
  * R3000_DC_BASE. Instruction fetches do not: TCG reads code from memory.
+ * This is slow, and only power-on tests need it: at the first data
+ * access of a user program, cached accesses go straight to memory, until
+ * the next reset (property r3000-dcache-user keeps the model).
  *
  * With Status.IsC set, loads and stores reach only the cache (the region
  * at R3000_ISC_BASE, MMU_ISC_IDX). Kernels size the caches this way and
@@ -38,6 +41,7 @@
 #include "cpu.h"
 #include "internal.h"
 #include "exec/cputlb.h"
+#include "exec/tb-flush.h"
 #include "exec/translation-block.h"
 #include "system/address-spaces.h"
 #include "system/memory.h"
@@ -419,6 +423,29 @@ void r3000_cache_unisolate(MIPSCPU *cpu)
     cpu->r3000_iso_gen = (cpu->r3000_iso_gen + 1) & 0x3fffffff;
 }
 
+static void r3000_dcache_stop(CPUState *cs, run_on_cpu_data data)
+{
+    MIPSCPU *cpu = MIPS_CPU(cs);
+
+    if (cpu->r3000_dcache_stopping) {
+        cpu->r3000_dcache_stopping = false;
+        cpu->env.r3000_dcache = false;
+        /* translated code holds the MMU index of its data accesses */
+        tlb_flush(cs);
+        tb_flush__exclusive_or_serial();
+    }
+}
+
+/* the first data access in user mode while the data cache is modelled */
+void r3000_dcache_user_access(MIPSCPU *cpu)
+{
+    if (cpu->r3000_dcache_user || cpu->r3000_dcache_stopping) {
+        return;
+    }
+    cpu->r3000_dcache_stopping = true;
+    async_safe_run_on_cpu(CPU(cpu), r3000_dcache_stop, RUN_ON_CPU_NULL);
+}
+
 void r3000_cache_reset(MIPSCPU *cpu)
 {
     int c;
@@ -429,7 +456,11 @@ void r3000_cache_reset(MIPSCPU *cpu)
     memset(cpu->r3000_iover, 0, cpu->r3000_cache_size[1] / 4);
     cpu->r3000_noverride = 0;
     cpu->r3000_nbad = 0;
-    cpu->env.r3000_dcache = cpu->r3000_dcache;
+    cpu->r3000_dcache_stopping = false;
+    if (cpu->env.r3000_dcache != cpu->r3000_dcache) {
+        cpu->env.r3000_dcache = cpu->r3000_dcache;
+        queue_tb_flush(CPU(cpu));
+    }
 }
 
 void r3000_cache_init(MIPSCPU *cpu)

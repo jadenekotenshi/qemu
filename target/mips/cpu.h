@@ -1301,6 +1301,9 @@ struct ArchCPU {
     MemoryRegion r3000_isc;
     MemoryRegion r3000_dc;
     bool r3000_dcache;        /* property: model the data cache */
+    /* property: also in user mode, not only until the first user program */
+    bool r3000_dcache_user;
+    bool r3000_dcache_stopping;
     /* property: with -icount, the extra cost of an uncached instruction fetch */
     uint32_t r3000_uc_fetch;
     uint32_t r3000_cache_size[2];
