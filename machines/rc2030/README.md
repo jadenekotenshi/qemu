@@ -10,8 +10,10 @@ prompt. On the RC2030 the console is the serial port. On the RS2030
 (`-M rs2030`) it is the screen and keyboard, and RISCwindows (MIPS's X11R4
 with Motif) runs with the mouse. Ethernet works on both.
 
-The power-on tests report two failures: the IOP's parallel port test (the
-Z8038 is only a stub) and the R2000's parity test.
+The power-on tests pass. With the PROM variable `bootmode` set to `c`
+(type `setenv bootmode c` at `>>`, it stays in the NVRAM), the PROM then
+boots by itself: it loads sash, and sash boots `dksd(0,0,0)/unix`. A
+failed test sets `bootmode` to `e`, and the PROM stops at `>>`.
 
 ## The board
 
@@ -175,10 +177,18 @@ layout comes from MAME's `src/mame/mips/mips.cpp` (BSD-3-Clause).
   LEMU holds it back (MAME sends "set defaults" instead of the reset).
 - The RISC/os kernel also has a driver for a mouse on the V50's own
   serial port (major 42, `mouse_dc`), but RISCwindows does not use it.
+- Memory has a parity bit per byte. The R2000 parity test stores words
+  with Status.PZ set (parity bits written as zero) and expects a bus error
+  when it reads them back. LEMU keeps only such bad bytes, and sends the
+  uncached accesses to their pages through a checking region
+  (`target/mips/system/r3000.c`).
+- The Z8038 FIO is modelled on the V50's side only (port 1): its
+  registers and FIFO, enough for the power-on test. Nothing drains the
+  FIFO, and it raises no interrupts.
 
 ## Next steps
 
 1. A SCSI tape, for `inst`.
-2. FPU exceptions as R2000 interrupt 3; the parity test.
-3. The DS1287 alarm, the floppy and the Z8038.
+2. FPU exceptions as R2000 interrupt 3.
+3. The DS1287 alarm, the floppy, and a printer on port 2 of the Z8038.
 4. Saving the IOP state, for snapshots.
