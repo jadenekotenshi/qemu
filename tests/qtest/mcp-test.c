@@ -18,7 +18,8 @@
  *
  * The telnet test plays a telnet server: "serial-connect" must answer
  * its options and take the telnet commands out of what it sends, and
- * what is typed must have IAC doubled and a lone CR followed by NUL.
+ * what is typed must have IAC doubled and a lone CR followed by NUL,
+ * or alone once binary is on, as QEMU's -serial telnet server asks.
  * The bridge's "vm-wait" until port must answer the options of a
  * telnetd that shows its login banner only then, and match expect on
  * the text.
@@ -2633,6 +2634,7 @@ static void test_serial_run_cancel(void)
 #define TN_SB      "\xfa"
 #define TN_NOP     "\xf1"
 #define TN_SE      "\xf0"
+#define TN_BINARY  "\x00"
 #define TN_ECHO    "\x01"
 #define TN_SGA     "\x03"
 #define TN_TTYPE   "\x18"
@@ -2744,9 +2746,20 @@ static gpointer telnet_server(gpointer opaque)
     TN_SEND(fd, "bye\r\n");
     close(fd);
 
-    /* the second session ends from the client's side */
+    /*
+     * The second session asks for binary, as QEMU's telnet server does:
+     * a CR goes alone.  Then it ends from the client's side.
+     */
     fd = telnet_accept(ts->fd);
-    TN_SEND(fd, "again\r\nlogin: ");
+    TN_SEND(fd, TN_IAC TN_WILL TN_ECHO TN_IAC TN_WILL TN_SGA
+                TN_IAC TN_WILL TN_BINARY TN_IAC TN_DO TN_BINARY
+                "again\r\nlogin: ");
+    if (!TN_EXPECT(ts, fd, "binary answers",
+                   TN_IAC TN_DO TN_ECHO TN_IAC TN_DO TN_SGA
+                   TN_IAC TN_DO TN_BINARY TN_IAC TN_WILL TN_BINARY) ||
+        !TN_EXPECT(ts, fd, "a CR alone", "root\r")) {
+        goto out;
+    }
     if (recv(fd, &c, 1, 0) != 0) {
         ts->failed = g_strdup("serial-connect close left the session open");
     }
@@ -2892,11 +2905,14 @@ static void test_serial_telnet(void)
     ret = telnet_ok(qts, "serial-read", args);
     telnet_summary(ret, "line1\r\na\rb\xef\xbf\xbd" "c\r\nlogin: bye\r\n");
 
-    /* a new session on the same port, then closed from here */
+    /* a new session on the same port, in binary, then closed from here */
     ret = telnet_ok(qts, "serial-connect",
                     telnet_args("address", addr, NULL, NULL));
     g_assert_cmpstr(qdict_get_str(ret, "port"), ==, "telnet0");
     telnet_summary(ret, "again");
+    qobject_unref(telnet_ok(qts, "serial-write",
+                            telnet_args("port", "telnet0", "text",
+                                        "root\\r")));
     args = telnet_args("address", addr, NULL, NULL);
     qdict_put_bool(args, "close", true);
     telnet_summary(telnet_ok(qts, "serial-connect", args),

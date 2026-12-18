@@ -202,7 +202,8 @@ Use these:
   `telnet0`. With user networking, use the host port that is forwarded
   to the guest's port 23; to add one in a running VM, use `hmp`
   `hostfwd_add tcp:127.0.0.1:2323-:23`. lemu answers the telnet options
-  itself (terminal type VT100), so the guest's telnetd needs no setup.
+  itself (terminal type VT100, and binary when the server asks, as
+  QEMU's `-serial telnet:` does), so the guest's telnetd needs no setup.
   When the guest ends the session, the serial tools say so at once;
   `serial-connect` again opens a new one on the same port name.
   `vm-wait` until `port` answers the options the same way, so `expect`
