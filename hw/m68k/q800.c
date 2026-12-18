@@ -103,14 +103,20 @@
 #define Q800_MACHINE_ID    0xa55a2bad
 
 
+/*
+ * At reset the Quadra maps its ROM at address 0, so the CPU takes its
+ * stack pointer and PC from the ROM, not from RAM, which the guest has
+ * written over by then. They are kept here, so a system reset starts
+ * the ROM again like the first start.
+ */
 static void main_cpu_reset(void *opaque)
 {
-    M68kCPU *cpu = opaque;
-    CPUState *cs = CPU(cpu);
+    Q800MachineState *m = opaque;
+    M68kCPU *cpu = &m->cpu;
 
-    cpu_reset(cs);
-    cpu->env.aregs[7] = ldl_phys(cs->as, 0);
-    cpu->env.pc = ldl_phys(cs->as, 4);
+    cpu_reset(CPU(cpu));
+    cpu->env.aregs[7] = m->reset_sp;
+    cpu->env.pc = m->reset_pc;
 }
 
 static void rerandomize_rng_seed(void *opaque)
@@ -307,7 +313,7 @@ static void q800_machine_init(MachineState *machine)
     /* init CPUs */
     object_initialize_child(OBJECT(machine), "cpu", &m->cpu, machine->cpu_type);
     qdev_realize(DEVICE(&m->cpu), NULL, &error_fatal);
-    qemu_register_reset(main_cpu_reset, &m->cpu);
+    qemu_register_reset(main_cpu_reset, m);
 
     /* RAM */
     memory_region_init_io(&m->ramio, OBJECT(machine), &ramio_ops, &m->ramio,
@@ -635,7 +641,7 @@ static void q800_machine_init(MachineState *machine)
             error_report("could not load kernel '%s'", kernel_filename);
             exit(1);
         }
-        stl_phys(cs->as, 4, elf_entry); /* reset initial PC */
+        m->reset_pc = elf_entry;
         parameters_base = (high + 1) & ~1;
         param_ptr = param_blob;
 
@@ -722,18 +728,15 @@ static void q800_machine_init(MachineState *machine)
             bios_size = -1;
         }
 
-        /* Remove qtest_enabled() check once firmware files are in the tree */
-        if (!qtest_enabled()) {
-            if (bios_size <= 0 || bios_size > MACROM_SIZE) {
-                error_report("could not load MacROM '%s'", bios_name);
-                exit(1);
-            }
-
+        if (bios_size > 0 && bios_size <= MACROM_SIZE) {
             ptr = rom_ptr(MACROM_ADDR, bios_size);
             assert(ptr != NULL);
-            stl_phys(cs->as, 0, ldl_be_p(ptr));    /* reset initial SP */
-            stl_phys(cs->as, 4,
-                     MACROM_ADDR + ldl_be_p(ptr + 4)); /* reset initial PC */
+            m->reset_sp = ldl_be_p(ptr);
+            m->reset_pc = MACROM_ADDR + ldl_be_p(ptr + 4);
+        } else if (!qtest_enabled()) {
+            /* qtest runs without a ROM until firmware files are in the tree */
+            error_report("could not load MacROM '%s'", bios_name);
+            exit(1);
         }
     }
 }

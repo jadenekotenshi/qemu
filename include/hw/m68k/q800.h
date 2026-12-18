@@ -49,6 +49,8 @@ struct Q800MachineState {
 
     bool easc;
     bool builtin_video;
+    uint32_t reset_sp;
+    uint32_t reset_pc;
     M68kCPU cpu;
     MemoryRegion rom;
     MemoryRegion rom_alias;
