@@ -473,6 +473,12 @@ static void escc_reset_chn(ESCCChannelState *s)
     if (s->kbd_timer) {
         timer_del(s->kbd_timer);
     }
+    if (s->tx_timer && timer_pending(s->tx_timer)) {
+        /* the character in the Tx buffer is dropped: the buffer is empty */
+        timer_del(s->tx_timer);
+        s->rregs[R_STATUS] |= STATUS_TXEMPTY;
+        s->rregs[R_SPEC] |= SPEC_ALLSENT;
+    }
     s->kbd_resp_len = 0;
     s->reg = 0;
     s->rx = s->tx = 0;
@@ -694,6 +700,19 @@ static int64_t escc_char_time_ns(ESCCChannelState *s)
                     NANOSECONDS_PER_SECOND, ssp.speed);
 }
 
+/* The character has left the Tx buffer: it is empty, and asks for the next */
+static void escc_tx_done(ESCCChannelState *s)
+{
+    s->rregs[R_STATUS] |= STATUS_TXEMPTY;
+    s->rregs[R_SPEC] |= SPEC_ALLSENT;
+    set_txint(s);
+}
+
+static void escc_tx_timer(void *opaque)
+{
+    escc_tx_done(opaque);
+}
+
 static void escc_mem_write(void *opaque, hwaddr addr,
                            uint64_t val, unsigned size)
 {
@@ -847,9 +866,27 @@ static void escc_mem_write(void *opaque, hwaddr addr,
                 handle_kbd_command(s, val);
             }
         }
-        s->rregs[R_STATUS] |= STATUS_TXEMPTY; /* Tx buffer empty */
-        s->rregs[R_SPEC] |= SPEC_ALLSENT; /* All sent */
-        set_txint(s);
+        if (serial->tx_pace_ns && s->type == escc_serial) {
+            /*
+             * The character takes a while to leave: the Tx buffer empties,
+             * and the Tx interrupt comes, after tx-pace-ns. Linux 2.0's zs
+             * driver sends one character per interrupt and returns from it
+             * with traps on before its rett: a Tx interrupt that is back at
+             * once nests there for every character, until the kernel stack
+             * runs out (Red Hat 5.1 and 5.2 at the installer's first screen).
+             * The byte itself has gone to the backend above, also when the
+             * guest writes while the buffer is still full. Off by default:
+             * it caps interrupt-driven output at one character per
+             * tx-pace-ns, and a guest that powers off right after writing
+             * loses what its tty layer still holds.
+             */
+            s->rregs[R_STATUS] &= ~STATUS_TXEMPTY;
+            s->rregs[R_SPEC] &= ~SPEC_ALLSENT;
+            timer_mod(s->tx_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                                   serial->tx_pace_ns);
+            break;
+        }
+        escc_tx_done(s);
         break;
     default:
         break;
@@ -982,6 +1019,24 @@ static const VMStateDescription vmstate_escc_chn_break = {
     }
 };
 
+static bool escc_chn_tx_needed(void *opaque)
+{
+    ESCCChannelState *s = opaque;
+
+    return s->tx_timer && timer_pending(s->tx_timer);
+}
+
+static const VMStateDescription vmstate_escc_chn_tx = {
+    .name = "escc_chn/tx",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = escc_chn_tx_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_TIMER_PTR(tx_timer, ESCCChannelState),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static const VMStateDescription vmstate_escc_chn = {
     .name = "escc_chn",
     .version_id = 2,
@@ -1001,6 +1056,7 @@ static const VMStateDescription vmstate_escc_chn = {
     },
     .subsections = (const VMStateDescription * const []) {
         &vmstate_escc_chn_break,
+        &vmstate_escc_chn_tx,
         NULL
     }
 };
@@ -1331,6 +1387,8 @@ static void escc_realize(DeviceState *dev, Error **errp)
     for (i = 0; i < 2; i++) {
         s->chn[i].brk_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
                                            escc_break_timer, &s->chn[i]);
+        s->chn[i].tx_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
+                                          escc_tx_timer, &s->chn[i]);
         if (qemu_chr_fe_backend_connected(&s->chn[i].chr)) {
             s->chn[i].clock = s->frequency / 2;
             qemu_chr_fe_set_handlers(&s->chn[i].chr, serial_can_receive,
@@ -1362,6 +1420,7 @@ static const Property escc_properties[] = {
     DEFINE_PROP_BOOL("vector-readback", ESCCState, vector_readback, false),
     DEFINE_PROP_UINT32("disabled",  ESCCState, disabled,    0),
     DEFINE_PROP_BOOL("txint-follows-ie", ESCCState, txint_follows_ie, false),
+    DEFINE_PROP_UINT64("tx-pace-ns", ESCCState, tx_pace_ns, 0),
     DEFINE_PROP_UINT32("chnBtype",  ESCCState, chn[0].type, 0),
     DEFINE_PROP_UINT32("chnAtype",  ESCCState, chn[1].type, 0),
     DEFINE_PROP_CHR("chrB", ESCCState, chn[0].chr),
