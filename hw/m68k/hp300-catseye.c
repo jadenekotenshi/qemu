@@ -270,6 +270,17 @@ static inline int ce_dst_plane(CatseyePlane *p, int idx)
     return idx;
 }
 
+/* HP Starbase GR2D_MASK_RULE: mask, source, destination truth table. */
+static inline bool ce_trr_pixel(CatseyePlane *p, int plane, int idx,
+                                int x, int y, bool src, bool dst)
+{
+    bool pat = p->patterns[idx][(plane << 4) | (y & 15)] &
+               (0x8000 >> (x & 15));
+    unsigned int entry = (pat << 2) | (src << 1) | dst;
+
+    return (p->trr[idx] >> (8 + entry)) & 1;
+}
+
 /* one plane of the window mover, as MAME does it */
 static void ce_window_move_plane(HPCatseyeState *s, int plane, int idx)
 {
@@ -298,29 +309,26 @@ static void ce_window_move_plane(HPCatseyeState *s, int plane, int idx)
             int sx = p->wmsourcex + x, tx = p->wmdestx + x;
             uint32_t toff = ty * CE_FB_WIDTH + tx;
             uint32_t soff = sy * CE_FB_WIDTH + sx;
-            bool d;
+            int sp;
+            bool src, d;
 
             if (sx >= CE_FB_WIDTH || tx >= CE_FB_WIDTH ||
                 ce_clipped(p, tx, ty)) {
                 continue;
             }
-            if (p->trrctl[idx] & 0x100) {
-                bool pat = p->patterns[idx][(plane << 4) | (ty & 15)] &
-                           (1 << (tx & 15));
+            sp = (p->planemode[idx] >> 8) & 15;
 
-                d = (p->trr[idx] >> 8) == 0xf0 ? pat : false;
+            if (!(p->planemode[idx] & 0x1000)) {
+                src = s->vram[idx][soff] & bit;
+            } else if (sp < 8) {
+                src = s->vram[VIDEO][soff] & (1 << sp);
             } else {
-                int sp = (p->planemode[idx] >> 8) & 15;
-                bool src;
-
-                if (!(p->planemode[idx] & 0x1000)) {
-                    src = s->vram[idx][soff] & bit;
-                } else if (sp < 8) {
-                    src = s->vram[VIDEO][soff] & (1 << sp);
-                } else {
-                    src = s->vram[OVERLAY][soff] & (1 << (sp - 8));
-                }
-                d = s->vram[ce_dst_plane(p, idx)][toff] & bit;
+                src = s->vram[OVERLAY][soff] & (1 << (sp - 8));
+            }
+            d = s->vram[ce_dst_plane(p, idx)][toff] & bit;
+            if (p->trrctl[idx] & 0x100) {
+                d = ce_trr_pixel(p, plane, idx, tx, ty, src, d);
+            } else {
                 d = rop8(p->wrr[idx], src ? 0xff : 0, d ? 0xff : 0) & 1;
             }
             if (d) {
@@ -430,7 +438,12 @@ static void ce_draw_pixel(HPCatseyeState *s, int plane, int idx, int x, int y,
     }
     off = y * CE_FB_WIDTH + x;
     d = s->vram[ce_dst_plane(p, idx)][off] & bit;
-    d = rop8(p->prr[idx] >> 8, (color & bit) ? 0xff : 0, d ? 0xff : 0) & 1;
+    if (p->rugsc == 0x90 && (p->trrctl[idx] & 0x100)) {
+        /* A vector-mode rectangle takes its source from COLOR. */
+        d = ce_trr_pixel(p, plane, idx, x, y, (color & bit) != 0, d);
+    } else {
+        d = rop8(p->prr[idx] >> 8, (color & bit) ? 0xff : 0, d ? 0xff : 0) & 1;
+    }
     if (d) {
         s->vram[idx][off] |= bit;
     } else {
@@ -531,9 +544,8 @@ static void ce_trigger(HPCatseyeState *s, int idx)
             ce_draw_line(s, i, idx);
         } else if ((p->vb[idx] & VB_VECTOR) && p->rugsc == 0x50) {
             ce_draw_patterned_line(s, i, idx);
-        } else if (p->rugsc == 0x90 && (p->vb[idx] & VB_VECTOR) &&
-                   !(p->trrctl[idx] & 0x100)) {
-            /* Experimental vector-mode solid rectangle. */
+        } else if (p->rugsc == 0x90 && (p->vb[idx] & VB_VECTOR)) {
+            /* Vector-mode rectangle (solid or ternary-masked). */
             int xmax = MIN(p->wmdestx + p->wmwidth, CE_FB_WIDTH);
             int ymax = MIN(p->wmdesty + p->wmheight, CE_FB_ROWS);
             for (int y = p->wmdesty; y < ymax; y++) {
