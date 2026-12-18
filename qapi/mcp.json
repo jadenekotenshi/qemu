@@ -1384,8 +1384,9 @@
 #     one, use hmp "hostfwd_add tcp:127.0.0.1:2323-:23".  lemu answers
 #     the telnet options itself (terminal type VT100).  When the guest
 #     ends the session, the serial tools say so; connect again for a
-#     new one.  The summary shows what the guest sent first, such as
-#     its login prompt.
+#     new one.  After a guest reset, connecting again replaces the old
+#     session, which died with the guest.  The summary shows what the
+#     guest sent first, such as its login prompt.
 #
 # @address: host:port, a host (port 23), or just a port on 127.0.0.1
 #

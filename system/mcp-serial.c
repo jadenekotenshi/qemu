@@ -25,6 +25,7 @@
 #include "qemu/timer.h"
 #include "system/mcp-serial.h"
 #include "system/mcp-telnet.h"
+#include "system/reset.h"
 #include "system/runstate.h"
 #include "system/system.h"
 #include "ui/input.h"
@@ -52,10 +53,12 @@ typedef struct McpSerialPort {
     uint64_t pending_from;      /* where to look for it */
     Notifier io;                /* sees the guest's output */
     int64_t last_io_ms;         /* last input or output */
+    unsigned open_resets;       /* telnet: serial_resets when it opened */
 } McpSerialPort;
 
 static GPtrArray *serial_ports;
 static Notifier serial_init_done;
+static unsigned serial_resets;  /* system resets so far */
 
 static gint mcp_serial_cmp(gconstpointer a, gconstpointer b)
 {
@@ -145,9 +148,16 @@ static void mcp_serial_machine_done(Notifier *n, void *data)
     g_ptr_array_sort(serial_ports, mcp_serial_cmp);
 }
 
+static void mcp_serial_reset(void *opaque)
+{
+    /* a telnet session the guest had before is gone with its stack */
+    serial_resets++;
+}
+
 void mcp_serial_init(void)
 {
     serial_ports = g_ptr_array_new();
+    qemu_register_reset(mcp_serial_reset, NULL);
     serial_init_done.notify = mcp_serial_machine_done;
     qemu_add_machine_init_done_notifier(&serial_init_done);
 }
@@ -1315,6 +1325,7 @@ static bool coroutine_fn mcp_serial_telnet_open(McpSerialPort *port,
     qemu_chr_tap_range(port->tap, &first, &end);
     port->mark = seen = end;
     g_clear_pointer(&port->pending, g_free);
+    port->open_resets = serial_resets;
     qemu_chr_tap_add_notifier(port->tap, &w.notifier);
     mcp_telnet_open(t);
     for (;;) {
@@ -1390,6 +1401,7 @@ McpSerialResult *coroutine_fn qmp_serial_connect(const char *address,
     McpSerialResult *res;
     uint64_t first, end;
     const char *name;
+    const char *note = "";
 
     if (!mcp_serial_telnet_parse(address, &host, &tcp_port, errp)) {
         return NULL;
@@ -1422,6 +1434,17 @@ McpSerialResult *coroutine_fn qmp_serial_connect(const char *address,
     name = qemu_chr_tap_name(port->tap);
     res = g_new0(McpSerialResult, 1);
     res->port = g_strdup(name);
+    if (mcp_telnet_state(port->telnet) == MCP_TELNET_OPEN &&
+        port->open_resets != serial_resets) {
+        /*
+         * The guest was reset since the session opened: its end is gone,
+         * but with user networking nothing tells the host end. Open a new
+         * one.
+         */
+        mcp_telnet_close(port->telnet, "the guest was reset");
+        note = "the guest was reset since the old session opened, so it "
+               "was closed and ";
+    }
     if (mcp_telnet_state(port->telnet) == MCP_TELNET_OPEN) {
         res->start = res->cursor = port->mark;
         res->summary = g_strdup_printf("%s: already connected to %s; the "
@@ -1439,9 +1462,11 @@ McpSerialResult *coroutine_fn qmp_serial_connect(const char *address,
     /* the greeting stays unread, so serial-expect finds the prompt */
     text = mcp_serial_telnet_text(port);
     res->start = res->cursor = port->mark;
-    res->summary = g_strdup_printf("%s: connected to %s; give port \"%s\" to "
-                                   "the serial tools, which start at cursor %"
+    res->summary = g_strdup_printf("%s: %sconnected to %s; give port "
+                                   "\"%s\" to the serial tools, which "
+                                   "start at cursor %"
                                    PRIu64 "%s%s", name,
+                                   note,
                                    mcp_telnet_address(port->telnet), name,
                                    port->mark,
                                    text->len ? ". It says:\n"
