@@ -262,7 +262,10 @@ Use these:
   is the general register N on most CPUs. On the 680x0, `usp`, `isp`
   and `msp` are the stack pointers that are not in `sp` now (a7), as
   `usp` in a trap handler, and `vbr`, `cacr`, `sfc` and `dfc` the
-  control registers. `string: true` shows the C string there.
+  control registers. `string: true` shows the C string there. To follow
+  a pointer, write the address as in a `condition`: `u32[sp+4]` with
+  `string: true` shows the message a `panic(const char *)` was given,
+  `u32[fp+8]+0x10` a field of what the first argument points to.
 - **What writes this memory?** `debug-run` with `watch` (`address`,
   `length`, and `write`, `read` or `access`) stops right after a CPU
   touches it, and shows the instruction that did it. With an

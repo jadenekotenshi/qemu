@@ -3874,6 +3874,31 @@ static void test_debug_registers(void)
     debug_check_error(qts, "debug-step",
                       "{'memory': [{'address': '1+2+3+4+5'}]}",
                       "more than 4 parts");
+
+    /*
+     * A pointer in memory, as in a condition: the code's mov esi holds
+     * 0xf0040 at 0xf0002
+     */
+    ret = debug_ok(qts, "debug-step", "{'memory': ["
+                   " {'address': 'u32[pc-10]', 'string': true},"
+                   " {'address': 'u32[esi-0x3e] + 4', 'string': true},"
+                   " {'address': 'u16(esi) * 2', 'words': 1},"
+                   " {'address': 'esi / (eax & 0)'}]}");
+    debug_summary_has(ret, "String at u32[pc-10] = 0xf0040: "
+                      "\"Hi, \\\"MCP\\\"\\n\\x01\"\n");
+    debug_summary_has(ret, "String at u32[esi-0x3e] + 4 = 0xf0044: "
+                      "\"\\\"MCP\\\"\\n\\x01\"\n");
+    debug_summary_has(ret, "Memory at u16(esi) * 2 = 0x80:\n");
+    debug_summary_has(ret, "Memory at esi / (eax & 0): it divided by"
+                      " zero\n");
+    qobject_unref(ret);
+    debug_check_error(qts, "debug-step",
+                      "{'memory': [{'address': 'u32[esp'}]}",
+                      "memory address 'u32[esp': a ']' is missing");
+    debug_check_error(qts, "debug-step",
+                      "{'memory': [{'address': 'u32[esp] = 1'}]}",
+                      "memory address 'u32[esp] = 1': '= 1' does not fit"
+                      " there; compare with ==");
     qtest_quit(qts);
     unlink(bios);
 }

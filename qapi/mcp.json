@@ -1989,7 +1989,12 @@
 #     gets the list), and a name that is a register is not taken for a
 #     symbol; pc is where the CPU is.  CPUs whose registers have no
 #     names there (alpha, hppa, mips) take rN, GDB's register N, which
-#     on most CPUs is the general register N.
+#     on most CPUs is the general register N.  To follow a pointer,
+#     write it as in a condition: u32[sp+4] is the address that the
+#     word at sp+4 holds (with string: the C string a char * argument
+#     points to), u32[fp+8]+0x10 a field of what it points to; u8[...]
+#     to u64[...], u32(...), * / % & | ^ ~ << >> work too.  The reads
+#     go through the MMU of the CPU that stopped.
 #
 # @words: how many 32-bit words, up to 256 (default: 8)
 #
