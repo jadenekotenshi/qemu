@@ -89,6 +89,17 @@ root (the first read of a new disk fails once):
 It needs about 100 MB in `/usr` and takes some minutes. xdm starts at the
 next boot; log in as root.
 
+### Installing X11R5
+
+`mkx11r5disk.py` puts a built X11R5 tree (`RISCos_X11R5.tar.zip`) on a
+disk; its help says how to install it into `/usr/X11R5` after RISCwindows.
+The X11R5 server and clients then run with RISCwindows' xdm setup and
+mwm. A small script that points the links in `/usr/X11` at one or the
+other lets you choose:
+
+    cd /usr/X11
+    for d in bin lib include man; do rm -f $d; ln -s ../X11R5/$d $d; done
+
 ## Options
 
 | Option | Meaning |
