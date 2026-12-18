@@ -7,6 +7,10 @@
  * the machine a small ROM, writes over RAM at 0 as Mac OS does, resets,
  * and checks that the CPU starts in the ROM again.
  *
+ * Such a garbage PC can run into the I/O hole above RAM, where QEMU
+ * aborted on an insn that crosses a page boundary. A second test runs
+ * one there.
+ *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
@@ -30,19 +34,30 @@ static uint32_t cpu_reg(QTestState *qts, const char *name)
     return val;
 }
 
-static void test_reset_starts_rom(void)
+/* A ROM file with the reset vectors; code at the reset PC */
+static char *make_rom(const uint16_t *code, int words)
 {
-    uint32_t rom[256] = { 0 };
-    g_autofree char *path = NULL;
-    QTestState *qts;
+    uint8_t rom[1024] = { 0 };
+    char *path;
     int i, fd;
 
     fd = g_file_open_tmp("q800-rom-XXXXXX", &path, NULL);
     g_assert_cmpint(fd, >=, 0);
-    rom[0] = cpu_to_be32(ROM_SP);
-    rom[1] = cpu_to_be32(ROM_PC_OFFSET);
+    stl_be_p(rom, ROM_SP);
+    stl_be_p(rom + 4, ROM_PC_OFFSET);
+    for (i = 0; i < words; i++) {
+        stw_be_p(rom + ROM_PC_OFFSET + 2 * i, code[i]);
+    }
     g_assert_cmpint(write(fd, rom, sizeof(rom)), ==, sizeof(rom));
     close(fd);
+    return path;
+}
+
+static void test_reset_starts_rom(void)
+{
+    g_autofree char *path = make_rom(NULL, 0);
+    QTestState *qts;
+    int i;
 
     qts = qtest_initf("-M q800 -bios %s", path);
     g_assert_cmphex(cpu_reg(qts, "PC"), ==, MACROM_ADDR + ROM_PC_OFFSET);
@@ -61,11 +76,35 @@ static void test_reset_starts_rom(void)
     unlink(path);
 }
 
+/*
+ * Above 256 MB of RAM, reads give 0: ori.b #0,d0, 4 bytes. One at
+ * 0x10000ffe crosses a page boundary in I/O space.
+ */
+static void test_insn_across_io_page(void)
+{
+    static const uint16_t jmp[] = { 0x4ef9, 0x1000, 0x0ffe };  /* jmp.l */
+    g_autofree char *path = make_rom(jmp, ARRAY_SIZE(jmp));
+    QTestState *qts;
+    int i;
+
+    qts = qtest_initf("-M q800 -m 256 -bios %s -accel tcg", path);
+    for (i = 0; i < 500 && cpu_reg(qts, "PC") < 0x10001006; i++) {
+        g_usleep(10 * 1000);
+    }
+    g_assert_cmphex(cpu_reg(qts, "PC"), >=, 0x10001006);
+    qtest_quit(qts);
+    unlink(path);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
 
     qtest_add_func("/q800-reset/starts-rom", test_reset_starts_rom);
+    if (qtest_has_accel("tcg")) {
+        qtest_add_func("/q800-reset/insn-across-io-page",
+                       test_insn_across_io_page);
+    }
 
     return g_test_run();
 }

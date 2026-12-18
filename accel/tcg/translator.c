@@ -432,7 +432,17 @@ static void record_save(DisasContextBase *db, vaddr pc,
         offset = pc - db->pc_first;
     } else {
         int first_page_end_offset = -(db->pc_first | TARGET_PAGE_MASK);
-        assert(db->pc_second_page != -1);
+
+        /*
+         * When the first page is MMIO, translator_ld reads nothing, so an
+         * insn that crosses into the next page shows that page first here.
+         */
+        if (db->pc_second_page == -1) {
+            if (pc < db->pc_first) {
+                return;
+            }
+            db->pc_second_page = pc & TARGET_PAGE_MASK;
+        }
         assert((pc & TARGET_PAGE_MASK) == db->pc_second_page);
         offset = pc - db->pc_second_page + first_page_end_offset;
     }
