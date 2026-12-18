@@ -492,6 +492,16 @@ static void ce_trigger(HPCatseyeState *s, int idx)
         }
         if ((p->vb[idx] & VB_VECTOR) && p->rugsc == 0x10) {
             ce_draw_line(s, i, idx);
+        } else if (p->rugsc == 0x90 && (p->vb[idx] & VB_VECTOR) &&
+                   !(p->trrctl[idx] & 0x100)) {
+            /* Experimental vector-mode solid rectangle. */
+            int xmax = MIN(p->wmdestx + p->wmwidth, CE_FB_WIDTH);
+            int ymax = MIN(p->wmdesty + p->wmheight, CE_FB_ROWS);
+            for (int y = p->wmdesty; y < ymax; y++) {
+                for (int x = p->wmdestx; x < xmax; x++) {
+                    ce_draw_pixel(s, i, idx, x, y, p->color[idx] >> 8);
+                }
+            }
         } else if (p->rugsc == 0x90) {
             moves |= 1 << i;
         } else {
