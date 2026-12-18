@@ -5,16 +5,11 @@ M/12 or "Jupiter". The RS2030 workstation is the same board with a
 1280x1024 graphics board, keyboard and mouse. Both run RISC/os, the UNIX
 of MIPS Computer Systems.
 
-**Work in progress.** Today:
+**Work in progress.** RISC/os 4.52 boots from a SCSI disk to the login
+prompt on the serial console. There is no Ethernet and no graphics yet.
 
-1. The I/O processor runs its power-on tests and prints them on the console.
-2. It copies the R2000 PROM from its EPROM into R2000 RAM and releases the
-   R2000 from reset.
-3. The R2000 runs the PROM: its cache, TLB, FPU and clock tests pass.
-4. The PROM then tries the SCSI disks and waits for ever: the AIC-6250 is
-   only a stub.
-
-All IOP tests pass except the parallel port test: the Z8038 is only a stub.
+The power-on tests report two failures: the IOP's parallel port test (the
+Z8038 is only a stub) and the R2000's parity test.
 
 ## The board
 
@@ -39,9 +34,16 @@ interrupts. LEMU runs the real V50 firmware in an interpreter.
 
    This writes `rs2030.bin` (256 KiB, PROM 4.32) and `nvram.bin`.
    `-r 003` picks the older PROM 4.30.
-2. Copy `run.sh` next to them and start it:
+2. Make a raw disk image `hd.img`, for example from a MAME disk:
+
+       chdman extracthd -i hd.chd -o hd.img
+
+3. Copy `run.sh` next to them and start it:
 
        QEMU=/path/to/lemu/build/qemu-system-mips64 ./run.sh
+
+4. At the PROM prompt `>>` type `boot`. At the `sash:` prompt type
+   `boot -f dksd(0,0,0)unix`.
 
 The self-test takes about 33 seconds, as on the real machine. `run.sh`
 gives `-icount shift=6`: the R2000 runs about as fast as the real one,
@@ -62,8 +64,8 @@ when the R2000 runs much faster. The console shows:
 | `-m 4`, `8`, `12` or `16` | R2000 RAM in MiB (default 16) |
 | `-cpu R2000` or `R3000` | The CPU (default R2000A with R2010A FPU) |
 | `-global mips64-cpu.r3000-dcache=off` | No data cache model: faster, but the PROM cache tests fail |
-| first `-serial` | SCC channel B (tty1): the console |
-| second `-serial` | SCC channel A (tty0): the mouse port on the RS2030 |
+| first `-serial` | SCC channel A (tty0): the console of the PROM and RISC/os |
+| second `-serial` | SCC channel B (tty1): a terminal port |
 
 MCP clients see the console as `serial0`.
 
@@ -85,19 +87,26 @@ Snapshots and migration are refused for now: the IOP state is not saved yet.
 | `target/mips/tcg/system/tlb_helper.c` | R2000/R3000 MMU and exceptions (`r3k_*`, `r3000_do_interrupt`) |
 | `hw/mips/rx2030_iop.c` | The I/O processor: V50 memory and ports, simple chip models |
 | `hw/mips/nec_v30.c` | NEC V30 CPU core: 8086/80186 instructions and NEC extensions |
-| `hw/mips/nec_v50.c` | V50 on-chip parts: interrupt controller, timers, serial unit, DMA registers |
+| `hw/mips/nec_v50.c` | V50 on-chip parts: interrupt controller, timers, serial unit, DMA |
+| `hw/mips/aic6250.c` | AIC-6250 SCSI chip on a QEMU SCSI bus (`-drive if=scsi`) |
 
 The V30 and V50 files are plain C with no QEMU calls and are under the
 BSD-3-Clause license, so other emulators can use them too. The board
 layout comes from MAME's `src/mame/mips/mips.cpp` (BSD-3-Clause).
 
+## Notes
+
+- The clock chip has no year. RISC/os takes the year from the time in the
+  root file system and the rest from the clock. The disk of the MAME
+  `rs2030` has a wrong time in it (MAME keeps the clock in BCD, but the
+  IOP reads it in binary), so set the date once as root.
+- QEMU's SCSI disk lacks mode pages 2 and 3; the kernel prints three SCSI
+  errors at boot and goes on.
+
 ## Next steps
 
-1. AIC-6250 SCSI with QEMU disks, so RISC/os can boot from a copy of the
-   MAME disk.
-2. Serial port interrupts and input, so the IOP firmware can serve the
-   R2000's console.
-3. FPU exceptions as R2000 interrupt 3.
-4. Am7990 Ethernet, the DS1287 alarm and the floppy.
-5. RS2030 graphics: Bt458 RAMDAC, frame buffer, keyboard and mouse.
-6. Saving the IOP state, for snapshots.
+1. Am7990 Ethernet.
+2. FPU exceptions as R2000 interrupt 3; the parity test.
+3. The DS1287 alarm, the floppy and the Z8038.
+4. RS2030 graphics: Bt458 RAMDAC, frame buffer, keyboard and mouse.
+5. Saving the IOP state, for snapshots.

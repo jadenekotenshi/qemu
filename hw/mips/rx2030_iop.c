@@ -340,10 +340,10 @@ static bool nvram_load(RX2030IOPState *s, Error **errp)
     GError *err = NULL;
     gsize len;
 
-    /* oscillator on, 24-hour BCD mode, battery good */
+    /* oscillator on, 24-hour binary mode, battery good */
     memset(s->rtc, 0, sizeof(s->rtc));
     s->rtc[0x0a] = 0x20;
-    s->rtc[0x0b] = 0x02;
+    s->rtc[0x0b] = 0x06;
     s->rtc[0x0d] = 0x80;
     if (!s->nvram_file) {
         return true;
@@ -1305,6 +1305,12 @@ static void rx2030_iop_realize(DeviceState *dev, Error **errp)
     if (!nvram_load(s, errp)) {
         return;
     }
+    /*
+     * The IOP firmware reads the clock in binary 24-hour mode, which the
+     * PROM's inittod command sets. NVRAM files from MAME are in BCD mode,
+     * which makes December into June: set the mode the firmware expects.
+     */
+    s->rtc[0x0b] |= 0x06;
     qemu_get_timedate(&tm, 0);
     rtc_set_time(s, &tm);
     if (s->nvram_file) {

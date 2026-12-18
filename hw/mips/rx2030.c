@@ -120,8 +120,9 @@ static void rx2030_init(MachineState *machine)
     if (rms->nvram_file) {
         qdev_prop_set_string(iop, "nvram", rms->nvram_file);
     }
-    qdev_prop_set_chr(iop, "chrB", serial_hd(0));
-    qdev_prop_set_chr(iop, "chrA", serial_hd(1));
+    /* RISC/os uses tty0, SCC channel A, as the console */
+    qdev_prop_set_chr(iop, "chrA", serial_hd(0));
+    qdev_prop_set_chr(iop, "chrB", serial_hd(1));
     sbd = SYS_BUS_DEVICE(iop);
     sysbus_realize_and_unref(sbd, &error_fatal);
     sysbus_mmio_map(sbd, 0, RX2030_CMDREG_BASE);
