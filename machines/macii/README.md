@@ -35,7 +35,10 @@ port 32023. A/UX 0.7: aux07macii-lemu.tar.lz (aux07/), see below.
 - VIA1, VIA2, the SCC (serial0 is the modem port, serial1 the printer
   port), the 5380 SCSI with pseudo-DMA, the ASC, ADB keyboard and mouse,
   NuBus slots 9 to E. The IWM is a stub: no floppy.
-- No Ethernet: the IIx has none, and LEMU has no NuBus Ethernet card.
+- Ethernet: `-nic ...,model=ae6` puts Apple's NuBus Ethernet card (a
+  DP8390 with 16 KB of RAM, A/UX's `ae6` driver) in slot A, a second one
+  in slot B. Its Declaration ROM holds the MAC address. Without such a
+  `-nic` there is no card, so a guest set up without one keeps its slots.
 
 ## A/UX 2.0
 
@@ -49,6 +52,26 @@ port 32023. A/UX 0.7: aux07macii-lemu.tar.lz (aux07/), see below.
   (Cmd-S). Tab, Tab and the arrows pick Console Emulator; Return twice.
 - Mouse: A/UX speeds up steps of 4 counts. The lemu MCP tools find that
   on the first move (about 15 s) and use steps of 2.
+- Network: start with `-nic user,model=ae6,hostfwd=tcp:127.0.0.1:2323-:23`
+  (or `vmnet-bridged`, with its own `mac=`). As root, build a kernel with
+  the card's driver, set the address, and reboot:
+
+  ```
+  /etc/autoconfig -I -S /etc/startup -M /etc/master
+  echo '0 10.0.2.15 10.0.2.255 255.255.255.0' > /etc/NETADDRS
+  /etc/reboot
+  ```
+
+  - `-I` matters. The new kernel gets other device numbers, and `-I`
+    makes `/dev/uinter0` and `/dev/snd` again for them. Without it the
+    boot waits 90 s at "Launching...", then says "Error launching
+    /mac/bin/Login" and gives a text login.
+  - The boot's `autoconfig -a` does not add the card by itself.
+  - `/etc/NETADDRS` is unit, address, broadcast, netmask. Without it the
+    boot asks for the address on the console.
+  - Slirp's gateway: `/usr/etc/route add default 10.0.2.2 1`. Commands
+    are in `/usr/etc` (`ping`, `route`).
+  - Tested: ping, telnet in through the hostfwd port, and 530 KB each way.
 - Screen size: if the Finder uses only part of a bigger monitor, the
   System file keeps the old size in its 'scrn' resource (the login window
   uses another System file, so it fills the screen). Remove it as root:

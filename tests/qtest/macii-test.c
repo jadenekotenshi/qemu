@@ -3,12 +3,14 @@
  *
  * The Macintosh II Video Card (video=toby), the ADB keyboard's register 2,
  * and -kernel with an A/UX COFF kernel that runs the 68851's pmove #imm
- * and pflushr, and the 680x0's usp, isp and vbr in the MCP debug tools.
+ * and pflushr, the 680x0's usp, isp and vbr in the MCP debug tools, and
+ * the NuBus Ethernet card (-nic model=ae6) in slot A.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
 #include "qemu/osdep.h"
+#include "qemu/bitops.h"
 #include "libqtest-single.h"
 #include "qobject/qdict.h"
 
@@ -16,6 +18,12 @@
 #define TOBY_ROM_TOP    (TOBY_BASE + 0xfffffc)
 #define TOBY_CLUT_ADDR  (TOBY_BASE + 0x9001c)
 #define TOBY_CLUT_DATA  (TOBY_BASE + 0x90018)
+
+#define AE6_BASE        0xfa000000u
+#define AE6_RAM         (AE6_BASE + 0xd0000)
+#define AE6_REG(n)      (AE6_BASE + 0xe0000 + (15 - (n)) * 4)
+#define AE6_ROM(i)      (AE6_BASE + 0xff000 + (i) * 4)
+#define AE6_ROM_BYTES   0x400
 
 #define VIA1_BASE       0x50000000u
 #define VIA_ORB         (VIA1_BASE + 0x0000)
@@ -82,6 +90,102 @@ static void test_toby_regs(void)
     for (i = 0; i < 6; i++) {
         g_assert_cmphex(qtest_readb(qts, TOBY_CLUT_DATA), ==, 0x12 + i * 0x11);
     }
+    qtest_quit(qts);
+}
+
+static uint32_t ae6_rom32(QTestState *qts, uint32_t i)
+{
+    return qtest_readb(qts, AE6_ROM(i)) << 24 |
+           qtest_readb(qts, AE6_ROM(i + 1)) << 16 |
+           qtest_readb(qts, AE6_ROM(i + 2)) << 8 |
+           qtest_readb(qts, AE6_ROM(i + 3));
+}
+
+/* where the entry at i points: its 24-bit offset is from the entry */
+static uint32_t ae6_rom_follow(QTestState *qts, uint32_t i)
+{
+    return i + sextract32(ae6_rom32(qts, i), 0, 24);
+}
+
+/* the entry with this id in the sResource list at i */
+static uint32_t ae6_rom_find(QTestState *qts, uint32_t i, uint8_t id)
+{
+    for (; ae6_rom32(qts, i) >> 24 != 0xff; i += 4) {
+        if (ae6_rom32(qts, i) >> 24 == id) {
+            return i;
+        }
+    }
+    g_assert_not_reached();
+}
+
+static void test_ae6_rom(void)
+{
+    static const uint8_t mac[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x57 };
+    QTestState *qts = qtest_init("-M macii,video=toby"
+                                 " -nic user,model=ae6,mac=52:54:00:12:34:57");
+    uint32_t hdr = AE6_ROM_BYTES - 20, dir, rsrc, crc = 0, i;
+
+    /* byte lane 0 at the top of the slot and through the 1 MB repeats */
+    g_assert_cmphex(qtest_readb(qts, AE6_BASE + 0xfffffc), ==, 0xe1);
+    g_assert_cmphex(qtest_readb(qts, AE6_BASE + 0x0ffffc), ==, 0xe1);
+    g_assert_cmphex(qtest_readb(qts, AE6_BASE + 0xfffffd), ==, 0xff);
+    g_assert_cmphex(ae6_rom32(qts, hdr + 14), ==, 0x5a932bc7);
+    for (i = 0; i < AE6_ROM_BYTES; i++) {
+        crc = (crc << 1) | (crc >> 31);
+        if (i < hdr + 8 || i >= hdr + 12) {
+            crc += qtest_readb(qts, AE6_ROM(i));
+        }
+    }
+    g_assert_cmphex(ae6_rom32(qts, hdr + 8), ==, crc);
+
+    /* the board ID, and the station address in entry 0x80 of sResource 128 */
+    dir = ae6_rom_follow(qts, hdr);
+    rsrc = ae6_rom_follow(qts, ae6_rom_find(qts, dir, 1));
+    g_assert_cmphex(ae6_rom32(qts, ae6_rom_find(qts, rsrc, 32)), ==,
+                    0x20000008);
+    rsrc = ae6_rom_follow(qts, ae6_rom_find(qts, dir, 128));
+    i = ae6_rom_follow(qts, ae6_rom_find(qts, rsrc, 0x80));
+    for (int j = 0; j < 6; j++) {
+        g_assert_cmphex(qtest_readb(qts, AE6_ROM(i + j)), ==, mac[j]);
+    }
+    qtest_quit(qts);
+}
+
+static void test_ae6_regs(void)
+{
+    QTestState *qts = qtest_init("-M macii,video=toby -nic user,model=ae6");
+
+    /* 16 KB of RAM, repeated: A/UX looks for the repeat to size it */
+    qtest_writew(qts, AE6_RAM, 0x1234);
+    qtest_writel(qts, AE6_RAM + 2, 0x56789abc);
+    g_assert_cmphex(qtest_readw(qts, AE6_RAM + 0x4000), ==, 0x1234);
+    g_assert_cmphex(qtest_readl(qts, AE6_RAM + 0xc002), ==, 0x56789abc);
+
+    /* stop: the DP8390 sets ISR RST, which A/UX waits for */
+    qtest_writeb(qts, AE6_REG(0), 0x21);
+    g_assert_cmphex(qtest_readb(qts, AE6_REG(0)), ==, 0x21);
+    g_assert_cmphex(qtest_readb(qts, AE6_REG(7)) & 0x80, ==, 0x80);
+    qtest_writeb(qts, AE6_REG(7), 0xff);
+    /* only byte lane 0 reaches the chip */
+    g_assert_cmphex(qtest_readb(qts, AE6_REG(0) + 1), ==, 0xff);
+
+    /* page 1: the station address registers */
+    qtest_writeb(qts, AE6_REG(0), 0x61);
+    qtest_writeb(qts, AE6_REG(1), 0xa5);
+    qtest_writeb(qts, AE6_REG(6), 0x5a);
+    g_assert_cmphex(qtest_readb(qts, AE6_REG(1)), ==, 0xa5);
+    g_assert_cmphex(qtest_readb(qts, AE6_REG(6)), ==, 0x5a);
+    qtest_quit(qts);
+}
+
+/* No -nic with model=ae6, no card: slot A stays empty */
+static void test_ae6_none(void)
+{
+    QTestState *qts = qtest_init("-M macii,video=toby -nic user");
+    char *tree = qtest_hmp(qts, "info qtree");
+
+    g_assert(!strstr(tree, "nubus-ae6"));
+    g_free(tree);
     qtest_quit(qts);
 }
 
@@ -283,6 +387,9 @@ int main(int argc, char **argv)
     qtest_add_func("/macii/toby/rom", test_toby_rom);
     qtest_add_func("/macii/toby/regs", test_toby_regs);
     qtest_add_func("/macii/adb/kbd-reg2", test_adb_kbd_reg2);
+    qtest_add_func("/macii/ae6/rom", test_ae6_rom);
+    qtest_add_func("/macii/ae6/regs", test_ae6_regs);
+    qtest_add_func("/macii/ae6/none", test_ae6_none);
     qtest_add_func("/macii/kernel/coff", test_kernel_coff);
     qtest_add_func("/macii/kernel/reboot", test_kernel_reboot);
     qtest_add_func("/macii/mcp/sys-regs", test_mcp_sys_regs);

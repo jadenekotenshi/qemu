@@ -56,6 +56,7 @@
 #include "hw/audio/asc.h"
 #include "hw/nubus/mac-nubus-bridge.h"
 #include "hw/scsi/scsi.h"
+#include "net/net.h"
 #include "system/system.h"
 #include "system/reset.h"
 #include "system/runstate.h"
@@ -719,20 +720,25 @@ static void macii_init(MachineState *machine)
         s->video = dev;
         qdev_prop_set_int32(dev, "slot", 9);
         qdev_realize_and_unref(dev, BUS(nubus), &error_fatal);
-        return;
-    }
-    if (s->video_card && strcmp(s->video_card, "mdc824")) {
+    } else if (s->video_card && strcmp(s->video_card, "mdc824")) {
         error_report("macii: video must be mdc824 or toby");
         exit(1);
+    } else {
+        /* Macintosh Display Card 8*24 in slot 9 */
+        dev = qdev_new("nubus-mdc824");
+        s->video = dev;
+        qdev_prop_set_int32(dev, "slot", 9);
+        qdev_prop_set_string(dev, "romfile", s->vrom ?: "341-0868.bin");
+        qdev_prop_set_uint8(dev, "monitor", s->monitor);
+        qdev_realize_and_unref(dev, BUS(nubus), &error_fatal);
     }
 
-    /* Macintosh Display Card 8*24 in slot 9 */
-    dev = qdev_new("nubus-mdc824");
-    s->video = dev;
-    qdev_prop_set_int32(dev, "slot", 9);
-    qdev_prop_set_string(dev, "romfile", s->vrom ?: "341-0868.bin");
-    qdev_prop_set_uint8(dev, "monitor", s->monitor);
-    qdev_realize_and_unref(dev, BUS(nubus), &error_fatal);
+    /*
+     * Ethernet cards, from slot A on: -nic with model=ae6 (no card
+     * without a model, so a guest set up without one keeps its slots)
+     */
+    qemu_create_nic_bus_devices(BUS(nubus), TYPE_NUBUS_DEVICE, NULL,
+                                "ae6", "nubus-ae6");
 }
 
 static char *macii_get_video(Object *obj, Error **errp)

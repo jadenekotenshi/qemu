@@ -50,6 +50,7 @@ config MACII
     select SCSI
     select OR_IRQ
     select ASC
+    select NUBUS_AE6
 
 config M68K_VIRT
     bool
