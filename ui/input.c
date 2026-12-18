@@ -849,6 +849,14 @@ bool qemu_input_button_held(QemuConsole *con)
     return false;
 }
 
+bool qemu_input_rel_paced(QemuConsole *con)
+{
+    QemuInputHandlerState *s = qemu_input_find_handler(INPUT_EVENT_MASK_REL,
+                                                       con);
+
+    return s && s->handler->backlog;
+}
+
 uint64_t qemu_input_foreign_mouse_count(void)
 {
     return input_foreign_mouse;

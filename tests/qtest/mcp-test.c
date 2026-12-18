@@ -550,6 +550,8 @@ typedef struct FakeGuest {
     double off_max, past_max;   /* across it, and past its end */
     double loss;                /* the right half loses this much motion */
     bool curve;                 /* bigger packets go further, as on Mac */
+    bool hidden;                /* no pointer drawn, as one a look cannot
+                                   follow */
     bool mark;                  /* a ruler mark follows the pointer's x */
     bool arrow;                 /* an arrow on a dithered desktop */
     bool rarrow;                /* ... X's arrow, that points up right */
@@ -973,7 +975,8 @@ static void fake_draw(FakeGuest *g, int nx, int ny)
             int x = nx - hx + j;
             char c = img ? img[i][j] : 'W';
 
-            if (c != '.' && x >= 0 && x < SCR_W && y >= top && y < bottom) {
+            if (c != '.' && !g->hidden && x >= 0 && x < SCR_W && y >= top &&
+                y < bottom) {
                 rows[(y - top) * SCR_W + x] =
                     c == 'W' ? cpu_to_le32(0xffffff) : 0;
             }
@@ -1889,6 +1892,100 @@ static void test_pointer_curve(void)
     g.gain = 0.8;
     fake_move(&g, 470, 140, 1, "so lemu measured again");
     fake_move(&g, 40, 400, 1, NULL);
+    screen_free(&g.s);
+}
+
+/*
+ * Where the pointer cannot be seen, as an I-beam over a text field in a
+ * Mac browser, the look after the first big steps of a move finds
+ * nothing, so lemu measures again, and that fails too: it must keep the
+ * gain it measured before, and moves after must land.
+ */
+static void test_pointer_keep_gain(void)
+{
+    FakeGuest g;
+    QDict *rsp;
+    const char *summary;
+
+    fake_init(&g, 0.4, 0);
+    g.curve = true;
+    fake_move(&g, 600, 440, 1, "speeds up bigger steps");
+    g.hidden = true;
+    fake_draw(&g, g.x, g.y);
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
+                   " {'x': 60, 'y': 50}}");
+    summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+    g_test_message("to 60,50 unseen, the guest has %d,%d: %s", g.x, g.y,
+                   summary);
+    g_assert(strstr(summary, "goes by what lemu measured before, 0.4"));
+    g_assert(!strstr(summary, "taken as a pixel"));
+    qobject_unref(rsp);
+    g.hidden = false;
+    fake_draw(&g, g.x, g.y);
+    fake_move(&g, 500, 400, 1, NULL);
+    fake_click_at(&g, 120, 300, "", NULL);
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
+                   " {'x': 610, 'y': 90}}");
+    summary = qdict_get_str(qdict_get_qdict(rsp, "return"), "summary");
+    g_test_message("to 610,90, the guest has %d,%d: %s", g.x, g.y, summary);
+    g_assert(!strstr(summary, "calibrated") && !strstr(summary, "homed"));
+    g_assert_cmpint(abs(g.x - 610), <=, 1);
+    g_assert_cmpint(abs(g.y - 90), <=, 1);
+    qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
+ * Down a press-and-hold menu on a guest that speeds up big steps, as
+ * Mac OS does: in steps of one count, a held move down a menu took 13
+ * to 43 s.  Held moves go most of the way in big steps too, and look
+ * sideways along the row where they got to; never to the corner.  A
+ * look over a lit row may take the hotspot a few px off, as in
+ * test_pointer_menu: the row must be right.
+ */
+static void test_pointer_held_fast(void)
+{
+    static const int rows[] = { 21, 3, 16, 22 };
+    FakeGuest g;
+    QDict *rsp;
+    int i;
+
+    fake_init(&g, 0.4, 0);
+    g.curve = true;
+    fake_move(&g, 470, MENU_Y0 + MENU_ROW / 2, 1, "speeds up bigger steps");
+    /* the menu opens as the button goes down */
+    g.menu = true;
+    g.menu_row = -1;
+    fake_draw(&g, g.x, g.y);
+    rsp = fake_run(&g, "{'execute': 'mouse-button', 'arguments':"
+                   " {'action': 'down'}}");
+    g_assert(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
+    for (i = 0; i < ARRAY_SIZE(rows); i++) {
+        int y = MENU_Y0 + rows[i] * MENU_ROW + MENU_ROW / 2;
+        g_autofree char *cmd =
+            g_strdup_printf("{'execute': 'mouse-move', 'arguments':"
+                            " {'x': %d, 'y': %d}}", 470 + (i % 2) * 40, y);
+        QDict *ret;
+
+        rsp = fake_run(&g, cmd);
+        ret = qdict_get_qdict(rsp, "return");
+        g_test_message("held to row %d, the guest has %d,%d in %" PRId64
+                       " steps: %s", rows[i], g.x, g.y,
+                       qdict_get_int(ret, "steps"),
+                       qdict_get_str(ret, "summary"));
+        g_assert(strstr(qdict_get_str(ret, "summary"),
+                        "went most of the way in steps of"));
+        g_assert_cmpint(qdict_get_int(ret, "steps"), <, 150);
+        g_assert_cmpint(abs(g.x - (470 + (i % 2) * 40)), <=, MENU_ROW / 2 - 2);
+        g_assert_cmpint(abs(g.y - y), <=, MENU_ROW / 2 - 2);
+        g_assert_cmpint(g.menu_row, ==, rows[i]);
+        qobject_unref(rsp);
+    }
+    rsp = fake_run(&g, "{'execute': 'mouse-button', 'arguments':"
+                   " {'action': 'up'}}");
+    g_assert(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
     screen_free(&g.s);
 }
 
@@ -7326,6 +7423,8 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/accel", test_pointer_accel);
     qtest_add_func("/mcp/pointer/curve", test_pointer_curve);
     qtest_add_func("/mcp/pointer/regain", test_pointer_regain);
+    qtest_add_func("/mcp/pointer/keep-gain", test_pointer_keep_gain);
+    qtest_add_func("/mcp/pointer/held-fast", test_pointer_held_fast);
     qtest_add_func("/mcp/pointer/stale", test_pointer_stale);
     qtest_add_func("/mcp/pointer/natural", test_pointer_natural);
     qtest_add_func("/mcp/pointer/natural-fast", test_pointer_natural_fast);

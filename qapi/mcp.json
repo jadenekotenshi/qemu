@@ -765,7 +765,12 @@
 #     the pointer.  A plain long move on a guest that speeds up
 #     steps of 4 counts (Mac OS, A/UX, X) goes in parts of bigger
 #     steps, each along the line from where a look found the pointer,
-#     then in small steps (see step-px of @mouse-move).
+#     then in small steps (see step-px of @mouse-move); so does a
+#     mouse-move with a button held, as down a menu (not a
+#     mouse-drag), never homing or measuring there.  On such a guest
+#     a look nudges the mouse in steps the guest does not speed up,
+#     so the pointer ends where it was; with a button held it nudges
+#     sideways only, so the pointer stays on its menu row.
 #
 # @absolute: the mouse takes absolute positions
 #
@@ -858,7 +863,14 @@
 #     move with method auto goes most of the way in bigger steps and
 #     looks where they got to; when the first look finds the pointer
 #     far off, or not at all, the guest's mouse speed changed, and
-#     lemu measures again)
+#     lemu measures again.  If it cannot measure (a look cannot
+#     follow the pointer there, as an I-beam over a text field), it
+#     keeps what it measured before; with nothing measured before, a
+#     count is taken as a pixel and moves look where they went.  On
+#     a guest that takes steps of 1 count only, a look that finds the
+#     pointer far from where lemu put it makes the next move measure
+#     again.  A guest that also speeds up a step of one count across
+#     both axes (Mac OS) gets small steps along one axis at a time)
 #
 # @step-delay-ms: open loop: pause between steps (default: 20; a
 #     natural move sends a step each 8.3 ms, 4 in each frame of a
