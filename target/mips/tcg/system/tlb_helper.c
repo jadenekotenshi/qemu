@@ -1108,6 +1108,15 @@ bool mips_cpu_tlb_fill(CPUState *cs, vaddr address, int size,
                      TARGET_PAGE_SIZE);
         return true;
     }
+    if (ret == TLBRET_MATCH && mmu_idx >= MMU_DC_KERNEL_IDX &&
+        r3000_parity_page(env_archcpu(env), physical)) {
+        /* uncached data access to a page with bad parity: r3000.c checks */
+        tlb_set_page(cs, address & TARGET_PAGE_MASK,
+                     R3000_UC_BASE + (physical & 0xfffff000),
+                     prot & (PAGE_READ | PAGE_WRITE), mmu_idx,
+                     TARGET_PAGE_SIZE);
+        return true;
+    }
     if (ret == TLBRET_MATCH) {
 #if defined(TARGET_MIPS64)
         if (address != (int32_t)address) {

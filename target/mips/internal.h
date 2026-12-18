@@ -165,6 +165,7 @@ void r3000_cache_init(MIPSCPU *cpu);
 void r3000_cache_reset(MIPSCPU *cpu);
 void r3000_cache_unisolate(MIPSCPU *cpu);
 uint32_t r3000_icache_fetch(MIPSCPU *cpu, target_ulong pc, uint32_t insn);
+bool r3000_parity_page(MIPSCPU *cpu, hwaddr addr);
 void cpu_mips_store_status(CPUMIPSState *env, target_ulong val);
 void cpu_mips_store_cause(CPUMIPSState *env, target_ulong val);
 

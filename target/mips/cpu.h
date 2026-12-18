@@ -831,6 +831,7 @@ typedef struct CPUArchState {
 #define R3000St_KUc  1
 #define R3000St_IsC  16  /* isolate cache */
 #define R3000St_SwC  17  /* swap caches */
+#define R3000St_PZ   18  /* store with zero parity bits */
 #define R3000St_CM   19  /* last isolated load missed */
     int32_t CP0_IntCtl;
 #define CP0IntCtl_IPTI 29
@@ -1308,6 +1309,13 @@ struct ArchCPU {
     uint32_t r3000_iso_gen;   /* counts the times IsC was cleared */
     bool *r3000_iover;        /* instruction cache line holds stored code */
     uint32_t r3000_noverride;
+    /* memory words with bad parity, from stores with Status.PZ set */
+    MemoryRegion r3000_uc;
+    struct {
+        uint32_t addr;
+        uint8_t bytes;        /* bit n: the byte at addr + n */
+    } r3000_bad[16];
+    unsigned r3000_nbad;
 #endif
 };
 
@@ -1353,6 +1361,7 @@ uint32_t cpu_rddsp(uint32_t mask_num, const CPUMIPSState *env);
 #define MMU_DC_USER_IDX 6
 #define R3000_ISC_BASE 0x100000000ULL
 #define R3000_DC_BASE  0x200000000ULL
+#define R3000_UC_BASE  0x300000000ULL
 
 static inline int hflags_mmu_index(uint32_t hflags)
 {

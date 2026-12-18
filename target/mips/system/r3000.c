@@ -21,13 +21,23 @@
  * line is written or invalidated again: power-on tests run code that
  * they put in the cache this way.
  *
+ * Memory has a parity bit per byte, even parity. With Status.PZ set,
+ * stores write the parity bits as zero, so a byte with an odd number of
+ * ones gets bad parity, and a later load of it is a bus error. Power-on
+ * tests check this. Only such bytes are tracked (r3000_bad). While there
+ * are any, data accesses that bypass the cache reach their pages through
+ * the region at R3000_UC_BASE (see mips_cpu_tlb_fill), and cache refills
+ * check them too. Stores by devices (DMA) do not fix the parity.
+ *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
 #include "qemu/osdep.h"
+#include "qemu/log.h"
 #include "qemu/units.h"
 #include "cpu.h"
 #include "internal.h"
+#include "exec/cputlb.h"
 #include "exec/translation-block.h"
 #include "system/address-spaces.h"
 #include "system/memory.h"
@@ -90,6 +100,122 @@ static MemTxResult r3000_mem_ldl(MIPSCPU *cpu, hwaddr addr, MemTxAttrs attrs,
     return res;
 }
 
+static int r3000_bad_find(MIPSCPU *cpu, hwaddr word)
+{
+    unsigned i;
+
+    for (i = 0; i < cpu->r3000_nbad; i++) {
+        if (cpu->r3000_bad[i].addr == word) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* does this page hold a byte with bad parity? */
+bool r3000_parity_page(MIPSCPU *cpu, hwaddr addr)
+{
+    unsigned i;
+
+    for (i = 0; i < cpu->r3000_nbad; i++) {
+        if (!((cpu->r3000_bad[i].addr ^ addr) & ~(hwaddr)0xfff)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool r3000_parity_ok(MIPSCPU *cpu, hwaddr addr, unsigned size)
+{
+    int i = cpu->r3000_nbad ? r3000_bad_find(cpu, addr & ~3) : -1;
+
+    return i < 0 ||
+           !(cpu->r3000_bad[i].bytes & (((1 << size) - 1) << (addr & 3)));
+}
+
+/* a store sets the parity of the bytes it writes */
+static void r3000_parity_store(MIPSCPU *cpu, hwaddr addr, unsigned size,
+                               uint64_t val)
+{
+    hwaddr word = addr & ~3;
+    uint8_t mask = ((1 << size) - 1) << (addr & 3);
+    uint8_t bad = 0;
+    int i = r3000_bad_find(cpu, word);
+    unsigned n;
+
+    if (cpu->env.CP0_Status & (1 << R3000St_PZ)) {
+        for (n = 0; n < size; n++) {
+            uint8_t b = cpu->is_big_endian ? val >> (8 * (size - 1 - n))
+                                           : val >> (8 * n);
+
+            if (ctpop8(b) & 1) {
+                bad |= 1 << ((addr & 3) + n);
+            }
+        }
+    }
+    if (i < 0) {
+        bool new_page;
+
+        if (!bad) {
+            return;
+        }
+        if (cpu->r3000_nbad == ARRAY_SIZE(cpu->r3000_bad)) {
+            qemu_log_mask(LOG_UNIMP, "r3000: too many words with bad parity, "
+                          "0x%" HWADDR_PRIx " stays good\n", word);
+            return;
+        }
+        new_page = !r3000_parity_page(cpu, word);
+        cpu->r3000_bad[cpu->r3000_nbad].addr = word;
+        cpu->r3000_bad[cpu->r3000_nbad].bytes = bad;
+        cpu->r3000_nbad++;
+        if (new_page) {
+            tlb_flush(CPU(cpu));
+        }
+        return;
+    }
+    cpu->r3000_bad[i].bytes = (cpu->r3000_bad[i].bytes & ~mask) | bad;
+    if (!cpu->r3000_bad[i].bytes) {
+        cpu->r3000_bad[i] = cpu->r3000_bad[--cpu->r3000_nbad];
+        if (!r3000_parity_page(cpu, word)) {
+            tlb_flush(CPU(cpu));
+        }
+    }
+}
+
+static MemTxResult r3000_uc_read(void *opaque, hwaddr addr, uint64_t *val,
+                                 unsigned size, MemTxAttrs attrs)
+{
+    MIPSCPU *cpu = opaque;
+    uint8_t buf[4];
+    MemTxResult res;
+
+    if (!r3000_parity_ok(cpu, addr, size)) {
+        return MEMTX_ERROR;
+    }
+    res = address_space_read(&address_space_memory, addr, attrs, buf, size);
+    *val = cpu->is_big_endian ? ldn_be_p(buf, size) : ldn_le_p(buf, size);
+    return res;
+}
+
+static MemTxResult r3000_uc_write(void *opaque, hwaddr addr, uint64_t val,
+                                  unsigned size, MemTxAttrs attrs)
+{
+    MIPSCPU *cpu = opaque;
+    uint8_t buf[4];
+    MemTxResult res;
+
+    if (cpu->is_big_endian) {
+        stn_be_p(buf, size, val);
+    } else {
+        stn_le_p(buf, size, val);
+    }
+    res = address_space_write(&address_space_memory, addr, attrs, buf, size);
+    if (res == MEMTX_OK) {
+        r3000_parity_store(cpu, addr, size, val);
+    }
+    return res;
+}
+
 static MemTxResult r3000_dc_read(void *opaque, hwaddr addr, uint64_t *val,
                                  unsigned size, MemTxAttrs attrs)
 {
@@ -97,7 +223,8 @@ static MemTxResult r3000_dc_read(void *opaque, hwaddr addr, uint64_t *val,
     R3000Line l = r3000_line(cpu, addr);
 
     if (*l.tag != r3000_tag_of(addr)) {
-        MemTxResult res = r3000_mem_ldl(cpu, addr, attrs, l.data);
+        MemTxResult res = r3000_parity_ok(cpu, addr & ~3, 4) ?
+                          r3000_mem_ldl(cpu, addr, attrs, l.data) : MEMTX_ERROR;
 
         if (res != MEMTX_OK) {
             *l.tag = r3000_invalid_tag(cpu);
@@ -139,6 +266,9 @@ static MemTxResult r3000_dc_write(void *opaque, hwaddr addr, uint64_t val,
     }
     if (res != MEMTX_OK) {
         return res;
+    }
+    if (cpu->r3000_nbad || (cpu->env.CP0_Status & (1 << R3000St_PZ))) {
+        r3000_parity_store(cpu, addr, size, val);
     }
 
     if (size == 4) {
@@ -267,6 +397,18 @@ static const MemoryRegionOps r3000_dc_ops[2] = {
 };
 #undef R3000_OPS
 
+#define R3000_OPS(e) {                          \
+    .read_with_attrs = r3000_uc_read,           \
+    .write_with_attrs = r3000_uc_write,         \
+    .endianness = e,                            \
+    .valid.min_access_size = 1,                 \
+    .valid.max_access_size = 4,                 \
+}
+static const MemoryRegionOps r3000_uc_ops[2] = {
+    R3000_OPS(DEVICE_LITTLE_ENDIAN), R3000_OPS(DEVICE_BIG_ENDIAN),
+};
+#undef R3000_OPS
+
 /* Status.IsC went from 1 to 0 */
 void r3000_cache_unisolate(MIPSCPU *cpu)
 {
@@ -286,6 +428,7 @@ void r3000_cache_reset(MIPSCPU *cpu)
     }
     memset(cpu->r3000_iover, 0, cpu->r3000_cache_size[1] / 4);
     cpu->r3000_noverride = 0;
+    cpu->r3000_nbad = 0;
     cpu->env.r3000_dcache = cpu->r3000_dcache;
 }
 
@@ -313,4 +456,9 @@ void r3000_cache_init(MIPSCPU *cpu)
     /* only this CPU's state: no need for the BQL */
     memory_region_enable_lockless_io(&cpu->r3000_dc);
     memory_region_add_subregion(cs->memory, R3000_DC_BASE, &cpu->r3000_dc);
+    memory_region_init_io(&cpu->r3000_uc, OBJECT(cpu),
+                          &r3000_uc_ops[cpu->is_big_endian], cpu,
+                          "r3000-uncached-parity", 4 * GiB);
+    memory_region_enable_lockless_io(&cpu->r3000_uc);
+    memory_region_add_subregion(cs->memory, R3000_UC_BASE, &cpu->r3000_uc);
 }
