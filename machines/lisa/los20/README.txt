@@ -1,6 +1,6 @@
 Lisa Office System 2.0 on QEMU's Lisa 2/5 (68000, 1 MB, 720x364 black and white, 5 MB ProFile, 400K micro diskette)
 
-Run ./run.sh (macOS 26+ arm64, Linux x86_64/aarch64 with glibc 2.34+ and X11/XWayland) or run.cmd (Windows 10+ x64).
+Run ./run.sh (macOS 26+ arm64 or 13+ x86_64, Linux x86_64/aarch64 with glibc 2.34+ and X11/XWayland) or run.cmd (Windows 10+ x64 or arm64).
 The Lisa tests itself, starts from the ProFile and within a minute shows the Office System desktop.
 Preferences (on the desktop) has the ProFile connected to the parallel port and starts up from it; pram.bin keeps that.
 Installed on the ProFile (the Disk icon): the seven Office System tools, version 2.0 - LisaWrite, LisaCalc, LisaDraw, LisaGraph, LisaList, LisaProject and LisaTerminal - each with its stationery pad ("Paper") and, but for LisaTerminal, a folder of examples from its diskette, and the Empty Folders pad.
@@ -18,6 +18,6 @@ Extra QEMU options are passed through, e.g. ./run.sh -display vnc=127.0.0.1:1.
 ROMs: boot ROM H (341-0175-h, 341-0176-h), I/O ROM A8 (341-0290-b) and the video state ROM (vidstate.rom) are Apple's.
 macOS: if the binary is blocked, run xattr -cr . in this folder.
 
-AI agents (macOS, Linux): in this folder, claude mcp add lemu -s user -- "$PWD/bin/macos-arm64/qemu-system-m68k" -mcp-bridge (on Linux bin/linux-x86_64 or bin/linux-aarch64) lets an agent such as Claude Code see the screen and use the keyboard and mouse of the running VM. See MCP.md in the QEMU source.
+AI agents (macOS, Linux): in this folder, claude mcp add lemu -s user -- "$PWD/bin/macos-arm64/qemu-system-m68k" -mcp-bridge (on an Intel Mac bin/macos-x86_64, on Linux bin/linux-x86_64 or bin/linux-aarch64) lets an agent such as Claude Code see the screen and use the keyboard and mouse of the running VM. See MCP.md in the QEMU source.
 QEMU source: https://github.com/tenox7/lemu branch master (GPLv2, see bin/COPYING). qemu-system-m68k --version names the commit.
 Copyright (c) 2026 Natalia Portillo <claunia@claunia.com> for this kit.

@@ -1,6 +1,6 @@
 SCO XENIX 3.0 (Microsoft, The Santa Cruz Operation) on QEMU's Lisa 2/10 (68000, 1 MB, 720x364 black and white, 10 MB internal Widget hard disk, 400K micro diskette)
 
-Run ./run.sh (macOS 26+ arm64, Linux x86_64/aarch64 with glibc 2.34+ and X11/XWayland) or run.cmd (Windows 10+ x64).
+Run ./run.sh (macOS 26+ arm64 or 13+ x86_64, Linux x86_64/aarch64 with glibc 2.34+ and X11/XWayland) or run.cmd (Windows 10+ x64 or arm64).
 The Lisa tests itself and starts XENIX's boot program from the internal disk: "boot" and a colon. Press Return: it loads pf(0,0)xenix.
 "Type CONTROL-d to proceed with normal startup": press Ctrl-D for multi-user, or Return (root has no password) for single-user system maintenance; leave it with Ctrl-D.
 XENIX asks for the time: type it as yymmddhhmm (8412251200 is noon on 25 December 1984) or press Return to keep the one shown. Then the console shows lisa!login:.
@@ -17,5 +17,5 @@ Extra QEMU options are passed through, e.g. ./run.sh -display vnc=127.0.0.1:1.
 ROMs: boot ROM H (341-0175-h, 341-0176-h), I/O ROM 88 (341-0281-d) and the video state ROM (vidstate.rom) are Apple's.
 macOS: if the binary is blocked, run xattr -cr . in this folder.
 
-AI agents (macOS, Linux): in this folder, claude mcp add lemu -s user -- "$PWD/bin/macos-arm64/qemu-system-m68k" -mcp-bridge (on Linux bin/linux-x86_64 or bin/linux-aarch64) lets an agent such as Claude Code see the screen and use the keyboard and mouse of the running VM, and log in on Serial B with its serial tools (serial1). See MCP.md in the QEMU source.
+AI agents (macOS, Linux): in this folder, claude mcp add lemu -s user -- "$PWD/bin/macos-arm64/qemu-system-m68k" -mcp-bridge (on an Intel Mac bin/macos-x86_64, on Linux bin/linux-x86_64 or bin/linux-aarch64) lets an agent such as Claude Code see the screen and use the keyboard and mouse of the running VM, and log in on Serial B with its serial tools (serial1). See MCP.md in the QEMU source.
 QEMU source: https://github.com/tenox7/lemu branch master (GPLv2, see bin/COPYING). qemu-system-m68k --version names the commit.

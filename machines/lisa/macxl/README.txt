@@ -1,6 +1,6 @@
 MacWorks XL 3.0 on QEMU's Macintosh XL (68000, 1 MB, 608x431 black and white with square pixels, 10 MB internal Widget hard disk, 400K micro diskette)
 
-Run ./run.sh (macOS 26+ arm64, Linux x86_64/aarch64 with glibc 2.34+ and X11/XWayland) or run.cmd (Windows 10+ x64).
+Run ./run.sh (macOS 26+ arm64 or 13+ x86_64, Linux x86_64/aarch64 with glibc 2.34+ and X11/XWayland) or run.cmd (Windows 10+ x64 or arm64).
 The Mac XL tests itself and starts MacWorks XL from its internal hard disk: the Macintosh Finder, with the Hard Disk and its System Folder, within half a minute.
 MacWorks XL is Apple's Macintosh system for the Lisa hardware: it runs Macintosh programs of its day. Copy them from 400K Macintosh diskettes to the Hard Disk.
 Installed on the hard disk: MacWorks XL 3.0 and the System Folder of its System Disk, as its Hard Disk Install program does, and two Macintosh programs: MacWrite 2.2 and MacPaint 1.5. Open them from the Hard Disk window; File > Quit goes back to the Finder.
@@ -14,6 +14,6 @@ Extra QEMU options are passed through, e.g. ./run.sh -display vnc=127.0.0.1:1.
 ROMs: boot ROM 3A (341-0347-a, 341-0346-a), I/O ROM 88 (341-0281-d) and the screen kit's video state ROM (341-0348-a) are Apple's.
 macOS: if the binary is blocked, run xattr -cr . in this folder.
 
-AI agents (macOS, Linux): in this folder, claude mcp add lemu -s user -- "$PWD/bin/macos-arm64/qemu-system-m68k" -mcp-bridge (on Linux bin/linux-x86_64 or bin/linux-aarch64) lets an agent such as Claude Code see the screen and use the keyboard and mouse of the running VM. See MCP.md in the QEMU source.
+AI agents (macOS, Linux): in this folder, claude mcp add lemu -s user -- "$PWD/bin/macos-arm64/qemu-system-m68k" -mcp-bridge (on an Intel Mac bin/macos-x86_64, on Linux bin/linux-x86_64 or bin/linux-aarch64) lets an agent such as Claude Code see the screen and use the keyboard and mouse of the running VM. See MCP.md in the QEMU source.
 QEMU source: https://github.com/tenox7/lemu branch master (GPLv2, see bin/COPYING). qemu-system-m68k --version names the commit.
 Copyright (c) 2026 Natalia Portillo <claunia@claunia.com> for this kit.

@@ -1,6 +1,6 @@
 Lisa Office System 1.2 on QEMU's Lisa (the Lisa 1 of 1983: 68000, 1 MB, 720x364 black and white, 5 MB ProFile, two Twiggy 860K diskette drives)
 
-Run ./run.sh (macOS 26+ arm64, Linux x86_64/aarch64 with glibc 2.34+ and X11/XWayland) or run.cmd (Windows 10+ x64).
+Run ./run.sh (macOS 26+ arm64 or 13+ x86_64, Linux x86_64/aarch64 with glibc 2.34+ and X11/XWayland) or run.cmd (Windows 10+ x64 or arm64).
 The Lisa tests itself, starts from the ProFile and within a minute shows the Office System desktop. Preferences has the ProFile connected to the parallel port and starts up from it; pram.bin keeps that. Without pram.bin the Lisa still starts from the ProFile, but the Office System then saves the upper diskette drive as the startup disk, and the next start asks for a diskette: in Preferences, connect the ProFile under Device Connections, then choose it under Startup.
 Installed on the ProFile, from the Office System 1.2 diskettes, with the 1.0 tools: LisaWrite, LisaDraw, LisaGraph and LisaProject, version 1.0 - each with its stationery pad ("Paper") and its folder of examples - the Calculator, the Clock and the Empty Folders pad. LisaCalc, LisaList and LisaTerminal 1.0 are not included.
 To make a document, open a Paper pad: the Lisa tears off a new sheet; open that. File/Print > Save & Put Away closes it.
@@ -18,6 +18,6 @@ Extra QEMU options are passed through, e.g. ./run.sh -display vnc=127.0.0.1:1.
 ROMs: boot ROM H (341-0175-h, 341-0176-h), the Twiggy I/O ROM (341-0138f.bin) and the video state ROM (vidstate.rom) are Apple's.
 macOS: if the binary is blocked, run xattr -cr . in this folder.
 
-AI agents (macOS, Linux): in this folder, claude mcp add lemu -s user -- "$PWD/bin/macos-arm64/qemu-system-m68k" -mcp-bridge (on Linux bin/linux-x86_64 or bin/linux-aarch64) lets an agent such as Claude Code see the screen and use the keyboard and mouse of the running VM. See MCP.md in the QEMU source.
+AI agents (macOS, Linux): in this folder, claude mcp add lemu -s user -- "$PWD/bin/macos-arm64/qemu-system-m68k" -mcp-bridge (on an Intel Mac bin/macos-x86_64, on Linux bin/linux-x86_64 or bin/linux-aarch64) lets an agent such as Claude Code see the screen and use the keyboard and mouse of the running VM. See MCP.md in the QEMU source.
 QEMU source: https://github.com/tenox7/lemu branch master (GPLv2, see bin/COPYING). qemu-system-m68k --version names the commit.
 Copyright (c) 2026 Natalia Portillo <claunia@claunia.com> for this kit.
