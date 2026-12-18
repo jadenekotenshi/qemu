@@ -158,7 +158,8 @@ static uint32_t acorn_iomd_snd_len(AcornIOMDState *s, int b)
 static void acorn_iomd_snd_schedule(AcornIOMDState *s)
 {
     AcornVIDC20State *v = s->vidc;
-    int b = s->sndstat & SND_BUFFER;
+    /* the status names the buffer in use: the next one is the other */
+    int b = (s->sndstat & SND_BUFFER) ^ 1;
     uint32_t len = acorn_iomd_snd_len(s, b);
 
     if (!len) {
@@ -170,13 +171,15 @@ static void acorn_iomd_snd_schedule(AcornIOMDState *s)
 }
 
 /*
- * A buffer has been played: hand it to VIDC20, move on to the other one
- * and interrupt so that the OS refills it.
+ * The DMA moves on to the next buffer: hand it to VIDC20, and interrupt
+ * so that the OS sets up the other one.  The status names the buffer in
+ * use; RISC OS programs the other one, and on an overrun the one in use
+ * first.
  */
 static void acorn_iomd_snd_cb(void *opaque)
 {
     AcornIOMDState *s = opaque;
-    int b = s->sndstat & SND_BUFFER;
+    int b = (s->sndstat & SND_BUFFER) ^ 1;
 
     if (!(s->sndcr & 0x20)) {
         return;
@@ -186,7 +189,16 @@ static void acorn_iomd_snd_cb(void *opaque)
                           (s->sndcur[b] & ~0xfffu) | (s->sndcur[b] & 0xff0),
                           acorn_iomd_snd_len(s, b));
     }
-    s->sndstat = (s->sndstat ^ SND_BUFFER) | SND_INT | SND_OVERRUN;
+    /*
+     * Overrun: buffer b was taken without being set up again since it was
+     * last taken, so the OS was late.
+     */
+    {
+        bool late = !(s->snd_ready & (1 << b));
+
+        s->snd_ready &= ~(1 << b);
+        s->sndstat = b | SND_INT | (late ? SND_OVERRUN : 0);
+    }
     s->dma |= IOMD_DMA_SOUND0;
     acorn_iomd_update(s);
     acorn_iomd_snd_schedule(s);
@@ -518,7 +530,9 @@ void acorn_iomd_write(AcornIOMDState *s, hwaddr addr, uint32_t val)
     case 0x180: case 0x188:
     case 0x184: case 0x18c:
         if (addr & 4) {
+            /* the end address completes a buffer's set-up */
             s->sndend[(addr >> 3) & 1] = val;
+            s->snd_ready |= 1 << ((addr >> 3) & 1);
         } else {
             s->sndcur[(addr >> 3) & 1] = val;
         }
@@ -530,6 +544,7 @@ void acorn_iomd_write(AcornIOMDState *s, hwaddr addr, uint32_t val)
         if (val & 0x80) {
             /* reset: both buffers want filling */
             s->sndstat = SND_INT | SND_OVERRUN;
+            s->snd_ready = 0;
             s->dma |= IOMD_DMA_SOUND0;
             acorn_iomd_update(s);
         }
@@ -593,6 +608,7 @@ static void acorn_iomd_reset(DeviceState *dev)
     timer_del(s->snd_timer);
     s->sndcr = 0;
     s->sndstat = 0;
+    s->snd_ready = 0;
     s->sda_out = 1;
     s->kbd_enable = false;
     s->vidcr = 0;
@@ -632,7 +648,7 @@ static void acorn_iomd_realize(DeviceState *dev, Error **errp)
 
 static const VMStateDescription vmstate_acorn_iomd = {
     .name = "acorn-iomd",
-    .version_id = 1,
+    .version_id = 2,
     .minimum_version_id = 1,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT8(irqa, AcornIOMDState),
@@ -681,6 +697,9 @@ static const VMStateDescription vmstate_acorn_iomd = {
         VMSTATE_UINT8(sndcr, AcornIOMDState),
         VMSTATE_UINT8(sndstat, AcornIOMDState),
         VMSTATE_TIMER_PTR(snd_timer, AcornIOMDState),
+        /* the keyboard's self-test answer, and which sound buffers are set */
+        VMSTATE_TIMER_PTR_V(kbd_bat_timer, AcornIOMDState, 2),
+        VMSTATE_UINT8_V(snd_ready, AcornIOMDState, 2),
         VMSTATE_END_OF_LIST()
     }
 };

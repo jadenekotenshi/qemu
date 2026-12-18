@@ -86,6 +86,7 @@ struct AcornIOMDState {
     /* sound DMA channel 0: buffers A and B */
     uint32_t sndcur[2], sndend[2];
     uint8_t sndcr, sndstat;
+    uint8_t snd_ready;          /* bit n: buffer n set up since it played */
     QEMUTimer *snd_timer;
     void *vidc;                 /* the VIDC20, for its sample rate */
 };
