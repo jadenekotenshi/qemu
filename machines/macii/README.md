@@ -12,8 +12,9 @@ Macintosh model").
         -drive file=root.img,format=raw,if=none,id=hd0
 
 Kit: aux20macii-lemu.tar.lz (aux20/: run.sh, run.cmd, README.txt; pack with
-release/mkrelease.sh). It has a 1152x870 screen, and serial0 on telnet
-port 32023. A/UX 0.7: aux07macii-lemu.tar.lz (aux07/), see below.
+release/mkrelease.sh). It has a 1152x870 screen, serial0 on telnet
+port 32023, the Ethernet card on slirp (A/UX's telnetd on port 32123),
+and Archaic (a browser for WRP) in /usr/local/bin. A/UX 0.7: aux07macii-lemu.tar.lz (aux07/), see below.
 
 ## Files
 
@@ -70,7 +71,12 @@ port 32023. A/UX 0.7: aux07macii-lemu.tar.lz (aux07/), see below.
   - `/etc/NETADDRS` is unit, address, broadcast, netmask. Without it the
     boot asks for the address on the console.
   - Slirp's gateway: `/usr/etc/route add default 10.0.2.2 1`. Commands
-    are in `/usr/etc` (`ping`, `route`).
+    are in `/usr/etc` (`ping`, `route`). The kit has this line in
+    `/etc/rc`, and `nameserver 10.0.2.3` in `/etc/resolv.conf`.
+  - The kernel has no NFS (no `nfs` in `/etc/master.d`): `mount -t nfs`
+    says "unsupported file system type". To copy files in, serve them
+    with `nc -l` on the host and run `telnet 10.0.2.2 PORT > file` in
+    A/UX (uuencode binaries; `/usr/ucb/uudecode`).
   - Tested: ping, telnet in through the hostfwd port, and 530 KB each way.
 - Screen size: if the Finder uses only part of a bigger monitor, the
   System file keeps the old size in its 'scrn' resource (the login window
@@ -118,7 +124,7 @@ booter did.
   `disp_close` (a bad `q_ptr` as init opens the console), its sync
   returns to a broken stack, and the CPU halts on a double bus fault
   ("DOUBLE MMU FAULT").
-- There is no network and no floppy. `ps` needs `/dev/swap`
+- There is no floppy. `ps` needs `/dev/swap`
   (`/etc/mknod /dev/swap b 4 1`).
 
 ## The 5380 (hw/m68k/macii-scsi.c)

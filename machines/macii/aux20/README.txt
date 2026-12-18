@@ -3,8 +3,9 @@ A/UX 2.0 on QEMU's Macintosh IIx (68030 and 68882, 32 MB, Apple Macintosh Displa
 Run ./run.sh (macOS 26+ arm64 or 13+ x86_64, Linux x86_64/aarch64 with glibc 2.34+ and X11/XWayland) or run.cmd (Windows 10+ x64 or arm64).
 The IIx starts from its ROM (97221136.rom, Apple's; the 8*24 card has its own, 341-0868.bin), the Mac OS partition starts A/UX, and in about 20 seconds the A/UX login window comes up. Log in as root, no password: type root, press Return twice.
 Screen: AUX_MONITOR picks the monitor on the 8*24 card. 3 (default): the Two-Page Monochrome Monitor, 1152x870 black and white. 0: the 21" colour monitor, 1152x870 (white looks cream: the card sets that monitor's gamma). 6: the 13" colour monitor, 640x480. E.g. AUX_MONITOR=6 ./run.sh, or set AUX_MONITOR=6 before run.cmd.
-Shells: CommandShell in the Apple menu, or telnet localhost 32023, the Mac's modem port with a login at 9600 baud. Log in as root, no password; at TERM = (vt100) press Return. The port listens on this computer only.
-No network: the IIx has no Ethernet, and QEMU has no NuBus Ethernet card yet.
+Shells: CommandShell in the Apple menu, telnet localhost 32123 (A/UX's telnetd, over the network), or telnet localhost 32023, the Mac's modem port with a login at 9600 baud. Log in as root, no password; at TERM = (vt100) press Return. Both ports listen on this computer only.
+Network: Apple's NuBus Ethernet card (A/UX's ae0) on QEMU's user mode NAT. A/UX is 10.0.2.15, this computer is 10.0.2.2, QEMU answers DNS at 10.0.2.3, and the default route goes out to the Internet.
+Web: Archaic (github.com/tenox7/archaic), a browser for WRP (github.com/tenox7/wrp). Start wrp on this computer (port 8080), then in CommandShell: /usr/local/bin/archaic. It finds WRP at 10.0.2.2:8080, this computer as A/UX sees it. Type an address in its box and press Return; Cmd-Q quits. Pictures are black and white on the default monitor, in colour with AUX_MONITOR=0 or 6.
 Click in the QEMU window to grab the mouse; Ctrl-Alt-G (Ctrl-Option-G on a Mac) lets it go.
 Extra QEMU options are passed through, e.g. ./run.sh -display vnc=127.0.0.1:1.
 The terminal holds the QEMU monitor. quit there stops QEMU at once.
