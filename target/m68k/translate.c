@@ -6492,6 +6492,17 @@ void m68k_cpu_dump_state(CPUState *cs, FILE *f, int flags)
                  env->current_sp == M68K_ISP ? "->" : "  ", env->sp[M68K_ISP]);
     qemu_fprintf(f, "VBR = 0x%08x\n", env->vbr);
     qemu_fprintf(f, "SFC = %x DFC %x\n", env->sfc, env->dfc);
+    if (m68k_feature(env, M68K_FEATURE_M68030)) {
+        /* the 68030's MMU registers, not the 68040's */
+        qemu_fprintf(f, "SSW %08x TC %08x CRP %016" PRIx64
+                     " SRP %016" PRIx64 "\n", env->mmu.ssw, env->mmu030.tc,
+                     env->mmu030.crp, env->mmu030.srp);
+        qemu_fprintf(f, "TT0/1: %08x/%08x\n",
+                     env->mmu030.tt[0], env->mmu030.tt[1]);
+        qemu_fprintf(f, "MMUSR %04x, fault at %08x\n",
+                     env->mmu030.mmusr, env->mmu.ar);
+        return;
+    }
     qemu_fprintf(f, "SSW %08x TCR %08x URP %08x SRP %08x\n",
                  env->mmu.ssw, env->mmu.tcr, env->mmu.urp, env->mmu.srp);
     qemu_fprintf(f, "DTTR0/1: %08x/%08x ITTR0/1: %08x/%08x\n",

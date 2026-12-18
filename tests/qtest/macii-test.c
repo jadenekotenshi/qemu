@@ -219,6 +219,39 @@ static void test_kernel_reboot(void)
 }
 
 /* The MCP debug tools name the stack pointers that are not in a7 */
+/* info registers shows the 68030's own MMU registers */
+static void test_mmu030_regs(void)
+{
+    static const uint8_t code[] = {
+        0x41, 0xfa, 0x00, 0x0c,                         /* lea data,%a0 */
+        0xf0, 0x10, 0x4c, 0x00,                         /* pmove (%a0),%crp */
+        0xf0, 0x10, 0x48, 0x00,                         /* pmove (%a0),%srp */
+        0x60, 0xfe,                                     /* bra.s . */
+        0x7f, 0xff, 0x00, 0x02, 0x00, 0x01, 0x00, 0x00, /* data */
+    };
+    g_autofree char *path = kernel_file(code, sizeof(code));
+    QTestState *qts;
+    char *regs = NULL;
+    int i;
+
+    qts = qtest_initf("-M macii,video=toby -accel tcg -kernel %s", path);
+    for (i = 0; i < 200; i++) {
+        g_free(regs);
+        regs = qtest_hmp(qts, "info registers");
+        if (strstr(regs, "SRP 7fff000200010000")) {
+            break;
+        }
+        g_usleep(10000);
+    }
+    g_assert(strstr(regs, "TC 00000000 CRP 7fff000200010000"
+                    " SRP 7fff000200010000"));
+    g_assert(strstr(regs, "TT0/1: 00000000/00000000"));
+    g_assert(!strstr(regs, "TCR "));
+    g_free(regs);
+    qtest_quit(qts);
+    unlink(path);
+}
+
 static void test_mcp_sys_regs(void)
 {
     static const uint8_t code[] = {
@@ -253,6 +286,7 @@ int main(int argc, char **argv)
     qtest_add_func("/macii/kernel/coff", test_kernel_coff);
     qtest_add_func("/macii/kernel/reboot", test_kernel_reboot);
     qtest_add_func("/macii/mcp/sys-regs", test_mcp_sys_regs);
+    qtest_add_func("/macii/mcp/mmu030-regs", test_mmu030_regs);
 
     return g_test_run();
 }
