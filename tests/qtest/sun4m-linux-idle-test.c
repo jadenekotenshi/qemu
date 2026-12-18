@@ -6,9 +6,11 @@
  * that counts the rounds in RAM and a fake "schedule". %g6 points to the
  * task.
  *
- * - 2.2.14 (Red Hat 6.2) and 2.2.20 (Debian 3.0, gcc 2.95): sys_idle()
- *   calls check_pgt_cache and schedule, whose first words test tq_scheduler
- *   and bh_active & bh_mask as Linux 2.2's do (2.2.20's after __sti()).
+ * - 2.2.14 (Red Hat 6.2), 2.2.20 (Debian 3.0, gcc 2.95) and 2.2.5 (Red Hat
+ *   6.0): sys_idle() calls check_pgt_cache and schedule, whose first words
+ *   test tq_scheduler and bh_active & bh_mask as Linux 2.2's do (2.2.20's
+ *   after __sti(); 2.2.5's with be past the inlined task queue and bottom
+ *   half call, its bottom half test past word 32).
  *   need_resched is at offset 20 of the task. With interrupts enabled at
  *   level 0, none pending, need_resched 0, tq_scheduler empty and no
  *   unmasked bottom half, QEMU halts the CPU at the call of schedule, and
@@ -77,6 +79,7 @@ enum {
 typedef enum Layout {
     L2214,              /* Red Hat 6.2's 2.2.14 */
     L2220,              /* Debian's 2.2.20 */
+    L225,               /* Red Hat 6.0's 2.2.5 */
     L24,                /* Debian's 2.4.27: need_resched word */
     L268,               /* Debian's 2.6.8: TIF_NEED_RESCHED */
     L2618,              /* Debian's 2.6.18: the wait loop */
@@ -123,6 +126,7 @@ static int write_loop(const IdleCase *c, uint32_t *code, int *tick)
     switch (c->layout) {
     case L2214:
     case L2220:
+    case L225:
         /*
          * top:   cmp %o0, 1; bne idle; nop; (sun4c)
          * idle:  call check_pgt_cache; nop; call schedule; nop
@@ -214,6 +218,7 @@ static int write_loop(const IdleCase *c, uint32_t *code, int *tick)
     switch (c->layout) {
     case L2214:
     case L2220:
+    case L225:
         out = schedule + (c->layout == L2220 ? 23 : 13);
         EMIT(0x9de3bf90);                   /* save %sp, -112, %sp */
         if (c->layout == L2220) {
@@ -234,11 +239,42 @@ static int write_loop(const IdleCase *c, uint32_t *code, int *tick)
             EMIT(0x23000004);               /* sethi %hi(0x1000), %l1 */
             EMIT(0x80a22000);               /* cmp %o0, 0  tq_scheduler */
             EMIT(BR(BNE, n, out));
+        } else if (c->layout == L225) {
+            /*
+             * be past the inlined run_task_queue() (nops here) to the
+             * bottom half test at word 46, which be skips past the
+             * inlined do_bottom_half() call (a nop)
+             */
+            int bh = schedule + 46;
+
+            out = bh + 8;
+            EMIT(0x13000004);               /* sethi %hi(0x1000), %o1 */
+            EMIT(0xd0026044);               /* ld [%o1 + 0x44], %o0 */
+            /* cmp %o0, 0 (tq_scheduler); cmp %o0, 1: not that test */
+            EMIT(c->bad_schedule ? 0x80a22001 : 0x80a22000);
+            EMIT(BR(BE, n, bh));
+            EMIT(NOP);
+            while (n < bh) {
+                EMIT(NOP);
+            }
+            EMIT(0x13000004);               /* sethi %hi(0x1000), %o1 */
+            EMIT(0x15000004);               /* sethi %hi(0x1000), %o2 */
+            EMIT(0xd6026048);               /* ld [%o1 + 0x48], %o3  active */
+            EMIT(0xd002a04c);               /* ld [%o2 + 0x4c], %o0  mask */
+            EMIT(0x808ac008);               /* andcc %o3, %o0, %g0 */
+            EMIT(BR(BE, n, out));
+            EMIT(NOP);
+            EMIT(NOP);                      /* call do_bottom_half; nop */
+            g_assert_cmpint(n, ==, out);
+            EMIT(0x81c7e008);               /* ret */
+            EMIT(0x81e80000);               /*  restore */
+            break;
         } else {
             EMIT(0x13000004);               /* sethi %hi(0x1000), %o1 */
             EMIT(0xd0026044);               /* ld [%o1 + 0x44], %o0 */
-            EMIT(0x80a22000);               /* cmp %o0, 0  tq_scheduler */
-            EMIT(BR(c->bad_schedule ? BE : BNE, n, out));
+            /* cmp %o0, 0 (tq_scheduler); cmp %o0, 1: not that test */
+            EMIT(c->bad_schedule ? 0x80a22001 : 0x80a22000);
+            EMIT(BR(BNE, n, out));
         }
         EMIT(NOP);
         EMIT(0x13000004);                   /* sethi %hi(0x1000), %o1 */
@@ -496,6 +532,18 @@ int main(int argc, char **argv)
         { "2.2.20/other-sti", "SS-20", L2220, .psr = PSR_S_ET,
           .bad_schedule = true },
         { "2.2.20/tick", "SS-5", L2220, .psr = PSR_S_ET, .tick = true },
+        /* Linux 2.2.5 (Red Hat 6.0): be, the bottom half test at word 46 */
+        { "2.2.5/idle", "SS-5", L225, .psr = PSR_S_ET, .halts = true },
+        { "2.2.5/need-resched", "SS-5", L225, .need_resched = 1,
+          .psr = PSR_S_ET },
+        { "2.2.5/tq-scheduler", "SS-5", L225, .tq = 0x800, .psr = PSR_S_ET },
+        { "2.2.5/bh", "SS-5", L225, .bh_active = 1, .bh_mask = 1,
+          .psr = PSR_S_ET },
+        { "2.2.5/bh-masked", "SS-5", L225, .bh_active = 1, .psr = PSR_S_ET,
+          .halts = true },
+        { "2.2.5/other-schedule", "SS-5", L225, .psr = PSR_S_ET,
+          .bad_schedule = true },
+        { "2.2.5/tick", "SS-5", L225, .psr = PSR_S_ET, .tick = true },
         /* Linux 2.4.27 (Debian 3.1): the need_resched word */
         { "2.4/idle", "SS-20", L24, .psr = PSR_S_ET, .halts = true },
         { "2.4/idle-ss10", "SS-10", L24, .psr = PSR_S_ET, .halts = true },
