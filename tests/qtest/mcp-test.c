@@ -2622,6 +2622,29 @@ static void test_serial_run(void)
     g_free(shell_answer(qts, "@0__\r\n$ "));
     qobject_unref(wait_reply(qts));
 
+    /*
+     * An old sh leaves out the rest of a line after an error in cd: its
+     * prompt comes back with no end marker, and that ends the command
+     */
+    uart_puts(qts, "\r\nhost # ");
+    rsp = run(qts, "{'command': 'cd /nope && ls', 'timeout-ms': 20000}",
+              "/nope: bad directory\r\nhost # ", NULL);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(qdict_get_bool(ret, "done"));
+    g_assert(!qdict_haskey(ret, "exit-status"));
+    g_assert(strstr(qdict_get_str(ret, "summary"), "back at the prompt"));
+    g_assert(g_str_has_suffix(qdict_get_str(ret, "summary"),
+                              ", 1 line:\n/nope: bad directory"));
+    qobject_unref(rsp);
+
+    /* the same prompt in the middle of the output does not end it */
+    rsp = run(qts, "{'command': 'cat f'}", "host # \r\nx\r\n@0__\r\nhost # ",
+              NULL);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert_cmpint(qdict_get_int(ret, "exit-status"), ==, 0);
+    g_assert_cmpint(qdict_get_int(ret, "lines"), ==, 2);
+    qobject_unref(rsp);
+
     /* a command that is still running at the timeout */
     rsp = run(qts, "{'command': 'sleep 99', 'timeout-ms': 300}", "", NULL);
     ret = qdict_get_qdict(rsp, "return");

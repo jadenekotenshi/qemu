@@ -37,6 +37,7 @@
 #define SERIAL_RUN_LINES    200
 #define SERIAL_RUN_BYTES    32768
 #define SERIAL_LINE_LIMIT   255
+#define SERIAL_PROMPT_MAX   256     /* the prompt: at most this far back */
 #define SERIAL_QUIET_MS     100     /* before serial-run types */
 #define SERIAL_QUIET_MAX_MS 2000
 #define SERIAL_CONNECT_MS   15000
@@ -733,10 +734,44 @@ typedef struct McpSerialRun {
     GRegex *end;                /* the end marker, or the prompt */
     const char *echo;           /* the end marker as typed, if any */
     const char *head;           /* the start of the command */
+    const char *prompt;         /* the shell's prompt before the line */
     ssize_t out;                /* text offset where the output starts */
     int ms, me;                 /* where @end matched */
     char *status;               /* the exit status as printed, or "" */
+    bool dropped;               /* back at the prompt with no end marker */
 } McpSerialRun;
+
+/*
+ * The last line before @from: the shell's prompt, for a Unix shell that
+ * waits at one.  NULL if that line is blank, or longer than
+ * SERIAL_PROMPT_MAX.
+ */
+static char *mcp_serial_run_prompt(McpSerialPort *port, uint64_t from)
+{
+    uint64_t first, end, at, actual;
+    g_autofree uint8_t *buf = NULL;
+    g_autoptr(GString) text = NULL;
+    const char *nl, *p;
+    size_t n;
+
+    qemu_chr_tap_range(port->tap, &first, &end);
+    at = from - first > SERIAL_PROMPT_MAX ? from - SERIAL_PROMPT_MAX : first;
+    if (at >= from) {
+        return NULL;
+    }
+    buf = g_malloc(from - at);
+    n = qemu_chr_tap_read(port->tap, at, buf, from - at, &actual);
+    text = mcp_serial_text(buf, n, true, NULL);
+    nl = strrchr(text->str, '\n');
+    if (!nl && actual > first) {
+        return NULL;
+    }
+    p = nl ? nl + 1 : text->str;
+    if (!p[strspn(p, " \t")]) {
+        return NULL;
+    }
+    return g_strdup(p);
+}
 
 /*
  * Where the output starts in the first @len bytes of @text: after the
@@ -782,7 +817,27 @@ static bool mcp_serial_run_found(McpSerialScan *s, void *opaque)
     }
     /* the echo of the marker has no digits in it, so it cannot match */
     if (!g_regex_match(r->end, text, 0, &mi)) {
-        return false;
+        size_t len = s->text->len, plen = r->prompt ? strlen(r->prompt) : 0;
+        ssize_t out;
+
+        /*
+         * The prompt again at the end, after the echo, with no marker:
+         * the shell left out the rest of the line.  The Bourne shell of
+         * old Unix does that after an error in cd or another built-in.
+         */
+        if (!plen || len < plen || strcmp(text + len - plen, r->prompt)) {
+            return false;
+        }
+        out = mcp_serial_run_output(r, text, len, false);
+        if (out < 0 || len - plen < (size_t)out ||
+            (len - plen > 0 && text[len - plen - 1] != '\n')) {
+            return false;
+        }
+        r->out = out;
+        r->ms = len - plen;
+        r->me = len;
+        r->dropped = true;
+        return true;
     }
     g_match_info_fetch_pos(mi, 0, &r->ms, &r->me);
     r->out = mcp_serial_run_output(r, text, r->ms, true);
@@ -1036,6 +1091,7 @@ McpSerialRunResult *coroutine_fn qmp_serial_run(const char *port_name,
     g_autofree char *echo = NULL;
     g_autofree char *pattern = NULL;
     g_autofree char *head = NULL;
+    g_autofree char *prompt_line = NULL;
     McpSerialRun r = { 0 };
     McpSerialScan s;
     McpSerialRunResult *res;
@@ -1095,6 +1151,10 @@ McpSerialRunResult *coroutine_fn qmp_serial_run(const char *port_name,
     r.head = head;
 
     qemu_chr_tap_range(port->tap, &first, &from);
+    if (shell != MCP_SHELL_NONE) {
+        prompt_line = mcp_serial_run_prompt(port, from);
+        r.prompt = prompt_line;
+    }
     /* the whole line, even if cancelled: half a line breaks the next */
     if (!mcp_serial_send(port, ctx, line,
                          has_char_delay_ms ? MAX(char_delay_ms, 0) : 0,
@@ -1179,6 +1239,13 @@ McpSerialRunResult *coroutine_fn qmp_serial_run(const char *port_name,
                                ms);
     } else if (shell == MCP_SHELL_NONE) {
         g_string_append_printf(sum, "done after %" PRId64 " ms", ms);
+    } else if (r.dropped) {
+        g_string_append_printf(sum, "back at the prompt after %" PRId64
+                               " ms, with no exit status: the shell left "
+                               "out the rest of the line, the end marker "
+                               "too (an old sh does that after an error "
+                               "in cd or another built-in); run the rest "
+                               "again on its own", ms);
     } else {
         const char *other = shell == MCP_SHELL_CSH ? "sh" : "csh";
 
