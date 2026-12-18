@@ -2989,6 +2989,18 @@ static void test_serial_telnet(void)
     ret = telnet_ok(qts, "serial-read", args);
     telnet_summary(ret, "line1\r\na\rb\xef\xbf\xbd" "c\r\nlogin: bye\r\n");
 
+    /* tail: the last bytes the port printed, whatever the cursor is */
+    args = telnet_args("port", "telnet0", NULL, NULL);
+    qdict_put_int(args, "max-bytes", 5);
+    qdict_put_bool(args, "tail", true);
+    qdict_put_bool(args, "strip-ansi", false);
+    ret = telnet_ok(qts, "serial-read", args);
+    telnet_summary(ret, ":\nbye\r\n");
+    args = telnet_args("port", "telnet0", NULL, NULL);
+    qdict_put_int(args, "cursor", 0);
+    qdict_put_bool(args, "tail", true);
+    telnet_error(qts, "serial-read", args, "give cursor or tail, not both");
+
     /* a new session on the same port, in binary, then closed from here */
     ret = telnet_ok(qts, "serial-connect",
                     telnet_args("address", addr, NULL, NULL));
