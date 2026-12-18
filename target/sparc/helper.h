@@ -9,6 +9,8 @@ DEF_HELPER_5(sunos_idle, void, env, tl, tl, tl, tl)
 DEF_HELPER_3(solaris_idle, void, env, tl, tl)
 DEF_HELPER_3(solaris_idle_mp, void, env, tl, tl)
 DEF_HELPER_5(solaris_early_idle, void, env, tl, tl, tl, tl)
+DEF_HELPER_6(linux_idle, void, env, tl, tl, tl, tl, tl)
+DEF_HELPER_5(linux_idle_resched, void, env, tl, tl, tl, tl)
 #endif
 #else
 DEF_HELPER_FLAGS_2(wrpil, TCG_CALL_NO_RWG, void, env, tl)

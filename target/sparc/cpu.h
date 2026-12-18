@@ -676,6 +676,10 @@ struct CPUArchState {
     uint32_t *solaris_idle_nr;    /* host address of disp_nrunnable */
     target_ulong solaris_idle_va; /* its address in the kernel */
     QEMUTimer *solaris_idle_timer;
+    /* Halt in the idle loop of Linux 2.2 to 2.6, see linux_idle.c */
+    bool linux_idle;
+    int64_t linux_idle_since;   /* when the loop first found no work */
+    int64_t linux_idle_last;    /* when the loop last found no work */
 #endif
     float_status fp_status;
 #if defined(TARGET_SPARC64)
@@ -923,6 +927,11 @@ void cpu_put_psr_raw(CPUSPARCState *env1, target_ulong val);
 void sparc_solaris_idle_mp_leave(CPUSPARCState *env);
 void sparc_solaris_idle_mp_poke(CPUSPARCState *env);
 void sparc_solaris_idle_mp_reset(CPUSPARCState *env);
+/* linux_idle.c */
+bool sparc_linux_idle_code(CPUSPARCState *env, target_ulong addr,
+                           uint32_t *insn);
+bool sparc_linux_idle_schedule(CPUSPARCState *env, target_ulong addr,
+                               target_ulong *vars);
 /* sunos_idle.c */
 bool sparc_idle_read(CPUSPARCState *env, target_ulong addr, int size,
                      uint32_t *val);

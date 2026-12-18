@@ -203,6 +203,7 @@ typedef struct DisasContext {
     bool sunos_idle;
     bool solaris_idle;
     bool solaris_idle_mp;
+    bool linux_idle;
 #endif
 #endif
 
@@ -6045,6 +6046,8 @@ static void sparc_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
                        !(tb_cflags(dc->base.tb) & CF_SINGLE_STEP);
     dc->solaris_idle_mp = cpu_env(cs)->solaris_idle_mp && dc->supervisor &&
                           !(tb_cflags(dc->base.tb) & CF_SINGLE_STEP);
+    dc->linux_idle = cpu_env(cs)->linux_idle && dc->supervisor &&
+                     !(tb_cflags(dc->base.tb) & CF_SINGLE_STEP);
 # endif
 #endif
 #ifdef TARGET_SPARC64
@@ -6565,6 +6568,312 @@ static void gen_solaris_early_idle(DisasContext *dc, CPUSPARCState *env,
     translator_io_start(&dc->base);
     gen_helper_solaris_early_idle(tcg_env, tcg_constant_tl(dc->pc), work,
                                   mask, tcg_constant_tl(ncpus));
+}
+
+/*
+ * Linux 2.2 calls schedule() from its idle loop in sys_idle() with one CPU;
+ * see linux_idle.c. These are the words of that loop from the call of
+ * check_pgt_cache() to the branch back to its top, and the three at the
+ * top, as gcc lays them out in Red Hat 6.2's 2.2.14 kernels (the installed
+ * one, its BOOT kernel and the install CD's) and in Debian's 2.2.19 and
+ * 2.2.20:
+ *
+ *  top:   cmp   %o0, 1               sparc_cpu_model == sun4c
+ *         bne   idle
+ *          nop
+ *         ...                        the sun4c fault-rate check
+ *  idle:  call  check_pgt_cache
+ *          nop
+ *         call  schedule             <- here (w[LINUX_IDLE_CALL])
+ *          nop
+ *         b     top
+ *          ld   [%r + lo], %o0       sparc_cpu_model again
+ *
+ * Addresses and the register of the load are left out. In Red Hat 6.2's
+ * kernel the top is on the page before the call, so its words are read as
+ * schedule()'s are, outside the TB (sparc_linux_idle_code()): kernel text
+ * doesn't change while the kernel runs.
+ */
+static const uint32_t linux_idle_loop[][2] = {
+    { 0x40000000, 0xc0000000 },     /* idle:  call  check_pgt_cache */
+    { 0x01000000, 0xffffffff },     /*         nop */
+    { 0x40000000, 0xc0000000 },     /*        call  schedule */
+    { 0x01000000, 0xffffffff },     /*         nop */
+    { 0x10a00000, 0xffe00000 },     /*        b     top (backwards) */
+    { 0xd0002000, 0xfff82000 },     /*         ld   [%r + lo], %o0 */
+};
+#define LINUX_IDLE_CALL         2
+#define LINUX_IDLE_BRANCH       4
+
+static const uint32_t linux_idle_top[][2] = {
+    { 0x80a22001, 0xffffffff },     /* top:   cmp   %o0, 1 */
+    { 0x12800000, 0xffc00000 },     /*        bne   idle */
+    { 0x01000000, 0xffffffff },     /*         nop */
+};
+
+/*
+ * Linux 2.4 and 2.6.8 call schedule() from cpu_idle() when need_resched is
+ * set or pm_idle is NULL (no APC: SS-10, SS-20); gcc 3.3 (Debian 3.1's
+ * 2.4.27 and 2.6.8) lays the loop out as:
+ *
+ *  top:   cmp   %r, 1                sparc_cpu_model == sun4c
+ *         be    sun4c
+ *          nop
+ *  test:  ld    [%g6 + off], %t      2.4: current->need_resched
+ *         cmp   %t, 0                2.6: andcc %t, bit, %g0 (TIF_NEED_RESCHED)
+ *         bne   sched
+ *          nop
+ *         ...                        while (pm_idle) (*pm_idle)();
+ *  sched: call  schedule             <- here (w[0])
+ *          nop
+ *         call  check_pgt_cache
+ *          nop
+ *         b     top
+ *          ...
+ *
+ * The test is looked for between the top and the call (within
+ * LINUX_RESCHED_WORDS words), the first that branches to the call.
+ */
+static const uint32_t linux_resched_loop[][2] = {
+    { 0x40000000, 0xc0000000 },     /* sched: call  schedule */
+    { 0x01000000, 0xffffffff },     /*         nop */
+    { 0x40000000, 0xc0000000 },     /*        call  check_pgt_cache */
+    { 0x01000000, 0xffffffff },     /*         nop */
+    { 0x10a00000, 0xffe00000 },     /*        b     top (backwards) */
+};
+#define LINUX_RESCHED_BRANCH    4
+#define LINUX_RESCHED_WORDS     32
+
+static const uint32_t linux_resched_top[][2] = {
+    { 0x80a02001, 0xfff83fff },     /* top:   cmp   %r, 1 */
+    { 0x02800000, 0xffc00000 },     /*        be    sun4c */
+    { 0x01000000, 0xffffffff },     /*         nop */
+};
+
+/* ld [%g6 + simm13], %rd */
+#define LINUX_LD_G6             0xc001a000
+#define LINUX_LD_G6_MASK        0xc1ffe000
+/* cmp %rs1, 0 */
+#define LINUX_CMP0              0x80a02000
+#define LINUX_CMP0_MASK         0xfff83fff
+/* andcc %rs1, simm13, %g0 (btst) */
+#define LINUX_BTST              0x80882000
+#define LINUX_BTST_MASK         0xfff82000
+#define LINUX_BNE               0x12800000
+#define LINUX_BE                0x02800000
+#define LINUX_BCC_MASK          0xffc00000
+
+/*
+ * The need_resched test at w (at addr): ld [%g6 + off], %t; cmp %t, 0 or
+ * andcc %t, bit, %g0; the branch bcc (bne or be); nop. Its offset and the
+ * bits it tests, and the address its branch goes to; false if w is not such
+ * a test.
+ */
+static bool linux_resched_test(const uint32_t *w, target_ulong addr,
+                               uint32_t bcc, target_ulong *off,
+                               target_ulong *mask, target_ulong *to)
+{
+    int t = extract32(w[0], 25, 5);
+
+    if ((w[0] & LINUX_LD_G6_MASK) != LINUX_LD_G6 || t == 0 || t == 6 ||
+        extract32(w[1], 14, 5) != t ||
+        (w[2] & LINUX_BCC_MASK) != bcc || w[3] != 0x01000000) {
+        return false;
+    }
+    if ((w[1] & LINUX_CMP0_MASK) == LINUX_CMP0) {
+        *mask = 0xffffffff;
+    } else if ((w[1] & LINUX_BTST_MASK) == LINUX_BTST &&
+               sextract32(w[1], 0, 13) > 0) {
+        *mask = sextract32(w[1], 0, 13);
+    } else {
+        return false;
+    }
+    *off = sextract32(w[0], 0, 13);
+    *to = addr + 8 + 4 * sextract32(w[2], 0, 22);
+    return true;
+}
+
+/* Linux 2.2: the call of schedule() in sys_idle() at dc->pc? */
+static bool gen_linux_idle_22(DisasContext *dc, CPUSPARCState *env,
+                              uint32_t insn)
+{
+    enum { LEN = ARRAY_SIZE(linux_idle_loop) };
+    enum { TOP_LEN = ARRAY_SIZE(linux_idle_top) };
+    target_ulong start = dc->pc - 4 * LINUX_IDLE_CALL;
+    target_ulong branch = dc->pc + 4 * (LINUX_IDLE_BRANCH - LINUX_IDLE_CALL);
+    target_ulong top, schedule, vars[3];
+    uint32_t w[LEN], t[TOP_LEN];
+    int i;
+
+    /* Off RAM, translator_ldl_end() would record these words as code */
+    if (!translator_is_same_page(&dc->base, start) ||
+        !translator_is_same_page(&dc->base, start + 4 * (LEN - 1))) {
+        return false;
+    }
+    for (i = 0; i < LEN; i++) {
+        w[i] = i == LINUX_IDLE_CALL ? insn :
+               translator_ldl_end(env, &dc->base, start + 4 * i, MO_BE);
+        if ((w[i] & linux_idle_loop[i][1]) != linux_idle_loop[i][0]) {
+            return false;
+        }
+    }
+
+    /* b top: the top, before the loop's end, says bne to the first call */
+    top = branch + 4 * sextract32(w[LINUX_IDLE_BRANCH], 0, 22);
+    if (top >= start || start - top > TARGET_PAGE_SIZE) {
+        return false;
+    }
+    for (i = 0; i < TOP_LEN; i++) {
+        if (!sparc_linux_idle_code(env, top + 4 * i, &t[i]) ||
+            (t[i] & linux_idle_top[i][1]) != linux_idle_top[i][0]) {
+            return false;
+        }
+    }
+    if (top + 4 + 4 * sextract32(t[1], 0, 22) != start) {
+        return false;
+    }
+
+    /* schedule(): where tq_scheduler and the bottom half words are */
+    schedule = dc->pc + 4 * sextract32(insn, 0, 30);
+    if (!sparc_linux_idle_schedule(env, schedule, vars)) {
+        trace_sparc_linux_idle_unknown(dc->pc, schedule);
+        return true;
+    }
+    trace_sparc_linux_idle_match(dc->pc, schedule, vars[0], vars[1], vars[2]);
+
+    /* The helper reads the clock */
+    translator_io_start(&dc->base);
+    gen_helper_linux_idle(tcg_env, tcg_constant_tl(dc->pc),
+                          gen_load_gpr(dc, 6), tcg_constant_tl(vars[0]),
+                          tcg_constant_tl(vars[1]), tcg_constant_tl(vars[2]));
+    return true;
+}
+
+/* Linux 2.4 and 2.6.8: the call of schedule() in cpu_idle() at dc->pc? */
+static void gen_linux_idle_24(DisasContext *dc, CPUSPARCState *env,
+                              uint32_t insn)
+{
+    enum { LEN = ARRAY_SIZE(linux_resched_loop) };
+    enum { TOP_LEN = ARRAY_SIZE(linux_resched_top) };
+    target_ulong branch = dc->pc + 4 * LINUX_RESCHED_BRANCH;
+    target_ulong top, a, off, mask, to;
+    uint32_t w[LEN], t[LINUX_RESCHED_WORDS + 4];
+    int i, n;
+
+    if (!translator_is_same_page(&dc->base, dc->pc + 4 * (LEN - 1))) {
+        return;
+    }
+    for (i = 0; i < LEN; i++) {
+        w[i] = i == 0 ? insn :
+               translator_ldl_end(env, &dc->base, dc->pc + 4 * i, MO_BE);
+        if ((w[i] & linux_resched_loop[i][1]) != linux_resched_loop[i][0]) {
+            return;
+        }
+    }
+
+    /* b top: the top, before the call, tests for sun4c */
+    top = branch + 4 * sextract32(w[LINUX_RESCHED_BRANCH], 0, 22);
+    if (top >= dc->pc) {
+        return;
+    }
+    n = (dc->pc - top) / 4;
+    if (n < TOP_LEN + 4 || n > LINUX_RESCHED_WORDS + 4) {
+        return;
+    }
+    for (i = 0; i < n; i++) {
+        if (!sparc_linux_idle_code(env, top + 4 * i, &t[i])) {
+            return;
+        }
+        if (i < TOP_LEN &&
+            (t[i] & linux_resched_top[i][1]) != linux_resched_top[i][0]) {
+            return;
+        }
+    }
+
+    /* The need_resched test that branches to the call */
+    for (i = TOP_LEN; i + 4 <= n; i++) {
+        a = top + 4 * i;
+        if (linux_resched_test(&t[i], a, LINUX_BNE, &off, &mask, &to) &&
+            to == dc->pc) {
+            break;
+        }
+    }
+    if (i + 4 > n) {
+        return;
+    }
+    trace_sparc_linux_idle_match_resched("2.4/2.6.8 idle loop: schedule() call",
+                                         dc->pc, off, mask);
+
+    /* The helper reads the clock */
+    translator_io_start(&dc->base);
+    gen_helper_linux_idle_resched(tcg_env, tcg_constant_tl(dc->pc),
+                                  gen_load_gpr(dc, 6), tcg_constant_tl(off),
+                                  tcg_constant_tl(mask));
+}
+
+/*
+ * At a call, if it is the call of schedule() in the idle loop of Linux 2.2,
+ * 2.4 or 2.6.8, let helper_linux_idle() or helper_linux_idle_resched() halt
+ * the CPU
+ */
+static void gen_linux_idle(DisasContext *dc, CPUSPARCState *env,
+                           uint32_t insn)
+{
+    /* The call is not in a delay slot */
+    if (dc->npc != dc->pc + 4) {
+        return;
+    }
+    /* Off RAM, translator_ldl_end() would record these words as code */
+    if (tb_page_addr0(dc->base.tb) == -1) {
+        return;
+    }
+    if (!gen_linux_idle_22(dc, env, insn)) {
+        gen_linux_idle_24(dc, env, insn);
+    }
+}
+
+/*
+ * Linux 2.6.18 waits for need_resched in cpu_idle() without calling
+ * anything when pm_idle is NULL (no APC: SS-10, SS-20), as gcc 4.1 (Debian
+ * 4.0) lays it out:
+ *
+ *  wait:  ld    [%g6 + off], %t      <- here: current_thread_info()->flags
+ *         andcc %t, bit, %g0         TIF_NEED_RESCHED (or cmp %t, 0)
+ *         be    wait
+ *          nop
+ *
+ * The loop only reads that word, so halting it until the next interrupt
+ * when the bit is 0 changes nothing but the time the host spends in it: on
+ * one CPU only an interrupt handler can set it.
+ */
+static void gen_linux_idle_spin(DisasContext *dc, CPUSPARCState *env,
+                                uint32_t insn)
+{
+    target_ulong off, mask, to;
+    uint32_t w[4];
+    int i;
+
+    if (dc->npc != dc->pc + 4 || tb_page_addr0(dc->base.tb) == -1 ||
+        !translator_is_same_page(&dc->base, dc->pc + 12)) {
+        return;
+    }
+    w[0] = insn;
+    for (i = 1; i < 4; i++) {
+        w[i] = translator_ldl_end(env, &dc->base, dc->pc + 4 * i, MO_BE);
+    }
+    /* ld; andcc or cmp; be wait; nop */
+    if (!linux_resched_test(w, dc->pc, LINUX_BE, &off, &mask, &to) ||
+        to != dc->pc) {
+        return;
+    }
+    trace_sparc_linux_idle_match_resched("2.6.18 idle loop: need_resched wait",
+                                         dc->pc, off, mask);
+
+    /* The helper reads the clock */
+    translator_io_start(&dc->base);
+    gen_helper_linux_idle_resched(tcg_env, tcg_constant_tl(dc->pc),
+                                  gen_load_gpr(dc, 6), tcg_constant_tl(off),
+                                  tcg_constant_tl(mask));
 }
 #endif
 
@@ -7262,6 +7571,13 @@ static void sparc_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
     if ((insn == SOL21_IDLE_BRANCH || insn == SOL22_IDLE_BRANCH) &&
         dc->solaris_idle) {
         gen_solaris_early_idle(dc, cpu_env(cs), insn);
+    }
+    if ((insn & SOLARIS_CALL_DISP_MASK) == SOLARIS_CALL_DISP &&
+        dc->linux_idle) {
+        gen_linux_idle(dc, cpu_env(cs), insn);
+    }
+    if ((insn & LINUX_LD_G6_MASK) == LINUX_LD_G6 && dc->linux_idle) {
+        gen_linux_idle_spin(dc, cpu_env(cs), insn);
     }
 #endif
 #if !defined(CONFIG_USER_ONLY) && defined(TARGET_SPARC64)
