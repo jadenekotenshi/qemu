@@ -65,6 +65,20 @@ typedef struct QemuPointerResult {
     int stale_dx, stale_dy;     /* stale_looked: px from where lemu had it */
     int steps;
     int step_px;                /* open loop: the largest step it used */
+    /*
+     * open loop: the biggest step the guest speeds up, that a long move
+     * went most of the way in, and the looks between its parts (0: none).
+     * fast_recal: the first part went this many times as far as meant,
+     * so it measured again; fast_lost: the look after it found nothing,
+     * so it measured again; fast_unsure: a later look found nothing, so
+     * small steps went on from where the pointer should be.
+     */
+    int fast_step;
+    int fast_looks;
+    bool fast_blind;            /* such a look failed: it homed again */
+    double fast_recal;
+    bool fast_lost;
+    bool fast_unsure;
     double gain_x, gain_y;      /* open loop: px a count moves */
     double gain_was;            /* looks changed the gain from this
                                    (across); 0: they did not */

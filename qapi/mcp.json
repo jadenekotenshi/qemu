@@ -762,7 +762,10 @@
 #     lost before, and else once in a while.  With a button held it
 #     stops 10 px to the side of the target and looks as it goes
 #     sideways onto it, so a menu row that lights up is not taken for
-#     the pointer.
+#     the pointer.  A plain long move on a guest that speeds up
+#     steps of 4 counts (Mac OS, A/UX, X) goes in parts of bigger
+#     steps, each along the line from where a look found the pointer,
+#     then in small steps (see step-px of @mouse-move).
 #
 # @absolute: the mouse takes absolute positions
 #
@@ -850,7 +853,12 @@
 #     guest acceleration (default: the largest of 1, 2, 4 and 16 that
 #     the guest does not speed up or lose; lemu measures that, and how
 #     far a count moves the pointer, on the first open loop move, and
-#     makes it smaller while looks before clicks find motion lost)
+#     makes it smaller while looks before clicks find motion lost.  On
+#     a guest that speeds up steps of 4 counts, such as Mac OS, a long
+#     move with method auto goes most of the way in bigger steps and
+#     looks where they got to; when the first look finds the pointer
+#     far off, or not at all, the guest's mouse speed changed, and
+#     lemu measures again)
 #
 # @step-delay-ms: open loop: pause between steps (default: 20; a
 #     natural move sends a step each 8.3 ms, 4 in each frame of a

@@ -549,6 +549,7 @@ typedef struct FakeGuest {
     double lx0, ly0, lx1, ly1;
     double off_max, past_max;   /* across it, and past its end */
     double loss;                /* the right half loses this much motion */
+    bool curve;                 /* bigger packets go further, as on Mac */
     bool mark;                  /* a ruler mark follows the pointer's x */
     bool arrow;                 /* an arrow on a dithered desktop */
     bool rarrow;                /* ... X's arrow, that points up right */
@@ -1005,6 +1006,10 @@ static void fake_packet(FakeGuest *g, const uint8_t *p)
     int dy = p[2] - (p[0] & 0x20 ? 256 : 0);
     double k = g->gain * (g->accel && abs(dx) + abs(dy) >= g->accel ? 2 : 1);
 
+    if (g->curve && (dx || dy)) {
+        k *= MIN(3.0, 1 + (abs(dx) + abs(dy) - 1) / 6.0);
+    }
+
     if (g->fx >= SCR_W / 2) {
         k *= 1 - g->loss;       /* busy there, as X over a window */
     }
@@ -1279,20 +1284,23 @@ static void test_pointer_lossy(void)
     fake_click_at(&g, 120, 300, "", NULL);
     fake_click_at(&g, 600, 250, "", NULL);
 
-    /* a move alone does not look; a click where the pointer is does */
+    /*
+     * a short move alone does not look (a long one does, in big steps);
+     * a click where the pointer is does
+     */
     rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
                    " {'x': 380, 'y': 420}}");
     qobject_unref(rsp);
     rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
-                   " {'x': 500, 'y': 60}}");
+                   " {'x': 420, 'y': 380}}");
     qobject_unref(rsp);
-    g_assert_cmpint(abs(g.x - 500) + abs(g.y - 60), >, 4);
+    g_assert_cmpint(abs(g.x - 420) + abs(g.y - 380), >, 4);
     rsp = fake_run(&g, "{'execute': 'mouse-click'}");
     g_test_message("click: %s", qdict_get_str(qdict_get_qdict(rsp, "return"),
                                               "summary"));
     qobject_unref(rsp);
-    g_assert_cmpint(abs(g.x - 500), <=, 1);
-    g_assert_cmpint(abs(g.y - 60), <=, 1);
+    g_assert_cmpint(abs(g.x - 420), <=, 1);
+    g_assert_cmpint(abs(g.y - 380), <=, 1);
 
     /* method open-loop, given: no looks, so it lands short */
     rsp = fake_run(&g, "{'execute': 'mouse-click', 'arguments':"
@@ -1305,7 +1313,7 @@ static void test_pointer_lossy(void)
      * a move further left must still go, and push it there
      */
     rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
-                   " {'x': 0, 'y': 300}}");
+                   " {'x': 0, 'y': 300, 'method': 'open-loop'}}");
     qobject_unref(rsp);
     g_assert_cmpint(g.x, >, 4);
     rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
@@ -1844,6 +1852,43 @@ static void test_pointer_accel(void)
     fake_init(&g, 1, 4);
     fake_move(&g, 150, 100, 0, "steps of 1 count, and a count moves 1.00");
     fake_move(&g, 90, 160, 0, NULL);
+    screen_free(&g.s);
+}
+
+/*
+ * A guest that speeds up every step bigger than one count, the more the
+ * bigger it is, as Mac OS does: in steps of one count, a move across
+ * the screen takes over 1000 steps, and each waits for the guest.  So
+ * long moves go most of the way in big steps, and look where they got
+ * to.  When the guest's mouse speed changes (Mac OS's Mouse control
+ * panel), the first look sees it, and lemu measures again.
+ */
+static void test_pointer_curve(void)
+{
+    FakeGuest g;
+    QDict *rsp, *ret;
+    const char *summary;
+
+    fake_init(&g, 0.4, 0);
+    g.curve = true;
+    fake_move(&g, 600, 440, 1, "speeds up bigger steps, not steps of 1 count");
+    rsp = fake_run(&g, "{'execute': 'mouse-move', 'arguments':"
+                   " {'x': 20, 'y': 30}}");
+    ret = qdict_get_qdict(rsp, "return");
+    summary = qdict_get_str(ret, "summary");
+    g_test_message("to 20,30, the guest has %d,%d in %" PRId64 " steps: %s",
+                   g.x, g.y, qdict_get_int(ret, "steps"), summary);
+    g_assert(strstr(summary, "went most of the way in steps of 16 counts"));
+    g_assert_cmpint(qdict_get_int(ret, "steps"), <, 150);
+    g_assert_cmpint(abs(g.x - 20), <=, 1);
+    g_assert_cmpint(abs(g.y - 30), <=, 1);
+    qobject_unref(rsp);
+    fake_click_at(&g, 320, 240, "", NULL);
+
+    g_test_message("the guest's mouse goes twice as fast now");
+    g.gain = 0.8;
+    fake_move(&g, 470, 140, 1, "so lemu measured again");
+    fake_move(&g, 40, 400, 1, NULL);
     screen_free(&g.s);
 }
 
@@ -7226,6 +7271,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/here", test_pointer_here);
     qtest_add_func("/mcp/pointer/fast", test_pointer_fast);
     qtest_add_func("/mcp/pointer/accel", test_pointer_accel);
+    qtest_add_func("/mcp/pointer/curve", test_pointer_curve);
     qtest_add_func("/mcp/pointer/regain", test_pointer_regain);
     qtest_add_func("/mcp/pointer/stale", test_pointer_stale);
     qtest_add_func("/mcp/pointer/natural", test_pointer_natural);
