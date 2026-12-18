@@ -437,6 +437,7 @@ static void kbc_fill(RX2030IOPState *s)
 static uint8_t kbc_read_data(RX2030IOPState *s)
 {
     kbc_fill(s);
+    trace_rx2030_iop_kbc_data(s->kbc_obuf, s->kbc_obf, s->cycles);
     s->kbc_obf = false;
     return s->kbc_obuf;
 }
@@ -450,11 +451,16 @@ static uint8_t kbc_read_status(RX2030IOPState *s)
 
 /*
  * A real keyboard answers a reset at once, but sends the end of its
- * self-test (0xaa) only some 300 ms later. RISC/os sends its next command
- * at once, and an early 0xaa makes the kernel and the IOP wait for each
- * other forever.
+ * self-test (0xaa) only some 300 ms later, when RISC/os has sent the rest
+ * of its commands. A 0xaa in the middle of them is taken as the ACK of the
+ * next command: the kernel then runs one byte ahead of the IOP, which takes
+ * a command only while the status semaphore is clear, and the two can wait
+ * for each other forever. Here the commands can come slower in guest time,
+ * so the 0xaa comes only after 300 ms without a byte from the host, and
+ * not while a command waits in the keyboard IOCB.
  */
 #define KBD_BAT_CYCLES  (IOP_HZ * 3 / 10)
+#define KBD_IOCB_CMDSEM 0x1138          /* IOCB 19, ioc_cmdsem */
 
 static void kbd_delay_bat(RX2030IOPState *s)
 {
@@ -473,7 +479,12 @@ static void kbd_delay_bat(RX2030IOPState *s)
 
 static void kbd_tick(RX2030IOPState *s)
 {
+    if (r2k_read(s, KBD_IOCB_CMDSEM) || r2k_read(s, KBD_IOCB_CMDSEM + 1)) {
+        s->kbd_bat_due = s->cycles + IOP_HZ / 100;     /* look again later */
+        return;
+    }
     s->kbd_bat_due = 0;
+    trace_rx2030_iop_kbd_bat(s->cycles);
     ps2_queue(PS2_DEVICE(s->kbd), 0xaa);
 }
 
@@ -493,6 +504,8 @@ static void kbc_write_data(RX2030IOPState *s, uint8_t val)
         ps2_write_keyboard(s->kbd, val);
         if (val == 0xff) {
             kbd_delay_bat(s);
+        } else if (s->kbd_bat_due) {
+            s->kbd_bat_due = s->cycles + KBD_BAT_CYCLES;
         }
         break;
     }

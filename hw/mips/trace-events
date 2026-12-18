@@ -27,6 +27,8 @@ rx2030_iop_r2000_irq(int n, int level) "R2000 interrupt %d = %d"
 rx2030_iop_r2000_reset(int held) "R2000 held in reset = %d"
 rx2030_iop_kbc(uint8_t cmd) "8042 command 0x%02x"
 rx2030_iop_kbd(uint8_t val) "to the keyboard 0x%02x"
+rx2030_iop_kbc_data(uint8_t val, int full, uint64_t cycles) "V50 reads 8042 data 0x%02x (full %d) at cycle %" PRIu64
+rx2030_iop_kbd_bat(uint64_t cycles) "keyboard ends its self-test (0xaa) at cycle %" PRIu64
 rx2030_iop_fdc(uint8_t cmd, int nres) "floppy command 0x%02x, %d result bytes"
 rx2030_iop_scu_tx(uint8_t val) "V50 serial unit sends 0x%02x"
 
