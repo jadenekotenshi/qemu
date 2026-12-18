@@ -603,6 +603,41 @@ const VMStateDescription vmmstate_fpu = {
     }
 };
 
+/*
+ * The 68000's group 0 state: the frame being built, a halt after a double
+ * fault, a level 7 edge not taken yet, and the opcode and last jump that
+ * fault frames use. Only sent for the CPUs with group 0 frames, so the
+ * other m68k machines' streams stay as they were.
+ */
+static bool m68000_g0_needed(void *opaque)
+{
+    M68kCPU *s = opaque;
+
+    return m68k_group0_frames(&s->env);
+}
+
+static const VMStateDescription vmstate_m68000_g0 = {
+    .name = "cpu/68000_g0",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = m68000_g0_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT16(env.g0.ssw, M68kCPU),
+        VMSTATE_UINT32(env.g0.addr, M68kCPU),
+        VMSTATE_UINT16(env.g0.ir, M68kCPU),
+        VMSTATE_UINT32(env.g0.pc, M68kCPU),
+        VMSTATE_BOOL(env.g0.busy, M68kCPU),
+        VMSTATE_BOOL(env.g0.halted, M68kCPU),
+        VMSTATE_BOOL(env.nmi_pending, M68kCPU),
+        VMSTATE_UINT16(env.insn_ir, M68kCPU),
+        VMSTATE_UINT32(env.jump_pc, M68kCPU),
+        VMSTATE_UINT32(env.jump_ir, M68kCPU),
+        VMSTATE_UINT32(env.jump_target, M68kCPU),
+        VMSTATE_UINT32(env.jump_push, M68kCPU),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static bool cf_spregs_needed(void *opaque)
 {
     M68kCPU *s = opaque;
@@ -720,6 +755,7 @@ static const VMStateDescription vmstate_m68k_cpu = {
         &vmstate_68040_mmu,
         &vmstate_68030_mmu,
         &vmstate_68040_spregs,
+        &vmstate_m68000_g0,
         NULL
     },
 };
