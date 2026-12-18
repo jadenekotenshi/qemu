@@ -126,6 +126,86 @@ static int m68k_fpu_gdb_set_reg(CPUState *cs, uint8_t *mem_buf, int n)
     return 0;
 }
 
+#ifndef CONFIG_USER_ONLY
+/*
+ * m68k-sys.xml: usp, isp, msp. a7 is the stack pointer of the state the
+ * CPU is in; env->sp[] keeps the others. A CPU without MSP has one
+ * supervisor stack, M68K_SSP, shown as isp; with MSP, M68K_SSP is the
+ * master stack and M68K_ISP the interrupt stack.
+ */
+static uint32_t *m68k_sys_gdb_sp(CPUM68KState *env, int n)
+{
+    bool msp = m68k_feature(env, M68K_FEATURE_MSP);
+    int i;
+
+    switch (n) {
+    case 0:
+        i = M68K_USP;
+        break;
+    case 1:
+        i = msp ? M68K_ISP : M68K_SSP;
+        break;
+    case 2:
+        if (!msp) {
+            return NULL;
+        }
+        i = M68K_SSP;
+        break;
+    default:
+        return NULL;
+    }
+    return env->current_sp == i ? &env->aregs[7] : &env->sp[i];
+}
+
+static int m68k_sys_gdb_get_reg(CPUState *cs, GByteArray *mem_buf, int n)
+{
+    CPUM68KState *env = cpu_env(cs);
+    uint32_t *sp = m68k_sys_gdb_sp(env, n);
+
+    switch (n) {
+    case 0 ... 2:
+        return gdb_get_reg32(mem_buf, sp ? *sp : 0);
+    case 3:
+        return gdb_get_reg32(mem_buf, env->vbr);
+    case 4:
+        return gdb_get_reg32(mem_buf, env->cacr);
+    case 5:
+        return gdb_get_reg32(mem_buf, env->sfc);
+    case 6:
+        return gdb_get_reg32(mem_buf, env->dfc);
+    }
+    return 0;
+}
+
+static int m68k_sys_gdb_set_reg(CPUState *cs, uint8_t *mem_buf, int n)
+{
+    CPUM68KState *env = cpu_env(cs);
+    uint32_t *sp = m68k_sys_gdb_sp(env, n);
+    uint32_t val = ldl_be_p(mem_buf);
+
+    switch (n) {
+    case 0 ... 2:
+        if (sp) {
+            *sp = val;
+        }
+        return 4;
+    case 3:
+        env->vbr = val;
+        return 4;
+    case 4:
+        env->cacr = val;
+        return 4;
+    case 5:
+        env->sfc = val & 7;
+        return 4;
+    case 6:
+        env->dfc = val & 7;
+        return 4;
+    }
+    return 0;
+}
+#endif
+
 void m68k_cpu_init_gdb(M68kCPU *cpu)
 {
     CPUState *cs = CPU(cpu);
@@ -138,6 +218,13 @@ void m68k_cpu_init_gdb(M68kCPU *cpu)
         gdb_register_coprocessor(cs, m68k_fpu_gdb_get_reg, m68k_fpu_gdb_set_reg,
                                  gdb_find_static_feature("m68k-fp.xml"));
     }
+#ifndef CONFIG_USER_ONLY
+    if (m68k_feature(env, M68K_FEATURE_M68K)) {
+        gdb_register_coprocessor(cs, m68k_sys_gdb_get_reg,
+                                 m68k_sys_gdb_set_reg,
+                                 gdb_find_static_feature("m68k-sys.xml"));
+    }
+#endif
     /* TODO: Add [E]MAC registers.  */
 }
 

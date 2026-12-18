@@ -3,7 +3,7 @@
  *
  * The Macintosh II Video Card (video=toby), the ADB keyboard's register 2,
  * and -kernel with an A/UX COFF kernel that runs the 68851's pmove #imm
- * and pflushr.
+ * and pflushr, and the 680x0's usp, isp and vbr in the MCP debug tools.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -143,6 +143,35 @@ static void put32(uint8_t *p, uint32_t v)
     put16(p + 2, v);
 }
 
+/* A COFF kernel with code at 0x1000, in a temporary file */
+static char *kernel_file(const uint8_t *code, size_t len)
+{
+    g_autofree uint8_t *f = g_malloc0(88 + len);
+    GError *err = NULL;
+    char *path;
+    int fd;
+
+    put16(f, 0x0150);                   /* COFF, mc68k (A/UX) */
+    put16(f + 2, 1);                    /* one section */
+    put16(f + 16, 28);                  /* the a.out header */
+    put16(f + 20, 0x0107);
+    put32(f + 24, len);                 /* tsize */
+    put32(f + 36, 0x1000);              /* entry */
+    memcpy(f + 48, ".text", 5);
+    put32(f + 56, 0x1000);              /* paddr */
+    put32(f + 60, 0x1000);              /* vaddr */
+    put32(f + 64, len);
+    put32(f + 68, 88);                  /* file offset */
+    put32(f + 84, 0x20);                /* STYP_TEXT */
+    memcpy(f + 88, code, len);
+
+    fd = g_file_open_tmp("macii-kernel-XXXXXX", &path, &err);
+    g_assert_no_error(err);
+    g_assert(write(fd, f, 88 + len) == 88 + len);
+    close(fd);
+    return path;
+}
+
 static void test_kernel_coff(void)
 {
     static const uint8_t code[] = {
@@ -152,36 +181,40 @@ static void test_kernel_coff(void)
         0x00, 0x00, 0x20, 0x00,
         0x60, 0xfe,                                     /* bra.s . */
     };
-    uint8_t f[88 + sizeof(code)] = { 0 };
-    g_autofree char *path = NULL;
+    g_autofree char *path = kernel_file(code, sizeof(code));
     QTestState *qts;
-    GError *err = NULL;
-    int fd, i;
-
-    put16(f, 0x0150);                   /* COFF, mc68k (A/UX) */
-    put16(f + 2, 1);                    /* one section */
-    put16(f + 16, 28);                  /* the a.out header */
-    put16(f + 20, 0x0107);
-    put32(f + 24, sizeof(code));        /* tsize */
-    put32(f + 36, 0x1000);              /* entry */
-    memcpy(f + 48, ".text", 5);
-    put32(f + 56, 0x1000);              /* paddr */
-    put32(f + 60, 0x1000);              /* vaddr */
-    put32(f + 64, sizeof(code));
-    put32(f + 68, 88);                  /* file offset */
-    put32(f + 84, 0x20);                /* STYP_TEXT */
-    memcpy(f + 88, code, sizeof(code));
-
-    fd = g_file_open_tmp("macii-kernel-XXXXXX", &path, &err);
-    g_assert_no_error(err);
-    g_assert(write(fd, f, sizeof(f)) == sizeof(f));
-    close(fd);
+    int i;
 
     qts = qtest_initf("-M macii,video=toby -accel tcg -kernel %s", path);
     for (i = 0; i < 100 && qtest_readl(qts, 0x2000) != 0x12345678; i++) {
         g_usleep(10000);
     }
     g_assert_cmphex(qtest_readl(qts, 0x2000), ==, 0x12345678);
+    qtest_quit(qts);
+    unlink(path);
+}
+
+/* The MCP debug tools name the stack pointers that are not in a7 */
+static void test_mcp_sys_regs(void)
+{
+    static const uint8_t code[] = {
+        0x20, 0x7c, 0x00, 0x00, 0x12, 0x34,             /* movea.l #,%a0 */
+        0x4e, 0x60,                                     /* move %a0,%usp */
+        0x60, 0xfe,                                     /* bra.s . */
+    };
+    g_autofree char *path = kernel_file(code, sizeof(code));
+    QTestState *qts;
+    QDict *rsp, *ret;
+
+    qts = qtest_initf("-M macii,video=toby -accel tcg -kernel %s -S", path);
+    rsp = qtest_qmp(qts, "{'execute': 'debug-run', 'arguments':"
+                    " {'address': '0x1008', 'condition': 'usp == 0x1234"
+                    " && isp == 0x400 && vbr == 0 && sp == isp',"
+                    " 'timeout-ms': 10000}}");
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(ret);
+    g_assert(qdict_get_bool(ret, "reached"));
+    qobject_unref(rsp);
     qtest_quit(qts);
     unlink(path);
 }
@@ -194,6 +227,7 @@ int main(int argc, char **argv)
     qtest_add_func("/macii/toby/regs", test_toby_regs);
     qtest_add_func("/macii/adb/kbd-reg2", test_adb_kbd_reg2);
     qtest_add_func("/macii/kernel/coff", test_kernel_coff);
+    qtest_add_func("/macii/mcp/sys-regs", test_mcp_sys_regs);
 
     return g_test_run();
 }
