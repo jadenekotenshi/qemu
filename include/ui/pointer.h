@@ -84,6 +84,17 @@ typedef struct QemuPointerResult {
                                    (across); 0: they did not */
     bool calibrated;            /* the step and gain were measured now */
     char cal_error[192];        /* calibrated: why they could not be */
+    bool cal_kept;              /* ... so what was measured before stays */
+    /*
+     * the guess of a failed calibration (cal_error, without cal_kept)
+     * was in use: a count was taken as a pixel
+     */
+    bool cal_guess;
+    /*
+     * open loop: a look found the pointer this far (px) from where the
+     * gain put it, so lemu measures again at the next move; 0: no
+     */
+    int recal_miss;
     /* closed loop: the hotspot of the cursor image at the end is a guess */
     bool hot_guess;
     bool known;

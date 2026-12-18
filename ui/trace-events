@@ -227,6 +227,7 @@ pointer_shape_fit(int i, int w, int h, int top, int next) "kept image %d (%dx%d)
 pointer_shape_seek(int i, int w, int h, int top, int next) "kept image %d (%dx%d) where the screen changed: fits %d%%, elsewhere %d%%"
 pointer_shape_learn(int i, int w, int h, int n, int hx, int hy, int agree, int added) "kept image %d: %dx%d, %d px, hotspot %d,%d, agreed %d times, added to one kept %d"
 pointer_calibrate(int con, int step, int gain_x_milli, int gain_y_milli, const char *error) "con %d step %d gain %d,%d/1000 error '%s'"
+pointer_cal_split(int ox, int oy, int lx, int ly, int dx, int dy, int n) "start looked at again: %d,%d px off; %d,%d px along one axis, then %d,%d px across both, %d counts each"
 pointer_gain_check(int ratio_milli, int tol_milli, int axes) "went %d/1000 of the way, give or take %d/1000, on %d axes"
 pointer_gain_fix(int was_milli, int gain_x_milli, int gain_y_milli) "gain %d/1000 now %d,%d/1000"
 pointer_stale_look(int x, int y, int fx, int fy) "old position %d,%d, found at %d,%d"

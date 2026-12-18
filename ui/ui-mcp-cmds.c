@@ -1662,6 +1662,12 @@ static void mcp_check_summary(const QemuPointerResult *pr, GString *summary)
         g_string_append_printf(summary, " (could not look where the pointer"
                                " is: %s; it may be off)", pr->check_error);
     }
+    if (pr->recal_miss) {
+        g_string_append_printf(summary, " (the pointer was %d px from where"
+                               " lemu had it: a count moves another distance"
+                               " than lemu took, so it measures that again"
+                               " at the next move)", pr->recal_miss);
+    }
 }
 
 static void mcp_pointer_result(McpInputResult *res, QemuConsole *con,
@@ -1676,12 +1682,23 @@ static void mcp_pointer_result(McpInputResult *res, QemuConsole *con,
         res->has_step_px = true;
         res->step_px = pr->step_px;
     }
-    if (pr->calibrated && pr->cal_error[0]) {
+    if (pr->calibrated && pr->cal_error[0] && pr->cal_kept) {
+        g_autofree char *g = g_strdup_printf("%.2f", pr->gain_x);
+
+        res->has_calibrated = true;
+        res->calibrated = true;
+        g_string_append_printf(summary, " (could not measure again how the"
+                               " guest moves the pointer: %s; so it goes by"
+                               " what lemu measured before, %s px a count)",
+                               pr->cal_error, g);
+    } else if (pr->calibrated && pr->cal_error[0]) {
         res->has_calibrated = true;
         res->calibrated = true;
         g_string_append_printf(summary, " (could not measure how the guest"
                                " moves the pointer: %s; so a count is taken"
-                               " as a pixel)", pr->cal_error);
+                               " as a pixel, moves look where the pointer"
+                               " went, and lemu measures again when a look"
+                               " finds it off)", pr->cal_error);
     } else if (pr->calibrated) {
         g_autofree char *gx = g_strdup_printf("%.2f", pr->gain_x);
         g_autofree char *gy = g_strdup_printf("%.2f", pr->gain_y);
@@ -1721,6 +1738,11 @@ static void mcp_pointer_result(McpInputResult *res, QemuConsole *con,
         g_string_append(summary, " (looked first, as lemu placed the pointer"
                         " over 10 s ago)");
     }
+    if (pr->cal_guess && !pr->calibrated) {
+        g_string_append(summary, " (lemu could not measure how the guest"
+                        " moves the pointer, so a count is taken as a pixel;"
+                        " the pointer may land off)");
+    }
     if (pr->fast_looks) {
         g_string_append_printf(summary, " (went most of the way in steps of"
                                " %d counts, which the guest speeds up, and"
@@ -1735,8 +1757,7 @@ static void mcp_pointer_result(McpInputResult *res, QemuConsole *con,
     }
     if (pr->fast_blind) {
         g_string_append(summary, " (could not see where big steps took the"
-                        " pointer, so homed again and went in small steps;"
-                        " long moves stay slow)");
+                        " pointer, so homed again and went in small steps)");
     }
     if (pr->gain_was) {
         g_string_append_printf(summary, " (looks found that a count moves"

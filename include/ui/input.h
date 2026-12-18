@@ -116,6 +116,11 @@ void qemu_input_release_owner(void *owner);
 bool qemu_input_scheduler_delivering(void);
 /* True while a batch holds a mouse button of @con down */
 bool qemu_input_button_held(QemuConsole *con);
+/*
+ * True if the relative mouse of @con says what it still holds for the
+ * guest (an ADB mouse does), so qemu_input_batch_taken() paces steps
+ */
+bool qemu_input_rel_paced(QemuConsole *con);
 /* Counts mouse events that did not come from the scheduler */
 uint64_t qemu_input_foreign_mouse_count(void);
 
