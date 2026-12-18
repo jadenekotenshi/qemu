@@ -10,6 +10,7 @@ DEF_HELPER_3(solaris_idle, void, env, tl, tl)
 DEF_HELPER_3(solaris_idle_mp, void, env, tl, tl)
 DEF_HELPER_5(solaris_early_idle, void, env, tl, tl, tl, tl)
 DEF_HELPER_6(linux_idle, void, env, tl, tl, tl, tl, tl)
+DEF_HELPER_6(linux_idle_20, void, env, tl, tl, tl, tl, tl)
 DEF_HELPER_5(linux_idle_resched, void, env, tl, tl, tl, tl)
 #endif
 #else

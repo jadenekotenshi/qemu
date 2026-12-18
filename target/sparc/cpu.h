@@ -932,6 +932,8 @@ bool sparc_linux_idle_code(CPUSPARCState *env, target_ulong addr,
                            uint32_t *insn);
 bool sparc_linux_idle_schedule(CPUSPARCState *env, target_ulong addr,
                                target_ulong *vars);
+bool sparc_linux_idle_schedule_20(CPUSPARCState *env, target_ulong addr,
+                                  target_ulong *vars);
 /* sunos_idle.c */
 bool sparc_idle_read(CPUSPARCState *env, target_ulong addr, int size,
                      uint32_t *val);

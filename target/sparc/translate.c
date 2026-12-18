@@ -6749,6 +6749,103 @@ static bool gen_linux_idle_22(DisasContext *dc, CPUSPARCState *env,
     return true;
 }
 
+/*
+ * Linux 2.0 calls schedule() alone from its idle loop in sys_idle() with
+ * one CPU; see linux_idle.c. gcc 2.7.2 (Red Hat 5.1's 2.0.33 and 5.2's
+ * 2.0.35, the installed kernels and the installers') lays the loop out as:
+ *
+ *  top:   ld    [%r + lo], %o0       sparc_cpu_model
+ *         cmp   %o0, 1               == sun4c
+ *         bne   idle
+ *          nop
+ *         ...                        the sun4c fault-rate check
+ *  idle:  call  schedule             <- here (w[0])
+ *          nop
+ *         b     top
+ *          sethi %hi(sparc_cpu_model), %r
+ *
+ * Addresses and registers are left out; the top is read as in 2.2.
+ */
+static const uint32_t linux20_idle_loop[][2] = {
+    { 0x40000000, 0xc0000000 },     /* idle:  call  schedule */
+    { 0x01000000, 0xffffffff },     /*         nop */
+    { 0x10a00000, 0xffe00000 },     /*        b     top (backwards) */
+    { 0x01000000, 0xc1c00000 },     /*         sethi %hi(x), %r */
+};
+#define LINUX20_IDLE_BRANCH     2
+
+static const uint32_t linux20_idle_top[][2] = {
+    { 0xc0002000, 0xc1f82000 },     /* top:   ld    [%r + lo], %x */
+    { 0x80a02001, 0xfff83fff },     /*        cmp   %x, 1 */
+    { 0x12800000, 0xffc00000 },     /*        bne   idle */
+    { 0x01000000, 0xffffffff },     /*         nop */
+};
+
+/* Linux 2.0: the call of schedule() in sys_idle() at dc->pc? */
+static bool gen_linux_idle_20(DisasContext *dc, CPUSPARCState *env,
+                              uint32_t insn)
+{
+    enum { LEN = ARRAY_SIZE(linux20_idle_loop) };
+    enum { TOP_LEN = ARRAY_SIZE(linux20_idle_top) };
+    target_ulong branch = dc->pc + 4 * LINUX20_IDLE_BRANCH;
+    target_ulong top, schedule, vars[4];
+    uint32_t w[LEN], t[TOP_LEN];
+    int i, r;
+
+    if (!translator_is_same_page(&dc->base, dc->pc + 4 * (LEN - 1))) {
+        return false;
+    }
+    for (i = 0; i < LEN; i++) {
+        w[i] = i == 0 ? insn :
+               translator_ldl_end(env, &dc->base, dc->pc + 4 * i, MO_BE);
+        if ((w[i] & linux20_idle_loop[i][1]) != linux20_idle_loop[i][0]) {
+            return false;
+        }
+    }
+    r = extract32(w[LEN - 1], 25, 5);
+    if (r == 0) {
+        return false;
+    }
+
+    /*
+     * b top: the top, before the call, loads through the sethi's register
+     * and says bne to the call
+     */
+    top = branch + 4 * sextract32(w[LINUX20_IDLE_BRANCH], 0, 22);
+    if (top >= dc->pc || dc->pc - top > TARGET_PAGE_SIZE) {
+        return false;
+    }
+    for (i = 0; i < TOP_LEN; i++) {
+        if (!sparc_linux_idle_code(env, top + 4 * i, &t[i]) ||
+            (t[i] & linux20_idle_top[i][1]) != linux20_idle_top[i][0]) {
+            return false;
+        }
+    }
+    if (extract32(t[0], 14, 5) != r ||
+        extract32(t[1], 14, 5) != extract32(t[0], 25, 5) ||
+        top + 8 + 4 * sextract32(t[2], 0, 22) != dc->pc) {
+        return false;
+    }
+
+    /* schedule(): where the variables it tests and clears are */
+    schedule = dc->pc + 4 * sextract32(insn, 0, 30);
+    if (!sparc_linux_idle_schedule_20(env, schedule, vars)) {
+        trace_sparc_linux_idle_unknown_20(dc->pc, schedule);
+        return true;
+    }
+    trace_sparc_linux_idle_match_20(dc->pc, schedule, vars[3], vars[0],
+                                    vars[1], vars[2]);
+
+    /* The helper reads the clock */
+    translator_io_start(&dc->base);
+    gen_helper_linux_idle_20(tcg_env, tcg_constant_tl(dc->pc),
+                             tcg_constant_tl(vars[3]),
+                             tcg_constant_tl(vars[0]),
+                             tcg_constant_tl(vars[1]),
+                             tcg_constant_tl(vars[2]));
+    return true;
+}
+
 /* Linux 2.4 and 2.6.8: the call of schedule() in cpu_idle() at dc->pc? */
 static void gen_linux_idle_24(DisasContext *dc, CPUSPARCState *env,
                               uint32_t insn)
@@ -6812,9 +6909,9 @@ static void gen_linux_idle_24(DisasContext *dc, CPUSPARCState *env,
 }
 
 /*
- * At a call, if it is the call of schedule() in the idle loop of Linux 2.2,
- * 2.4 or 2.6.8, let helper_linux_idle() or helper_linux_idle_resched() halt
- * the CPU
+ * At a call, if it is the call of schedule() in the idle loop of Linux 2.0,
+ * 2.2, 2.4 or 2.6.8, let helper_linux_idle_20(), helper_linux_idle() or
+ * helper_linux_idle_resched() halt the CPU
  */
 static void gen_linux_idle(DisasContext *dc, CPUSPARCState *env,
                            uint32_t insn)
@@ -6827,7 +6924,8 @@ static void gen_linux_idle(DisasContext *dc, CPUSPARCState *env,
     if (tb_page_addr0(dc->base.tb) == -1) {
         return;
     }
-    if (!gen_linux_idle_22(dc, env, insn)) {
+    if (!gen_linux_idle_22(dc, env, insn) &&
+        !gen_linux_idle_20(dc, env, insn)) {
         gen_linux_idle_24(dc, env, insn);
     }
 }

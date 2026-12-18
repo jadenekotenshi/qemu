@@ -1,5 +1,5 @@
 /*
- * Linux 2.2 to 2.6 on sun4m: halt the CPU in the idle loop
+ * Linux 2.0 to 2.6 on sun4m: halt the CPU in the idle loop
  *
  * Copyright (c) 2026 Hans Christian Winther-Sorensen <hc@wsh.no>
  *
@@ -43,10 +43,27 @@
  * task (2.2, 2.4) or its thread_info (2.6). 2.4 and 2.6.8 call schedule()
  * again and again, 2.6.18 spins on the flag before it.
  *
+ * Linux 2.0 has neither: sys_idle() loops on schedule() alone, and
+ * need_resched is a global variable, not a word of the task:
+ *
+ *   for (;;) {
+ *       if (sparc_cpu_model == sun4c)
+ *           ...                              the sun4c fault-rate check
+ *       schedule();                          <- the translator's hook
+ *   }
+ *
+ * Its schedule() runs the pending bottom halves and the scheduler task
+ * queue first, as 2.2's does, then clears need_resched and picks a task.
+ *
  * The translator finds these loops by their words (gen_linux_idle() and
  * gen_linux_idle_spin() in translate.c; the top of the loop is on another
  * page in Red Hat 6.2's kernel):
  *
+ * - Linux 2.0: the call of schedule() in sys_idle(), and the addresses of
+ *   bh_active, bh_mask, tq_scheduler and need_resched by the words of
+ *   schedule() that test and clear them (sparc_linux_idle_schedule_20()
+ *   below). helper_linux_idle_20() halts as helper_linux_idle() does, with
+ *   need_resched read at its own address.
  * - Linux 2.2: the call of schedule() in sys_idle(), and the addresses of
  *   tq_scheduler, bh_active and bh_mask by the words at the start of
  *   schedule() (sparc_linux_idle_schedule() below). helper_linux_idle()
@@ -70,10 +87,14 @@
  * Waking a task (wake_up_process() -> reschedule_idle() in 2.2 and 2.4,
  * try_to_wake_up() -> resched_task() in 2.6) sets the idle task's
  * need_resched, as any task is better than the idle task, and nothing
- * clears it before the next schedule(). In 2.2 bottom halves marked by an
- * interrupt run on the way back from it (ret_trap_entry); one marked while
- * they run waits in bh_active for schedule() or the next interrupt, so the
- * helper looks at it. The board turns this on only for one CPU.
+ * clears it before the next schedule(). In 2.0 wake_up_process() ->
+ * add_to_runqueue() sets the global need_resched when the task's counter
+ * is more than 3 above the current task's, and sys_idle() sets the idle
+ * task's to -100 (a task's counter is never negative). In 2.0 and 2.2
+ * bottom halves marked by an interrupt run on the way back from it
+ * (ret_trap_entry); one marked while they run waits in bh_active for
+ * schedule() or the next interrupt, so the helper looks at it. The board
+ * turns this on only for one CPU.
  *
  * The CPU goes on at the hooked instruction after the interrupt (the clock
  * ticks at 100 Hz), so schedule() runs, and with it everything the
@@ -343,6 +364,230 @@ bool sparc_linux_idle_schedule(CPUSPARCState *env, target_ulong addr,
     return false;
 }
 
+/*
+ * The start of Linux 2.0's schedule() on sparc32, as gcc 2.7.2 lays it out
+ * in Red Hat 5.2's 2.0.35 kernel (Red Hat 5.1's 2.0.33 has the sethis of
+ * the bottom half words on two registers, and one more instruction between
+ * the sethi and the or of tq_scheduler):
+ *
+ *        save  %sp, -frame, %sp
+ *        call  allow_interrupts
+ *         sethi %hi(intr_count), %a
+ *        ld    [%a + lo], %x
+ *        cmp   %x, 0                    if (intr_count)
+ *        bne   ...                          goto scheduling_in_interrupt;
+ *         ...
+ *        sethi %hi(bh_active), %o0
+ *        ld    [%o0 + lo], %o1
+ *        sethi %hi(bh_mask), %o0
+ *        ld    [%o0 + lo], %o0
+ *        andcc %o1, %o0, %g0            if (bh_active & bh_mask)
+ *        be    ...                          do_bottom_half();
+ *        ...
+ *        sethi %hi(tq_scheduler), %o4   run_task_queue(&tq_scheduler):
+ *        or    %o4, lo, %o4
+ *        ...                            p = xchg(&tq_scheduler, NULL),
+ *        ld    [%o4], %g2               with interrupts off
+ *        st    %l2, [%o4]
+ *        ...
+ *        cmp   %l2, 0                   while (p) ...
+ *        be    done
+ *         sethi %hi(need_resched), %o0
+ *        ...                            the queue's routines
+ *  done: st    %g0, [%o0 + lo]          need_resched = 0;
+ *
+ * The bottom half words are found by what the andcc tests: each register's
+ * last write before it must be a load whose base's last write is a sethi,
+ * in the straight code after the intr_count test. tq_scheduler's address is
+ * the sethi and or before the exchange's load and store, need_resched's the
+ * store of %g0 that the be after the queue test branches to, with the
+ * sethi in its delay slot. Registers are left out of the match.
+ */
+#define LINUX20_BH_WORDS    12  /* from the intr_count test to the andcc */
+#define LINUX20_TQ_WORDS    12  /* from the bottom half test to the sethi */
+#define LINUX20_XCHG_WORDS  16  /* from the or to the exchange's load */
+#define LINUX20_DONE_WORDS  24  /* from the load to the queue test */
+
+/* or %rs1, simm13, %rd */
+#define IS_OR_IMM(w)    (((w) & 0xc1f82000) == 0x80102000)
+/* ld [%rs1 + %g0], %rd and st %rd, [%rs1 + %g0] */
+#define IS_LD_G0(w)     (((w) & 0xc1f83fff) == 0xc0000000)
+#define IS_ST_G0(w)     (((w) & 0xc1f83fff) == 0xc0200000)
+/* st %g0, [%rs1 + simm13] */
+#define IS_ST_ZERO(w)   (((w) & 0xfff82000) == 0xc0202000)
+/* be disp22, not annulled */
+#define IS_BE(w)        (((w) & 0xffc00000) == 0x02800000)
+
+/*
+ * The register an instruction writes: 0 for none (or %g0), -1 if it isn't
+ * straight code (a branch, call, jump, trap, save or restore) or is
+ * unknown.
+ */
+static int linux20_dest(uint32_t w)
+{
+    int op3 = extract32(w, 19, 6);
+
+    switch (extract32(w, 30, 2)) {
+    case 0:
+        /* sethi (and nop); branches end the straight code */
+        return extract32(w, 22, 3) == 4 ? INSN_RD(w) : -1;
+    case 2:
+        if (op3 >= 0x30 && op3 <= 0x33) {
+            return 0;               /* wr %y, %psr, %wim, %tbr */
+        }
+        if (op3 >= 0x38) {
+            return -1;              /* jmpl, rett, ticc, flush, save, ... */
+        }
+        return INSN_RD(w);
+    case 3:
+        if ((op3 & 0x0c) == 0x04 && op3 != 0x0d && op3 != 0x0f) {
+            return 0;               /* stores (ldstub and swap load) */
+        }
+        return INSN_RD(w);
+    default:
+        return -1;                  /* call */
+    }
+}
+
+/*
+ * The last instruction of w[from] to w[to - 1] that writes reg; -1 if
+ * none, or if one of them isn't straight code.
+ */
+static int linux20_def(const uint32_t *w, int from, int to, int reg)
+{
+    int i, d;
+
+    for (i = to - 1; i >= from; i--) {
+        d = linux20_dest(w[i]);
+        if (d < 0) {
+            return -1;
+        }
+        if (d && d == reg) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/*
+ * The address in reg at w[to]: the load "ld [%b + lo], reg" whose base is
+ * "sethi %hi(x), %b", both the last writes of their registers since
+ * w[from]. 0 if not.
+ */
+static target_ulong linux20_loaded(const uint32_t *w, int from, int to,
+                                   int reg)
+{
+    int l = linux20_def(w, from, to, reg), s;
+
+    if (l < 0 || !IS_LD_IMM(w[l])) {
+        return 0;
+    }
+    s = linux20_def(w, from, l, INSN_RS1(w[l]));
+    if (s < 0 || !IS_SETHI(w[s])) {
+        return 0;
+    }
+    return linux_sched_addr(w[s], w[l]);
+}
+
+/*
+ * Recognise the start of Linux 2.0's schedule() at addr and take the
+ * addresses of tq_scheduler, the two bottom half words and need_resched
+ * from it: vars[0] to [3].
+ */
+bool sparc_linux_idle_schedule_20(CPUSPARCState *env, target_ulong addr,
+                                  target_ulong *vars)
+{
+    uint32_t w[LINUX_SCHED_WORDS];
+    int i, j, k, t, start, bh, x = 0, done;
+
+    for (i = 0; i < LINUX_SCHED_WORDS; i++) {
+        if (!linux_idle_ldl(env, addr + 4 * i, true, &w[i])) {
+            return false;
+        }
+    }
+
+    /*
+     * save; call allow_interrupts; sethi %hi(intr_count), %a;
+     * ld [%a + lo], %x; cmp %x, 0; bne
+     */
+    if (!IS_SAVE_SP(w[0]) || extract32(w[1], 30, 2) != 1 ||
+        !IS_SETHI(w[2]) || !IS_LD_IMM(w[3]) ||
+        INSN_RS1(w[3]) != INSN_RD(w[2]) ||
+        !IS_CMP0(w[4]) || INSN_RS1(w[4]) != INSN_RD(w[3]) ||
+        (w[5] & 0xffc00000) != 0x12800000) {
+        return false;
+    }
+
+    /* andcc %y, %z, %g0; be or bne: y and z loaded from their sethis */
+    start = 7;
+    for (bh = start; bh < start + LINUX20_BH_WORDS; bh++) {
+        if (IS_ANDCC_G0(w[bh]) && IS_BNE_BE(w[bh + 1])) {
+            break;
+        }
+    }
+    if (bh == start + LINUX20_BH_WORDS || INSN_RS1(w[bh]) == INSN_RS2(w[bh])) {
+        return false;
+    }
+    vars[1] = linux20_loaded(w, start, bh, INSN_RS1(w[bh]));
+    vars[2] = linux20_loaded(w, start, bh, INSN_RS2(w[bh]));
+    if (!vars[1] || !vars[2] || vars[1] == vars[2]) {
+        return false;
+    }
+
+    /*
+     * sethi %hi(tq_scheduler), %t; or %t, lo, %t (up to 2 words apart);
+     * then ld [%t], %p and st %q, [%t], %t unchanged
+     */
+    for (i = bh + 2; i < bh + 2 + LINUX20_TQ_WORDS; i++) {
+        if (!IS_OR_IMM(w[i]) || INSN_RS1(w[i]) != INSN_RD(w[i])) {
+            continue;
+        }
+        t = INSN_RD(w[i]);
+        k = linux20_def(w, i - 3 > bh + 2 ? i - 3 : bh + 2, i, t);
+        if (k < 0 || !IS_SETHI(w[k])) {
+            continue;
+        }
+        for (x = i + 1; x < i + 1 + LINUX20_XCHG_WORDS; x++) {
+            if (IS_LD_G0(w[x]) && INSN_RS1(w[x]) == t) {
+                break;
+            }
+            /* a write of %t before the load (branches write nothing) */
+            if (linux20_dest(w[x]) == t) {
+                x = i + 1 + LINUX20_XCHG_WORDS;
+                break;
+            }
+        }
+        if (x < i + 1 + LINUX20_XCHG_WORDS &&
+            ((IS_ST_G0(w[x + 1]) && INSN_RS1(w[x + 1]) == t) ||
+             (IS_ST_G0(w[x + 2]) && INSN_RS1(w[x + 2]) == t))) {
+            vars[0] = (extract32(w[k], 0, 22) << 10) + INSN_SIMM13(w[i]);
+            break;
+        }
+    }
+    if (i == bh + 2 + LINUX20_TQ_WORDS) {
+        return false;
+    }
+
+    /*
+     * cmp %p, 0; be done; sethi %hi(need_resched), %n ... done:
+     * st %g0, [%n + lo]
+     */
+    for (j = x + 2; j + 2 < x + 2 + LINUX20_DONE_WORDS &&
+                    j + 2 < LINUX_SCHED_WORDS; j++) {
+        if (!IS_CMP0(w[j]) || !IS_BE(w[j + 1]) || !IS_SETHI(w[j + 2])) {
+            continue;
+        }
+        done = j + 1 + sextract32(w[j + 1], 0, 22);
+        if (done <= j + 2 || done >= LINUX_SCHED_WORDS ||
+            !IS_ST_ZERO(w[done]) || INSN_RS1(w[done]) != INSN_RD(w[j + 2])) {
+            return false;
+        }
+        vars[3] = linux_sched_addr(w[j + 2], w[done]);
+        return true;
+    }
+    return false;
+}
+
 /* Interrupts are enabled at level 0 and none is pending */
 static bool linux_idle_irq_quiet(CPUSPARCState *env)
 {
@@ -364,13 +609,13 @@ static G_NORETURN void linux_idle_halt(CPUSPARCState *env, target_ulong pc)
 }
 
 /*
- * Linux 2.2 is at the call of schedule() in its idle loop. Halt until the
- * next interrupt when schedule() has nothing to do, and go on at the call
- * then.
+ * Linux 2.0 or 2.2 is at the call of schedule() in its idle loop, with
+ * need_resched at resched. Halt until the next interrupt when schedule()
+ * has nothing to do, and go on at the call then.
  */
-void HELPER(linux_idle)(CPUSPARCState *env, target_ulong pc,
-                        target_ulong task, target_ulong tq,
-                        target_ulong bh1, target_ulong bh2)
+static void linux_idle_schedule(CPUSPARCState *env, target_ulong pc,
+                                target_ulong resched, target_ulong tq,
+                                target_ulong bh1, target_ulong bh2)
 {
     uint32_t val, val2;
 
@@ -378,7 +623,7 @@ void HELPER(linux_idle)(CPUSPARCState *env, target_ulong pc,
         return;
     }
     /* No task woken, no queued task and no bottom half to run */
-    if (!linux_idle_ldl(env, task + LINUX_NEED_RESCHED, false, &val) || val ||
+    if (!linux_idle_ldl(env, resched, false, &val) || val ||
         !linux_idle_ldl(env, tq, false, &val) || val ||
         !linux_idle_ldl(env, bh1, false, &val) ||
         !linux_idle_ldl(env, bh2, false, &val2) || (val & val2)) {
@@ -388,6 +633,22 @@ void HELPER(linux_idle)(CPUSPARCState *env, target_ulong pc,
         return;
     }
     linux_idle_halt(env, pc);
+}
+
+/* Linux 2.2: need_resched is a word of the task */
+void HELPER(linux_idle)(CPUSPARCState *env, target_ulong pc,
+                        target_ulong task, target_ulong tq,
+                        target_ulong bh1, target_ulong bh2)
+{
+    linux_idle_schedule(env, pc, task + LINUX_NEED_RESCHED, tq, bh1, bh2);
+}
+
+/* Linux 2.0: need_resched is a global variable */
+void HELPER(linux_idle_20)(CPUSPARCState *env, target_ulong pc,
+                           target_ulong resched, target_ulong tq,
+                           target_ulong bh1, target_ulong bh2)
+{
+    linux_idle_schedule(env, pc, resched, tq, bh1, bh2);
 }
 
 /*

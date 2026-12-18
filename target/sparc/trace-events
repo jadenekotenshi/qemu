@@ -37,6 +37,8 @@ sparc64_idle(uint64_t pc) "idle loop halt, go on at 0x%"PRIx64
 # translate.c
 sparc_linux_idle_match(uint32_t pc, uint32_t schedule, uint32_t tq, uint32_t bh1, uint32_t bh2) "Linux 2.2 idle loop: schedule() call at 0x%08x to 0x%08x, tq_scheduler 0x%08x, bottom half words 0x%08x 0x%08x"
 sparc_linux_idle_unknown(uint32_t pc, uint32_t schedule) "Linux 2.2 idle loop: schedule() call at 0x%08x to 0x%08x, not recognised there: no halt"
+sparc_linux_idle_match_20(uint32_t pc, uint32_t schedule, uint32_t resched, uint32_t tq, uint32_t bh1, uint32_t bh2) "Linux 2.0 idle loop: schedule() call at 0x%08x to 0x%08x, need_resched 0x%08x, tq_scheduler 0x%08x, bottom half words 0x%08x 0x%08x"
+sparc_linux_idle_unknown_20(uint32_t pc, uint32_t schedule) "Linux 2.0 idle loop: schedule() call at 0x%08x to 0x%08x, not recognised there: no halt"
 sparc_linux_idle_match_resched(const char *loop, uint32_t pc, int off, uint32_t mask) "Linux %s at 0x%08x: need_resched at offset %d of the task, mask 0x%08x"
 sparc64_idle_match(const char *kernel, uint64_t pc, int reg, int off, int off2) "%s idle loop: call at 0x%"PRIx64", the word that says there is work at register %d offset %d or at offset %d past the pointer there (-1: not a pointer)"
 sparc_solaris_idle_mp_match(const char *kernel, uint32_t pc, int reg, int off) "Solaris multiprocessor idle loop (%s): disp_getwork call at 0x%08x, disp_nrunnable at register %d offset %d"
