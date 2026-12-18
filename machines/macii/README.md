@@ -25,9 +25,9 @@ Macintosh model").
 - RAM: 1, 4, 5, 8, 16, 17, 20, 32, 64, 65, 68, 80 or 128 MB (two banks
   of SIMMs). The default is 8 MB.
 - `monitor=N`: the monitor on the 8•24 card. Tested: 6, the 13" 640x480
-  colour monitor (the default), and 0, the 21" 1152x870 colour monitor.
-  The card's ROM picks a gamma table from it: on the 21" monitor, white
-  is cream.
+  colour monitor (the default), 3, the Two-Page 1152x870 B&W monitor,
+  and 0, the 21" 1152x870 colour monitor. The card's ROM picks a gamma
+  table from it: on the 21" monitor, white is cream.
 - VIA1, VIA2, the SCC (serial0 is the modem port, serial1 the printer
   port), the 5380 SCSI with pseudo-DMA, the ASC, ADB keyboard and mouse,
   NuBus slots 9 to E. The IWM is a stub: no floppy.
@@ -45,6 +45,18 @@ Macintosh model").
   (Cmd-S). Tab, Tab and the arrows pick Console Emulator; Return twice.
 - Mouse: A/UX speeds up steps of 4 counts. The lemu MCP tools find that
   on the first move (about 15 s) and use steps of 2.
+- Screen size: if the Finder uses only part of a bigger monitor, the
+  System file keeps the old size in its 'scrn' resource (the login window
+  uses another System file, so it fills the screen). Remove it as root:
+
+  ```
+  cd "/mac/sys/System Folder"; cp System /tmp/Sys
+  echo "delete 'scrn' (0);" > /tmp/d.r
+  /mac/bin/rez -a /tmp/d.r -o /tmp/Sys
+  ```
+
+  Then Special > Logout, and `cp /tmp/Sys System`. Mac OS then uses the
+  size of the monitor, whichever it is.
 
 ## The 5380 (hw/m68k/macii-scsi.c)
 

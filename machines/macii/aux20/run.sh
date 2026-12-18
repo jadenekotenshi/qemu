@@ -7,7 +7,8 @@ cd "$(dirname "$0")" || exit 1
 # pram.img holds the PRAM (an empty file works). The disk is at SCSI ID 0.
 # Notes: machines/macii/README.md in the QEMU source.
 # Network: none. serial0 (the modem port) has a login once /etc/inittab runs a getty on tty0.
-# Screen: AUX_MONITOR=6 (default) is the 13" 640x480 monitor, AUX_MONITOR=0 the 21" 1152x870.
+# Screen: AUX_MONITOR=6 (default) is the 13" 640x480 monitor, 3 the Two-Page 1152x870 B&W,
+#   0 the 21" 1152x870 colour. A bigger monitor may need the README's 'scrn' fix.
 exec "${QEMU:-qemu-system-m68k}" \
 	-name "A/UX 2.0 68030 Macintosh IIx" \
 	-M "macii,monitor=${AUX_MONITOR:-6},vrom=341-0868.bin" -m 32 -bios 97221136.rom \
