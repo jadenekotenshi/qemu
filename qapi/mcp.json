@@ -1102,7 +1102,9 @@
 #
 # @device: the drive, as listed (needed for all but list)
 #
-# @file: the image file to insert
+# @file: the image file to insert.  Classic Mac OS mounts a CD image
+#     with ISO 9660 or an Apple partition map, not a bare HFS volume
+#     (that works on a floppy only)
 #
 # @files: host files and folders to insert instead of @file, on a new
 #     medium: a CD-ROM drive gets a disc (ISO 9660: 8.3 names, and the
