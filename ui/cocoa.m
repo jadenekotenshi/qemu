@@ -990,12 +990,19 @@ static CGEventRef handleTapEvent(CGEventTapProxy proxy, CGEventType type, CGEven
 
     with_bql(^{
         if (isAbsoluteEnabled) {
-            CGFloat d = (CGFloat)screen.height / [self frame].size.height;
-            NSPoint p = [event locationInWindow];
-
+            /*
+             * The view's bounds are the guest's screen (updateBounds), so
+             * this is a guest pixel however the window scales the picture,
+             * also when full screen stretches it more one way than the
+             * other.
+             */
+            NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
+            int x = MIN(MAX(p.x, 0), screen.width - 1);
             /* Note that the origin for Cocoa mouse coords is bottom left, not top left. */
-            qemu_input_queue_abs(dcl.con, INPUT_AXIS_X, p.x * d, 0, screen.width);
-            qemu_input_queue_abs(dcl.con, INPUT_AXIS_Y, screen.height - p.y * d, 0, screen.height);
+            int y = MIN(MAX(screen.height - p.y, 0), screen.height - 1);
+
+            qemu_input_queue_abs(dcl.con, INPUT_AXIS_X, x, 0, screen.width);
+            qemu_input_queue_abs(dcl.con, INPUT_AXIS_Y, y, 0, screen.height);
         } else {
             qemu_input_queue_rel(dcl.con, INPUT_AXIS_X, [event deltaX]);
             qemu_input_queue_rel(dcl.con, INPUT_AXIS_Y, [event deltaY]);
