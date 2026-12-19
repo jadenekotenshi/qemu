@@ -1,0 +1,360 @@
+/*
+ * QTest for the absolute Mac OS mouse of the Quadra 800 (-M q800,abs-mouse=on)
+ *
+ * The machine starts without its ROM. The test puts the low memory globals
+ * of a running Mac OS in RAM (ROMBase, CrsrPin, JCrsrTask, the mouse),
+ * talks to the ADB mouse as the ADB Manager does, sends absolute positions
+ * and checks that they reach MTemp and RawMouse, on the right screen of
+ * two, that a button waits until the cursor task has taken the move and a
+ * move until the guest has polled the button before it, that
+ * nothing is written before the guest sets up the bus, after a reset, or
+ * without the option, and that a guest whose memory is not Mac OS's gets
+ * the relative mouse.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+#include "qemu/osdep.h"
+#include "libqtest.h"
+#include "qobject/qdict.h"
+#include "qobject/qlist.h"
+
+#define VIA1            0x50000000u
+#define VIA_ORB         (VIA1 + 0x0000)
+#define VIA_DDRB        (VIA1 + 0x0400)
+#define VIA_SR          (VIA1 + 0x1400)
+#define VIA_ACR         (VIA1 + 0x1600)
+
+#define MAC_ROMBASE     0x2ae
+#define MAC_MTEMP       0x828
+#define MAC_RAWMOUSE    0x82c
+#define MAC_CRSRPIN     0x834
+#define MAC_CRSRNEW     0x8ce
+#define MAC_CRSRCOUPLE  0x8cf
+#define MAC_JCRSRTASK   0x8ee
+#define MAC_DEVICELIST  0x8a8
+#define MAC_MMU32BIT    0xcb2
+
+#define GD_FLAGS        20
+#define GD_NEXTGD       30
+#define GD_RECT         34
+
+/* The built-in video's screen */
+#define SCREEN_W        640
+#define SCREEN_H        480
+
+#define MS              (1000 * 1000)
+
+/* An ADB talk, through the VIA1 shift register and state lines */
+static uint16_t adb_talk(QTestState *qts, uint8_t cmd)
+{
+    uint16_t r;
+
+    qtest_writeb(qts, VIA_ORB, 0x30);           /* idle */
+    qtest_writeb(qts, VIA_ACR, 0x1c);           /* shift out */
+    qtest_writeb(qts, VIA_SR, cmd);
+    qtest_writeb(qts, VIA_ORB, 0x00);           /* new: the command */
+    qtest_writeb(qts, VIA_ACR, 0x0c);           /* shift in */
+    qtest_writeb(qts, VIA_ORB, 0x10);           /* even */
+    r = qtest_readb(qts, VIA_SR) << 8;
+    qtest_writeb(qts, VIA_ORB, 0x20);           /* odd */
+    r |= qtest_readb(qts, VIA_SR);
+    qtest_writeb(qts, VIA_ORB, 0x30);
+    return r;
+}
+
+/*
+ * The VIA polls the device of the last talk by itself, as time runs: talk
+ * to the keyboard (address 2) last, so that the test polls the mouse
+ */
+static uint16_t mouse_talk(QTestState *qts, uint8_t cmd)
+{
+    uint16_t r = adb_talk(qts, cmd);
+
+    adb_talk(qts, 0x2f);
+    return r;
+}
+
+/* Talk register 0 of the mouse (address 3): is the button down? */
+static bool mouse_button_down(QTestState *qts)
+{
+    return !(mouse_talk(qts, 0x3c) & 0x8000);
+}
+
+/* Talk register 3 of the mouse, as the ADB Manager sets up the bus */
+static void mouse_setup(QTestState *qts)
+{
+    mouse_talk(qts, 0x3f);
+}
+
+/* Low memory as Mac OS has it once it runs, the mouse at 15,15 */
+static void macos_lowmem(QTestState *qts)
+{
+    qtest_writel(qts, MAC_ROMBASE, 0x40800000);
+    qtest_writel(qts, MAC_JCRSRTASK, 0x408b6a88);
+    qtest_writel(qts, MAC_MTEMP, 0x000f000f);
+    qtest_writel(qts, MAC_RAWMOUSE, 0x000f000f);
+    qtest_writew(qts, MAC_CRSRPIN, 0);
+    qtest_writew(qts, MAC_CRSRPIN + 2, 0);
+    qtest_writew(qts, MAC_CRSRPIN + 4, SCREEN_H);
+    qtest_writew(qts, MAC_CRSRPIN + 6, SCREEN_W);
+    qtest_writeb(qts, MAC_CRSRNEW, 0);
+    qtest_writeb(qts, MAC_CRSRCOUPLE, 0xff);
+}
+
+/* The pointer tools' scaling: pixel to 0..0x7fff */
+static int abs_value(int px, int size)
+{
+    return (int64_t)px * 0x7fff / (size - 1);
+}
+
+static void send_abs(QTestState *qts, int x, int y)
+{
+    QDict *rsp = qtest_qmp(qts, "{'execute': 'input-send-event',"
+                           " 'arguments': {'events': ["
+                           " {'type': 'abs', 'data': {'axis': 'x', 'value': %d}},"
+                           " {'type': 'abs', 'data': {'axis': 'y', 'value': %d}}"
+                           "]}}", abs_value(x, SCREEN_W),
+                           abs_value(y, SCREEN_H));
+
+    g_assert(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
+}
+
+static void send_btn(QTestState *qts, bool down)
+{
+    QDict *rsp = qtest_qmp(qts, "{'execute': 'input-send-event',"
+                           " 'arguments': {'events': [{'type': 'btn',"
+                           " 'data': {'down': %i, 'button': 'left'}}]}}",
+                           down);
+
+    g_assert(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
+}
+
+/* Is the mouse in use an absolute one? */
+static bool mouse_absolute(QTestState *qts)
+{
+    QDict *rsp = qtest_qmp(qts, "{'execute': 'query-mice'}");
+    QListEntry *e;
+    bool abs = false;
+
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(rsp, "return"), e) {
+        QDict *m = qobject_to(QDict, qlist_entry_obj(e));
+
+        if (qdict_get_bool(m, "current")) {
+            abs = qdict_get_bool(m, "absolute");
+        }
+    }
+    qobject_unref(rsp);
+    return abs;
+}
+
+/* MTemp, as v << 16 | h */
+static uint32_t mtemp(QTestState *qts)
+{
+    return qtest_readl(qts, MAC_MTEMP);
+}
+
+/*
+ * Run the clock until MTemp is @want. The device writes on the CPU
+ * thread, so give it real time too.
+ */
+static bool wait_mtemp(QTestState *qts, uint32_t want)
+{
+    int i;
+
+    for (i = 0; i < 200; i++) {
+        qtest_clock_step(qts, 5 * MS);
+        if (mtemp(qts) == want) {
+            return true;
+        }
+        g_usleep(1000);
+    }
+    return false;
+}
+
+static QTestState *start(bool on)
+{
+    QTestState *qts = qtest_initf("-M q800%s -g %dx%dx8",
+                                  on ? ",abs-mouse=on" : "",
+                                  SCREEN_W, SCREEN_H);
+
+    qtest_writeb(qts, VIA_DDRB, 0x30);
+    macos_lowmem(qts);
+    return qts;
+}
+
+/* Without the option the mouse is relative and RAM is left alone */
+static void test_off(void)
+{
+    QTestState *qts = start(false);
+    QDict *rsp;
+
+    g_assert_false(mouse_absolute(qts));
+    mouse_setup(qts);
+    rsp = qtest_qmp(qts, "{'execute': 'input-send-event',"
+                    " 'arguments': {'events': ["
+                    " {'type': 'abs', 'data': {'axis': 'x', 'value': 100}}]}}");
+    g_assert(qdict_haskey(rsp, "error"));
+    qobject_unref(rsp);
+    qtest_clock_step(qts, 500 * MS);
+    g_assert_cmphex(mtemp(qts), ==, 0x000f000f);
+    qtest_quit(qts);
+}
+
+static void test_move_and_click(void)
+{
+    QTestState *qts = start(true);
+
+    /* absolute from the start: the window does not grab the mouse */
+    g_assert_true(mouse_absolute(qts));
+
+    /* before the guest sets up the bus (the ROM tests RAM): kept */
+    send_abs(qts, 400, 300);
+    qtest_clock_step(qts, 500 * MS);
+    g_assert_cmphex(mtemp(qts), ==, 0x000f000f);
+
+    /* the ADB Manager talks to register 3: the position goes in */
+    mouse_setup(qts);
+    g_assert_true(wait_mtemp(qts, 300 << 16 | 400));
+    g_assert_cmphex(qtest_readl(qts, MAC_RAWMOUSE), ==, 300 << 16 | 400);
+    g_assert_cmphex(qtest_readb(qts, MAC_CRSRNEW), ==, 0xff);
+
+    /* a move to the far corner, then a click there */
+    send_abs(qts, SCREEN_W - 1, SCREEN_H - 1);
+    g_assert_true(wait_mtemp(qts, (SCREEN_H - 1) << 16 | (SCREEN_W - 1)));
+    send_btn(qts, true);
+    /* the cursor task has not taken the move: the button waits */
+    qtest_clock_step(qts, 20 * MS);
+    g_assert_false(mouse_button_down(qts));
+    /* now it has */
+    qtest_writeb(qts, MAC_CRSRNEW, 0);
+    qtest_clock_step(qts, 20 * MS);
+    g_usleep(20 * 1000);
+    qtest_clock_step(qts, 20 * MS);
+    g_assert_true(mouse_button_down(qts));
+    send_btn(qts, false);
+    g_assert_false(mouse_button_down(qts));
+    qtest_quit(qts);
+}
+
+/* Let the device look a few times, as the CPU thread runs */
+static void settle(QTestState *qts)
+{
+    int i;
+
+    for (i = 0; i < 4; i++) {
+        qtest_clock_step(qts, 10 * MS);
+        g_usleep(5 * 1000);
+    }
+}
+
+/*
+ * A click, then a move at once: the move waits until the guest has polled
+ * the button's release, or the click would be a drag
+ */
+static void test_click_then_move(void)
+{
+    QTestState *qts = start(true);
+
+    mouse_setup(qts);
+    send_abs(qts, 100, 100);
+    g_assert_true(wait_mtemp(qts, 100 << 16 | 100));
+    qtest_writeb(qts, MAC_CRSRNEW, 0);          /* the cursor task ran */
+    send_btn(qts, true);
+    settle(qts);
+    g_assert_true(mouse_button_down(qts));
+
+    send_btn(qts, false);
+    send_abs(qts, 500, 400);
+    settle(qts);
+    g_assert_cmphex(mtemp(qts), ==, 100 << 16 | 100);
+    g_assert_false(mouse_button_down(qts));     /* the release */
+    g_assert_true(wait_mtemp(qts, 400 << 16 | 500));
+    qtest_quit(qts);
+}
+
+/* A GDevice in the device list at @at, a screen at top, left */
+static void put_gdevice(QTestState *qts, uint32_t at, uint32_t next,
+                        int top, int left, int w, int h)
+{
+    qtest_writel(qts, at, at + 0x10);           /* master pointer */
+    qtest_writew(qts, at + 0x10 + GD_FLAGS, 0xa000);
+    qtest_writel(qts, at + 0x10 + GD_NEXTGD, next);
+    qtest_writew(qts, at + 0x10 + GD_RECT, top);
+    qtest_writew(qts, at + 0x10 + GD_RECT + 2, left);
+    qtest_writew(qts, at + 0x10 + GD_RECT + 4, top + h);
+    qtest_writew(qts, at + 0x10 + GD_RECT + 6, left + w);
+}
+
+/* Two screens: the console's goes to its place on the desktop */
+static void test_second_screen(void)
+{
+    QTestState *qts = start(true);
+
+    qtest_writeb(qts, MAC_MMU32BIT, 1);
+    qtest_writel(qts, MAC_DEVICELIST, 0x10000);
+    put_gdevice(qts, 0x10000, 0x10100, 0, 0, 1152, 870);
+    put_gdevice(qts, 0x10100, 0, 100, 1152, SCREEN_W, SCREEN_H);
+    mouse_setup(qts);
+    send_abs(qts, 100, 50);
+    g_assert_true(wait_mtemp(qts, (100 + 50) << 16 | (1152 + 100)));
+    qtest_quit(qts);
+}
+
+/* A reset: nothing is written till the guest sets up the bus again */
+static void test_reset(void)
+{
+    QTestState *qts = start(true);
+
+    mouse_setup(qts);
+    send_abs(qts, 100, 50);
+    g_assert_true(wait_mtemp(qts, 50 << 16 | 100));
+    qtest_writeb(qts, MAC_CRSRNEW, 0);
+
+    qtest_system_reset(qts);
+    qtest_writeb(qts, VIA_DDRB, 0x30);
+    send_abs(qts, 200, 150);
+    qtest_clock_step(qts, 500 * MS);
+    g_assert_cmphex(mtemp(qts), ==, 50 << 16 | 100);
+    g_assert_true(mouse_absolute(qts));
+
+    mouse_setup(qts);
+    g_assert_true(wait_mtemp(qts, 150 << 16 | 200));
+    qtest_quit(qts);
+}
+
+/* Another system set up the bus: relative, and its RAM is left alone */
+static void test_other_system(void)
+{
+    QTestState *qts = start(true);
+
+    qtest_writel(qts, MAC_ROMBASE, 0);
+    mouse_setup(qts);
+    qtest_clock_step(qts, 1500 * MS);
+    g_assert_false(mouse_absolute(qts));
+    g_assert_cmphex(mtemp(qts), ==, 0x000f000f);
+
+    /* Mac OS again (as after a restart into it) */
+    qtest_writel(qts, MAC_ROMBASE, 0x40800000);
+    qtest_clock_step(qts, 200 * MS);
+    g_assert_true(mouse_absolute(qts));
+    send_abs(qts, 320, 240);
+    g_assert_true(wait_mtemp(qts, 240 << 16 | 320));
+    qtest_quit(qts);
+}
+
+int main(int argc, char **argv)
+{
+    g_test_init(&argc, &argv, NULL);
+
+    qtest_add_func("/q800-absmouse/off", test_off);
+    qtest_add_func("/q800-absmouse/move-and-click", test_move_and_click);
+    qtest_add_func("/q800-absmouse/click-then-move", test_click_then_move);
+    qtest_add_func("/q800-absmouse/second-screen", test_second_screen);
+    qtest_add_func("/q800-absmouse/reset", test_reset);
+    qtest_add_func("/q800-absmouse/other-system", test_other_system);
+
+    return g_test_run();
+}
