@@ -1046,6 +1046,13 @@ txfail:
 bool m68k_cpu_translate_for_debug(CPUState *cs, vaddr addr,
                                   TranslateForDebugResult *result)
 {
+    return m68k_cpu_translate_debug(cs, addr, cpu_env(cs)->sr & SR_S, result);
+}
+
+/* As the CPU would see @addr in supervisor (@super) or user mode */
+bool m68k_cpu_translate_debug(CPUState *cs, vaddr addr, bool super,
+                              TranslateForDebugResult *result)
+{
     CPUM68KState *env = cpu_env(cs);
     hwaddr phys_addr;
     int prot;
@@ -1057,7 +1064,7 @@ bool m68k_cpu_translate_for_debug(CPUState *cs, vaddr addr,
         int lg_page_size = TARGET_PAGE_BITS;
 
         if (!cpu->board_mmu(cpu->board_mmu_opaque, addr, MMU_DATA_LOAD,
-                            env->sr & SR_S, true, &phys_addr, &prot,
+                            super, true, &phys_addr, &prot,
                             &lg_page_size)) {
             return false;
         }
@@ -1066,7 +1073,7 @@ bool m68k_cpu_translate_for_debug(CPUState *cs, vaddr addr,
 
     if (m68k_feature(env, M68K_FEATURE_M68030)) {
         if (!m68k_mmu030_get_phys(env, addr, ACCESS_DATA | ACCESS_DEBUG |
-                                  ((env->sr & SR_S) ? ACCESS_SUPER : 0),
+                                  (super ? ACCESS_SUPER : 0),
                                   &phys_addr)) {
             return false;
         }
@@ -1080,7 +1087,7 @@ bool m68k_cpu_translate_for_debug(CPUState *cs, vaddr addr,
     }
 
     access_type = ACCESS_DATA | ACCESS_DEBUG;
-    if (env->sr & SR_S) {
+    if (super) {
         access_type |= ACCESS_SUPER;
     }
 

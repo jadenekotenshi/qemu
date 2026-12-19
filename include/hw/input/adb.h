@@ -111,4 +111,14 @@ void adb_register_autopoll_callback(ADBBusState *s, void (*cb)(void *opaque),
  */
 void adb_mouse_guest_reset(DeviceState *dev);
 
+/*
+ * How an adb-mouse with macos-abs=on reads and writes Mac OS's memory at
+ * @addr, as Mac OS sees it: true when it worked. Without it, the device
+ * takes the view of the first CPU at the time.
+ */
+typedef bool (*ADBMouseMacMemFn)(void *opaque, uint32_t addr, void *buf,
+                                 int len, bool is_write);
+void adb_mouse_set_macos_mem(DeviceState *dev, ADBMouseMacMemFn fn,
+                             void *opaque);
+
 #endif /* ADB_H */

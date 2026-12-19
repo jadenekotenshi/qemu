@@ -73,6 +73,8 @@ struct MouseState {
     int16_t abs_wr_v, abs_wr_h; /* ... where it went on the desktop */
     int abs_looks, abs_writes, abs_btn_looks;
     bool abs_evt_wait;          /* moves wait for a program to take a click */
+    ADBMouseMacMemFn abs_mem;   /* Mac OS's memory, if the board knows it */
+    void *abs_mem_opaque;
     int64_t abs_evt_ms;         /* ... polled at this time */
     struct {
         uint8_t state;
@@ -117,6 +119,11 @@ struct ADBMouseClass {
  * they came: a button waits until the guest has taken the move before it,
  * and the next move waits until the guest has polled the button, so a
  * click lands where the pointer went and a click is not taken for a drag.
+ * The memory is read and written as Mac OS sees it. A board can say how
+ * (adb_mouse_set_macos_mem()): on the q800 that is the 68040's supervisor
+ * view, for MachTen runs its UNIX processes in user mode, with page tables
+ * of their own. Without one, the CPU's view at the time is taken.
+ *
  * A program sees a click only when it takes the mouseDown from the event
  * queue: TrackControl and the Finder then follow the pointer until the
  * mouseUp, and a click whose pointer has gone away is no click. So the
@@ -154,6 +161,17 @@ struct ADBMouseClass {
 #define ABS_EVT_MIN_MS  20      /* the guest posts a button's event by then */
 #define ABS_EVT_MAX_MS  1000    /* moves wait this long for a busy program */
 
+/* Read or write Mac OS's memory at @addr: true when it worked */
+static bool mac_mem(MouseState *s, uint32_t addr, void *buf, int len,
+                    bool is_write)
+{
+    if (s->abs_mem) {
+        return s->abs_mem(s->abs_mem_opaque, addr, buf, len, is_write);
+    }
+    return first_cpu &&
+           !cpu_memory_rw_debug(first_cpu, addr, buf, len, is_write);
+}
+
 typedef struct MacLowMem {
     int16_t raw[2];             /* v, h */
     int16_t pin[4];             /* top, left, bottom, right */
@@ -161,17 +179,15 @@ typedef struct MacLowMem {
 } MacLowMem;
 
 /* Does low memory look like Mac OS's? Logical addresses, as Mac OS's */
-static bool adb_mouse_abs_read(MacLowMem *lm)
+static bool adb_mouse_abs_read(MouseState *s, MacLowMem *lm)
 {
     uint8_t b[MAC_LOWMEM_END - MAC_MTEMP];
     uint8_t rom[4];
     uint32_t rombase, task;
     int i;
 
-    if (!first_cpu ||
-        cpu_memory_rw_debug(first_cpu, MAC_ROMBASE, rom, sizeof(rom),
-                            false) ||
-        cpu_memory_rw_debug(first_cpu, MAC_MTEMP, b, sizeof(b), false)) {
+    if (!mac_mem(s, MAC_ROMBASE, rom, sizeof(rom), false) ||
+        !mac_mem(s, MAC_MTEMP, b, sizeof(b), false)) {
         return false;
     }
     /* the ROM at 0x40800000, or 0x800000 in 24-bit mode */
@@ -204,26 +220,27 @@ static bool adb_mouse_abs_read(MacLowMem *lm)
  * the menu bar is at 0,0; Monitors puts others around it. A screen is
  * known by its size: with none or two of that size, 0,0.
  */
-static void adb_mouse_abs_screen(int w, int h, int16_t *top, int16_t *left)
+static void adb_mouse_abs_screen(MouseState *s, int w, int h,
+                                 int16_t *top, int16_t *left)
 {
     uint8_t b[4], gd[GD_RECT + 8], m32;
     uint32_t hdl, p, mask;
     int found = 0, i;
 
     *top = *left = 0;
-    if (cpu_memory_rw_debug(first_cpu, MAC_MMU32BIT, &m32, 1, false) ||
-        cpu_memory_rw_debug(first_cpu, MAC_DEVICELIST, b, 4, false)) {
+    if (!mac_mem(s, MAC_MMU32BIT, &m32, 1, false) ||
+        !mac_mem(s, MAC_DEVICELIST, b, 4, false)) {
         return;
     }
     /* in 24-bit mode a master pointer has flags in its top byte */
     mask = m32 ? 0xffffffff : 0x00ffffff;
     hdl = ldl_be_p(b) & mask;
     for (i = 0; hdl && i < 16; i++) {
-        if (cpu_memory_rw_debug(first_cpu, hdl, b, 4, false)) {
+        if (!mac_mem(s, hdl, b, 4, false)) {
             return;
         }
         p = ldl_be_p(b) & mask;
-        if (!p || cpu_memory_rw_debug(first_cpu, p, gd, sizeof(gd), false)) {
+        if (!p || !mac_mem(s, p, gd, sizeof(gd), false)) {
             return;
         }
         if ((lduw_be_p(gd + GD_FLAGS) & GD_SCREEN) == GD_SCREEN &&
@@ -243,20 +260,20 @@ static void adb_mouse_abs_screen(int w, int h, int16_t *top, int16_t *left)
 }
 
 /* Is a mouse event in Mac OS's event queue, that no program took yet? */
-static bool adb_mouse_abs_evt_pending(void)
+static bool adb_mouse_abs_evt_pending(MouseState *s)
 {
     uint8_t b[EVQ_WHAT + 2], m32;
     uint32_t p, mask;
     int what, i;
 
-    if (cpu_memory_rw_debug(first_cpu, MAC_MMU32BIT, &m32, 1, false) ||
-        cpu_memory_rw_debug(first_cpu, MAC_EVENTQUEUE + 2, b, 4, false)) {
+    if (!mac_mem(s, MAC_MMU32BIT, &m32, 1, false) ||
+        !mac_mem(s, MAC_EVENTQUEUE + 2, b, 4, false)) {
         return false;
     }
     mask = m32 ? 0xffffffff : 0x00ffffff;
     p = ldl_be_p(b) & mask;
     for (i = 0; p && i < 64; i++) {
-        if (cpu_memory_rw_debug(first_cpu, p, b, sizeof(b), false) ||
+        if (!mac_mem(s, p, b, sizeof(b), false) ||
             lduw_be_p(b + EVQ_TYPE) != EV_TYPE) {
             return false;
         }
@@ -285,7 +302,7 @@ static bool adb_mouse_abs_evt_done(MouseState *s)
     if (ms < ABS_EVT_MIN_MS) {
         return false;
     }
-    pending = adb_mouse_abs_evt_pending();
+    pending = adb_mouse_abs_evt_pending(s);
     if (pending && ms < ABS_EVT_MAX_MS) {
         return false;
     }
@@ -297,7 +314,7 @@ static bool adb_mouse_abs_evt_done(MouseState *s)
 /* May the device write the pointer now? */
 static bool adb_mouse_abs_ready(MouseState *s, MacLowMem *lm)
 {
-    if (!s->abs_armed || !adb_mouse_abs_read(lm)) {
+    if (!s->abs_armed || !adb_mouse_abs_read(s, lm)) {
         return false;
     }
     if (s->abs_stalled && !lm->crsr_new) {
@@ -399,7 +416,7 @@ static void adb_mouse_abs_work(CPUState *cs, run_on_cpu_data data)
          * The cursor task pins the pointer to the screen it is on, or
          * moves it to the screen the position is on
          */
-        adb_mouse_abs_screen(want->w, want->h, &top, &left);
+        adb_mouse_abs_screen(s, want->w, want->h, &top, &left);
         s->abs_wr_v = top + want->y;
         s->abs_wr_h = left + want->x;
         s->abs_wr_seq = want->seq;
@@ -409,9 +426,9 @@ static void adb_mouse_abs_work(CPUState *cs, run_on_cpu_data data)
     /* MTemp and RawMouse the same: the ROM takes a difference as a move */
     stw_be_p(p, s->abs_wr_v);
     stw_be_p(p + 2, s->abs_wr_h);
-    cpu_memory_rw_debug(cs, MAC_MTEMP, p, 4, true);
-    cpu_memory_rw_debug(cs, MAC_RAWMOUSE, p, 4, true);
-    cpu_memory_rw_debug(cs, MAC_CRSRNEW, &lm.crsr_couple, 1, true);
+    mac_mem(s, MAC_MTEMP, p, 4, true);
+    mac_mem(s, MAC_RAWMOUSE, p, 4, true);
+    mac_mem(s, MAC_CRSRNEW, &lm.crsr_couple, 1, true);
     trace_adb_device_mouse_abs_write(s->abs_wr_h, s->abs_wr_v,
                                      s->abs_writes);
     s->abs_checking = true;
@@ -545,6 +562,15 @@ static void adb_mouse_abs_disarm(MouseState *s, const char *why)
         /* once Mac OS runs again, its pointer goes where the host's is */
         s->abs_wr_seq = s->abs_pos.seq - 1;
     }
+}
+
+void adb_mouse_set_macos_mem(DeviceState *dev, ADBMouseMacMemFn fn,
+                             void *opaque)
+{
+    MouseState *s = ADB_MOUSE(dev);
+
+    s->abs_mem = fn;
+    s->abs_mem_opaque = opaque;
 }
 
 void adb_mouse_guest_reset(DeviceState *dev)

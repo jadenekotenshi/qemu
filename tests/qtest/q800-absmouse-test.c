@@ -11,12 +11,15 @@
  * land, each where it was sent, that
  * nothing is written before the guest sets up the bus, after a reset, or
  * without the option, and that a guest whose memory is not Mac OS's gets
- * the relative mouse.
+ * the relative mouse. A last test runs the CPU in user mode with page
+ * tables of its own, as MachTen's UNIX processes do: the device still
+ * finds Mac OS's memory, as the supervisor sees it.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
 #include "qemu/osdep.h"
+#include "qemu/bswap.h"
 #include "libqtest.h"
 #include "qobject/qdict.h"
 #include "qobject/qlist.h"
@@ -440,6 +443,110 @@ static void test_other_system(void)
     qtest_quit(qts);
 }
 
+/* A ROM file whose reset PC runs @code */
+#define MACROM_ADDR     0x40800000u
+#define ROM_SP          0xf1acad13u     /* the ROM's checksum */
+#define ROM_PC_OFFSET   0x2au
+
+static char *make_rom(const uint16_t *code, int words)
+{
+    uint8_t rom[1024] = { 0 };
+    char *path;
+    int i, fd;
+
+    fd = g_file_open_tmp("q800-rom-XXXXXX", &path, NULL);
+    g_assert_cmpint(fd, >=, 0);
+    stl_be_p(rom, ROM_SP);
+    stl_be_p(rom + 4, ROM_PC_OFFSET);
+    for (i = 0; i < words; i++) {
+        stw_be_p(rom + ROM_PC_OFFSET + 2 * i, code[i]);
+    }
+    g_assert_cmpint(write(fd, rom, sizeof(rom)), ==, sizeof(rom));
+    close(fd);
+    return path;
+}
+
+/* 68040 tables for 4 KB pages that map logical page 0 to @phys */
+static void map_page0(QTestState *qts, uint32_t root, uint32_t phys)
+{
+    qtest_writel(qts, root, (root + 0x200) | 2);        /* root: resident */
+    qtest_writel(qts, root + 0x200, (root + 0x400) | 2); /* pointer */
+    qtest_writel(qts, root + 0x400, phys | 1);           /* page */
+}
+
+/* Like wait_mtemp(), for a CPU that runs: in real time */
+static bool wait_mtemp_tcg(QTestState *qts, uint32_t want)
+{
+    int i;
+
+    for (i = 0; i < 300 && mtemp(qts) != want; i++) {
+        g_usleep(10 * 1000);
+    }
+    return mtemp(qts) == want;
+}
+
+/*
+ * MachTen runs its UNIX processes in user mode, with page tables of their
+ * own (URP), where address 0 is the process's and not Mac OS's low memory.
+ * Mac OS runs in supervisor mode (SRP). The ROM here sets up such tables
+ * and stays in user mode: the mouse stays absolute, and the position goes
+ * to Mac OS's low memory, not to the process's.
+ */
+static void test_user_mode(void)
+{
+    static const uint16_t code[] = {
+        0x4ab8, 0x3000,                 /* wait: tst.l 0x3000.w */
+        0x67fa,                         /* beq.s wait */
+        0x2038, 0x3004,                 /* move.l 0x3004.w,%d0 */
+        0x2238, 0x3008,                 /* move.l 0x3008.w,%d1 */
+        0x243c, 0x4000, 0xc000,         /* move.l #0x4000c000,%d2 */
+        0x4e7b, 0x2004,                 /* movec %d2,%itt0: the ROM, both */
+        0x4e7b, 0x0806,                 /* movec %d0,%urp */
+        0x4e7b, 0x1807,                 /* movec %d1,%srp */
+        0x243c, 0x0000, 0x8000,         /* move.l #0x8000,%d2 */
+        0x4e7b, 0x2003,                 /* movec %d2,%tc: the MMU on */
+        0x46fc, 0x0700,                 /* move.w #0x700,%sr: user mode */
+        0x60fe,                         /* bra.s . */
+    };
+    g_autofree char *path = make_rom(code, ARRAY_SIZE(code));
+    QTestState *qts;
+    int i;
+
+    qts = qtest_initf("-M q800,abs-mouse=on -g %dx%dx8 -bios %s -accel tcg",
+                      SCREEN_W, SCREEN_H, path);
+    qtest_writeb(qts, VIA_DDRB, 0x30);
+    macos_lowmem(qts);
+    map_page0(qts, 0x4000, 0x20000);    /* user: a process's page */
+    map_page0(qts, 0x5000, 0);          /* supervisor: Mac OS's */
+    qtest_writel(qts, 0x3004, 0x4000);
+    qtest_writel(qts, 0x3008, 0x5000);
+    qtest_writel(qts, 0x3000, 1);
+    /* the MMU is on and the CPU in user mode */
+    for (i = 0; i < 300; i++) {
+        g_autofree char *regs = qtest_hmp(qts, "info registers");
+
+        if (strstr(regs, "TCR 00008000") && strstr(regs, "SR = 0700")) {
+            break;
+        }
+        g_usleep(10 * 1000);
+    }
+    g_assert_cmpint(i, <, 300);
+
+    mouse_setup(qts);
+    send_abs(qts, 320, 240);
+    g_assert_true(wait_mtemp_tcg(qts, 240 << 16 | 320));
+    g_assert_cmphex(qtest_readl(qts, 0x20000 + MAC_MTEMP), ==, 0);
+
+    /* more than the looks that would find another system */
+    g_usleep(1500 * 1000);
+    g_assert_true(mouse_absolute(qts));
+    qtest_writeb(qts, MAC_CRSRNEW, 0);  /* the cursor task ran */
+    send_abs(qts, 100, 50);
+    g_assert_true(wait_mtemp_tcg(qts, 50 << 16 | 100));
+    qtest_quit(qts);
+    unlink(path);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -453,6 +560,9 @@ int main(int argc, char **argv)
     qtest_add_func("/q800-absmouse/second-screen", test_second_screen);
     qtest_add_func("/q800-absmouse/reset", test_reset);
     qtest_add_func("/q800-absmouse/other-system", test_other_system);
+    if (qtest_has_accel("tcg")) {
+        qtest_add_func("/q800-absmouse/user-mode", test_user_mode);
+    }
 
     return g_test_run();
 }
