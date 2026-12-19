@@ -200,6 +200,9 @@ if have_system
   if config_host_data.get('CONFIG_INOTIFY1')
     tests += {'test-util-filemonitor': []}
   endif
+  if sdl.found()
+    tests += {'test-sdl2-mouse': [sdl]}
+  endif
 
   # Some tests: test-char, test-qdev-global-props, and test-qga,
   # are not runnable under TSan due to a known issue.

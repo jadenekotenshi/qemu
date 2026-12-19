@@ -31,6 +31,7 @@
 #include "ui/console.h"
 #include "ui/input.h"
 #include "ui/sdl2.h"
+#include "ui/sdl2-mouse.h"
 #include "system/runstate.h"
 #include "system/runstate-action.h"
 #include "system/system.h"
@@ -117,6 +118,22 @@ static void sdl2_window_place(struct sdl2_console *scon)
     SDL_SetWindowPosition(scon->real_window, x, y);
 }
 
+/*
+ * Can the user resize the window? Then the picture is scaled to it. By
+ * default only when the guest's display can follow the window size (its
+ * device takes ui_info, as virtio-gpu does). Other guests keep their
+ * size, and a window resized by hand only scaled their picture: blurred,
+ * and away from the place an absolute pointer was set up for. The window
+ * still follows the guest's mode changes, and full screen still scales.
+ */
+static bool sdl2_window_resizable(struct sdl2_console *scon)
+{
+    if (scon->opts && scon->opts->u.sdl.has_zoom_to_fit) {
+        return scon->opts->u.sdl.zoom_to_fit;
+    }
+    return qemu_console_ui_info_supported(scon->dcl.con);
+}
+
 void sdl2_window_create(struct sdl2_console *scon)
 {
     int flags = 0;
@@ -128,7 +145,7 @@ void sdl2_window_create(struct sdl2_console *scon)
 
     if (gui_fullscreen) {
         flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
-    } else {
+    } else if (sdl2_window_resizable(scon)) {
         flags |= SDL_WINDOW_RESIZABLE;
     }
     if (scon->hidden) {
@@ -668,32 +685,43 @@ static void handle_mousemotion(SDL_Event *ev)
         return;
     }
 
-    SDL_GetWindowSize(scon->real_window, &scr_w, &scr_h);
+    surf_w = surface_width(scon->surface);
+    surf_h = surface_height(scon->surface);
+    x = ev->motion.x;
+    y = ev->motion.y;
+    sdl2_mouse_to_guest(scon->real_window, scon->real_renderer,
+                        surf_w, surf_h, &x, &y);
+    if (sdl2_mouse_in_guest_pixels(scon->real_renderer)) {
+        /* SDL scaled the motion already */
+        dx = ev->motion.xrel;
+        dy = ev->motion.yrel;
+    } else {
+        SDL_GetWindowSize(scon->real_window, &scr_w, &scr_h);
+        scr_w = MAX(scr_w, 1);
+        scr_h = MAX(scr_h, 1);
+        /* carry the remainder, so that a scaled window keeps slow motion */
+        rem_x += (int64_t)ev->motion.xrel * surf_w;
+        rem_y += (int64_t)ev->motion.yrel * surf_h;
+        dx = rem_x / scr_w;
+        dy = rem_y / scr_h;
+        rem_x -= (int64_t)dx * scr_w;
+        rem_y -= (int64_t)dy * scr_h;
+    }
     if (qemu_input_is_absolute(scon->dcl.con) || absolute_enabled) {
-        max_x = scr_w - 1;
-        max_y = scr_h - 1;
+        /* off the guest's screen: a window edge or the bars around it */
+        max_x = surf_w - 1;
+        max_y = surf_h - 1;
         if (gui_grab && !gui_fullscreen
-            && (ev->motion.x == 0 || ev->motion.y == 0 ||
-                ev->motion.x == max_x || ev->motion.y == max_y)) {
+            && (x <= 0 || y <= 0 || x >= max_x || y >= max_y)) {
             sdl_grab_end(scon);
         }
         if (!gui_grab &&
-            (ev->motion.x > 0 && ev->motion.x < max_x &&
-             ev->motion.y > 0 && ev->motion.y < max_y)) {
+            (x > 0 && x < max_x && y > 0 && y < max_y)) {
             sdl_grab_start(scon);
         }
     }
-    surf_w = surface_width(scon->surface);
-    surf_h = surface_height(scon->surface);
-    x = (int64_t)ev->motion.x * surf_w / scr_w;
-    y = (int64_t)ev->motion.y * surf_h / scr_h;
-    /* carry the remainder, so that a scaled window keeps slow motion */
-    rem_x += (int64_t)ev->motion.xrel * surf_w;
-    rem_y += (int64_t)ev->motion.yrel * surf_h;
-    dx = rem_x / scr_w;
-    dy = rem_y / scr_h;
-    rem_x -= (int64_t)dx * scr_w;
-    rem_y -= (int64_t)dy * scr_h;
+    x = MIN(MAX(x, 0), surf_w - 1);
+    y = MIN(MAX(y, 0), surf_h - 1);
     if (gui_grab || qemu_input_is_absolute(scon->dcl.con) || absolute_enabled) {
         sdl_send_mouse_event(scon, dx, dy, x, y, ev->motion.state);
     }
@@ -704,16 +732,21 @@ static void handle_mousebutton(SDL_Event *ev)
     int buttonstate = SDL_GetMouseState(NULL, NULL);
     SDL_MouseButtonEvent *bev;
     struct sdl2_console *scon = get_scon_from_window(ev->button.windowID);
-    int scr_w, scr_h, x, y;
+    int surf_w, surf_h, x, y;
 
     if (!scon || !qemu_console_is_graphic(scon->dcl.con)) {
         return;
     }
 
     bev = &ev->button;
-    SDL_GetWindowSize(scon->real_window, &scr_w, &scr_h);
-    x = (int64_t)bev->x * surface_width(scon->surface) / scr_w;
-    y = (int64_t)bev->y * surface_height(scon->surface) / scr_h;
+    surf_w = surface_width(scon->surface);
+    surf_h = surface_height(scon->surface);
+    x = bev->x;
+    y = bev->y;
+    sdl2_mouse_to_guest(scon->real_window, scon->real_renderer,
+                        surf_w, surf_h, &x, &y);
+    x = MIN(MAX(x, 0), surf_w - 1);
+    y = MIN(MAX(y, 0), surf_h - 1);
 
     if (!gui_grab && !qemu_input_is_absolute(scon->dcl.con)) {
         if (ev->type == SDL_MOUSEBUTTONUP && bev->button == SDL_BUTTON_LEFT) {

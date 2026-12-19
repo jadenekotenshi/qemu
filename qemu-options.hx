@@ -2294,7 +2294,7 @@ DEF("display", HAS_ARG, QEMU_OPTION_display,
 #endif
 #if defined(CONFIG_SDL)
     "-display sdl[,gl=on|core|es|off][,grab-mod=<mod>][,show-cursor=on|off]\n"
-    "            [,window-close=on|off]\n"
+    "            [,window-close=on|off][,zoom-to-fit=on|off]\n"
 #endif
 #if defined(CONFIG_GTK)
     "-display gtk[,clipboard=on|off][,full-screen=on|off][,gl=on|off]\n"
@@ -2377,6 +2377,11 @@ SRST
         ``show-cursor=on|off`` :  Force showing the mouse cursor
 
         ``window-close=on|off`` : Allow to quit qemu with window close button
+
+        ``zoom-to-fit=on|off`` : Let the user resize the window and scale
+        the video output to it. Off: the window keeps the guest's size
+        and follows the guest's mode changes. Defaults to "on" when the
+        display device can follow the window size (virtio-gpu), else "off"
 
     ``gtk``
         Display video output in a GTK window. This interface provides
