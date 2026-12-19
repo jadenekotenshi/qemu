@@ -105,4 +105,10 @@ void adb_register_autopoll_callback(ADBBusState *s, void (*cb)(void *opaque),
 #define TYPE_ADB_KEYBOARD "adb-keyboard"
 #define TYPE_ADB_MOUSE "adb-mouse"
 
+/*
+ * The guest ran a RESET instruction: an adb-mouse with macos-abs=on writes
+ * no Mac OS globals until the guest has set up the bus again
+ */
+void adb_mouse_guest_reset(DeviceState *dev);
+
 #endif /* ADB_H */

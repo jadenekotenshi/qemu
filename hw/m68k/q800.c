@@ -254,16 +254,19 @@ static const MemoryRegionOps ramio_ops = {
  * NuBus /RESET line does. The ROM runs it at every start, also when a
  * guest restarts without a power cycle, so a card stops its interrupts
  * before its driver is loaded again. The built-in video (slot 9) is left
- * alone: the ROM sets it up itself.
+ * alone: the ROM sets it up itself. The absolute Mac OS mouse writes
+ * nothing while the ROM tests RAM.
  */
 static void q800_reset_insn(void *opaque, int n, int level)
 {
-    NubusBus *nubus = opaque;
+    Q800MachineState *m = opaque;
+    NubusBus *nubus = m->nubus;
     BusChild *kid;
 
     if (!level) {
         return;
     }
+    adb_mouse_guest_reset(m->adb_mouse);
     QTAILQ_FOREACH(kid, &BUS(nubus)->children, sibling) {
         if (NUBUS_DEVICE(kid->child)->slot != 9) {
             device_cold_reset(kid->child);
@@ -386,7 +389,9 @@ static void q800_machine_init(MachineState *machine)
     dev = qdev_new(TYPE_ADB_KEYBOARD);
     qdev_realize_and_unref(dev, adb_bus, &error_fatal);
     dev = qdev_new(TYPE_ADB_MOUSE);
+    qdev_prop_set_bit(dev, "macos-abs", m->abs_mouse);
     qdev_realize_and_unref(dev, adb_bus, &error_fatal);
+    m->adb_mouse = dev;
 
     /* VIA 2 */
     object_initialize_child(OBJECT(machine), "via2", &m->via2,
@@ -604,8 +609,9 @@ static void q800_machine_init(MachineState *machine)
                                                  VIA2_NUBUS_IRQ_9));
 
     nubus = NUBUS_BUS(qdev_get_child_bus(dev, "nubus-bus.0"));
+    m->nubus = nubus;
     qdev_connect_gpio_out_named(DEVICE(&m->cpu), "reset-out", 0,
-                                qemu_allocate_irq(q800_reset_insn, nubus, 0));
+                                qemu_allocate_irq(q800_reset_insn, m, 0));
 
     /* framebuffer in nubus slot #9 */
 
@@ -765,6 +771,16 @@ static void q800_set_builtin_video(Object *obj, bool value, Error **errp)
     Q800_MACHINE(obj)->builtin_video = value;
 }
 
+static bool q800_get_abs_mouse(Object *obj, Error **errp)
+{
+    return Q800_MACHINE(obj)->abs_mouse;
+}
+
+static void q800_set_abs_mouse(Object *obj, bool value, Error **errp)
+{
+    Q800_MACHINE(obj)->abs_mouse = value;
+}
+
 static void q800_init(Object *obj)
 {
     Q800MachineState *ms = Q800_MACHINE(obj);
@@ -818,6 +834,12 @@ static void q800_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "builtin-video",
         "Set to off for no monitor on the built-in video port: then a NuBus "
         "video card is the only screen");
+    object_class_property_add_bool(oc, "abs-mouse", q800_get_abs_mouse,
+                                   q800_set_abs_mouse);
+    object_class_property_set_description(oc, "abs-mouse",
+        "Set to on for a seamless mouse in classic Mac OS: the host pointer "
+        "moves the Mac pointer to the same place, through Mac OS's low "
+        "memory. Only for Mac OS: leave it off for A/UX, NetBSD and Linux");
 }
 
 static const TypeInfo q800_machine_typeinfo = {

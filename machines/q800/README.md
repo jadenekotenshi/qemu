@@ -64,6 +64,21 @@ The disk holds three partitions:
   menu bar to the card, then Special > Logout, and A/UX runs on the card.
   In A/UX a change in Monitors takes effect after Logout.
 
+## Mouse
+
+- `-M q800,abs-mouse=on`: a seamless mouse for classic Mac OS. The Mac
+  pointer goes where the host pointer is, the window does not grab the
+  mouse, and lemu's MCP mouse tools land at once, with no calibration. No
+  driver in the guest: as Basilisk II, Mini vMac and Snow do, QEMU writes
+  the position into Mac OS's low memory (MTemp and RawMouse, then
+  CrsrNew); the buttons still go through ADB.
+- Only for Mac OS: leave it off for A/UX, NetBSD and Linux. It writes
+  nothing until the guest has set up ADB after a reset, and only while
+  low memory looks like Mac OS's (ROMBase, CrsrPin, JCrsrTask). A system
+  that sets up ADB with other things there gets the relative mouse.
+- With two screens, a window's pointer goes to that screen; a screen is
+  found by its size among Mac OS's screens, so give them different sizes.
+
 ## Network
 
 - The Ethernet is `-nic ...,model=dp83932` (SONIC). A/UX calls it `ao0`.
