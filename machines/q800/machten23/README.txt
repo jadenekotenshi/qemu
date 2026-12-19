@@ -6,7 +6,7 @@ Log in as root, no password: in the MachTen Console window, with telnet localhos
 Installed: gcc 2.7.2 (cc), gdb, make, flex, yacc, gawk and RCS, NCSA httpd in /usr/local/etc/httpd, and X11R6 in /usr/X11R6 with XMachTen, an X server that draws in a Mac window, and xterm, xv, xearth, xlock and NCSA Mosaic.
 Also in /usr/local/bin, which is in root's PATH: bash 2.05b, pico 4.9, ue (MicroEMACS 4.0), less 382, zip 3.0, unzip 5.52, joe 1.0.8, bzip2 1.0.8 and screen 4.0.3. These programs, their source and how they were built: https://files.42718.net/mirror/tenox/os/machten/apps/
 X11: log in as root in the MachTen Console window. MachTen opens its own terminal window; press Cmd-T there (the Windows key and T on a PC keyboard) to start XMachTen with olvwm and an xterm. File > Close Window ends X. xinit from telnet does not work.
-Click in the QEMU window to grab the mouse; Ctrl-Alt-G (Ctrl-Option-G on a Mac) lets it go.
+The mouse is seamless: the Mac pointer goes where your pointer is, in Mac OS, MachTen and X11, and the window does not grab it. ./run.sh -M abs-mouse=off (or run.cmd -M abs-mouse=off) gives the old mouse: click in the window to grab it, Ctrl-Alt-G (Ctrl-Option-G on a Mac) lets it go.
 CD-ROM: CD=/full/path/file.iso ./run.sh puts a CD in a drive at SCSI ID 3.
 Extra QEMU options are passed through, e.g. ./run.sh -display vnc=127.0.0.1:1.
 The terminal holds the QEMU monitor. quit there stops QEMU at once.

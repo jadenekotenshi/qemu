@@ -15,10 +15,12 @@ esac
 #   CD=/full/path/file.iso ./run.sh   a CD in a drive at SCSI ID 3
 # Network: QEMU user networking (NAT). MachTen has the fixed address 192.168.1.23, so QEMU
 # is given that network: telnet port 23023 and ftp port 23021 on this host.
+# Mouse: seamless (abs-mouse=on), the Mac pointer goes where the host pointer is, with
+# no grab. ./run.sh -M abs-mouse=off gives the relative mouse that the window grabs.
 # The terminal holds the QEMU monitor.
 exec "$q" \
 	-name "MachTen 2.3 68040 Quadra 800" \
-	-M q800 -m 128 -bios Quadra800.rom \
+	-M q800,abs-mouse=on -m 128 -bios Quadra800.rom \
 	-g 1152x870x8 \
 	-drive file=pram.img,format=raw,if=mtd \
 	-drive file=machten23.qcow2,if=none,id=hd0,format=qcow2 \

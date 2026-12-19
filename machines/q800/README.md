@@ -175,6 +175,9 @@ Mac program, on Mac OS 7.5.3.
   address 192.168.1.23, so the kit gives slirp that network, as for A/UX.
 - Mac OS 7.5.3 starts MachTen from Startup Items. `halt` as root quits
   MachTen and shuts Mac OS down, and QEMU exits.
+- The mouse is seamless: `-M q800,abs-mouse=on` (see Mouse), also in
+  MachTen's windows and in XMachTen. `./run.sh -M abs-mouse=off` gives
+  the relative mouse.
 - X11: log in on the MachTen Console, then press Cmd-T in the MachTen
   window system (wind). `xinit` from a telnet session refuses to start.
 - Memory control panel: 32-bit addressing must stay on.
