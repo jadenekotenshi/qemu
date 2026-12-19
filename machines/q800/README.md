@@ -192,6 +192,27 @@ Mac program, on Mac OS 7.5.3.
   by the slirp gateway: `route add HOST 192.168.1.1 1` (HOST is in slirp's
   192.168.1.0/24, so the guest would otherwise look for it on the wire).
 
+## Mac OS 7.5.3 kit
+
+[macos753/run.sh](macos753/run.sh) and [run.cmd](macos753/run.cmd) start
+the kit `macos753q800-lemu` (see [README.txt](macos753/README.txt)):
+Mac OS 7.5.3 with many 68k programs, on LEMU's NuBus card at 1920x1080
+with millions of colours and the seamless mouse (`abs-mouse=on`).
+
+    sh release/mkrelease.sh macos753 VMDIR STAGE/m68k macos753q800-lemu.tar.lz
+
+`VMDIR` holds the disks `macos.img` (Macintosh HD) and `extra.img`
+(Extra HD), both raw with one HFS volume, the PRAM `pram.img` and
+`Quadra800.rom`. The kit gets them as `macos753.qcow2` and `extra.qcow2`.
+
+- Open Transport uses DHCP, so slirp works as it is. The empty CD-ROM
+  drive at SCSI ID 3 takes a disc from the monitor (`change cd0 FILE`).
+- Making the kit: the Mac keeps the card's size in PRAM, so set 1920x1080
+  in Monitors on the copy. Archaic Options on Extra HD names WRP's host:
+  10.0.2.2:8080 for slirp. Empty Recent Applications and Recent
+  Documents. Shut down, then zero the free HFS blocks of both disks with
+  `release/hfszero.py`, and scan the raw images for the LAN's addresses.
+
 ## Sony MD DATA drive
 
 `-device scsi-md` is a Sony MDH-10 (or, with `model=mdm110`, an

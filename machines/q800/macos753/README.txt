@@ -1,0 +1,20 @@
+Mac OS 7.5.3 on QEMU's Quadra 800 (68040, 256 MB, LEMU's NuBus video card at 1920x1080 with millions of colours, two SCSI disks, SONIC Ethernet, sound)
+
+Run ./run.sh (macOS 26+ arm64 or 13+ x86_64, Linux x86_64/aarch64 with glibc 2.34+ and X11/XWayland) or run.cmd (Windows 10+ x64 or arm64).
+The Quadra starts from its ROM (Quadra800.rom, Apple's), and the Finder comes up within a minute.
+Mouse: the Mac pointer follows the host pointer. The window does not grab the mouse.
+Screen: Monitors in Control Panels, Options, lists 26 sizes from 512x342 to 3840x2160 and switches at once; the window follows. Millions of colours up to 2560x1440, thousands to 3440x1440, 256 at 3840x2160. Mac OS keeps the choice. MAC_W and MAC_H set the start size, e.g. MAC_W=1280 MAC_H=1024 ./run.sh (the width a multiple of 8); then set the depth in Monitors.
+Macintosh HD: Mac OS 7.5.3 with Open Transport 1.1.2. Internet: Netscape Communicator 4.04, Internet Explorer 4.01 with Outlook Express, iCab, NCSA Mosaic, MacLynx, Fetch, Anarchie, BetterTelnet, NCSA Telnet, MacSSH, ircle, CU-SeeMe, VNC, MacHTTP. Productivity: Word 5.1a, Excel, WordPerfect 3.5e, QuarkXPress 3.32, BBEdit 4.5, ClarisDraw, MacDraw Pro, MacProject, Acrobat Reader 3.0. Graphics: Photoshop 2.5.1, Illustrator 3.0.1, GraphicConverter, Bryce, POV-Ray, Kid Pix. Development: CodeWarrior Gold 68k, Symantec C++ 7, Think C 5.0, MacPerl, Python 1.5.2, REALbasic 2.1.2, FutureBASIC II, Smalltalk-80, Vim 5.7. Utilities: StuffIt, ResEdit, MacsBug, Disk Copy, Disinfectant. Games: Myst, Doom 1 and 2, Marathon, Dark Forces, Warcraft, SimCity Classic and 2000, Monkey Island 1 and 2, Prince of Persia, Flashback, Escape Velocity, Lemmings and more. Emulators: SoftPC 3.1, MacMAME.
+Extra HD: MPW 3.5 with Objective-C, LabVIEW 5.0, Archaic, PageMill, Transmit, Photoshop 4.0, Premiere 4.2.1, MacAMP, Compact Pro, MacRAR, TechTool Lite, MI/X (an X server), MacRelix, MacMinix (Minix 1.5), more games, and SoftWindows (keep its folder at the top of Extra HD).
+SoftWindows 1.0.3 runs MS-DOS 6.21 and Windows 3.1 (type win) on its demo licence: a limited number of starts, and it ends in January 2027. FrameMaker is not included.
+MacMinix 1.5 (Minix as a Mac program) is in Extra HD > Unix > MacMinix. It must load in the lowest 16 MB of RAM: with 256 MB, open Memory Filler first, then MacBoot, then quit Memory Filler. Or start with MAC_MEM=16 ./run.sh and open MacBoot alone. Log in as root, password Geheim, or ast, password Wachtwoord. Type sync before you quit it. Its Read Me says more.
+Network is QEMU user mode NAT: Mac OS gets its address by DHCP and reaches the Internet. Netscape, Internet Explorer and iCab load plain http sites such as http://frogfind.com and http://68k.news.
+Archaic (Extra HD, Internet) is a browser for WRP (github.com/tenox7/wrp), which renders today's web on this computer. Start wrp here first (port 8080). Archaic finds it at 10.0.2.2:8080, this computer as Mac OS sees it (Archaic Options, next to the program).
+CD-ROM: CD=/full/path/file.iso ./run.sh puts a CD in the drive at SCSI ID 3, or type change cd0 /full/path/file.iso in the monitor. Use ISO 9660, or HFS inside an Apple partition map. Myst needs its CD: Myst.iso.lz from https://files.42718.net/mirror/tenox/os/macos/games/ (lzip -d Myst.iso.lz).
+Extra QEMU options are passed through, e.g. ./run.sh -display vnc=127.0.0.1:1.
+The terminal holds the QEMU monitor. quit there stops QEMU at once.
+Shut down with Special > Shut Down: Mac OS turns the Quadra off and QEMU exits.
+macOS: if the binary is blocked, run xattr -cr . in this folder.
+
+AI agents (macOS, Linux): in this folder, claude mcp add lemu -s user -- "$PWD/bin/macos-arm64/qemu-system-m68k" -mcp-bridge (on an Intel Mac bin/macos-x86_64, on Linux bin/linux-x86_64 or bin/linux-aarch64) lets an agent such as Claude Code see the screen and use the keyboard, mouse and serial ports of the running VM. See MCP.md in the QEMU source.
+QEMU source: https://github.com/tenox7/lemu branch master (GPLv2, see bin/COPYING). qemu-system-m68k --version names the commit.
