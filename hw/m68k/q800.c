@@ -250,6 +250,34 @@ static const MemoryRegionOps ramio_ops = {
 };
 
 /*
+ * The absolute Mac OS mouse reads and writes memory as Mac OS sees it: in
+ * supervisor mode, whatever mode the CPU is in. MachTen runs its UNIX
+ * processes in user mode, with page tables of their own, and there address
+ * 0 is not Mac OS's low memory.
+ */
+static bool q800_macos_mem(void *opaque, uint32_t addr, void *buf, int len,
+                           bool is_write)
+{
+    CPUState *cs = CPU(opaque);
+    uint8_t *p = buf;
+
+    while (len > 0) {
+        TranslateForDebugResult tres;
+        int l = MIN(len, 0x1000 - (addr & 0xfff));     /* the 68040's page */
+
+        if (!m68k_cpu_translate_debug(cs, addr, true, &tres) ||
+            address_space_rw(cs->as, tres.physaddr, tres.attrs, p, l,
+                             is_write) != MEMTX_OK) {
+            return false;
+        }
+        addr += l;
+        p += l;
+        len -= l;
+    }
+    return true;
+}
+
+/*
  * The CPU's RESET instruction resets the cards in the NuBus slots, as the
  * NuBus /RESET line does. The ROM runs it at every start, also when a
  * guest restarts without a power cycle, so a card stops its interrupts
@@ -391,6 +419,7 @@ static void q800_machine_init(MachineState *machine)
     dev = qdev_new(TYPE_ADB_MOUSE);
     qdev_prop_set_bit(dev, "macos-abs", m->abs_mouse);
     qdev_realize_and_unref(dev, adb_bus, &error_fatal);
+    adb_mouse_set_macos_mem(dev, q800_macos_mem, &m->cpu);
     m->adb_mouse = dev;
 
     /* VIA 2 */
@@ -839,7 +868,8 @@ static void q800_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "abs-mouse",
         "Set to on for a seamless mouse in classic Mac OS: the host pointer "
         "moves the Mac pointer to the same place, through Mac OS's low "
-        "memory. Only for Mac OS: leave it off for A/UX, NetBSD and Linux");
+        "memory. For Mac OS, also with MachTen: leave it off for A/UX, "
+        "NetBSD and Linux");
 }
 
 static const TypeInfo q800_machine_typeinfo = {

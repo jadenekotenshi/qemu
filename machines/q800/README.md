@@ -91,6 +91,10 @@ The disk holds three partitions:
   nothing until the guest has set up ADB after a reset, and only while
   low memory looks like Mac OS's (ROMBase, CrsrPin, JCrsrTask). A system
   that sets up ADB with other things there gets the relative mouse.
+- It reads and writes Mac OS's memory as the 68040 sees it in supervisor
+  mode, as Mac OS runs. MachTen runs its UNIX processes in user mode,
+  with page tables of their own, where address 0 is the process's: the
+  mouse stays absolute while they run, and XMachTen (X11) follows it too.
 - With two screens, a window's pointer goes to that screen; a screen is
   found by its size among Mac OS's screens, so give them different sizes.
 - Clicks sent fast, one after another (a batch of mouse-click steps with
