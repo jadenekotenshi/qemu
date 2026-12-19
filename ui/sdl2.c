@@ -118,6 +118,22 @@ static void sdl2_window_place(struct sdl2_console *scon)
     SDL_SetWindowPosition(scon->real_window, x, y);
 }
 
+/*
+ * Can the user resize the window? Then the picture is scaled to it. By
+ * default only when the guest's display can follow the window size (its
+ * device takes ui_info, as virtio-gpu does). Other guests keep their
+ * size, and a window resized by hand only scaled their picture: blurred,
+ * and away from the place an absolute pointer was set up for. The window
+ * still follows the guest's mode changes, and full screen still scales.
+ */
+static bool sdl2_window_resizable(struct sdl2_console *scon)
+{
+    if (scon->opts && scon->opts->u.sdl.has_zoom_to_fit) {
+        return scon->opts->u.sdl.zoom_to_fit;
+    }
+    return qemu_console_ui_info_supported(scon->dcl.con);
+}
+
 void sdl2_window_create(struct sdl2_console *scon)
 {
     int flags = 0;
@@ -129,7 +145,7 @@ void sdl2_window_create(struct sdl2_console *scon)
 
     if (gui_fullscreen) {
         flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
-    } else {
+    } else if (sdl2_window_resizable(scon)) {
         flags |= SDL_WINDOW_RESIZABLE;
     }
     if (scon->hidden) {

@@ -1445,10 +1445,18 @@
 # @grab-mod: Modifier keys that should be pressed together with the
 #     "G" key to release the mouse grab.
 #
+# @zoom-to-fit: Let the user resize the window, and scale the guest
+#     display to fit into it.  When turned off the window cannot be
+#     resized by hand; it still follows the guest's display size, and
+#     full screen still scales.  Defaults to "on" when the display
+#     device can follow the window size (as virtio-gpu does), "off"
+#     otherwise.  (Since 11.2)
+#
 # Since: 7.1
 ##
 { 'struct'  : 'DisplaySDL',
-  'data'    : { '*grab-mod'   : 'HotKeyMod' } }
+  'data'    : { '*grab-mod'   : 'HotKeyMod',
+                '*zoom-to-fit': 'bool' } }
 
 ##
 # @DisplayType:
