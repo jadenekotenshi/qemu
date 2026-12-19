@@ -6,7 +6,9 @@
  * talks to the ADB mouse as the ADB Manager does, sends absolute positions
  * and checks that they reach MTemp and RawMouse, on the right screen of
  * two, that a button waits until the cursor task has taken the move and a
- * move until the guest has polled the button before it, that
+ * move until the guest has polled the button before it and a program has
+ * taken its event from the event queue, that many clicks sent at once all
+ * land, each where it was sent, that
  * nothing is written before the guest sets up the bus, after a reset, or
  * without the option, and that a guest whose memory is not Mac OS's gets
  * the relative mouse.
@@ -25,6 +27,7 @@
 #define VIA_SR          (VIA1 + 0x1400)
 #define VIA_ACR         (VIA1 + 0x1600)
 
+#define MAC_EVENTQUEUE  0x14a
 #define MAC_ROMBASE     0x2ae
 #define MAC_MTEMP       0x828
 #define MAC_RAWMOUSE    0x82c
@@ -275,6 +278,98 @@ static void test_click_then_move(void)
     qtest_quit(qts);
 }
 
+/* A mouseUp event at @at, alone in the event queue */
+static void post_mouse_up(QTestState *qts, uint32_t at)
+{
+    qtest_writel(qts, at, 0);                   /* qLink */
+    qtest_writew(qts, at + 4, 4);               /* qType: evType */
+    qtest_writew(qts, at + 6, 2);               /* evtQWhat: mouseUp */
+    qtest_writel(qts, MAC_EVENTQUEUE + 2, at);  /* qHead */
+    qtest_writel(qts, MAC_EVENTQUEUE + 6, at);  /* qTail */
+}
+
+/* A program takes all events */
+static void take_events(QTestState *qts)
+{
+    qtest_writel(qts, MAC_EVENTQUEUE + 2, 0);
+    qtest_writel(qts, MAC_EVENTQUEUE + 6, 0);
+}
+
+/*
+ * A click, then a move at once, while the program is busy: the move waits
+ * until the program has taken the mouseUp from the event queue, or the
+ * click would follow the pointer away (TrackControl, the Finder)
+ */
+static void test_click_waits_for_program(void)
+{
+    QTestState *qts = start(true);
+
+    mouse_setup(qts);
+    send_abs(qts, 100, 100);
+    g_assert_true(wait_mtemp(qts, 100 << 16 | 100));
+    qtest_writeb(qts, MAC_CRSRNEW, 0);
+    send_btn(qts, true);
+    send_btn(qts, false);
+    send_abs(qts, 500, 400);
+    settle(qts);
+    g_assert_true(mouse_button_down(qts));
+    g_assert_false(mouse_button_down(qts));     /* the release */
+
+    /* the guest posts it; the program does not take it yet */
+    post_mouse_up(qts, 0x12000);
+    settle(qts);
+    settle(qts);
+    g_assert_cmphex(mtemp(qts), ==, 100 << 16 | 100);
+
+    /* now it has */
+    take_events(qts);
+    g_assert_true(wait_mtemp(qts, 400 << 16 | 500));
+
+    /* a program that never takes it holds the next move a second at most */
+    qtest_writeb(qts, MAC_CRSRNEW, 0);
+    send_btn(qts, true);
+    send_btn(qts, false);
+    send_abs(qts, 200, 300);
+    settle(qts);
+    g_assert_true(mouse_button_down(qts));
+    g_assert_false(mouse_button_down(qts));
+    post_mouse_up(qts, 0x12000);
+    settle(qts);
+    g_assert_cmphex(mtemp(qts), ==, 400 << 16 | 500);
+    qtest_clock_step(qts, 1000 * MS);
+    g_assert_true(wait_mtemp(qts, 300 << 16 | 200));
+    qtest_quit(qts);
+}
+
+/*
+ * More clicks at once than the guest polls in the meantime, as a batch of
+ * mouse-click steps sends them: each lands, in order, where it was sent
+ */
+static void test_many_clicks(void)
+{
+    QTestState *qts = start(true);
+    int i;
+
+    mouse_setup(qts);
+    send_abs(qts, 20, 20);
+    g_assert_true(wait_mtemp(qts, 20 << 16 | 20));
+    qtest_writeb(qts, MAC_CRSRNEW, 0);
+    for (i = 0; i < 12; i++) {
+        send_abs(qts, 40 + 32 * i, 200);
+        send_btn(qts, true);
+        send_btn(qts, false);
+    }
+    for (i = 0; i < 12; i++) {
+        g_assert_true(wait_mtemp(qts, 200 << 16 | (40 + 32 * i)));
+        qtest_writeb(qts, MAC_CRSRNEW, 0);      /* the cursor task ran */
+        settle(qts);
+        g_assert_cmphex(mtemp(qts), ==, 200 << 16 | (40 + 32 * i));
+        g_assert_true(mouse_button_down(qts));
+        g_assert_false(mouse_button_down(qts));
+    }
+    qtest_quit(qts);
+}
+
 /* A GDevice in the device list at @at, a screen at top, left */
 static void put_gdevice(QTestState *qts, uint32_t at, uint32_t next,
                         int top, int left, int w, int h)
@@ -352,6 +447,9 @@ int main(int argc, char **argv)
     qtest_add_func("/q800-absmouse/off", test_off);
     qtest_add_func("/q800-absmouse/move-and-click", test_move_and_click);
     qtest_add_func("/q800-absmouse/click-then-move", test_click_then_move);
+    qtest_add_func("/q800-absmouse/click-waits-for-program",
+                   test_click_waits_for_program);
+    qtest_add_func("/q800-absmouse/many-clicks", test_many_clicks);
     qtest_add_func("/q800-absmouse/second-screen", test_second_screen);
     qtest_add_func("/q800-absmouse/reset", test_reset);
     qtest_add_func("/q800-absmouse/other-system", test_other_system);

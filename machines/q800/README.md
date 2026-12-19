@@ -88,6 +88,9 @@ The disk holds three partitions:
   that sets up ADB with other things there gets the relative mouse.
 - With two screens, a window's pointer goes to that screen; a screen is
   found by its size among Mac OS's screens, so give them different sizes.
+- Clicks sent fast, one after another (a batch of mouse-click steps with
+  no waits), all land: after a click the pointer moves on only once a
+  program has taken the click from Mac OS's event queue (a second at most).
 
 ## Network
 
