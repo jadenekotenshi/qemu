@@ -3,11 +3,25 @@
  *
  * A virtual NuBus video card for the Macintosh (q800) with screens larger
  * than the built-in video knows. The card makes its own Declaration ROM
- * for the size it is given, with one video sResource and a mode for each
- * depth: 1, 2, 4 and 8 bits with a colour table, 16 and 32 bits direct.
+ * with a video sResource for each screen size (resolution) it offers, and
+ * in each a mode for each depth that fits: 1, 2, 4 and 8 bits with a colour
+ * table, 16 and 32 bits direct. The start size (width, height) is sResource
+ * 128; the list (modes) gives the others, as on a multiple-scan display.
+ *
  * The ROM carries a small Mac OS driver (nubus-lemufb-drvr.S) that passes
  * each Control and Status call to the card; the card does the call here,
  * reading and writing the guest's parameter block through the CPU's MMU.
+ * It answers the Display Manager's calls too (cscGetNextResolution,
+ * cscGetVideoParameters, cscSwitchMode...), so the Monitors control panel
+ * lists the sizes and switches between them while Mac OS runs.
+ *
+ * The size for the next start is in the slot's PRAM, byte vendorUse2 (the
+ * sResource id) with vendorUse3 (the id of the list it is from): the driver
+ * writes them on cscSavePreferredConfiguration, and the ROM's PrimaryInit
+ * (nubus-lemufb-pinit.S) reads them and removes the other video sResources,
+ * so Mac OS sees one screen. The driver's Open tells the card which one is
+ * left. On cscSwitchMode the driver puts the new one in the slot resource
+ * table in place of the old.
  *
  * Slot space: VRAM at offset 0, registers at 0xF00000, the Declaration ROM
  * at the top. The driver keeps the gamma table in RAM.
@@ -41,6 +55,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(NubusLemuFbState, NUBUS_LEMUFB)
  */
 #define LFB_VRAM_SPARE  (64 * KiB)
 #define LFB_NUM_DEPTHS  6
+#define LFB_MAX_RES     32
 
 #define LFB_ID          0x00
 #define LFB_PB          0x04
@@ -49,12 +64,14 @@ OBJECT_DECLARE_SIMPLE_TYPE(NubusLemuFbState, NUBUS_LEMUFB)
 #define LFB_ISR         0x10
 #define LFB_IER         0x14
 #define LFB_MODE        0x18
+#define LFB_SIZE        0x1c        /* width << 16 | height, read only */
 
 #define LFB_CALL_OPEN     1
 #define LFB_CALL_CONTROL  2
 #define LFB_CALL_STATUS   3
 #define LFB_CALL_CLOSE    4
 #define LFB_CALL_24BIT    0x100     /* the caller is in 24-bit mode */
+#define LFB_CALL_ARG(v)   (((v) >> 16) & 0xff) /* Open: the sResource id */
 
 #define LFB_FIRST_MODE  128
 #define LFB_VIDEO_SRSRC 128
@@ -65,9 +82,47 @@ OBJECT_DECLARE_SIMPLE_TYPE(NubusLemuFbState, NUBUS_LEMUFB)
 #define statusErr   (-18)
 #define paramErr    (-50)
 
+/* Display Manager values (Video.h) */
+#define kDisplayModeIDCurrent               0
+#define kDisplayModeIDFindFirstResolution   0xfffffffe
+#define kDisplayModeIDNoMoreResolutions     0xfffffffd
+#define kMultiModeCRT3Connect               6
+#define kAllModesValid                      (1 << 0)
+#define kAllModesSafe                       (1 << 1)
+#define kDeclROMtables                      0x6465636c /* 'decl' */
+#define kModeValid                          (1 << 0)
+#define kModeSafe                           (1 << 1)
+#define kModeDefault                        (1 << 2)
+
 #define LFB_VBL_PERIOD_NS 16625800
 
 static const uint8_t lfb_bpp[LFB_NUM_DEPTHS] = { 1, 2, 4, 8, 16, 32 };
+
+/* A screen size, with the Display Manager's timing for it if it has one */
+typedef struct LfbStdRes {
+    uint16_t w, h;
+    uint16_t hz;
+    uint16_t timing;
+} LfbStdRes;
+
+static const LfbStdRes lfb_std_res[] = {
+    { 640, 480, 60, 150 },      /* timingVESA_640x480_60hz */
+    { 800, 600, 60, 182 },      /* timingVESA_800x600_60hz */
+    { 832, 624, 75, 170 },      /* timingApple_832x624_75hz */
+    { 1024, 768, 60, 190 },     /* timingVESA_1024x768_60hz */
+    { 1152, 870, 75, 220 },     /* timingApple_1152x870_75hz */
+    { 1280, 960, 60, 252 },     /* timingVESA_1280x960_60hz */
+    { 1280, 1024, 60, 260 },    /* timingVESA_1280x1024_60hz */
+    { 1600, 1200, 60, 280 },    /* timingVESA_1600x1200_60hz */
+    { 1920, 1080, 60, 510 },    /* timingSony_1920x1080_60hz */
+    { 2560, 1440, 60, 0 },
+};
+
+typedef struct LfbRes {
+    uint16_t w, h;
+    uint8_t num_depths;
+    uint8_t id;                 /* its sResource: the Display Manager's mode */
+} LfbRes;
 
 struct NubusLemuFbState {
     NubusDevice parent_obj;
@@ -79,10 +134,12 @@ struct NubusLemuFbState {
     QEMUTimer *vbl_timer;
     uint8_t *vram_ptr;
 
-    uint32_t width;
+    uint32_t width;             /* the start size */
     uint32_t height;
+    char *modes;
     uint32_t vram_size;
-    uint32_t num_depths;
+    LfbRes res[LFB_MAX_RES];    /* smallest first */
+    uint32_t num_res;
 
     uint32_t pb;
     uint32_t addr_mask;
@@ -92,12 +149,75 @@ struct NubusLemuFbState {
     uint32_t depth;
     uint8_t gray;
     uint8_t default_mode;
+    uint32_t cur;               /* index in res[] */
+    uint8_t pref;               /* the sResource for the next start */
     uint32_t palette[256];
 };
 
+static uint32_t lfb_res_rowbytes(uint32_t w, int depth)
+{
+    return ROUND_UP(w * lfb_bpp[depth], 32) / 8;
+}
+
+static LfbRes *lfb_cur(NubusLemuFbState *s)
+{
+    return &s->res[s->cur];
+}
+
 static uint32_t lfb_rowbytes(NubusLemuFbState *s, int depth)
 {
-    return ROUND_UP(s->width * lfb_bpp[depth], 32) / 8;
+    return lfb_res_rowbytes(lfb_cur(s)->w, depth);
+}
+
+/* The index of the resolution with this sResource id, or -1 */
+static int lfb_find_res(NubusLemuFbState *s, uint32_t id)
+{
+    uint32_t i;
+
+    if (id == kDisplayModeIDCurrent) {
+        return s->cur;
+    }
+    for (i = 0; i < s->num_res; i++) {
+        if (s->res[i].id == id) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static const LfbStdRes *lfb_std(const LfbRes *r)
+{
+    int i;
+
+    for (i = 0; i < ARRAY_SIZE(lfb_std_res); i++) {
+        if (lfb_std_res[i].w == r->w && lfb_std_res[i].h == r->h) {
+            return &lfb_std_res[i];
+        }
+    }
+    return NULL;
+}
+
+/* A VPBlock, as in the ROM and for cscGetVideoParameters: 42 bytes */
+#define LFB_VPBLOCK_SIZE 42
+
+static void lfb_vpblock(uint8_t *b, const LfbRes *r, int depth)
+{
+    bool direct = lfb_bpp[depth] > 8;
+
+    memset(b, 0, LFB_VPBLOCK_SIZE);
+    /* vpBaseOffset 0 */
+    stw_be_p(b + 4, lfb_res_rowbytes(r->w, depth)); /* vpRowBytes */
+    stw_be_p(b + 10, r->h);                 /* vpBounds: 0, 0, bottom, right */
+    stw_be_p(b + 12, r->w);
+    /* vpVersion, vpPackType, vpPackSize 0 */
+    stl_be_p(b + 22, 0x00480000);           /* vpHRes, 72 dpi */
+    stl_be_p(b + 26, 0x00480000);           /* vpVRes */
+    stw_be_p(b + 30, direct ? 16 : 0);      /* vpPixelType: chunky direct */
+    stw_be_p(b + 32, lfb_bpp[depth]);       /* vpPixelSize */
+    stw_be_p(b + 34, direct ? 3 : 1);       /* vpCmpCount */
+    stw_be_p(b + 36, lfb_bpp[depth] == 16 ? 5 : lfb_bpp[depth] == 32 ? 8 :
+             lfb_bpp[depth]);               /* vpCmpSize */
+    /* vpPlaneBytes 0 */
 }
 
 static uint32_t lfb_base(NubusLemuFbState *s)
@@ -203,7 +323,7 @@ static void lfb_gray_page(NubusLemuFbState *s)
     uint32_t rb = lfb_rowbytes(s, s->depth);
     uint32_t x, y;
 
-    for (y = 0; y < s->height; y++) {
+    for (y = 0; y < lfb_cur(s)->h; y++) {
         uint32_t p = pat[s->depth][y & 1];
         for (x = 0; x < rb; x += 4) {
             stl_be_p(s->vram_ptr + y * rb + x, p);
@@ -280,6 +400,32 @@ static int32_t lfb_get_entries(NubusLemuFbState *s, uint32_t p)
     return noErr;
 }
 
+/* The Display Manager's VDSwitchInfoRec: csMode, csData, csPage, csBaseAddr */
+static void lfb_put_switch_info(NubusLemuFbState *s, uint32_t p, int mode,
+                                uint32_t id)
+{
+    lfb_wr(s, p, LFB_FIRST_MODE + mode, 2);
+    lfb_wr(s, p + 2, id, 4);
+    lfb_wr(s, p + 6, 0, 2);
+    lfb_wr(s, p + 8, lfb_base(s), 4);
+}
+
+/* cscSwitchMode: another resolution and depth */
+static int32_t lfb_switch_mode(NubusLemuFbState *s, uint32_t p)
+{
+    int mode = lfb_rd(s, p, 2) - LFB_FIRST_MODE;
+    int r = lfb_find_res(s, lfb_rd(s, p + 2, 4));
+
+    if (r < 0 || mode < 0 || mode >= s->res[r].num_depths ||
+        lfb_rd(s, p + 6, 2) != 0) {
+        return paramErr;
+    }
+    s->cur = r;
+    lfb_set_depth(s, mode);
+    lfb_wr(s, p + 8, lfb_base(s), 4);
+    return noErr;
+}
+
 static int32_t lfb_control(NubusLemuFbState *s, uint32_t pb)
 {
     int code = lfb_rd(s, pb + 26, 2);
@@ -298,7 +444,8 @@ static int32_t lfb_control(NubusLemuFbState *s, uint32_t pb)
         return noErr;
     case 2: /* cscSetMode: VDPageInfo csMode, csData, csPage, csBaseAddr */
         mode = lfb_rd(s, p, 2) - LFB_FIRST_MODE;
-        if (mode < 0 || mode >= s->num_depths || lfb_rd(s, p + 6, 2) != 0) {
+        if (mode < 0 || mode >= lfb_cur(s)->num_depths ||
+            lfb_rd(s, p + 6, 2) != 0) {
             return paramErr;
         }
         lfb_set_depth(s, mode);
@@ -329,15 +476,100 @@ static int32_t lfb_control(NubusLemuFbState *s, uint32_t pb)
     case 9: /* cscSetDefaultMode */
         s->default_mode = lfb_rd(s, p, 1);
         return noErr;
+    case 10: /* cscSwitchMode */
+        return lfb_switch_mode(s, p);
+    case 16: /* cscSavePreferredConfiguration: the driver writes the PRAM */
+        mode = lfb_find_res(s, lfb_rd(s, p + 2, 4));
+        if (mode < 0) {
+            return paramErr;
+        }
+        s->pref = s->res[mode].id;
+        return noErr;
     }
     qemu_log_mask(LOG_UNIMP, "nubus-lemufb: control %d\n", code);
     return controlErr;
+}
+
+/* cscGetNextResolution: VDResolutionInfoRec, smallest first */
+static int32_t lfb_next_res(NubusLemuFbState *s, uint32_t p)
+{
+    uint32_t prev = lfb_rd(s, p, 4);
+    const LfbStdRes *std;
+    LfbRes *r;
+    int i;
+
+    if (prev == kDisplayModeIDFindFirstResolution) {
+        i = 0;
+    } else if (prev == kDisplayModeIDCurrent) {
+        i = s->cur;
+    } else {
+        i = lfb_find_res(s, prev);
+        if (i < 0) {
+            return paramErr;
+        }
+        if (++i == s->num_res) {
+            lfb_wr(s, p + 4, kDisplayModeIDNoMoreResolutions, 4);
+            return noErr;
+        }
+    }
+    r = &s->res[i];
+    std = lfb_std(r);
+    lfb_wr(s, p + 4, r->id, 4);                 /* csDisplayModeID */
+    lfb_wr(s, p + 8, r->w, 4);                  /* csHorizontalPixels */
+    lfb_wr(s, p + 12, r->h, 4);                 /* csVerticalLines */
+    lfb_wr(s, p + 16, (std ? std->hz : 60) << 16, 4); /* csRefreshRate */
+    lfb_wr(s, p + 20, LFB_FIRST_MODE + r->num_depths - 1, 2); /* max depth */
+    lfb_wr(s, p + 22, 0, 4);
+    lfb_wr(s, p + 26, 0, 4);
+    return noErr;
+}
+
+/*
+ * cscGetVideoParameters: VDVideoParametersInfoRec csDisplayModeID,
+ * csDepthMode, csVPBlockPtr, csPageCount, csDeviceType
+ */
+static int32_t lfb_video_params(NubusLemuFbState *s, uint32_t p)
+{
+    int r = lfb_find_res(s, lfb_rd(s, p, 4));
+    int mode = lfb_rd(s, p + 4, 2) - LFB_FIRST_MODE;
+    uint32_t vp = lfb_rd(s, p + 6, 4);
+    uint8_t b[LFB_VPBLOCK_SIZE];
+    int i;
+
+    if (r < 0 || mode < 0 || mode >= s->res[r].num_depths) {
+        return paramErr;
+    }
+    lfb_vpblock(b, &s->res[r], mode);
+    for (i = 0; i < LFB_VPBLOCK_SIZE; i += 2) {
+        lfb_wr(s, vp + i, lduw_be_p(b + i), 2);
+    }
+    lfb_wr(s, p + 10, 1, 4);                    /* csPageCount */
+    lfb_wr(s, p + 14, lfb_bpp[mode] > 8 ? 2 : 0, 4); /* directType, clutType */
+    return noErr;
+}
+
+/* cscGetModeTiming: VDTimingInfoRec */
+static int32_t lfb_mode_timing(NubusLemuFbState *s, uint32_t p)
+{
+    int r = lfb_find_res(s, lfb_rd(s, p, 4));
+    const LfbStdRes *std;
+
+    if (r < 0) {
+        return paramErr;
+    }
+    std = lfb_std(&s->res[r]);
+    lfb_wr(s, p + 8, kDeclROMtables, 4);       /* csTimingFormat */
+    lfb_wr(s, p + 12, std ? std->timing : 0, 4); /* csTimingData */
+    lfb_wr(s, p + 16, kModeValid | kModeSafe |
+           (s->res[r].id == s->pref ? kModeDefault : 0), 4);
+    return noErr;
 }
 
 static int32_t lfb_status(NubusLemuFbState *s, uint32_t pb)
 {
     int code = lfb_rd(s, pb + 26, 2);
     uint32_t p = lfb_rd(s, pb + 28, 4);
+    int r;
 
     switch (code) {
     case 2: /* cscGetMode */
@@ -365,6 +597,27 @@ static int32_t lfb_status(NubusLemuFbState *s, uint32_t pb)
     case 9: /* cscGetDefaultMode */
         lfb_wr(s, p, s->default_mode, 1);
         return noErr;
+    case 10: /* cscGetCurMode */
+        lfb_put_switch_info(s, p, s->depth, lfb_cur(s)->id);
+        return noErr;
+    case 12: /* cscGetConnection: VDDisplayConnectInfoRec */
+        lfb_wr(s, p, kMultiModeCRT3Connect, 2);
+        lfb_wr(s, p + 2, 0, 2);
+        lfb_wr(s, p + 4, kAllModesValid | kAllModesSafe, 4);
+        lfb_wr(s, p + 8, 0, 4);
+        lfb_wr(s, p + 12, 0, 4);
+        return noErr;
+    case 13: /* cscGetModeTiming */
+        return lfb_mode_timing(s, p);
+    case 16: /* cscGetPreferredConfiguration */
+        r = lfb_find_res(s, s->pref);
+        lfb_put_switch_info(s, p, MIN(s->depth, s->res[r].num_depths - 1),
+                            s->pref);
+        return noErr;
+    case 17: /* cscGetNextResolution */
+        return lfb_next_res(s, p);
+    case 18: /* cscGetVideoParameters */
+        return lfb_video_params(s, p);
     }
     qemu_log_mask(LOG_UNIMP, "nubus-lemufb: status %d\n", code);
     return statusErr;
@@ -387,6 +640,8 @@ static uint64_t lfb_regs_read(void *opaque, hwaddr addr, unsigned size)
         return s->ier;
     case LFB_MODE:
         return LFB_FIRST_MODE + s->depth;
+    case LFB_SIZE:
+        return lfb_cur(s)->w << 16 | lfb_cur(s)->h;
     }
     return 0;
 }
@@ -395,6 +650,8 @@ static void lfb_regs_write(void *opaque, hwaddr addr, uint64_t val,
                            unsigned size)
 {
     NubusLemuFbState *s = opaque;
+    uint32_t arg;
+    int r;
 
     switch (addr) {
     case LFB_PB:
@@ -402,9 +659,20 @@ static void lfb_regs_write(void *opaque, hwaddr addr, uint64_t val,
         break;
     case LFB_CALL:
         s->addr_mask = val & LFB_CALL_24BIT ? 0x00ffffff : 0xffffffff;
-        val &= ~LFB_CALL_24BIT;
+        arg = LFB_CALL_ARG(val);
+        val &= 0xff;
         switch (val) {
         case LFB_CALL_OPEN:
+            /* The video sResource that PrimaryInit left: the start size */
+            r = arg ? lfb_find_res(s, arg) : -1;
+            if (r >= 0) {
+                s->cur = r;
+                s->pref = arg;
+                s->default_mode = arg;
+                if (s->depth >= lfb_cur(s)->num_depths) {
+                    lfb_set_depth(s, 0);
+                }
+            }
             lfb_gray_palette(s);
             s->ier = 1;
             s->result = noErr;
@@ -459,25 +727,27 @@ static bool lfb_update_display(void *opaque)
     DirtyBitmapSnapshot *snap;
     uint32_t rb = lfb_rowbytes(s, s->depth);
     int bpp = lfb_bpp[s->depth];
+    int width = lfb_cur(s)->w, height = lfb_cur(s)->h;
     int y, ymin = -1;
 
-    if (surface_width(surface) != s->width ||
-        surface_height(surface) != s->height) {
-        qemu_console_resize(s->con, s->width, s->height);
+    /* The host window follows the guest's resolution */
+    if (surface_width(surface) != width ||
+        surface_height(surface) != height) {
+        qemu_console_resize(s->con, width, height);
         surface = qemu_console_surface(s->con);
         lfb_invalidate(s);
     }
 
     snap = memory_region_snapshot_and_clear_dirty(&s->vram, 0, s->vram_size,
                                                   DIRTY_MEMORY_VGA);
-    for (y = 0; y < s->height; y++) {
+    for (y = 0; y < height; y++) {
         const uint8_t *src = s->vram_ptr + y * rb;
         uint32_t *d;
         int x;
 
         if (!memory_region_snapshot_get_dirty(&s->vram, snap, y * rb, rb)) {
             if (ymin >= 0) {
-                qemu_console_update(s->con, 0, ymin, s->width, y - ymin);
+                qemu_console_update(s->con, 0, ymin, width, y - ymin);
                 ymin = -1;
             }
             continue;
@@ -488,7 +758,7 @@ static bool lfb_update_display(void *opaque)
         d = (uint32_t *)(surface_data(surface) + y * surface_stride(surface));
         switch (bpp) {
         case 16:
-            for (x = 0; x < s->width; x++) {
+            for (x = 0; x < width; x++) {
                 uint16_t v = lduw_be_p(src + x * 2);
                 uint8_t r = (v >> 10) & 0x1f, g = (v >> 5) & 0x1f, b = v & 0x1f;
                 d[x] = rgb_to_pixel32((r << 3) | (r >> 2), (g << 3) | (g >> 2),
@@ -496,13 +766,13 @@ static bool lfb_update_display(void *opaque)
             }
             break;
         case 32:
-            for (x = 0; x < s->width; x++) {
+            for (x = 0; x < width; x++) {
                 d[x] = rgb_to_pixel32(src[x * 4 + 1], src[x * 4 + 2],
                                       src[x * 4 + 3]);
             }
             break;
         default:
-            for (x = 0; x < s->width; x++) {
+            for (x = 0; x < width; x++) {
                 int bit = x * bpp;
                 int idx = (src[bit >> 3] >> (8 - bpp - (bit & 7))) &
                           ((1 << bpp) - 1);
@@ -511,7 +781,7 @@ static bool lfb_update_display(void *opaque)
         }
     }
     if (ymin >= 0) {
-        qemu_console_update(s->con, 0, ymin, s->width, s->height - ymin);
+        qemu_console_update(s->con, 0, ymin, width, height - ymin);
     }
     g_free(snap);
     return true;
@@ -584,19 +854,58 @@ static void rb_end(RomBuf *r)
     rb_u32(r, 0xff000000);
 }
 
+/*
+ * The id of the list of resolutions, 1 to 255, kept in the PRAM with the
+ * sResource id of the one chosen: a choice made with another list (another
+ * start size, or modes) is not used.
+ */
+static uint8_t lfb_list_id(NubusLemuFbState *s)
+{
+    uint32_t h = s->num_res, i, id;
+
+    for (id = 0; id < s->num_res; id++) {
+        for (i = 0; s->res[i].id != LFB_VIDEO_SRSRC + id; i++) {
+        }
+        h = h * 31 + s->res[i].w;
+        h = h * 31 + s->res[i].h;
+    }
+    h ^= h >> 16;
+    h ^= h >> 8;
+    return (h & 0xff) ? h & 0xff : 1;
+}
+
 static GByteArray *lfb_make_rom(NubusLemuFbState *s)
 {
     RomBuf rr = { g_byte_array_new() }, *r = &rr;
-    uint32_t drvr, board_name, video_name, vendor, rev, part;
+    uint32_t drvr, pinit, board_name, video_name, vendor, rev, part;
     uint32_t board_type, video_type, minor_base, minor_len;
     uint32_t vp[LFB_NUM_DEPTHS], modes[LFB_NUM_DEPTHS];
-    uint32_t drvr_dir, vendor_info, board, video, dir, hdr, crc;
-    uint32_t i;
+    uint32_t video[LFB_MAX_RES];
+    uint32_t drvr_dir, vendor_info, board, dir, hdr, crc;
+    uint8_t b[LFB_VPBLOCK_SIZE];
+    uint32_t i, m, id;
 
-    /* The driver, as an sBlock: its length, then the DRVR */
+    /* The driver, as an sBlock: its length, then the DRVR; the list id */
     drvr = rb_pos(r);
     rb_u32(r, sizeof(lemufb_drvr) + 4);
     g_byte_array_append(r->b, lemufb_drvr, sizeof(lemufb_drvr));
+    stw_be_p(r->b->data + rb_pos(r) - 2, lfb_list_id(s));
+
+    /*
+     * PrimaryInit, as an sExecBlock: its length, revision 2, sCPU68020,
+     * the offset to the code, the code. The code ends with the count of
+     * video sResources and the list id.
+     */
+    rb_align(r);
+    pinit = rb_pos(r);
+    rb_u32(r, sizeof(lemufb_pinit) + 12);
+    rb_u8(r, 2);
+    rb_u8(r, 2);
+    rb_u16(r, 0);
+    rb_u32(r, 4);
+    g_byte_array_append(r->b, lemufb_pinit, sizeof(lemufb_pinit));
+    stw_be_p(r->b->data + rb_pos(r) - 4, s->num_res);
+    stw_be_p(r->b->data + rb_pos(r) - 2, lfb_list_id(s));
 
     board_name = rb_cstr(r, "LEMU Frame Buffer");
     video_name = rb_cstr(r, "Display_Video_LEMU_FB");
@@ -620,40 +929,40 @@ static GByteArray *lfb_make_rom(NubusLemuFbState *s)
     minor_len = rb_pos(r);
     rb_u32(r, s->vram_size);
 
-    /* Video parameters for each depth */
-    for (i = 0; i < s->num_depths; i++) {
-        bool direct = lfb_bpp[i] > 8;
-
-        vp[i] = rb_pos(r);
-        rb_u32(r, 46);              /* block length */
-        rb_u32(r, 0);               /* vpBaseOffset */
-        rb_u16(r, lfb_rowbytes(s, i));
-        rb_u16(r, 0);               /* vpBounds: top, left, bottom, right */
-        rb_u16(r, 0);
-        rb_u16(r, s->height);
-        rb_u16(r, s->width);
-        rb_u16(r, 0);               /* vpVersion */
-        rb_u16(r, 0);               /* vpPackType */
-        rb_u32(r, 0);               /* vpPackSize */
-        rb_u32(r, 0x00480000);      /* vpHRes, 72 dpi */
-        rb_u32(r, 0x00480000);      /* vpVRes */
-        rb_u16(r, direct ? 16 : 0); /* vpPixelType: chunky direct, indexed */
-        rb_u16(r, lfb_bpp[i]);      /* vpPixelSize */
-        rb_u16(r, direct ? 3 : 1);  /* vpCmpCount */
-        rb_u16(r, lfb_bpp[i] == 16 ? 5 : lfb_bpp[i] == 32 ? 8 : lfb_bpp[i]);
-        rb_u32(r, 0);               /* vpPlaneBytes */
-    }
-    for (i = 0; i < s->num_depths; i++) {
-        modes[i] = rb_pos(r);
-        rb_ofs(r, 1, vp[i]);        /* mVidParams */
-        rb_dat(r, 3, 1);            /* mPageCnt */
-        rb_dat(r, 4, lfb_bpp[i] > 8 ? 2 : 0); /* mDevType: direct, clut */
-        rb_end(r);
-    }
-
     drvr_dir = rb_pos(r);
     rb_ofs(r, 2, drvr);             /* sMacOS68020 */
     rb_end(r);
+
+    /* A video sResource for each resolution, its modes for each depth */
+    for (m = 0; m < s->num_res; m++) {
+        LfbRes *res = &s->res[m];
+
+        for (i = 0; i < res->num_depths; i++) {
+            vp[i] = rb_pos(r);
+            rb_u32(r, LFB_VPBLOCK_SIZE + 4); /* block length */
+            lfb_vpblock(b, res, i);
+            g_byte_array_append(r->b, b, sizeof(b));
+        }
+        for (i = 0; i < res->num_depths; i++) {
+            modes[i] = rb_pos(r);
+            rb_ofs(r, 1, vp[i]);    /* mVidParams */
+            rb_dat(r, 3, 1);        /* mPageCnt */
+            rb_dat(r, 4, lfb_bpp[i] > 8 ? 2 : 0); /* mDevType: direct, clut */
+            rb_end(r);
+        }
+        video[res->id - LFB_VIDEO_SRSRC] = rb_pos(r);
+        rb_ofs(r, 1, video_type);   /* sRsrcType */
+        rb_ofs(r, 2, video_name);   /* sRsrcName */
+        rb_ofs(r, 4, drvr_dir);     /* sRsrcDrvrDir */
+        rb_dat(r, 7, 6);            /* sRsrcFlags: fOpenAtStart, f32BitMode */
+        rb_dat(r, 8, 1);            /* sRsrcHWDevId */
+        rb_ofs(r, 10, minor_base);  /* minorBaseOS */
+        rb_ofs(r, 11, minor_len);   /* minorLength */
+        for (i = 0; i < res->num_depths; i++) {
+            rb_ofs(r, LFB_FIRST_MODE + i, modes[i]);
+        }
+        rb_end(r);
+    }
 
     vendor_info = rb_pos(r);
     rb_ofs(r, 1, vendor);           /* vendorId */
@@ -665,25 +974,16 @@ static GByteArray *lfb_make_rom(NubusLemuFbState *s)
     rb_ofs(r, 1, board_type);       /* sRsrcType */
     rb_ofs(r, 2, board_name);       /* sRsrcName */
     rb_dat(r, 32, LFB_BOARD_ID);    /* boardId */
+    rb_ofs(r, 34, pinit);           /* primaryInit */
     rb_ofs(r, 36, vendor_info);     /* vendorInfo */
     rb_end(r);
 
-    video = rb_pos(r);
-    rb_ofs(r, 1, video_type);       /* sRsrcType */
-    rb_ofs(r, 2, video_name);       /* sRsrcName */
-    rb_ofs(r, 4, drvr_dir);         /* sRsrcDrvrDir */
-    rb_dat(r, 7, 6);                /* sRsrcFlags: fOpenAtStart, f32BitMode */
-    rb_dat(r, 8, 1);                /* sRsrcHWDevId */
-    rb_ofs(r, 10, minor_base);      /* minorBaseOS */
-    rb_ofs(r, 11, minor_len);       /* minorLength */
-    for (i = 0; i < s->num_depths; i++) {
-        rb_ofs(r, LFB_FIRST_MODE + i, modes[i]);
-    }
-    rb_end(r);
-
+    /* The sResource directory, in order of id */
     dir = rb_pos(r);
     rb_ofs(r, 1, board);
-    rb_ofs(r, LFB_VIDEO_SRSRC, video);
+    for (id = 0; id < s->num_res; id++) {
+        rb_ofs(r, LFB_VIDEO_SRSRC + id, video[id]);
+    }
     rb_end(r);
 
     /* Format block, at the top of the slot */
@@ -711,38 +1011,129 @@ static GByteArray *lfb_make_rom(NubusLemuFbState *s)
 
 static DeviceRealize lfb_parent_realize;
 
+/* Depths whose screen fits the VRAM and QuickDraw's row limit */
+static int lfb_res_depths(uint32_t w, uint32_t h)
+{
+    int i;
+
+    for (i = 0; i < LFB_NUM_DEPTHS; i++) {
+        if (lfb_res_rowbytes(w, i) >= 0x4000 ||
+            (uint64_t)lfb_res_rowbytes(w, i) * h + LFB_VRAM_SPARE >
+            LFB_VRAM_MAX) {
+            break;
+        }
+    }
+    return i;
+}
+
+/* Add a resolution, unless it is in the list; it gets the next sResource */
+static bool lfb_add_res(NubusLemuFbState *s, uint32_t w, uint32_t h,
+                        Error **errp)
+{
+    uint32_t i;
+
+    if (w < 64 || h < 64 || w > 4096 || h > 4096 || (w & 7)) {
+        error_setg(errp, "nubus-lemufb: width and height must be 64 to 4096,"
+                   " the width a multiple of 8, not %ux%u", w, h);
+        return false;
+    }
+    if (lfb_res_depths(w, h) < 4) {
+        error_setg(errp, "nubus-lemufb: %ux%u is too large", w, h);
+        return false;
+    }
+    for (i = 0; i < s->num_res; i++) {
+        if (s->res[i].w == w && s->res[i].h == h) {
+            return true;
+        }
+    }
+    if (s->num_res == LFB_MAX_RES) {
+        error_setg(errp, "nubus-lemufb: at most %d resolutions", LFB_MAX_RES);
+        return false;
+    }
+    s->res[s->num_res] = (LfbRes) {
+        .w = w, .h = h, .num_depths = lfb_res_depths(w, h),
+        .id = LFB_VIDEO_SRSRC + s->num_res,
+    };
+    s->num_res++;
+    return true;
+}
+
+static int lfb_res_cmp(const void *a, const void *b)
+{
+    const LfbRes *ra = a, *rb = b;
+    uint32_t pa = ra->w * ra->h, pb = rb->w * rb->h;
+
+    return pa != pb ? (pa < pb ? -1 : 1) : (int)ra->w - (int)rb->w;
+}
+
+/*
+ * The resolutions: the start size first (sResource 128), then the list in
+ * modes ("WxH:WxH...", empty for none) or the standard one. Sorted, the
+ * smallest first, as Monitors shows them.
+ */
+static bool lfb_make_res_list(NubusLemuFbState *s, Error **errp)
+{
+    uint32_t i, w, h;
+    char end;
+
+    s->num_res = 0;
+    if (!lfb_add_res(s, s->width, s->height, errp)) {
+        return false;
+    }
+    if (s->modes) {
+        g_auto(GStrv) list = g_strsplit_set(s->modes, ":,", -1);
+
+        for (i = 0; list[i]; i++) {
+            g_strstrip(list[i]);
+            if (!*list[i]) {
+                continue;
+            }
+            if (sscanf(list[i], "%ux%u%c", &w, &h, &end) != 2) {
+                error_setg(errp, "nubus-lemufb: modes: '%s' is not WxH",
+                           list[i]);
+                return false;
+            }
+            if (!lfb_add_res(s, w, h, errp)) {
+                return false;
+            }
+        }
+    } else {
+        for (i = 0; i < ARRAY_SIZE(lfb_std_res); i++) {
+            w = lfb_std_res[i].w;
+            h = lfb_std_res[i].h;
+            if (lfb_res_depths(w, h) >= 4 && !lfb_add_res(s, w, h, errp)) {
+                return false;
+            }
+        }
+    }
+    qsort(s->res, s->num_res, sizeof(s->res[0]), lfb_res_cmp);
+    return true;
+}
+
 static void lfb_realize(DeviceState *dev, Error **errp)
 {
     ERRP_GUARD();
     NubusLemuFbState *s = NUBUS_LEMUFB(dev);
     NubusDevice *nd = NUBUS_DEVICE(dev);
     GByteArray *rom;
-    uint32_t rom_size;
-    int i;
+    uint32_t rom_size, vram = 0;
+    uint32_t i;
 
-    if (s->width < 64 || s->height < 64 || s->width > 4096 ||
-        s->height > 4096 || (s->width & 7)) {
-        error_setg(errp, "nubus-lemufb: width and height must be 64 to 4096,"
-                   " the width a multiple of 8");
+    if (!lfb_make_res_list(s, errp)) {
         return;
     }
-    /* Depths whose screen fits the VRAM and QuickDraw's row limit */
-    for (i = 0; i < LFB_NUM_DEPTHS; i++) {
-        if (lfb_rowbytes(s, i) >= 0x4000 ||
-            (uint64_t)lfb_rowbytes(s, i) * s->height + LFB_VRAM_SPARE >
-            LFB_VRAM_MAX) {
-            break;
+    /* VRAM for the largest screen at its deepest */
+    for (i = 0; i < s->num_res; i++) {
+        LfbRes *r = &s->res[i];
+
+        vram = MAX(vram, lfb_res_rowbytes(r->w, r->num_depths - 1) * r->h);
+        if (r->id == LFB_VIDEO_SRSRC) {
+            s->cur = i;
         }
     }
-    s->num_depths = i;
-    if (s->num_depths < 4) {
-        error_setg(errp, "nubus-lemufb: %ux%u is too large", s->width,
-                   s->height);
-        return;
-    }
-    s->vram_size = ROUND_UP(lfb_rowbytes(s, s->num_depths - 1) * s->height,
-                            64 * KiB) + LFB_VRAM_SPARE;
+    s->vram_size = ROUND_UP(vram, 64 * KiB) + LFB_VRAM_SPARE;
     s->default_mode = LFB_VIDEO_SRSRC;
+    s->pref = LFB_VIDEO_SRSRC;
 
     lfb_parent_realize(dev, errp);
     if (*errp) {
@@ -777,7 +1168,7 @@ static void lfb_realize(DeviceState *dev, Error **errp)
                                 &s->rom);
 
     s->con = qemu_graphic_console_create(dev, 0, &lfb_gfx_ops, s);
-    qemu_console_resize(s->con, s->width, s->height);
+    qemu_console_resize(s->con, lfb_cur(s)->w, lfb_cur(s)->h);
 
     s->vbl_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, lfb_vbl, s);
     timer_mod(s->vbl_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
@@ -801,10 +1192,21 @@ static void lfb_reset(DeviceState *dev)
     lfb_update_irq(s);
 }
 
+static int lfb_post_load(void *opaque, int version_id)
+{
+    NubusLemuFbState *s = opaque;
+
+    if (s->cur >= s->num_res || s->depth >= lfb_cur(s)->num_depths) {
+        return -EINVAL;
+    }
+    return 0;
+}
+
 static const VMStateDescription vmstate_lfb = {
     .name = "nubus-lemufb",
-    .version_id = 1,
+    .version_id = 2,
     .minimum_version_id = 1,
+    .post_load = lfb_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32(pb, NubusLemuFbState),
         VMSTATE_INT32(result, NubusLemuFbState),
@@ -815,6 +1217,8 @@ static const VMStateDescription vmstate_lfb = {
         VMSTATE_UINT8(default_mode, NubusLemuFbState),
         VMSTATE_UINT32_ARRAY(palette, NubusLemuFbState, 256),
         VMSTATE_TIMER_PTR(vbl_timer, NubusLemuFbState),
+        VMSTATE_UINT32_V(cur, NubusLemuFbState, 2),
+        VMSTATE_UINT8_V(pref, NubusLemuFbState, 2),
         VMSTATE_END_OF_LIST()
     }
 };
@@ -822,6 +1226,7 @@ static const VMStateDescription vmstate_lfb = {
 static const Property lfb_properties[] = {
     DEFINE_PROP_UINT32("width", NubusLemuFbState, width, 1600),
     DEFINE_PROP_UINT32("height", NubusLemuFbState, height, 1200),
+    DEFINE_PROP_STRING("modes", NubusLemuFbState, modes),
 };
 
 static void lfb_class_init(ObjectClass *klass, const void *data)

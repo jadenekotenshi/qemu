@@ -19,6 +19,16 @@
 | The gamma table is in the driver's storage in RAM, where callers in
 | either mode can read it.
 |
+| Open tells the card which video sResource (resolution) the Slot
+| Manager opened it for: the one PrimaryInit left. After the card does
+| a cscSwitchMode to another resolution, the driver puts that one's
+| sResource in the slot resource table in place of the old one, and in
+| dCtlSlotId: the Display Manager's InitGDevice then reads the new size
+| from it. A successful cscSavePreferredConfiguration also writes the
+| resolution's sResource id to the slot's PRAM, byte vendorUse2, and the
+| id of the card's list of resolutions to vendorUse3, for PrimaryInit at
+| the next start. The card writes the list id in the driver's last word.
+|
 | Build: m68k-linux-gnu-as -m68020 --register-prefix-optional
 |        then objcopy -O binary; see nubus-lemufb-drvr.sh.
 
@@ -38,7 +48,10 @@
 	.set	csCode, 26
 	.set	csParam, 28
 	.set	dCtlStorage, 20		| device control entry
+	.set	dCtlRefNum, 24
 	.set	dCtlSlot, 40
+	.set	dCtlSlotId, 41
+	.set	dCtlExtDev, 50
 
 	.set	JIODone, 0x08FC		| low memory
 	.set	MMU32Bit, 0x0CB2
@@ -48,6 +61,25 @@
 	.set	GAMMA, SQSIZE		| then a linear gamma table
 	.set	STORAGE, GAMMA + 12 + 256
 	.set	cscGetGamma, 8
+	.set	cscSwitchMode, 10
+	.set	cscSavePref, 16		| cscSavePreferredConfiguration
+	.set	csData, 2		| VDSwitchInfoRec
+
+	.set	spResult, 0		| SpBlock
+	.set	spsPointer, 4
+	.set	spParamData, 24
+	.set	spIOReserved, 36
+	.set	spRefNum, 38
+	.set	spSlot, 49
+	.set	spID, 50
+	.set	spExtDev, 51
+	.set	SPSIZE, 56
+	.set	sInsertSRTRec, 0x0A
+	.set	sReadPRAMRec, 0x11
+	.set	sPutPRAMRec, 0x12
+	.set	sDeleteSRTRec, 0x31
+	.set	vendorUse2, 3		| SPRAMRecord
+	.set	vendorUse3, 4
 
 	.set	sIQType, 6
 	.set	true32b, 1
@@ -131,7 +163,10 @@ open:
 	bne.s	open_fail
 	movea.l	8(sp),a0
 	movea.l	12(sp),a1
-	moveq	#CALL_OPEN,d0
+	moveq	#0,d0
+	move.b	dCtlSlotId(a1),d0	| the video sResource, in bits 16-23
+	swap	d0
+	addq.l	#CALL_OPEN,d0
 	bsr.w	callcard
 open_done:
 	movem.l	(sp)+,d1-d2/a0-a2
@@ -148,12 +183,21 @@ prime:
 | Control and Status: the card does the call
 ctl:
 	moveq	#CALL_CONTROL,d0
-	bra.s	call
+	bsr.w	callcard
+	tst.w	d0
+	bne.s	done_io
+	cmpi.w	#cscSwitchMode,csCode(a0)
+	bne.s	1f
+	bsr.w	switchsrt
+	bra.s	done_io
+1:	cmpi.w	#cscSavePref,csCode(a0)
+	bne.s	done_io
+	bsr.w	savepref
+	bra.s	done_io
 stat:
 	cmpi.w	#cscGetGamma,csCode(a0)
-	beq.s	getgamma
+	beq.w	getgamma
 	moveq	#CALL_STATUS,d0
-call:
 	bsr.w	callcard
 done_io:
 	move.w	d0,ioResult(a0)
@@ -161,6 +205,65 @@ done_io:
 	bne.s	1f
 	move.l	JIODone,-(sp)
 1:	rts
+
+| The card switched to the resolution in csData of the VDSwitchInfoRec:
+| put its sResource in the slot resource table in place of the old one.
+| a0 = parameter block, a1 = DCE; keeps all registers.
+switchsrt:
+	movem.l	d0-d1/a0/a2,-(sp)
+	movea.l	csParam(a0),a2
+	move.l	csData(a2),d1		| the new sResource id
+	cmp.b	dCtlSlotId(a1),d1
+	beq.s	1f
+	lea	-SPSIZE(sp),sp
+	movea.l	sp,a0
+	move.b	dCtlSlot(a1),spSlot(a0)
+	move.b	dCtlSlotId(a1),spID(a0)
+	move.b	dCtlExtDev(a1),spExtDev(a0)
+	moveq	#sDeleteSRTRec,d0
+	.word	0xA06E			| _SlotManager
+	movea.l	sp,a0
+	move.b	dCtlSlot(a1),spSlot(a0)
+	move.b	d1,spID(a0)
+	move.b	dCtlExtDev(a1),spExtDev(a0)
+	move.w	dCtlRefNum(a1),spRefNum(a0)
+	clr.w	spIOReserved(a0)
+	clr.l	spsPointer(a0)		| find it in the declaration ROM
+	clr.l	spParamData(a0)		| enabled
+	moveq	#sInsertSRTRec,d0
+	.word	0xA06E			| _SlotManager
+	move.b	d1,dCtlSlotId(a1)
+	lea	SPSIZE(sp),sp
+1:	movem.l	(sp)+,d0-d1/a0/a2
+	rts
+
+| The resolution for the next start: csData of the VDSwitchInfoRec
+| (the card checked it) to the slot's PRAM, byte vendorUse2.
+| a0 = parameter block, a1 = DCE; keeps all registers.
+savepref:
+	movem.l	d0-d2/a0-a2,-(sp)
+	movea.l	csParam(a0),a2
+	move.l	csData(a2),d1		| the sResource id
+	move.b	dCtlSlot(a1),d2
+	lea	-SPSIZE-8(sp),sp	| an SpBlock, then the SPRAMRecord
+	lea	SPSIZE(sp),a2
+	movea.l	sp,a0
+	move.l	a2,spResult(a0)		| SReadPRAMRec: the buffer
+	move.b	d2,spSlot(a0)
+	moveq	#sReadPRAMRec,d0
+	.word	0xA06E			| _SlotManager
+	tst.w	d0
+	bne.s	1f
+	move.b	d1,vendorUse2(a2)
+	move.b	listid+1(pc),vendorUse3(a2)
+	movea.l	sp,a0
+	move.l	a2,spsPointer(a0)	| SPutPRAMRec: the new record
+	move.b	d2,spSlot(a0)
+	moveq	#sPutPRAMRec,d0
+	.word	0xA06E			| _SlotManager
+1:	lea	SPSIZE+8(sp),sp
+	movem.l	(sp)+,d0-d2/a0-a2
+	rts
 
 | GetGamma: the table in the storage
 getgamma:
@@ -171,7 +274,7 @@ getgamma:
 	move.l	d0,(a2)
 	movea.l	(sp)+,a2
 	moveq	#0,d0
-	bra.s	done_io
+	bra.w	done_io
 
 | Close: close the card, remove the interrupt handler
 close:
@@ -212,3 +315,6 @@ vblint:
 	jsr	(a0)
 	moveq	#1,d0
 2:	rts
+
+	.balign	2
+listid:	.word	0			| the card writes the list id here
