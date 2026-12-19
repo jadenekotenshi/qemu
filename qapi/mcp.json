@@ -840,7 +840,9 @@
 # @mouse-move:
 #     Move the mouse pointer to @x, @y, or by @dx, @dy.  Works with
 #     relative mice: see @method.  Give either @x and @y, or @dx and
-#     @dy.
+#     @dy.  With an absolute mouse and a button held, the pointer goes
+#     in a straight line, 16 px each 16 ms, and rests 100 ms there, as
+#     guests that follow a drag or a menu need.
 #
 # @x: target x in framebuffer pixels
 #
@@ -974,6 +976,8 @@
 ##
 # @mouse-drag:
 #     Press a button at @from, move to @to in paced steps, release.
+#     With an absolute mouse the steps are 16 px each 16 ms, then a
+#     rest of 100 ms: a guest may take one jump for no drag at all.
 #
 # @from: start point
 #

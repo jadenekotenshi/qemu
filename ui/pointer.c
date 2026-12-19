@@ -124,6 +124,8 @@
 #define POINTER_PROBES          4       /* closed loop: steps sent again */
 #define POINTER_HOT_HOMINGS     2       /* closed loop: homings in one move */
 #define POINTER_GLIDE_TICK_MS   16      /* natural: time between moves */
+#define POINTER_ABS_DRAG_PX     16      /* absolute, a button held: px a step */
+#define POINTER_ABS_DRAG_REST_MS 100    /* ... and a rest at the end */
 /*
  * ... in the open loop: 4 or 2 moves each frame of a 30 fps video, so
  * the pointer goes as far in each frame and does not judder
@@ -1103,6 +1105,7 @@ static bool coroutine_fn pointer_co_absolute(QemuPointer *p,
                                              Error **errp)
 {
     QemuInputBatch *b = qemu_input_batch_new(p->con);
+    bool rest = false;
 
     /* natural: glide from where it is; from nowhere known, it jumps */
     if (o->natural && pointer_valid(p, w, h) && (p->x != x || p->y != y)) {
@@ -1121,8 +1124,30 @@ static bool coroutine_fn pointer_co_absolute(QemuPointer *p,
             }
             qemu_input_batch_delay(b, POINTER_GLIDE_TICK_MS);
         }
+    } else if (o->dragging && pointer_valid(p, w, h) &&
+               (p->x != x || p->y != y)) {
+        /*
+         * direct, with a button held: a straight line, a step each tick,
+         * then a rest. A guest that follows the pointer while a button is
+         * down may take one jump for no move at all: olvwm under MachTen
+         * moves no window, Mac OS opens no submenu
+         */
+        int n = DIV_ROUND_UP(MAX(abs(x - p->x), abs(y - p->y)),
+                             POINTER_ABS_DRAG_PX);
+        int i;
+
+        for (i = 1; i < n; i++) {
+            pointer_add_abs(b, p->x + (x - p->x) * i / n,
+                            p->y + (y - p->y) * i / n, w, h);
+            res->steps++;
+            qemu_input_batch_delay(b, POINTER_GLIDE_TICK_MS);
+        }
+        rest = true;
     }
     pointer_add_abs(b, x, y, w, h);
+    if (rest) {
+        qemu_input_batch_delay(b, POINTER_ABS_DRAG_REST_MS);
+    }
     if (!qemu_input_co_run(ctx, b, errp)) {
         p->known = false;
         return false;
