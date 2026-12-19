@@ -2492,13 +2492,14 @@ static char *uart_gets(QTestState *qts)
 
 /*
  * Be the shell for one serial-run: echo the line it types, then print
- * @answer, in which each "@" stands for the start of the end marker.
+ * @answer, in which each @mark stands for the start of the end marker.
  * Returns the line.
  */
-static char *shell_answer(QTestState *qts, const char *answer)
+static char *shell_answer_mark(QTestState *qts, const char *answer,
+                               char mark)
 {
     char *line = uart_gets(qts);
-    const char *m = strstr(line, "echo __lemu");
+    const char *m = g_strrstr(line, "echo __lemu");
     g_autoptr(GString) out = g_string_new(NULL);
     g_autofree char *marker = NULL;
     const char *p;
@@ -2508,7 +2509,7 @@ static char *shell_answer(QTestState *qts, const char *answer)
         marker = g_strndup(m, strchr(m, '$') - m);
     }
     for (p = answer; *p; p++) {
-        if (*p == '@') {
+        if (*p == mark) {
             g_assert(marker);
             g_string_append(out, marker);
         } else {
@@ -2517,6 +2518,12 @@ static char *shell_answer(QTestState *qts, const char *answer)
     }
     uart_puts(qts, out->str);
     return line;
+}
+
+/* The same, with "@" for the end marker */
+static char *shell_answer(QTestState *qts, const char *answer)
+{
+    return shell_answer_mark(qts, answer, '@');
 }
 
 /* serial-run with @args, the shell answering @answer; the line to @line */
@@ -2755,6 +2762,85 @@ static void test_serial_run(void)
     g_assert(qdict_haskey(rsp, "error"));
     qobject_unref(rsp);
     g_assert(!(qtest_inb(qts, COM1 + UART_LSR) & UART_LSR_DR));
+
+    qtest_quit(qts);
+}
+
+/*
+ * A command with '#' or '@': serial-run first types a line that shows
+ * what the tty does with them.  Old Unix takes them as the erase and kill
+ * keys, and a '\' before one makes it an ordinary character.  In the
+ * answers "%" stands for the end marker.
+ */
+static QDict *run_tty(QTestState *qts, const char *args, const char *probe,
+                      const char *answer, char **line)
+{
+    char *typed;
+
+    qtest_qmp_send(qts, "{'execute': 'serial-run', 'arguments': %p}",
+                   qobject_from_json(args, &error_abort));
+    typed = shell_answer_mark(qts, probe, '%');
+    g_assert(g_str_has_prefix(typed, "echo __lemuk_@echo __lemue_"));
+    g_free(typed);
+    if (answer) {
+        *line = shell_answer_mark(qts, answer, '%');
+    }
+    return wait_reply(qts);
+}
+
+static void test_serial_run_tty(void)
+{
+    QTestState *qts = serial_init();
+    QDict *rsp, *ret;
+    char *line;
+
+    /* a modern tty: the command goes as it is */
+    rsp = run_tty(qts, "{'command': \"grep -c '^#' f; echo u@h\"}",
+                  "__lemuk_@echo __lemue_\\#\\@ echo __lemuf_x#y__\r\n"
+                  "%0__\r\n$ ", "3\r\nu@h\r\n%0__\r\n$ ", &line);
+    g_assert(g_str_has_prefix(line, "grep -c '^#' f; echo u@h; echo __lemu"));
+    g_free(line);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert_cmpint(qdict_get_int(ret, "exit-status"), ==, 0);
+    g_assert(!strstr(qdict_get_str(ret, "summary"), "the tty takes"));
+    g_assert(g_str_has_suffix(qdict_get_str(ret, "summary"), ":\n3\nu@h"));
+    qobject_unref(rsp);
+
+    /* System V's own keys: a '\' before each, also after the user's '\' */
+    rsp = run_tty(qts, "{'command': \"echo u@h 'a\\\\#b'\"}",
+                  "__lemue_#@ echo __lemuf_y__\r\n%0__\r\n$ ",
+                  "u@h a\\#b\r\n%0__\r\n$ ", &line);
+    g_assert(g_str_has_prefix(line, "echo u\\@h 'a\\\\#b'; echo __lemu"));
+    g_free(line);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(strstr(qdict_get_str(ret, "summary"),
+                    "the tty takes # and @ as its erase and kill keys"));
+    qobject_unref(rsp);
+
+    /* only '#' is special: '@' stays as it is */
+    rsp = run_tty(qts, "{'command': 'echo a#b c@d'}",
+                  "__lemuk_@echo __lemue_#\\@ echo __lemuf_y__\r\n"
+                  "%0__\r\n$ ", "a#b c@d\r\n%0__\r\n$ ", &line);
+    g_assert(g_str_has_prefix(line, "echo a\\#b c@d; echo __lemu"));
+    g_free(line);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(strstr(qdict_get_str(ret, "summary"), "# as its erase key"));
+    qobject_unref(rsp);
+
+    /* the '\' does not help: the command is not typed at all */
+    rsp = run_tty(qts, "{'command': 'echo a#b'}",
+                  "__lemuf_y__\r\n%0__\r\n$ ", NULL, NULL);
+    g_assert(strstr(qdict_get_str(qdict_get_qdict(rsp, "error"), "desc"),
+                    "stty erase"));
+    qobject_unref(rsp);
+    g_assert(!(qtest_inb(qts, COM1 + UART_LSR) & UART_LSR_DR));
+
+    /* not a Unix shell: no test line */
+    rsp = run(qts, "{'command': 'x #1', 'shell': 'none', 'prompt': '^ok $'}",
+              "ok ", &line);
+    g_assert_cmpstr(line, ==, "x #1");
+    g_free(line);
+    qobject_unref(rsp);
 
     qtest_quit(qts);
 }
@@ -7497,6 +7583,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/serial/expect", test_serial_expect);
     qtest_add_func("/mcp/serial/run", test_serial_run);
     qtest_add_func("/mcp/serial/run-cancel", test_serial_run_cancel);
+    qtest_add_func("/mcp/serial/run-tty", test_serial_run_tty);
     qtest_add_func("/mcp/serial/telnet", test_serial_telnet);
     qtest_add_func("/mcp/steps", test_steps);
     qtest_add_func("/mcp/media/disc", test_media_disc);

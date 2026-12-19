@@ -43,6 +43,14 @@
 #define SERIAL_CONNECT_MS   15000
 #define SERIAL_GREET_MS     3000    /* for the telnet server's greeting */
 
+/*
+ * The line serial-run types first for a command with '#' or '@', to see
+ * what the tty does with them (see mcp_serial_run_probe).  As typed:
+ *   echo __lemuk_@echo __lemue_\\#\\@ echo __lemuf_x#y__
+ */
+#define SERIAL_TTY_PROBE \
+    "echo __lemuk_@echo __lemue_\\\\#\\\\@ echo __lemuf_x#y__"
+
 typedef struct McpSerialPort {
     CharFrontend *fe;           /* the device's end; NULL for telnet */
     McpTelnet *telnet;          /* a session serial-connect opened */
@@ -892,6 +900,136 @@ static GString *mcp_serial_run_line(const char *command, McpShell shell,
     return line;
 }
 
+/* The end marker for run @id: as typed, and the pattern for its output */
+static void mcp_serial_run_marker(unsigned id, McpShell shell, char **echo,
+                                  char **pattern)
+{
+    *echo = g_strdup_printf("__lemu%u_%s__", id,
+                            shell == MCP_SHELL_CSH ? "${status}" : "$?");
+    /* or what the other kind of shell makes of it */
+    *pattern = g_strdup_printf("__lemu%u_(?:([0-9]+)__|%s(?=\\n))", id,
+                               shell == MCP_SHELL_CSH ? "__" : "[01]");
+}
+
+/*
+ * What the tty does with '#' and '@'.  Old Unix (System V, Version 7,
+ * HP-UX, ...) takes them as the erase and kill keys until stty changes
+ * them, and a '\' typed just before one makes it an ordinary character.
+ */
+typedef struct McpSerialTty {
+    bool erase;                 /* '#' erases the character before it */
+    bool kill;                  /* '@' erases the line before it */
+    bool broken;                /* and a '\' before them does not help */
+} McpSerialTty;
+
+/*
+ * Find out from the output of SERIAL_TTY_PROBE.  The '@' after
+ * "__lemuk_" kills what comes before it, the "#" in "x#y" erases the
+ * "x", and "\#", "\@" show whether the escape works:
+ *   neither:  __lemuk_@echo __lemue_\#\@ echo __lemuf_x#y__
+ *   kill:     __lemue_\#@ echo __lemuf_x#y__
+ *   erase:    __lemuk_@echo __lemue_#\@ echo __lemuf_y__
+ *   both:     __lemue_#@ echo __lemuf_y__
+ * If the escape does not work, the "\#" loses its '\', or the "\@" kills
+ * the line again and leaves only the last echo, which does no harm.
+ */
+static McpSerialTty mcp_serial_tty_parse(const char *out)
+{
+    McpSerialTty tty = { 0 };
+    const char *e = strstr(out, "__lemue_");
+    const char *f = strstr(out, "__lemuf_");
+    g_autofree char *want = NULL;
+
+    tty.kill = !strstr(out, "__lemuk_@echo");
+    if (!e || !f) {
+        /* the escaped '@' killed the line again, or worse */
+        tty.broken = true;
+        return tty;
+    }
+    tty.erase = g_str_has_prefix(f + 8, "y__");
+    want = g_strdup_printf("%s%s ", tty.erase ? "#" : "\\#",
+                           tty.kill ? "@" : "\\@");
+    tty.broken = !g_str_has_prefix(e + 8, want) ||
+                 (!tty.erase && !g_str_has_prefix(f + 8, "x#y__"));
+    return tty;
+}
+
+/* @command with a '\' before each '#' and '@' that @tty would eat */
+static char *mcp_serial_tty_escape(const char *command, McpSerialTty tty)
+{
+    GString *s = g_string_new(NULL);
+    const char *p;
+
+    for (p = command; *p; p++) {
+        if ((*p == '#' && tty.erase) || (*p == '@' && tty.kill)) {
+            g_string_append_c(s, '\\');
+        }
+        g_string_append_c(s, *p);
+    }
+    return g_string_free(s, false);
+}
+
+static bool mcp_serial_run_found(McpSerialScan *s, void *opaque);
+static void mcp_serial_run_pending(McpSerialPort *port, const char *pattern,
+                                   uint64_t from);
+static void coroutine_fn mcp_serial_quiet(McpSerialPort *port,
+                                          QemuInputCtx *ctx, int64_t deadline);
+
+/*
+ * Type SERIAL_TTY_PROBE as run @id and see what the tty does with '#'
+ * and '@'.  The port must be ours (port->running).
+ */
+static bool coroutine_fn mcp_serial_run_probe(McpSerialPort *port,
+                                              QemuInputCtx *ctx,
+                                              McpShell shell, unsigned id,
+                                              int64_t deadline,
+                                              int64_t char_delay_ms,
+                                              McpSerialTty *tty,
+                                              Error **errp)
+{
+    g_autofree char *echo = NULL;
+    g_autofree char *pattern = NULL;
+    g_autofree char *out = NULL;
+    g_autoptr(GRegex) end = NULL;
+    g_autoptr(GString) line = NULL;
+    McpSerialRun r = { 0 };
+    McpSerialScan s;
+    uint64_t first, from;
+    bool done;
+
+    mcp_serial_run_marker(id, shell, &echo, &pattern);
+    end = g_regex_new(pattern, G_REGEX_MULTILINE, 0, NULL);
+    line = mcp_serial_run_line(SERIAL_TTY_PROBE, shell, echo);
+    r.shell = shell;
+    r.end = end;
+    r.echo = echo;
+    r.head = "echo __l";
+    qemu_chr_tap_range(port->tap, &first, &from);
+    if (!mcp_serial_send(port, ctx, line, char_delay_ms, true, errp)) {
+        return false;
+    }
+    mcp_serial_scan_init(&s);
+    done = mcp_serial_wait(port, ctx, from, deadline, &s,
+                           mcp_serial_run_found, &r);
+    if (done) {
+        out = g_strndup(s.text->str + r.out, r.ms - r.out);
+    }
+    mcp_serial_scan_free(&s);
+    g_free(r.status);
+    if (!done) {
+        mcp_serial_run_pending(port, pattern, from);
+        error_setg(errp, ctx->cancelled ? "cancelled" :
+                   "the command has # or @, which old Unix ttys take as "
+                   "the erase and kill keys, and the shell did not answer "
+                   "the line typed to test that; the command was not "
+                   "typed");
+        return false;
+    }
+    *tty = mcp_serial_tty_parse(out);
+    mcp_serial_quiet(port, ctx, deadline);
+    return true;
+}
+
 /* Lines in @s, after a newline at the very end was taken off */
 static int64_t mcp_serial_run_lines(GString *s)
 {
@@ -1092,6 +1230,8 @@ McpSerialRunResult *coroutine_fn qmp_serial_run(const char *port_name,
     g_autofree char *pattern = NULL;
     g_autofree char *head = NULL;
     g_autofree char *prompt_line = NULL;
+    g_autofree char *typed = NULL;
+    McpSerialTty tty = { 0 };
     McpSerialRun r = { 0 };
     McpSerialScan s;
     McpSerialRunResult *res;
@@ -1118,11 +1258,7 @@ McpSerialRunResult *coroutine_fn qmp_serial_run(const char *port_name,
         }
         pattern = g_strdup(prompt);
     } else {
-        echo = g_strdup_printf("__lemu%u_%s__", id,
-                               shell == MCP_SHELL_CSH ? "${status}" : "$?");
-        /* or what the other kind of shell makes of it */
-        pattern = g_strdup_printf("__lemu%u_(?:([0-9]+)__|%s(?=\\n))", id,
-                                  shell == MCP_SHELL_CSH ? "__" : "[01]");
+        mcp_serial_run_marker(id, shell, &echo, &pattern);
     }
     end = g_regex_new(pattern, G_REGEX_MULTILINE, 0, &gerr);
     if (!end) {
@@ -1143,6 +1279,31 @@ McpSerialRunResult *coroutine_fn qmp_serial_run(const char *port_name,
     start_ms = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
     if (!mcp_serial_run_turn(port, ctx, start_ms + timeout_ms, errp)) {
         return NULL;
+    }
+    if (shell != MCP_SHELL_NONE && strpbrk(command, "#@")) {
+        if (!mcp_serial_run_probe(port, ctx, shell, ++run_seq,
+                                  start_ms + timeout_ms,
+                                  has_char_delay_ms ?
+                                  MAX(char_delay_ms, 0) : 0, &tty, errp)) {
+            port->running = false;
+            return NULL;
+        }
+        if (tty.broken) {
+            port->running = false;
+            error_setg(errp, "the tty on %s takes # as its erase key or @ "
+                       "as its kill key (old Unix does until stty changes "
+                       "them), and a \\ before them does not help, so the "
+                       "shell would get another command; it was not typed. "
+                       "Run stty erase '^h' kill '^u' first",
+                       qemu_chr_tap_name(port->tap));
+            return NULL;
+        }
+        if (tty.erase || tty.kill) {
+            typed = mcp_serial_tty_escape(command, tty);
+            g_string_free(line, true);
+            line = mcp_serial_run_line(typed, shell, echo);
+            command = typed;
+        }
     }
     head = g_strndup(command + strspn(command, " \t"), 8);
     r.shell = shell;
@@ -1270,6 +1431,14 @@ McpSerialRunResult *coroutine_fn qmp_serial_run(const char *port_name,
     if (s.start > from) {
         g_string_append_printf(sum, "; the first %" PRIu64 " bytes are "
                                "lost, more than 1 MB came", s.start - from);
+    }
+    if (tty.erase || tty.kill) {
+        g_string_append_printf(sum, "; the tty takes %s (stty), so lemu "
+                               "typed a \\ before each",
+                               tty.erase && tty.kill
+                               ? "# and @ as its erase and kill keys"
+                               : tty.erase ? "# as its erase key"
+                               : "@ as its kill key");
     }
     if (!done && !closed) {
         g_string_append_printf(sum, "; wait for the end with serial-expect "
