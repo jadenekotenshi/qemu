@@ -23,6 +23,15 @@ config NEXTCUBE
     select ADB
     select OR_IRQ
 
+config LISA
+    bool
+    default y
+    depends on M68K
+    select VIA6522
+    select M6502
+    select ESCC
+    select FRAMEBUFFER
+
 config Q800
     bool
     default y

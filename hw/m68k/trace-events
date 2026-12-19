@@ -1,0 +1,6 @@
+# See docs/devel/tracing.rst for syntax documentation.
+
+# lisa.c
+lisa_mmu_write(int ctx, int seg, const char *reg, uint16_t val) "context %d segment %d %s 0x%04x"
+lisa_strobe(int n, bool on) "strobe %d %d"
+lisa_irq(int level, int fdir, int vint, int par, int kbd) "level %d (fdir %d vint %d parallel %d keyboard %d)"

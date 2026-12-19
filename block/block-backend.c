@@ -2338,6 +2338,52 @@ int coroutine_fn blk_co_get_cd_toc(BlockBackend *blk, BlockCdToc *toc)
     return bdrv_co_get_cd_toc(bs, toc);
 }
 
+int coroutine_fn blk_co_sector_tag_size(BlockBackend *blk)
+{
+    BlockDriverState *bs = blk_bs(blk);
+    IO_CODE();
+    assert_bdrv_graph_readable();
+
+    if (!bs || !bdrv_co_is_inserted(bs)) {
+        return -ENOMEDIUM;
+    }
+
+    return bdrv_co_get_sector_tag_size(bs);
+}
+
+int coroutine_fn blk_co_pread_sector_tag(BlockBackend *blk, int64_t sector,
+                                         uint8_t *tag,
+                                         BlockSectorTagFormat format)
+{
+    BlockDriverState *bs = blk_bs(blk);
+    IO_CODE();
+    assert_bdrv_graph_readable();
+
+    if (!bs || !bdrv_co_is_inserted(bs)) {
+        return -ENOMEDIUM;
+    }
+
+    return bdrv_co_rw_sector_tag(bs, sector, tag, format, false);
+}
+
+int coroutine_fn blk_co_pwrite_sector_tag(BlockBackend *blk, int64_t sector,
+                                          const uint8_t *tag,
+                                          BlockSectorTagFormat format)
+{
+    BlockDriverState *bs = blk_bs(blk);
+    IO_CODE();
+    assert_bdrv_graph_readable();
+
+    if (!bs || !bdrv_co_is_inserted(bs)) {
+        return -ENOMEDIUM;
+    }
+    if (!blk_is_writable(blk)) {
+        return -EPERM;
+    }
+
+    return bdrv_co_rw_sector_tag(bs, sector, (uint8_t *)tag, format, true);
+}
+
 bool coroutine_fn blk_co_is_available(BlockBackend *blk)
 {
     IO_CODE();

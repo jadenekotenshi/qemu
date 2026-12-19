@@ -73,4 +73,13 @@ read 4096/4096 bytes at offset 4096
 4 KiB, X ops; XX:XX:XX.X (XXX YYY/sec and XXX ops/sec)
 wrote 512/512 bytes at offset 0
 512 bytes, X ops; XX:XX:XX.X (XXX YYY/sec and XXX ops/sec)
+== Apple media types ==
+Formatting 'TEST_DIR/t.IMGFMT.conv', fmt=IMGFMT size=9961472
+    media type: 691
+Formatting 'TEST_DIR/t.IMGFMT.conv', fmt=IMGFMT size=4980736
+    media type: 690
+Formatting 'TEST_DIR/t.IMGFMT.conv', fmt=IMGFMT size=409600
+    media type: 184
+Formatting 'TEST_DIR/t.IMGFMT.conv', fmt=IMGFMT size=1048576
+qemu-img: TEST_DIR/t.IMGFMT.conv: An apple-profile image has 9728 or 19456 sectors of 512 bytes
 *** done

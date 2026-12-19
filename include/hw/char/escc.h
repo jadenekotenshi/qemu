@@ -1,3 +1,9 @@
+/*
+ * QEMU ESCC (Z8030/Z8530/Z85C30/SCC/ESCC) serial port emulation
+ *
+ * Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
+ */
+
 #ifndef HW_ESCC_H
 #define HW_ESCC_H
 
@@ -45,6 +51,7 @@ typedef struct ESCCChannelState {
     DECLARE_BITMAP(sunkbd_down, ESCC_SUNKBD_KEYS);
     uint8_t sunkbd_count[128];
     int disabled;
+    bool vector_readback;   /* WR2 shared, read back as on a real SCC */
     int clock;
     uint32_t vmstate_dummy;
     ESCCChnID chn; /* this channel, A (base+4) or B (base+0) */
@@ -72,6 +79,7 @@ struct ESCCState {
     struct ESCCChannelState chn[2];
     uint32_t it_shift;
     bool bit_swap;
+    bool vector_readback;
     MemoryRegion mmio;
     uint32_t disabled;
     uint32_t frequency;

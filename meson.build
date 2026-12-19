@@ -1744,13 +1744,16 @@ if liblzfse.found() and not cc.links('''
   endif
 endif
 
-# libaaruformat: the system library if it is new enough (it has aaruf_flush), or
-# the bundled CMake subproject, built as a static library.
+# libaaruformat: the system library if it is new enough (it has aaruf_flush and
+# the Widget's sector tags, 1.0.0-beta4.3), or the bundled CMake subproject, built
+# as a static library.
 aaruformat = not_found
 if get_option('aaruformat').enabled() or (get_option('aaruformat').auto() and have_block)
   aaruformat = dependency('libaaruformat', required: false)
-  if aaruformat.found() and not cc.has_function('aaruf_flush', prefix: '#include <aaruformat.h>',
-                                                dependencies: aaruformat)
+  if aaruformat.found() and (not cc.has_function('aaruf_flush', prefix: '#include <aaruformat.h>',
+                                                 dependencies: aaruformat) or
+                             not cc.has_header_symbol('aaruformat.h', 'kSectorTagAppleWidget',
+                                                      dependencies: aaruformat))
     aaruformat = not_found
   endif
   if not aaruformat.found() and (get_option('wrap_mode') != 'nodownload' or
@@ -3706,6 +3709,7 @@ if have_system
     'hw/input',
     'hw/intc',
     'hw/isa',
+    'hw/m68k',
     'hw/mem',
     'hw/mips',
     'hw/misc',

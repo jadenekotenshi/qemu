@@ -3,6 +3,7 @@
  *
  * Copyright (c) 2003-2008 Fabrice Bellard
  * Copyright (c) 2009-2015 Red Hat Inc
+ * Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
  *
  * Authors:
  *  Juan Quintela <quintela@redhat.com>
@@ -471,7 +472,12 @@ static const VMStateInfo vmstate_info_capability = {
  */
 static bool vmstate_target_page_bits_needed(void *opaque)
 {
-    return qemu_target_page_bits() > migration_legacy_page_bits();
+    /*
+     * Also when the page is smaller: m68k's default is 4K, but the Apple
+     * Lisa asks for 512-byte pages.  The targets whose default is their
+     * smallest page are not affected.
+     */
+    return qemu_target_page_bits() != migration_legacy_page_bits();
 }
 
 static const VMStateDescription vmstate_target_page_bits = {

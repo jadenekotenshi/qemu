@@ -23,6 +23,15 @@
 
 #include "aaruformat-lib.h"
 
+_Static_assert(AARU_LIB_GENERIC_HDD == GENERIC_HDD &&
+               AARU_LIB_APPLE_SONY_SS == AppleSonySS &&
+               AARU_LIB_APPLE_SONY_DS == AppleSonyDS &&
+               AARU_LIB_APPLE_FILEWARE == AppleFileWare &&
+               AARU_LIB_APPLE_PROFILE == AppleProfile &&
+               AARU_LIB_APPLE_WIDGET == AppleWidget &&
+               AARU_LIB_PRIAM_DATATOWER == PriamDataTower,
+               "AaruFormat MediaType numbers");
+
 size_t aaru_lib_probe_size(void)
 {
     return sizeof(AaruHeader);
@@ -185,6 +194,105 @@ int aaru_lib_read_subchannel(AaruLib *img, uint64_t lba, uint8_t *buf)
     }
 
     return AARU_LIB_OK;
+}
+
+uint32_t aaru_lib_sector_tag_size(uint32_t media_type)
+{
+    switch (media_type) {
+    case AppleSonySS:
+    case AppleSonyDS:
+    case AppleFileWare:
+        return 12;
+    case AppleProfile:
+    case AppleWidget:
+        return 20;
+    case PriamDataTower:
+        return 24;
+    default:
+        return 0;
+    }
+}
+
+/*
+ * The tag type the image keeps for its media: the library converts a tag
+ * asked for in another type, and a Widget's 20-byte headers are laid out
+ * unlike a ProFile's 20-byte tags, so the type follows the media, not the
+ * size.
+ */
+static int32_t sector_tag_type(AaruLib *img, uint32_t length, int format)
+{
+    const aaruformat_context *ctx = (const aaruformat_context *)img;
+    static const struct {
+        int32_t type;
+        uint32_t size;
+    } formats[] = {
+        [AARU_LIB_TAG_SONY] = { kSectorTagAppleSony, 12 },
+        [AARU_LIB_TAG_PROFILE] = { kSectorTagAppleProfile, 20 },
+        [AARU_LIB_TAG_WIDGET] = { kSectorTagAppleWidget, 20 },
+        [AARU_LIB_TAG_PRIAM] = { kSectorTagPriamDataTower, 24 },
+    };
+
+    if (!aaru_lib_sector_tag_size(ctx->image_info.MediaType)) {
+        return -1;
+    }
+    if (format != AARU_LIB_TAG_NATIVE) {
+        if (format < AARU_LIB_TAG_SONY || format > AARU_LIB_TAG_PRIAM ||
+            length != formats[format].size) {
+            return -1;
+        }
+        return formats[format].type;
+    }
+    if (length != aaru_lib_sector_tag_size(ctx->image_info.MediaType)) {
+        return -1;
+    }
+
+    switch (ctx->image_info.MediaType) {
+    case AppleSonySS:
+    case AppleSonyDS:
+    case AppleFileWare:
+        return kSectorTagAppleSony;
+    case AppleProfile:
+        return kSectorTagAppleProfile;
+    case AppleWidget:
+        return kSectorTagAppleWidget;
+    case PriamDataTower:
+        return kSectorTagPriamDataTower;
+    default:
+        return -1;
+    }
+}
+
+int aaru_lib_read_sector_tag(AaruLib *img, uint64_t lba, uint8_t *buf,
+                             uint32_t length, int format)
+{
+    int32_t type = sector_tag_type(img, length, format);
+    uint32_t got = length;
+    int32_t ret;
+
+    if (type < 0) {
+        return AARU_LIB_ERROR;
+    }
+
+    ret = aaruf_read_sector_tag(img, lba, false, buf, &got, type);
+    if (ret == AARUF_ERROR_SECTOR_TAG_NOT_PRESENT) {
+        /* No tag written yet anywhere on the image */
+        return AARU_LIB_NOT_DUMPED;
+    }
+    return ret == AARUF_STATUS_OK && got == length ? AARU_LIB_OK :
+                                                     AARU_LIB_ERROR;
+}
+
+int aaru_lib_write_sector_tag(AaruLib *img, uint64_t lba, const uint8_t *buf,
+                              uint32_t length, int format)
+{
+    int32_t type = sector_tag_type(img, length, format);
+
+    if (type < 0) {
+        return AARU_LIB_ERROR;
+    }
+
+    return aaruf_write_sector_tag(img, lba, false, buf, length, type) < 0 ?
+           AARU_LIB_ERROR : AARU_LIB_OK;
 }
 
 int aaru_lib_write_sector(AaruLib *img, uint64_t lba, const uint8_t *buf,

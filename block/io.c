@@ -2386,6 +2386,49 @@ int coroutine_fn bdrv_co_read_cd_raw(BlockDriverState *bs, int64_t lba,
     return -ENOTSUP;
 }
 
+/*
+ * Sector tags (Apple disks): the driver of the image answers, through any
+ * filters above it. -ENOTSUP when the image keeps no tags.
+ */
+int coroutine_fn bdrv_co_get_sector_tag_size(BlockDriverState *bs)
+{
+    IO_CODE();
+    assert_bdrv_graph_readable();
+
+    while (bs && bs->drv) {
+        if (bs->drv->bdrv_get_sector_tag_size) {
+            return bs->drv->bdrv_get_sector_tag_size(bs);
+        }
+        bs = bdrv_filter_bs(bs);
+    }
+
+    return -ENOTSUP;
+}
+
+int coroutine_fn bdrv_co_rw_sector_tag(BlockDriverState *bs, int64_t sector,
+                                       uint8_t *tag,
+                                       BlockSectorTagFormat format,
+                                       bool write)
+{
+    IO_CODE();
+    assert_bdrv_graph_readable();
+
+    while (bs && bs->drv) {
+        if (bs->drv->bdrv_co_rw_sector_tag) {
+            int ret;
+
+            bdrv_inc_in_flight(bs);
+            ret = bs->drv->bdrv_co_rw_sector_tag(bs, sector, tag, format,
+                                                 write);
+            bdrv_dec_in_flight(bs);
+            return ret;
+        }
+        bs = bdrv_filter_bs(bs);
+    }
+
+    return -ENOTSUP;
+}
+
 int coroutine_fn bdrv_co_pwrite_zeroes(BdrvChild *child, int64_t offset,
                                        int64_t bytes, BdrvRequestFlags flags)
 {

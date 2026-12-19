@@ -2,6 +2,7 @@
  * QEMU System Emulator
  *
  * Copyright (c) 2003-2008 Fabrice Bellard
+ * Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -47,6 +48,12 @@
 static bool icount_sleep = true;
 /* Arbitrarily pick 1MIPS as the minimum allowable speed.  */
 #define MAX_ICOUNT_SHIFT 10
+/*
+ * A fixed shift may go one lower: 2^11 ns per instruction, about 0.5 MIPS,
+ * as fast as a 5 MHz 68000 such as the Apple Lisa's, whose ROMs time the
+ * hardware with loops of instructions.  shift=auto keeps to 1 MIPS.
+ */
+#define MAX_ICOUNT_FIXED_SHIFT 11
 
 bool icount_align_option;
 
@@ -151,6 +158,30 @@ int64_t icount_get(void)
     } while (seqlock_read_retry(&timers_state.vm_clock_seqlock, start));
 
     return icount;
+}
+
+static bool icount_wait_states;
+
+void icount_enable_wait_states(void)
+{
+    icount_wait_states = true;
+}
+
+void icount_add_wait(int64_t ns)
+{
+    if (!icount_wait_states || !icount_enabled() || ns <= 0) {
+        return;
+    }
+    seqlock_write_lock(&timers_state.vm_clock_seqlock,
+                       &timers_state.vm_clock_lock);
+    qatomic_set(&timers_state.qemu_icount_bias,
+                timers_state.qemu_icount_bias + ns);
+    seqlock_write_unlock(&timers_state.vm_clock_seqlock,
+                         &timers_state.vm_clock_lock);
+    /* the budget was worked out for the time before the wait */
+    if (current_cpu) {
+        cpu_exit(current_cpu);
+    }
 }
 
 int64_t icount_to_ns(int64_t icount)
@@ -533,7 +564,7 @@ bool icount_configure(QemuOpts *opts, Error **errp)
 
     if (strcmp(option, "auto") != 0) {
         if (qemu_strtol(option, NULL, 0, &time_shift) < 0
-            || time_shift < 0 || time_shift > MAX_ICOUNT_SHIFT) {
+            || time_shift < 0 || time_shift > MAX_ICOUNT_FIXED_SHIFT) {
             error_setg(errp, "icount: Invalid shift value");
             return false;
         }

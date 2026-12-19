@@ -2,6 +2,7 @@
  * QEMU System Emulator block driver
  *
  * Copyright (c) 2003 Fabrice Bellard
+ * Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -81,6 +82,21 @@
 typedef struct BlockDriver BlockDriver;
 typedef struct BdrvChild BdrvChild;
 typedef struct BdrvChildClass BdrvChildClass;
+
+/*
+ * The layout of an Apple sector tag, read or written: the media's own
+ * (12-byte Sony tags on a Sony or Twiggy diskette, 20-byte ProFile tags on
+ * a ProFile, 20-byte headers on a Widget, 24-byte tags on a Priam), or
+ * another, which the image converts to and from its own.  A Widget given
+ * the ProFile's commands takes and gives ProFile tags.
+ */
+typedef enum BlockSectorTagFormat {
+    BLOCK_SECTOR_TAG_NATIVE,
+    BLOCK_SECTOR_TAG_SONY,
+    BLOCK_SECTOR_TAG_PROFILE,
+    BLOCK_SECTOR_TAG_WIDGET,
+    BLOCK_SECTOR_TAG_PRIAM,
+} BlockSectorTagFormat;
 
 typedef enum BlockZoneOp {
     BLK_ZO_OPEN,

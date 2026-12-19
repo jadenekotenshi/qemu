@@ -62,8 +62,14 @@ typedef struct AaruLibTrack {
 #define AARU_LIB_NOT_DUMPED  1   /* never written: no data */
 #define AARU_LIB_ERROR       (-1)
 
-/* Media type for hard disks */
-#define AARU_LIB_GENERIC_HDD 2
+/* AaruFormat MediaType numbers of the disks an image can be made as */
+#define AARU_LIB_GENERIC_HDD      2
+#define AARU_LIB_APPLE_SONY_SS    184
+#define AARU_LIB_APPLE_SONY_DS    185
+#define AARU_LIB_APPLE_FILEWARE   186
+#define AARU_LIB_APPLE_PROFILE    690
+#define AARU_LIB_APPLE_WIDGET     691
+#define AARU_LIB_PRIAM_DATATOWER  693
 
 /* True if the header in @buf is an AaruFormat image this library opens */
 bool aaru_lib_probe(const uint8_t *buf, size_t size);
@@ -92,6 +98,26 @@ int aaru_lib_read_sector_long(AaruLib *img, uint64_t lba, uint8_t *buf,
                               uint32_t *length);
 /* 96 bytes; AARU_LIB_ERROR if the image has no subchannel */
 int aaru_lib_read_subchannel(AaruLib *img, uint64_t lba, uint8_t *buf);
+
+/*
+ * Apple disks keep a tag beside each sector's data: its size for the
+ * AaruFormat MediaType @media_type (12 on a Sony or Twiggy diskette, 20 on a
+ * ProFile or Widget, 24 on a Priam), 0 if the media has none. The tag of
+ * @lba, @length bytes, in @format (AARU_LIB_TAG_*: the media's own, or one
+ * the library converts it to and from): AARU_LIB_NOT_DUMPED if the image
+ * has no tags yet.
+ */
+#define AARU_LIB_TAG_NATIVE     0
+#define AARU_LIB_TAG_SONY       1
+#define AARU_LIB_TAG_PROFILE    2
+#define AARU_LIB_TAG_WIDGET     3
+#define AARU_LIB_TAG_PRIAM      4
+
+uint32_t aaru_lib_sector_tag_size(uint32_t media_type);
+int aaru_lib_read_sector_tag(AaruLib *img, uint64_t lba, uint8_t *buf,
+                             uint32_t length, int format);
+int aaru_lib_write_sector_tag(AaruLib *img, uint64_t lba, const uint8_t *buf,
+                              uint32_t length, int format);
 
 int aaru_lib_write_sector(AaruLib *img, uint64_t lba, const uint8_t *buf,
                           uint32_t length);

@@ -3,6 +3,7 @@
  * CPU timers state API
  *
  * Copyright 2020 SUSE LLC
+ * Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
@@ -67,6 +68,18 @@ bool icount_configure(QemuOpts *opts, Error **errp);
 
 /* used by tcg vcpu thread to calc icount budget */
 int64_t icount_round(int64_t count);
+
+/*
+ * Wait states, for a machine that asks for them (the Apple Lisa): no other
+ * machine's timing changes.
+ *
+ * icount_enable_wait_states: called by the machine's init.
+ * icount_add_wait: the CPU waits @ns for a device: move the virtual clock
+ * on by @ns and make the CPU work out its budget again, so the timers that
+ * come due fire on time.  Nothing without icount, or unless enabled.
+ */
+void icount_enable_wait_states(void);
+void icount_add_wait(int64_t ns);
 
 /* if the CPUs are idle, start accounting real time to virtual clock. */
 void icount_start_warp_timer(void);

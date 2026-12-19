@@ -67,6 +67,12 @@ config MAX78000_TRNG
 config MOS6522
     bool
 
+config VIA6522
+    bool
+
+config M6502
+    bool
+
 config MACIO
     bool
     select CUDA

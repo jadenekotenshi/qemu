@@ -1051,6 +1051,18 @@ bool m68k_cpu_translate_for_debug(CPUState *cs, vaddr addr,
     int prot;
     int access_type;
     target_ulong page_size;
+    M68kCPU *cpu = M68K_CPU(cs);
+
+    if (cpu->board_mmu) {
+        int lg_page_size = TARGET_PAGE_BITS;
+
+        if (!cpu->board_mmu(cpu->board_mmu_opaque, addr, MMU_DATA_LOAD,
+                            env->sr & SR_S, true, &phys_addr, &prot,
+                            &lg_page_size)) {
+            return false;
+        }
+        goto success;
+    }
 
     if (m68k_feature(env, M68K_FEATURE_M68030)) {
         if (!m68k_mmu030_get_phys(env, addr, ACCESS_DATA | ACCESS_DEBUG |
@@ -1087,6 +1099,23 @@ success:
 }
 
 /*
+ * Install a memory management unit on the board, see M68kBoardMMUFn.
+ */
+void m68k_cpu_set_board_halt(M68kCPU *cpu, void (*fn)(void *opaque),
+                             void *opaque)
+{
+    cpu->board_halt = fn;
+    cpu->board_halt_opaque = opaque;
+}
+
+void m68k_cpu_set_board_mmu(M68kCPU *cpu, M68kBoardMMUFn fn, void *opaque)
+{
+    cpu->board_mmu = fn;
+    cpu->board_mmu_opaque = opaque;
+    tlb_flush(CPU(cpu));
+}
+
+/*
  * Notify CPU of a pending interrupt.  Prioritization and vectoring should
  * be handled by the interrupt controller.  Real hardware only requests
  * the vector when the interrupt is acknowledged by the CPU.  For
@@ -1097,6 +1126,14 @@ void m68k_set_irq_level(M68kCPU *cpu, int level, uint8_t vector)
     CPUState *cs = CPU(cpu);
     CPUM68KState *env = &cpu->env;
 
+    if (level == 7 && env->pending_level != 7 && m68k_group0_frames(env)) {
+        /*
+         * Level 7 is non-maskable: a 68000 takes it on its rising edge,
+         * even with the mask at 7.  The other CPUs keep QEMU's level
+         * interrupts.
+         */
+        env->nmi_pending = true;
+    }
     env->pending_level = level;
     env->pending_vector = vector;
     if (level) {
@@ -1116,6 +1153,25 @@ bool m68k_cpu_tlb_fill(CPUState *cs, vaddr address, int size,
     int access_type;
     int ret;
     target_ulong page_size;
+    M68kCPU *cpu = M68K_CPU(cs);
+
+    if (cpu->board_mmu) {
+        int lg_page_size = TARGET_PAGE_BITS;
+
+        if (cpu->board_mmu(cpu->board_mmu_opaque, address, qemu_access_type,
+                           mmu_idx == MMU_KERNEL_IDX, false, &physical, &prot,
+                           &lg_page_size)) {
+            tlb_set_page(cs, address & TARGET_PAGE_MASK,
+                         physical & TARGET_PAGE_MASK, prot, mmu_idx,
+                         1u << lg_page_size);
+            return true;
+        }
+        if (probe) {
+            return false;
+        }
+        m68000_raise_group0(env, EXCP_ACCESS, address, qemu_access_type,
+                            mmu_idx, retaddr);
+    }
 
     if (m68k_feature(env, M68K_FEATURE_M68030)) {
         return m68k_mmu030_tlb_fill(cs, address, size, qemu_access_type,

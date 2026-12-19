@@ -142,3 +142,19 @@ upd72065_result(int len, uint8_t st0, uint8_t st1, uint8_t st2) "result %d bytes
 upd72065_sector(const char *op, int drive, int track, int head, int sector) "%s drive %d C%d H%d R%d"
 upd72065_seek(int drive, int track) "drive %d to track %d"
 upd72065_dack(uint32_t pos, uint8_t val, bool tc) "byte %u = 0x%02x tc %d"
+# lisa_fdc.c
+lisa_fdc_sony_command(int reg, int64_t ms) "Sony command %d at %" PRId64 " ms"
+lisa_fdc_sense(int reg, int val, int cyl) "sense %d -> %d (cylinder %d)"
+lisa_fdc_nibble(int cyl, unsigned pos, uint8_t val) "cylinder %d at %u: 0x%02x"
+lisa_fdc_diag(int v, int64_t ms) "DSKDIAG %d at %" PRId64 " ms"
+lisa_fdc_twiggy_eject(int drive, int step, int phases, int sel) "drive %d ejects at step %d (phases 0x%x, selected %d)"
+
+lisa_fdc_command(uint8_t go, uint8_t cmd, uint8_t drive, uint8_t side, uint8_t sector, uint8_t track) "gobyte 0x%02x command %d drive 0x%02x side %d sector %d track %d"
+lisa_fdc_error(uint8_t err, uint8_t track, uint8_t sector) "error 0x%02x at track %d sector %d"
+
+# lisa_profile.c
+lisa_profile_bsy(int busy) "busy %d"
+lisa_profile_reply(uint8_t r) "reply 0x%02x"
+lisa_profile_answer(uint8_t a) "answer 0x%02x"
+lisa_profile_read(uint32_t block, uint8_t cmd) "read block 0x%06x, command 0x%02x"
+lisa_profile_write(uint32_t block, uint8_t cmd) "write block 0x%06x, command 0x%02x"

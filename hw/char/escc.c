@@ -2,6 +2,7 @@
  * QEMU ESCC (Z8030/Z8530/Z85C30/SCC/ESCC) serial port emulation
  *
  * Copyright (c) 2003-2005 Fabrice Bellard
+ * Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -376,7 +377,16 @@ static void escc_update_intr_regs(ESCCChannelState *s)
         }
         break;
     }
-    b->rregs[R_IVEC] = ivec;
+    if (!a->vector_readback) {
+        b->rregs[R_IVEC] = ivec;
+        return;
+    }
+    /*
+     * WR2, the vector, is one register for both channels: channel A reads
+     * it back as written, channel B with the status in bits 3-1, or 6-4.
+     */
+    a->rregs[R_IVEC] = a->wregs[W_IVEC];
+    b->rregs[R_IVEC] = (a->wregs[W_IVEC] & ~(hi ? 0x70 : 0x0e)) | ivec;
 }
 
 /*
@@ -735,6 +745,15 @@ static void escc_mem_write(void *opaque, hwaddr addr,
                 s->rregs[R_STATUS] |= STATUS_SYNC;
             }
             break;
+        case W_IVEC:
+            if (s->vector_readback) {
+                s->wregs[W_IVEC] = val;
+                s->otherchn->wregs[W_IVEC] = val;
+                escc_update_intr_regs(s);
+            } else {
+                s->wregs[s->reg] = val;
+            }
+            break;
         case W_INTR:
             s->wregs[s->reg] = val;
             /*
@@ -746,7 +765,6 @@ static void escc_mem_write(void *opaque, hwaddr addr,
                 clr_txint(s);
             }
             break;
-        case W_IVEC:
         case W_SYNC1 ... W_TXBUF:
         case W_MISC1 ... W_CLOCK:
         case W_MISC2 ... W_EXTINT:
@@ -1304,6 +1322,8 @@ static void escc_realize(DeviceState *dev, Error **errp)
 
     s->chn[0].disabled = s->disabled;
     s->chn[1].disabled = s->disabled;
+    s->chn[0].vector_readback = s->vector_readback;
+    s->chn[1].vector_readback = s->vector_readback;
 
     memory_region_init_io(&s->mmio, OBJECT(dev), &escc_mem_ops, s, "escc",
                           ESCC_SIZE << s->it_shift);
@@ -1335,6 +1355,11 @@ static const Property escc_properties[] = {
     DEFINE_PROP_UINT32("frequency", ESCCState, frequency,   0),
     DEFINE_PROP_UINT32("it_shift",  ESCCState, it_shift,    0),
     DEFINE_PROP_BOOL("bit_swap",    ESCCState, bit_swap,    false),
+    /*
+     * RR2 as the datasheet has it: channel A reads WR2 back, channel B
+     * carries WR2's other bits.  The Lisa's software needs it.
+     */
+    DEFINE_PROP_BOOL("vector-readback", ESCCState, vector_readback, false),
     DEFINE_PROP_UINT32("disabled",  ESCCState, disabled,    0),
     DEFINE_PROP_BOOL("txint-follows-ie", ESCCState, txint_follows_ie, false),
     DEFINE_PROP_UINT32("chnBtype",  ESCCState, chn[0].type, 0),

@@ -53,6 +53,7 @@
 #define AARUFORMAT_OPT_DEDUPLICATE      "deduplicate"
 #define AARUFORMAT_OPT_TABLE_SHIFT      "table_shift"
 #define AARUFORMAT_OPT_ERROR_RECOVERY   "error_recovery"
+#define AARUFORMAT_OPT_MEDIA_TYPE       "media_type"
 
 #define AARUFORMAT_RT_COMPRESS         "compress"
 #define AARUFORMAT_RT_COMPRESSION_TYPE "compression-type"
@@ -72,6 +73,7 @@ typedef struct BDRVAaruFormatState {
     uint32_t sector_size;   /* bytes of a sector as the guest sees it */
     uint64_t sectors;
     uint32_t media_type;
+    uint32_t tag_size;      /* bytes of Apple sector tag, 0 if none */
     uint32_t cluster_size;
     char application[65];
     char application_version[33];
@@ -203,6 +205,8 @@ typedef struct AaruFormatIO {
     uint64_t count;
     uint8_t *buf;
     uint8_t *subchannel;
+    int tag_format;         /* AARU_LIB_TAG_* */
+    uint32_t tag_length;
 } AaruFormatIO;
 
 /* Puts the 2048 bytes of user data of a CD or DVD sector in @out */
@@ -320,6 +324,31 @@ static int aaruformat_raw_worker(void *opaque)
     }
 
     return 0;
+}
+
+/*
+ * io->buf: the tag of sector io->sector, io->tag_length bytes in
+ * io->tag_format; io->count: 1 to write it
+ */
+static int aaruformat_tag_worker(void *opaque)
+{
+    AaruFormatIO *io = opaque;
+    BDRVAaruFormatState *s = io->s;
+    int ret;
+
+    if (io->count) {
+        return aaru_lib_write_sector_tag(s->ctx, io->sector, io->buf,
+                                         io->tag_length,
+                                         io->tag_format) < 0 ? -EIO : 0;
+    }
+
+    ret = aaru_lib_read_sector_tag(s->ctx, io->sector, io->buf,
+                                   io->tag_length, io->tag_format);
+    if (ret == AARU_LIB_NOT_DUMPED) {
+        memset(io->buf, 0, io->tag_length);
+        return 0;
+    }
+    return ret < 0 ? -EIO : 0;
 }
 
 static int coroutine_fn aaruformat_run(ThreadPoolFunc *func, AaruFormatIO *io)
@@ -598,6 +627,7 @@ static int aaruformat_open_ctx(BDRVAaruFormatState *s, bool writable,
                        s->sector_size);
             goto fail;
         }
+        s->tag_size = aaru_lib_sector_tag_size(info.media_type);
         break;
     case AARU_LIB_MEDIA_OPTICAL:
         s->optical = true;
@@ -1031,7 +1061,85 @@ aaruformat_co_read_cd_raw(BlockDriverState *bs, int64_t lba, uint8_t *raw,
     return aaruformat_run(aaruformat_raw_worker, &io);
 }
 
+/* Apple sector tags */
+
+static int aaruformat_get_sector_tag_size(BlockDriverState *bs)
+{
+    BDRVAaruFormatState *s = bs->opaque;
+
+    return s->tag_size ? s->tag_size : -ENOTSUP;
+}
+
+static int coroutine_fn GRAPH_RDLOCK
+aaruformat_co_rw_sector_tag(BlockDriverState *bs, int64_t sector,
+                            uint8_t *tag, BlockSectorTagFormat format,
+                            bool write)
+{
+    static const struct {
+        int format;
+        uint32_t length;
+    } formats[] = {
+        [BLOCK_SECTOR_TAG_SONY] = { AARU_LIB_TAG_SONY, 12 },
+        [BLOCK_SECTOR_TAG_PROFILE] = { AARU_LIB_TAG_PROFILE, 20 },
+        [BLOCK_SECTOR_TAG_WIDGET] = { AARU_LIB_TAG_WIDGET, 20 },
+        [BLOCK_SECTOR_TAG_PRIAM] = { AARU_LIB_TAG_PRIAM, 24 },
+    };
+    BDRVAaruFormatState *s = bs->opaque;
+    AaruFormatIO io = {
+        .s = s,
+        .sector = sector,
+        .count = write,
+        .buf = tag,
+        .tag_format = AARU_LIB_TAG_NATIVE,
+        .tag_length = s->tag_size,
+    };
+    int ret;
+
+    if (!s->tag_size) {
+        return -ENOTSUP;
+    }
+    if (format != BLOCK_SECTOR_TAG_NATIVE) {
+        if (format >= ARRAY_SIZE(formats) || !formats[format].length) {
+            return -EINVAL;
+        }
+        io.tag_format = formats[format].format;
+        io.tag_length = formats[format].length;
+    }
+    if (sector < 0 || sector >= s->sectors) {
+        return -EINVAL;
+    }
+    if (write && !s->writable) {
+        return -EACCES;
+    }
+
+    ret = aaruformat_run(aaruformat_tag_worker, &io);
+    if (write) {
+        aaruformat_written(s);
+    }
+    return ret;
+}
+
 /* Creating */
+
+/* The disks an image can be made as: an Apple one has a fixed size */
+static const struct {
+    uint32_t media_type;
+    uint64_t sectors[2];    /* 0: any */
+} aaruformat_media[AARU_FORMAT_MEDIA_TYPE__MAX] = {
+    [AARU_FORMAT_MEDIA_TYPE_GENERIC_HDD] = { AARU_LIB_GENERIC_HDD },
+    [AARU_FORMAT_MEDIA_TYPE_APPLE_PROFILE] = {
+        AARU_LIB_APPLE_PROFILE, { 9728, 19456 } },
+    [AARU_FORMAT_MEDIA_TYPE_APPLE_WIDGET] = {
+        AARU_LIB_APPLE_WIDGET, { 19456 } },
+    [AARU_FORMAT_MEDIA_TYPE_APPLE_SONY_SS] = {
+        AARU_LIB_APPLE_SONY_SS, { 800 } },
+    [AARU_FORMAT_MEDIA_TYPE_APPLE_SONY_DS] = {
+        AARU_LIB_APPLE_SONY_DS, { 1600 } },
+    [AARU_FORMAT_MEDIA_TYPE_APPLE_FILEWARE] = {
+        AARU_LIB_APPLE_FILEWARE, { 1702 } },
+    [AARU_FORMAT_MEDIA_TYPE_PRIAM_DATATOWER] = {
+        AARU_LIB_PRIAM_DATATOWER, { 142460 } },
+};
 
 static int coroutine_fn
 aaruformat_co_do_create(BlockdevCreateOptions *options, Error **errp)
@@ -1044,6 +1152,8 @@ aaruformat_co_do_create(BlockdevCreateOptions *options, Error **errp)
                 opts->compression_type == AARU_FORMAT_COMPRESSION_ZSTD;
     bool deduplicate = !opts->has_deduplicate || opts->deduplicate;
     uint8_t recovery = opts->has_error_recovery ? opts->error_recovery : 0;
+    AaruFormatMediaType media = opts->has_media_type ? opts->media_type :
+                                AARU_FORMAT_MEDIA_TYPE_GENERIC_HDD;
     static const char app[] = "LEMU";
     g_autofree char *options_str = NULL;
     BlockDriverState *bs_file;
@@ -1061,6 +1171,32 @@ aaruformat_co_do_create(BlockdevCreateOptions *options, Error **errp)
         error_setg(errp, "Image size must be a non-zero multiple of the "
                    "sector size (%u)", sector_size);
         return -EINVAL;
+    }
+
+    if (aaruformat_media[media].sectors[0]) {
+        uint64_t sectors = opts->size / sector_size;
+
+        if (sector_size != 512) {
+            error_setg(errp, "An %s image has 512-byte sectors",
+                       AaruFormatMediaType_str(media));
+            return -EINVAL;
+        }
+        if (sectors != aaruformat_media[media].sectors[0] &&
+            sectors != aaruformat_media[media].sectors[1]) {
+            if (aaruformat_media[media].sectors[1]) {
+                error_setg(errp, "An %s image has %" PRIu64 " or %" PRIu64
+                           " sectors of 512 bytes",
+                           AaruFormatMediaType_str(media),
+                           aaruformat_media[media].sectors[0],
+                           aaruformat_media[media].sectors[1]);
+            } else {
+                error_setg(errp, "An %s image has %" PRIu64
+                           " sectors of 512 bytes",
+                           AaruFormatMediaType_str(media),
+                           aaruformat_media[media].sectors[0]);
+            }
+            return -EINVAL;
+        }
     }
 
     if (recovery > 100) {
@@ -1090,7 +1226,7 @@ aaruformat_co_do_create(BlockdevCreateOptions *options, Error **errp)
     options_str = aaruformat_options_string(false, false, deduplicate,
                                             table_shift);
 
-    if (aaru_lib_create(path, AARU_LIB_GENERIC_HDD, sector_size,
+    if (aaru_lib_create(path, aaruformat_media[media].media_type, sector_size,
                         opts->size / sector_size, options_str, app,
                         QEMU_VERSION_MAJOR, QEMU_VERSION_MINOR,
                         recovery) < 0) {
@@ -1135,6 +1271,7 @@ aaruformat_co_create_opts(BlockDriver *drv, const char *filename,
         { AARUFORMAT_OPT_COMPRESSION_TYPE, "compression-type" },
         { AARUFORMAT_OPT_TABLE_SHIFT,      "table-shift" },
         { AARUFORMAT_OPT_ERROR_RECOVERY,   "error-recovery" },
+        { AARUFORMAT_OPT_MEDIA_TYPE,       "media-type" },
         { NULL, NULL },
     }, &error_abort);
 
@@ -1235,6 +1372,15 @@ static QemuOptsList aaruformat_create_opts = {
                     "Aaru's --error-recovery (0: none)",
             .def_value_str = "0"
         },
+        {
+            .name = AARUFORMAT_OPT_MEDIA_TYPE,
+            .type = QEMU_OPT_STRING,
+            .help = "What the disk is: generic-hdd, or an Apple disk that "
+                    "keeps sector tags: apple-profile, apple-widget, "
+                    "apple-sony-ss, apple-sony-ds, apple-fileware, "
+                    "priam-datatower",
+            .def_value_str = "generic-hdd"
+        },
         { /* end of list */ }
     }
 };
@@ -1275,6 +1421,9 @@ static BlockDriver bdrv_aaruformat = {
 
     .bdrv_get_cd_toc                = aaruformat_get_cd_toc,
     .bdrv_co_read_cd_raw            = aaruformat_co_read_cd_raw,
+
+    .bdrv_get_sector_tag_size       = aaruformat_get_sector_tag_size,
+    .bdrv_co_rw_sector_tag          = aaruformat_co_rw_sector_tag,
 };
 
 static void bdrv_aaruformat_init(void)

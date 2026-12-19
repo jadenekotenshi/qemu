@@ -3548,6 +3548,40 @@
             '*label': 'str', '*rw': 'bool' } }
 
 ##
+# @AaruFormatMediaType:
+#
+# What the disk of a new AaruFormat image is.  Apple's disks keep a
+# tag beside the data of every sector, which the image keeps too.
+#
+# @generic-hdd: a hard disk of any size
+#
+# @apple-profile: an Apple ProFile, 5 MB (9728 sectors) or 10 MB
+#     (19456), with 20-byte tags
+#
+# @apple-widget: the Lisa 2/10's internal Widget, 10 MB (19456
+#     sectors), with 20-byte tags
+#
+# @apple-sony-ss: a single-sided 400 KB Sony diskette (800 sectors),
+#     with 12-byte tags
+#
+# @apple-sony-ds: a double-sided 800 KB Sony diskette (1600 sectors),
+#     with 12-byte tags
+#
+# @apple-fileware: a Twiggy (FileWare) diskette (1702 sectors), with
+#     12-byte tags
+#
+# @priam-datatower: a Priam DataTower (142460 sectors), with 24-byte
+#     tags
+#
+# Since: 11.2
+##
+{ 'enum': 'AaruFormatMediaType',
+  'data': [ 'generic-hdd', 'apple-profile', 'apple-widget',
+            'apple-sony-ss', 'apple-sony-ds', 'apple-fileware',
+            'priam-datatower' ],
+  'if': 'CONFIG_AARUFORMAT' }
+
+##
 # @AaruFormatCompression:
 #
 # Compression of the data blocks of an AaruFormat image.
@@ -5504,6 +5538,9 @@
 #     Aaru's --error-recovery, for the data written right after
 #     creating the image; 0 for none (default: 0)
 #
+# @media-type: What the disk is; an Apple disk must have the size of
+#     the real one and 512-byte sectors (default: generic-hdd)
+#
 # Since: 11.2
 ##
 { 'struct': 'BlockdevCreateOptionsAaruFormat',
@@ -5514,7 +5551,8 @@
             '*compression-type':   'AaruFormatCompression',
             '*deduplicate':        'bool',
             '*table-shift':        'uint8',
-            '*error-recovery':     'uint8' },
+            '*error-recovery':     'uint8',
+            '*media-type':         'AaruFormatMediaType' },
   'if': 'CONFIG_AARUFORMAT' }
 
 ##

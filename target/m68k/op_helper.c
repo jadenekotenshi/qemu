@@ -48,6 +48,7 @@ static void m68k_rte(CPUM68KState *env)
     uint32_t sp;
     uint16_t fmt;
     uint16_t sr;
+    uint32_t rte_pc = env->pc;
     int idx = MMU_KERNEL_IDX;
 
     if (m68k_feature(env, M68K_FEATURE_M68030)) {
@@ -105,6 +106,13 @@ throwaway:
     }
     env->aregs[7] = sp;
     cpu_m68k_set_sr(env, sr);
+    if (m68k_group0_frames(env)) {
+        /* For a bus error on the fetch at the PC it returns to */
+        env->jump_pc = rte_pc + 2;
+        env->jump_ir = 0x4e73;
+        env->jump_target = env->pc;
+        env->jump_push = 0;
+    }
 }
 
 #endif /* !CONFIG_USER_ONLY */
@@ -326,6 +334,47 @@ static void m68k_interrupt_all(CPUM68KState *env, int is_hw)
         sp &= ~1;
     }
 
+    if ((cs->exception_index == EXCP_ACCESS ||
+         cs->exception_index == EXCP_ADDRESS) && m68k_group0_frames(env)) {
+        /*
+         * The 68000's group 0 frame, from the top of the stack: the
+         * access type word, the access address, the instruction
+         * register, SR and PC.  A bus error while pushing it halts the
+         * CPU (see m68000_raise_group0).
+         */
+        env->g0.busy = true;
+        sp -= 4;
+        cpu_stl_be_mmuidx_ra(env, sp, env->g0.pc, MMU_KERNEL_IDX, 0);
+        sp -= 2;
+        cpu_stw_be_mmuidx_ra(env, sp, oldsr, MMU_KERNEL_IDX, 0);
+        sp -= 2;
+        cpu_stw_be_mmuidx_ra(env, sp, env->g0.ir, MMU_KERNEL_IDX, 0);
+        sp -= 4;
+        cpu_stl_be_mmuidx_ra(env, sp, env->g0.addr, MMU_KERNEL_IDX, 0);
+        sp -= 2;
+        cpu_stw_be_mmuidx_ra(env, sp, env->g0.ssw, MMU_KERNEL_IDX, 0);
+        env->aregs[7] = sp;
+        env->pc = cpu_ldl_be_mmuidx_ra(env, env->vbr + vector,
+                                       MMU_KERNEL_IDX, 0);
+        env->g0.busy = false;
+        if (env->pc & 1) {
+            /*
+             * The fetch of the handler is still part of the exception: at
+             * an odd address it is a double fault.  The Lisa OS reboots
+             * this way, with -1 in the address error vector.
+             */
+            m68000_halt(cs, env->pc);
+            return;
+        }
+        if (qemu_loglevel_mask(CPU_LOG_INT)) {
+            qemu_log("            "
+                     "ssw:  %04x addr: %08x ir:   %04x pc: %08x\n",
+                     env->g0.ssw, env->g0.addr, env->g0.ir, env->g0.pc);
+        }
+        do_plugin_vcpu_interrupt_cb(cs, last_pc);
+        return;
+    }
+
     switch (cs->exception_index) {
     case EXCP_ACCESS:
         if (env->mmu.fault) {
@@ -473,12 +522,106 @@ static inline void do_interrupt_m68k_hardirq(CPUM68KState *env)
     do_interrupt_all(env, 1);
 }
 
+/*
+ * Raise a bus error (EXCP_ACCESS) or an address error (EXCP_ADDRESS) on a
+ * 68000, with its 7-word group 0 frame.
+ *
+ * The PC in the frame is what the operating systems' fault handlers
+ * expect when they restart an instruction: the Lisa OS (EXCEPASM) and
+ * UniPlus (backup() in machdep.c) back it up by 2 to restart a TST stack
+ * probe, so a data fault pushes the address of the instruction plus 2.
+ * A fault on the fetch at the target of a jump pushes what the jump
+ * recorded (see gen_record_jump): the return address for JSR and BSR,
+ * which have not pushed it yet on a 68000, and the jump plus 2 for the
+ * others.
+ */
+/* A double fault: the 68000 stops until it is reset */
+void m68000_halt(CPUState *cs, vaddr addr)
+{
+    M68kCPU *cpu = M68K_CPU(cs);
+
+    qemu_log_mask(LOG_GUEST_ERROR,
+                  "m68k: double bus fault at %08" VADDR_PRIx
+                  ", CPU halted\n", addr);
+    cpu->env.g0.halted = true;
+    cs->halted = 1;
+    if (cpu->board_halt) {
+        cpu->board_halt(cpu->board_halt_opaque);
+    }
+}
+
+G_NORETURN void m68000_raise_group0(CPUM68KState *env, int excp, vaddr addr,
+                                    MMUAccessType access_type, int mmu_idx,
+                                    uintptr_t retaddr)
+{
+    CPUState *cs = env_cpu(env);
+    bool super = mmu_idx == MMU_KERNEL_IDX;
+    uint16_t ssw;
+
+    if (env->g0.busy) {
+        /* A bus or address error while pushing one: the 68000 halts. */
+        m68000_halt(cs, addr);
+        cs->exception_index = EXCP_HLT;
+        cpu_loop_exit(cs);
+    }
+
+    if (retaddr) {
+        cpu_restore_state(cs, retaddr);
+    }
+
+    if (access_type == MMU_INST_FETCH) {
+        ssw = super ? 6 : 2;
+        if (env->pc == env->jump_target) {
+            env->g0.pc = env->jump_pc;
+            env->g0.ir = env->jump_ir;
+            /* JSR and BSR fetch at their target before they push. */
+            env->aregs[7] += env->jump_push;
+        } else {
+            env->g0.pc = env->pc + 2;
+            env->g0.ir = 0;
+        }
+        env->jump_target = -1;
+    } else {
+        ssw = super ? 5 : 1;
+        env->g0.pc = env->pc + 2;
+        env->g0.ir = env->insn_ir;
+    }
+    if (access_type != MMU_DATA_STORE) {
+        ssw |= 0x10;
+    }
+    env->g0.ssw = ssw;
+    env->g0.addr = addr;
+
+    cs->exception_index = excp;
+    cpu_loop_exit(cs);
+}
+
+/* An odd instruction fetch on a 68000, at env->pc */
+void HELPER(addr_error_fetch)(CPUM68KState *env)
+{
+    m68000_raise_group0(env, EXCP_ADDRESS, env->pc, MMU_INST_FETCH,
+                        (env->sr & SR_S) ? MMU_KERNEL_IDX : MMU_USER_IDX, 0);
+}
+
+G_NORETURN void m68k_cpu_do_unaligned_access(CPUState *cs, vaddr addr,
+                                             MMUAccessType access_type,
+                                             int mmu_idx, uintptr_t retaddr)
+{
+    m68000_raise_group0(cpu_env(cs), EXCP_ADDRESS, addr, access_type,
+                        mmu_idx, retaddr);
+}
+
 void m68k_cpu_transaction_failed(CPUState *cs, hwaddr physaddr, vaddr addr,
                                  unsigned size, MMUAccessType access_type,
                                  int mmu_idx, MemTxAttrs attrs,
                                  MemTxResult response, uintptr_t retaddr)
 {
     CPUM68KState *env = cpu_env(cs);
+
+    if (m68k_group0_frames(env)) {
+        m68000_raise_group0(env, EXCP_ACCESS, addr, access_type, mmu_idx,
+                            retaddr);
+    }
 
     cpu_restore_state(cs, retaddr);
 
@@ -540,7 +683,11 @@ bool m68k_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
     CPUM68KState *env = cpu_env(cs);
 
     if (interrupt_request & CPU_INTERRUPT_HARD
-        && ((env->sr & SR_I) >> SR_I_SHIFT) < env->pending_level) {
+        && (((env->sr & SR_I) >> SR_I_SHIFT) < env->pending_level ||
+            (env->pending_level == 7 && env->nmi_pending))) {
+        if (env->pending_level == 7) {
+            env->nmi_pending = false;
+        }
         /*
          * Real hardware gets the interrupt vector via an IACK cycle
          * at this point.  Current emulated hardware doesn't rely on

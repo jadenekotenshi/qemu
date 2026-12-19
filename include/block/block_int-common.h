@@ -763,6 +763,20 @@ struct BlockDriver {
     int coroutine_fn GRAPH_RDLOCK_PTR (*bdrv_co_read_cd_raw)(
         BlockDriverState *bs, int64_t lba, uint8_t *raw, uint8_t *subchannel);
 
+    /*
+     * Disks whose sectors carry a tag beside their data, as Apple's Lisa
+     * and Macintosh disks do (12 bytes on a Sony diskette, 20 on a ProFile
+     * or Widget, 24 on a Priam): the size of the tag of each sector, and
+     * the tag of one sector (@sector counts sectors of the image's own
+     * sector size) read or written, in @format (see BlockSectorTagFormat).
+     * A sector whose tag was never written reads as zeroes. Return -ENOTSUP
+     * when the image keeps no tags, -EINVAL for a format it cannot give.
+     */
+    int GRAPH_RDLOCK_PTR (*bdrv_get_sector_tag_size)(BlockDriverState *bs);
+    int coroutine_fn GRAPH_RDLOCK_PTR (*bdrv_co_rw_sector_tag)(
+        BlockDriverState *bs, int64_t sector, uint8_t *tag,
+        BlockSectorTagFormat format, bool write);
+
     int coroutine_fn GRAPH_RDLOCK_PTR (*bdrv_co_save_vmstate)(
         BlockDriverState *bs, QEMUIOVector *qiov, int64_t pos);
 

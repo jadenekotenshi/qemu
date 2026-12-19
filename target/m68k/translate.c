@@ -114,6 +114,8 @@ typedef struct DisasContext {
     TCGv writeback[8];
     bool ss_active;
     TCGv packed_k;      /* k-factor of an FMOVE.P to memory */
+    bool g0;            /* 68000 bus and address errors, see op_helper.c */
+    MemOp align;        /* MO_ALIGN_2 when odd word accesses fault */
 } DisasContext;
 
 static TCGv get_areg(DisasContext *s, unsigned regno)
@@ -238,6 +240,27 @@ static void update_cc_op(DisasContext *s)
     }
 }
 
+/*
+ * On a 68000, record a jump for a bus error on the fetch at its target
+ * (see m68000_raise_group0): the PC its frame pushes, the opcode, the
+ * target, and what the jump pushed on the stack, which a 68000 has not
+ * yet done when it faults.
+ */
+static void gen_record_jump(DisasContext *s, uint16_t insn, uint32_t frame_pc,
+                            TCGv target, uint32_t push)
+{
+    if (!s->g0) {
+        return;
+    }
+    tcg_gen_st_i32(tcg_constant_i32(frame_pc), tcg_env,
+                   offsetof(CPUM68KState, jump_pc));
+    tcg_gen_st_i32(tcg_constant_i32(insn), tcg_env,
+                   offsetof(CPUM68KState, jump_ir));
+    tcg_gen_st_i32(target, tcg_env, offsetof(CPUM68KState, jump_target));
+    tcg_gen_st_i32(tcg_constant_i32(push), tcg_env,
+                   offsetof(CPUM68KState, jump_push));
+}
+
 /* Generate a jump to an immediate address.  */
 static void gen_jmp_im(DisasContext *s, uint32_t dest)
 {
@@ -303,7 +326,8 @@ static inline TCGv gen_load(DisasContext *s, int opsize, TCGv addr,
     case OS_WORD:
     case OS_LONG:
         tcg_gen_qemu_ld_tl(tmp, addr, index,
-                           opsize | (sign ? MO_SIGN : 0) | MO_TE);
+                           opsize | (sign ? MO_SIGN : 0) | MO_TE |
+                           (opsize != OS_BYTE ? s->align : 0));
         break;
     default:
         g_assert_not_reached();
@@ -319,7 +343,8 @@ static inline void gen_store(DisasContext *s, int opsize, TCGv addr, TCGv val,
     case OS_BYTE:
     case OS_WORD:
     case OS_LONG:
-        tcg_gen_qemu_st_tl(val, addr, index, opsize | MO_TE);
+        tcg_gen_qemu_st_tl(val, addr, index, opsize | MO_TE |
+                           (opsize != OS_BYTE ? s->align : 0));
         break;
     default:
         g_assert_not_reached();
@@ -1521,6 +1546,20 @@ DISAS_INSN(undef)
     gen_exception(s, s->base.pc_next, EXCP_ILLEGAL);
 }
 
+/*
+ * The operand size in bits 7-6 of an instruction: 3 is no size, and a CPU
+ * without an instruction that encoding stands for (CMP2, CHK2, CAS...)
+ * takes an illegal instruction trap there, as a 68000 does.
+ */
+#define INSN_OPSIZE(var)                                                \
+    do {                                                                \
+        if (((insn >> 6) & 3) == 3) {                                   \
+            disas_undef(env, s, insn);                                  \
+            return;                                                     \
+        }                                                               \
+        (var) = insn_opsize(insn);                                      \
+    } while (0)
+
 DISAS_INSN(mulw)
 {
     TCGv reg;
@@ -1907,7 +1946,7 @@ DISAS_INSN(addsub)
     int opsize;
 
     add = (insn & 0x4000) != 0;
-    opsize = insn_opsize(insn);
+    INSN_OPSIZE(opsize);
     reg = gen_extend(s, DREG(insn, 9), opsize, 1);
     dest = tcg_temp_new();
     if (insn & 0x100) {
@@ -2302,7 +2341,7 @@ DISAS_INSN(arith_im)
     bool with_SR = ((insn & 0x3f) == 0x3c);
 
     op = (insn >> 9) & 7;
-    opsize = insn_opsize(insn);
+    INSN_OPSIZE(opsize);
     switch (opsize) {
     case OS_BYTE:
         im = tcg_constant_i32((int8_t)read_im8(env, s));
@@ -2611,7 +2650,7 @@ DISAS_INSN(negx)
     TCGv addr;
     int opsize;
 
-    opsize = insn_opsize(insn);
+    INSN_OPSIZE(opsize);
     SRC_EA(env, src, opsize, 1, &addr);
 
     gen_flush_flags(s); /* compute old Z */
@@ -2667,7 +2706,7 @@ DISAS_INSN(clr)
     TCGv zero;
 
     zero = tcg_constant_i32(0);
-    opsize = insn_opsize(insn);
+    INSN_OPSIZE(opsize);
     DEST_EA(env, insn, opsize, zero, NULL);
     gen_logic_cc(s, zero, opsize);
 }
@@ -2687,7 +2726,7 @@ DISAS_INSN(neg)
     TCGv addr;
     int opsize;
 
-    opsize = insn_opsize(insn);
+    INSN_OPSIZE(opsize);
     SRC_EA(env, src1, opsize, 1, &addr);
     dest = tcg_temp_new();
     tcg_gen_neg_i32(dest, src1);
@@ -2709,7 +2748,7 @@ DISAS_INSN(not)
     TCGv addr;
     int opsize;
 
-    opsize = insn_opsize(insn);
+    INSN_OPSIZE(opsize);
     SRC_EA(env, src1, opsize, 1, &addr);
     dest = tcg_temp_new();
     tcg_gen_not_i32(dest, src1);
@@ -2783,7 +2822,7 @@ DISAS_INSN(tst)
     int opsize;
     TCGv tmp;
 
-    opsize = insn_opsize(insn);
+    INSN_OPSIZE(opsize);
     SRC_EA(env, tmp, opsize, 1, NULL);
     gen_logic_cc(s, tmp, opsize);
 }
@@ -2964,6 +3003,7 @@ DISAS_INSN(rtd)
 
     tmp = gen_load(s, OS_LONG, QREG_SP, 0, IS_USER(s));
     tcg_gen_addi_i32(QREG_SP, QREG_SP, offset + 4);
+    gen_record_jump(s, insn, s->base.pc_next + 2, tmp, 0);
     gen_jmp(s, tmp);
 }
 
@@ -2981,6 +3021,7 @@ DISAS_INSN(rtr)
 
     gen_set_sr(s, ccr, true);
 
+    gen_record_jump(s, insn, s->base.pc_next + 2, tmp, 0);
     gen_jmp(s, tmp);
 }
 
@@ -2990,6 +3031,7 @@ DISAS_INSN(rts)
 
     tmp = gen_load(s, OS_LONG, QREG_SP, 0, IS_USER(s));
     tcg_gen_addi_i32(QREG_SP, QREG_SP, 4);
+    gen_record_jump(s, insn, s->base.pc_next + 2, tmp, 0);
     gen_jmp(s, tmp);
 }
 
@@ -3009,6 +3051,9 @@ DISAS_INSN(jump)
     if ((insn & 0x40) == 0) {
         /* jsr */
         gen_push(s, tcg_constant_i32(s->pc));
+        gen_record_jump(s, insn, s->pc, tmp, 4);
+    } else {
+        gen_record_jump(s, insn, s->base.pc_next + 2, tmp, 0);
     }
     gen_jmp(s, tmp);
 }
@@ -3026,7 +3071,7 @@ DISAS_INSN(addsubq)
         /* Operation on address register is always long.  */
         opsize = OS_LONG;
     } else {
-        opsize = insn_opsize(insn);
+        INSN_OPSIZE(opsize);
     }
     SRC_EA(env, src, opsize, 1, &addr);
     imm = (insn >> 9) & 7;
@@ -3176,6 +3221,10 @@ DISAS_INSN(branch)
     if (op == 1) {
         /* bsr */
         gen_push(s, tcg_constant_i32(s->pc));
+        gen_record_jump(s, insn, s->pc, tcg_constant_i32(base + offset), 4);
+    } else {
+        gen_record_jump(s, insn, s->base.pc_next + 2,
+                        tcg_constant_i32(base + offset), 0);
     }
 #ifndef CONFIG_USER_ONLY
     if (op == 7 && offset < 0 && (int8_t)insn != 0 && !IS_USER(s) &&
@@ -3227,7 +3276,7 @@ DISAS_INSN(or)
     TCGv addr;
     int opsize;
 
-    opsize = insn_opsize(insn);
+    INSN_OPSIZE(opsize);
     reg = gen_extend(s, DREG(insn, 9), opsize, 0);
     dest = tcg_temp_new();
     if (insn & 0x100) {
@@ -3291,7 +3340,7 @@ DISAS_INSN(subx_reg)
     TCGv src;
     int opsize;
 
-    opsize = insn_opsize(insn);
+    INSN_OPSIZE(opsize);
 
     src = gen_extend(s, DREG(insn, 0), opsize, 1);
     dest = gen_extend(s, DREG(insn, 9), opsize, 1);
@@ -3309,7 +3358,7 @@ DISAS_INSN(subx_mem)
     TCGv addr_dest;
     int opsize;
 
-    opsize = insn_opsize(insn);
+    INSN_OPSIZE(opsize);
 
     addr_src = AREG(insn, 0);
     tcg_gen_subi_i32(addr_src, addr_src, opsize_bytes(opsize));
@@ -3344,7 +3393,7 @@ DISAS_INSN(cmp)
     TCGv reg;
     int opsize;
 
-    opsize = insn_opsize(insn);
+    INSN_OPSIZE(opsize);
     SRC_EA(env, src, opsize, 1, NULL);
     reg = gen_extend(s, DREG(insn, 9), opsize, 1);
     gen_update_cc_cmp(s, reg, src, opsize);
@@ -3368,7 +3417,9 @@ DISAS_INSN(cmpa)
 
 DISAS_INSN(cmpm)
 {
-    int opsize = insn_opsize(insn);
+    int opsize;
+
+    INSN_OPSIZE(opsize);
     TCGv src, dst;
 
     /* Post-increment load (mode 3) from Ay.  */
@@ -3388,7 +3439,7 @@ DISAS_INSN(eor)
     TCGv addr;
     int opsize;
 
-    opsize = insn_opsize(insn);
+    INSN_OPSIZE(opsize);
 
     SRC_EA(env, src, opsize, 0, &addr);
     dest = tcg_temp_new();
@@ -3433,7 +3484,7 @@ DISAS_INSN(and)
 
     dest = tcg_temp_new();
 
-    opsize = insn_opsize(insn);
+    INSN_OPSIZE(opsize);
     reg = DREG(insn, 9);
     if (insn & 0x100) {
         SRC_EA(env, src, opsize, 0, &addr);
@@ -3495,7 +3546,7 @@ DISAS_INSN(addx_reg)
     TCGv src;
     int opsize;
 
-    opsize = insn_opsize(insn);
+    INSN_OPSIZE(opsize);
 
     dest = gen_extend(s, DREG(insn, 9), opsize, 1);
     src = gen_extend(s, DREG(insn, 0), opsize, 1);
@@ -3513,7 +3564,7 @@ DISAS_INSN(addx_mem)
     TCGv addr_dest;
     int opsize;
 
-    opsize = insn_opsize(insn);
+    INSN_OPSIZE(opsize);
 
     addr_src = AREG(insn, 0);
     tcg_gen_subi_i32(addr_src, addr_src, opsize_bytes(opsize));
@@ -4621,7 +4672,7 @@ DISAS_INSN(moves)
 
     ext = read_im16(env, s);
 
-    opsize = insn_opsize(insn);
+    INSN_OPSIZE(opsize);
 
     if (ext & 0x8000) {
         /* address register */
@@ -6393,6 +6444,9 @@ static void m68k_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cpu)
     dc->done_mac = 0;
     dc->writeback_mask = 0;
 
+    dc->g0 = m68k_group0_frames(env);
+    dc->align = dc->g0 ? MO_ALIGN_2 : 0;
+
     dc->ss_active = (M68K_SR_TRACE(env->sr) == M68K_SR_TRACE_ANY_INS);
     /* If architectural single step active, limit to 1 */
     if (dc->ss_active) {
@@ -6414,7 +6468,26 @@ static void m68k_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu)
 {
     DisasContext *dc = container_of(dcbase, DisasContext, base);
     CPUM68KState *env = cpu_env(cpu);
-    uint16_t insn = read_im16(env, dc);
+    uint16_t insn;
+
+#ifndef CONFIG_USER_ONLY
+    if (dc->g0 && (dc->base.pc_next & 1)) {
+        /* A 68000 takes an address error on an odd instruction fetch. */
+        update_cc_op(dc);
+        tcg_gen_movi_i32(QREG_PC, dc->base.pc_next);
+        gen_helper_addr_error_fetch(tcg_env);
+        dc->base.is_jmp = DISAS_NORETURN;
+        /* a block may not be empty */
+        dc->base.pc_next += 2;
+        return;
+    }
+#endif
+
+    insn = read_im16(env, dc);
+    if (dc->g0) {
+        /* For the instruction register in a bus error frame */
+        tcg_set_insn_start_param(dc->base.insn_start, 2, insn);
+    }
 
     opcode_table[insn](env, dc, insn);
     do_writebacks(dc);

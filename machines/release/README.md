@@ -31,6 +31,7 @@ compiles the same code 15 times, with slightly different features.
 | qemu-system-m68k | hpux910-hp9k370 | `../hp300/release/mkrelease.sh` |
 | qemu-system-m68k | ataritt-asv1106-ultimate | `../ataritt/release/mkrelease.sh` |
 | qemu-system-m68k | ns08computer, ns09computer, ns10computer, ns10acomputer, ns20cube, ns21color, ns22computer, ns30station, ns31turbo, ns32cube, ns33station, ns33turbocolor, os40cubeturbo, os42color | `../next/release/mkrelease.sh` |
+| qemu-system-m68k | lisaos-1.0-lisa, lisaos-1.2-lisa, lisaos-2.0-lisa2, lisaos-3.1-lisa2, lisaos-3.0-lisa210, lisabasic-2.0-lisa2, lisaworkshop-2.0-lisa210, lisaworkshop-3.0-lisa210, uniplus-1.4-lisa210, xenix-3.0-lisa210, macworksxl-3.0-macxl | `../lisa/release/mkrelease.sh` |
 | qemu-system-ia64 | hpux11v3rx2660, openvms84rx2660, w2k3ia64, w2k8ia64, aix51i2000, hpux1120i2000 | `../ia64/release/mkrelease.sh` |
 | qemu-system-arm | ar120a420, ro200a3000, riscix121r140, riscix121a540, ro310a5000, ro350rpc600, ro360rpc700, ro371rpcsa | `../acorn/release/mkrelease.sh` |
 | qemu-system-x86_64 | vms923x86 (private: not for osarchive), sol10-x86 | `../pc/release/pack.sh` |
@@ -119,6 +120,8 @@ from Rosetta. Check both macOS lists against the macOS baseline.
   (and `linux` with the Linux lists) checks what the NeXT kits need.
 - BeBox: `sh ../bebox/release/check.sh macos OUT/macos-arm64-qemu-system-ppc.features`
   (and `linux` with the Linux lists) checks what the BeBox kits need.
+- Lisa and Mac XL: `sh ../lisa/release/check.sh macos OUT/macos-qemu-system-m68k.features`
+  (and `linux` with the Linux lists) checks what the Lisa kits need.
 - The other PowerPC kits have no saved lists yet. Run `features.sh` on
   the binaries of the last kits and compare: `comm -23 OLD NEW` must
   print nothing.
@@ -178,6 +181,7 @@ these folders in place of their own build, for example:
     sh ../macii/release/mkrelease.sh aux07 VMDIR STAGE/m68k aux07macii-lemu.tar.lz
     sh ../mac99/release/mkrelease.sh machten414 VMDIR STAGE/ppc machten414mac99-lemu.tar.lz
     sh ../next/release/mkrelease.sh ns33station VMDIR STAGE/m68k ns33station-lemu.tar.lz
+    sh ../lisa/release/mkrelease.sh los31 VMDIR STAGE/m68k lisaos-3.1-lisa2-lemu.tar.lz
     sh ../ataritt/release/mkrelease.sh asv VMDIR STAGE/m68k ataritt-asv1106-ultimate-lemu.tar.lz
     sh ../ia64/release/mkrelease.sh hpux1131 VMDIR STAGE/ia64 hpux11v3rx2660-lemu.tar.lz
     sh ../ia64/release/mkrelease.sh hpux1120 VMDIR STAGE/ia64 hpux1120i2000-lemu.tar.lz

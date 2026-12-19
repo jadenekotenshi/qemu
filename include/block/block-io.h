@@ -225,6 +225,14 @@ int coroutine_fn GRAPH_RDLOCK
 bdrv_co_read_cd_raw(BlockDriverState *bs, int64_t lba, uint8_t *raw,
                     uint8_t *subchannel);
 
+/* Sector tags (Apple disks), see BlockDriver.bdrv_co_rw_sector_tag */
+int coroutine_fn GRAPH_RDLOCK
+bdrv_co_get_sector_tag_size(BlockDriverState *bs);
+
+int coroutine_fn GRAPH_RDLOCK
+bdrv_co_rw_sector_tag(BlockDriverState *bs, int64_t sector, uint8_t *tag,
+                      BlockSectorTagFormat format, bool write);
+
 ImageInfoSpecific * GRAPH_RDLOCK
 bdrv_get_specific_info(BlockDriverState *bs, Error **errp);
 

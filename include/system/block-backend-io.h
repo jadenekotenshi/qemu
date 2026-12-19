@@ -95,6 +95,30 @@ BlockAIOCB *blk_aio_read_cd_raw(BlockBackend *blk, int64_t lba,
                                 uint8_t *subchannel,
                                 BlockCompletionFunc *cb, void *opaque);
 
+/*
+ * Sector tags of Apple disks: the bytes of tag each sector carries beside
+ * its data (12 on a Sony diskette, 20 on a ProFile or Widget), and the tag
+ * of sector @sector (in sectors of the image) read into or written from
+ * @tag, in @format (BLOCK_SECTOR_TAG_NATIVE: the media's own layout, the
+ * size blk_sector_tag_size() gives). A tag never written reads as zeroes.
+ * -ENOTSUP when the image keeps no tags, -ENOMEDIUM when there is no
+ * medium.
+ */
+int coroutine_fn GRAPH_RDLOCK blk_co_sector_tag_size(BlockBackend *blk);
+int co_wrapper_mixed_bdrv_rdlock blk_sector_tag_size(BlockBackend *blk);
+int coroutine_fn GRAPH_RDLOCK
+blk_co_pread_sector_tag(BlockBackend *blk, int64_t sector, uint8_t *tag,
+                        BlockSectorTagFormat format);
+int co_wrapper_mixed_bdrv_rdlock
+blk_pread_sector_tag(BlockBackend *blk, int64_t sector, uint8_t *tag,
+                     BlockSectorTagFormat format);
+int coroutine_fn GRAPH_RDLOCK
+blk_co_pwrite_sector_tag(BlockBackend *blk, int64_t sector,
+                         const uint8_t *tag, BlockSectorTagFormat format);
+int co_wrapper_mixed_bdrv_rdlock
+blk_pwrite_sector_tag(BlockBackend *blk, int64_t sector, const uint8_t *tag,
+                      BlockSectorTagFormat format);
+
 bool coroutine_fn GRAPH_RDLOCK blk_co_is_available(BlockBackend *blk);
 bool co_wrapper_mixed_bdrv_rdlock blk_is_available(BlockBackend *blk);
 

@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
 # See docs/devel/tracing.rst for syntax documentation.
 
 # cs4231.c
@@ -69,6 +70,10 @@ virtio_snd_handle_rx_xfer(void) "rx queue callback called"
 # cs4281.c
 cs4281_reg_access(unsigned bar, bool write, uint64_t addr, uint64_t value, unsigned size) "bar=%u write=%d addr=0x%04" PRIx64 " value=0x%08" PRIx64 " size=%u"
 cs4281_config_write(uint32_t addr, uint32_t value, unsigned size) "addr=0x%02" PRIx32 " value=0x%08" PRIx32 " size=%u"
+
+# lisa_speaker.c
+lisa_speaker_tone(uint8_t pattern, uint32_t bit_cycles, uint32_t hz) "pattern=0x%02x bit_cycles=%u tone=%u Hz"
+lisa_speaker_volume(int volume) "volume=%d"
 
 # sun-dbri.c
 sun_dbri_reg_read(uint64_t addr, uint32_t val) "read 0x%02"PRIx64": 0x%08x"

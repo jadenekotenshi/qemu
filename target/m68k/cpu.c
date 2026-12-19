@@ -72,6 +72,7 @@ static void m68k_restore_state_to_opc(CPUState *cs,
     int cc_op = data[1];
 
     cpu->env.pc = data[0];
+    cpu->env.insn_ir = data[2];
     if (cc_op != CC_OP_DYNAMIC) {
         cpu->env.cc_op = cc_op;
     }
@@ -80,6 +81,10 @@ static void m68k_restore_state_to_opc(CPUState *cs,
 #ifndef CONFIG_USER_ONLY
 static bool m68k_cpu_has_work(CPUState *cs)
 {
+    /* after a double fault, only a reset starts the CPU again */
+    if (cpu_env(cs)->g0.halted) {
+        return false;
+    }
     return cpu_test_interrupt(cs, CPU_INTERRUPT_HARD);
 }
 #endif /* !CONFIG_USER_ONLY */
@@ -628,6 +633,41 @@ const VMStateDescription vmmstate_fpu = {
     }
 };
 
+/*
+ * The 68000's group 0 state: the frame being built, a halt after a double
+ * fault, a level 7 edge not taken yet, and the opcode and last jump that
+ * fault frames use. Only sent for the CPUs with group 0 frames, so the
+ * other m68k machines' streams stay as they were.
+ */
+static bool m68000_g0_needed(void *opaque)
+{
+    M68kCPU *s = opaque;
+
+    return m68k_group0_frames(&s->env);
+}
+
+static const VMStateDescription vmstate_m68000_g0 = {
+    .name = "cpu/68000_g0",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = m68000_g0_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT16(env.g0.ssw, M68kCPU),
+        VMSTATE_UINT32(env.g0.addr, M68kCPU),
+        VMSTATE_UINT16(env.g0.ir, M68kCPU),
+        VMSTATE_UINT32(env.g0.pc, M68kCPU),
+        VMSTATE_BOOL(env.g0.busy, M68kCPU),
+        VMSTATE_BOOL(env.g0.halted, M68kCPU),
+        VMSTATE_BOOL(env.nmi_pending, M68kCPU),
+        VMSTATE_UINT16(env.insn_ir, M68kCPU),
+        VMSTATE_UINT32(env.jump_pc, M68kCPU),
+        VMSTATE_UINT32(env.jump_ir, M68kCPU),
+        VMSTATE_UINT32(env.jump_target, M68kCPU),
+        VMSTATE_UINT32(env.jump_push, M68kCPU),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static bool cf_spregs_needed(void *opaque)
 {
     M68kCPU *s = opaque;
@@ -745,6 +785,7 @@ static const VMStateDescription vmstate_m68k_cpu = {
         &vmstate_68040_mmu,
         &vmstate_68030_mmu,
         &vmstate_68040_spregs,
+        &vmstate_m68000_g0,
         NULL
     },
 };
@@ -803,6 +844,7 @@ static const TCGCPUOps m68k_tcg_ops = {
     .cpu_exec_reset = cpu_reset,
     .do_interrupt = m68k_cpu_do_interrupt,
     .do_transaction_failed = m68k_cpu_transaction_failed,
+    .do_unaligned_access = m68k_cpu_do_unaligned_access,
 #endif /* !CONFIG_USER_ONLY */
 };
 

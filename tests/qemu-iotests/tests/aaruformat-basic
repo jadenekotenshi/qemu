@@ -2,7 +2,8 @@
 # group: rw quick
 #
 # AaruFormat hard disk images: writing, rewriting, reopening, a stop
-# right after a flush, and conversion with and without compression
+# right after a flush, conversion with and without compression, and
+# images made as Apple disks that keep sector tags
 #
 # Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
 #
@@ -112,6 +113,17 @@ $QEMU_IMG create -f $IMGFMT -o sector_size=4096 "$TEST_IMG.conv" 1M | \
     _filter_img_create | _filter_testdir
 $QEMU_IO -f $IMGFMT -c "write -P 0x66 4k 4k" -c "read -P 0x66 4k 4k" \
     -c "write -P 0x77 0 512" "$TEST_IMG.conv" 2>&1 | _filter_qemu_io
+
+echo "== Apple media types =="
+for m in apple-widget:9961472 apple-profile:4980736 apple-sony-ss:409600; do
+    _rm_test_img "$TEST_IMG.conv"
+    $QEMU_IMG create -f $IMGFMT -o media_type=${m%%:*} "$TEST_IMG.conv" \
+        ${m##*:} | _filter_img_create | _filter_testdir
+    $QEMU_IMG info "$TEST_IMG.conv" | grep 'media type'
+done
+_rm_test_img "$TEST_IMG.conv"
+$QEMU_IMG create -f $IMGFMT -o media_type=apple-profile "$TEST_IMG.conv" 1M \
+    2>&1 | _filter_img_create | _filter_testdir
 
 # success, all done
 echo "*** done"

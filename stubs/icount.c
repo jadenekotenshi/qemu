@@ -1,3 +1,9 @@
+/*
+ * icount stubs
+ *
+ * Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
+ */
+
 #include "qemu/osdep.h"
 #include "qapi/error.h"
 #include "exec/icount.h"
@@ -17,6 +23,12 @@ int64_t icount_get_raw(void)
 {
     abort();
     return 0;
+}
+void icount_enable_wait_states(void)
+{
+}
+void icount_add_wait(int64_t ns)
+{
 }
 void icount_start_warp_timer(void)
 {
