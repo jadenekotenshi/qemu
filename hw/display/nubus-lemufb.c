@@ -105,6 +105,15 @@ typedef struct LfbStdRes {
     uint16_t timing;
 } LfbStdRes;
 
+/*
+ * The standard list. The sizes get their sResource ids in this order, and
+ * the PRAM keeps the id of the one chosen: add new sizes at the end only.
+ * The list id is made of the first LFB_STD_LIST_ID sizes, so that a size
+ * saved before the later ones came still comes back. Timing 0 is
+ * timingInvalid: no Display Manager timing has this size.
+ */
+#define LFB_STD_LIST_ID 10
+
 static const LfbStdRes lfb_std_res[] = {
     { 640, 480, 60, 150 },      /* timingVESA_640x480_60hz */
     { 800, 600, 60, 182 },      /* timingVESA_800x600_60hz */
@@ -116,6 +125,23 @@ static const LfbStdRes lfb_std_res[] = {
     { 1600, 1200, 60, 280 },    /* timingVESA_1600x1200_60hz */
     { 1920, 1080, 60, 510 },    /* timingSony_1920x1080_60hz */
     { 2560, 1440, 60, 0 },
+    /* added later: not in the list id */
+    { 512, 342, 60, 0 },        /* compact Macs */
+    { 512, 384, 60, 130 },      /* timingApple_512x384_60hz: 12" RGB */
+    { 640, 870, 75, 160 },      /* timingApple_640x870_75hz: Portrait */
+    { 1152, 864, 75, 0 },
+    { 1280, 720, 60, 0 },
+    { 1280, 800, 60, 0 },
+    { 1360, 768, 60, 0 },       /* for 1366x768: widths are 8n */
+    { 1440, 900, 60, 0 },
+    { 1600, 900, 60, 0 },
+    { 1680, 1050, 60, 0 },
+    { 1920, 1200, 76, 540 },    /* timingSony_1920x1200_76hz */
+    { 2048, 1152, 60, 0 },
+    { 2560, 1080, 60, 0 },
+    { 2560, 1600, 60, 0 },      /* thousands of colours at most */
+    { 3440, 1440, 60, 0 },      /* thousands */
+    { 3840, 2160, 60, 0 },      /* 256 colours */
 };
 
 typedef struct LfbRes {
@@ -138,8 +164,9 @@ struct NubusLemuFbState {
     uint32_t height;
     char *modes;
     uint32_t vram_size;
-    LfbRes res[LFB_MAX_RES];    /* smallest first */
+    LfbRes res[LFB_MAX_RES];    /* narrowest first */
     uint32_t num_res;
+    uint32_t num_list_id;       /* the list id: of the first this many */
 
     uint32_t pb;
     uint32_t addr_mask;
@@ -490,7 +517,7 @@ static int32_t lfb_control(NubusLemuFbState *s, uint32_t pb)
     return controlErr;
 }
 
-/* cscGetNextResolution: VDResolutionInfoRec, smallest first */
+/* cscGetNextResolution: VDResolutionInfoRec, narrowest first */
 static int32_t lfb_next_res(NubusLemuFbState *s, uint32_t p)
 {
     uint32_t prev = lfb_rd(s, p, 4);
@@ -857,13 +884,14 @@ static void rb_end(RomBuf *r)
 /*
  * The id of the list of resolutions, 1 to 255, kept in the PRAM with the
  * sResource id of the one chosen: a choice made with another list (another
- * start size, or modes) is not used.
+ * start size, or modes) is not used. Sizes added at the end of the standard
+ * list are not in it: their ids follow the others, which keep their sizes.
  */
 static uint8_t lfb_list_id(NubusLemuFbState *s)
 {
-    uint32_t h = s->num_res, i, id;
+    uint32_t h = s->num_list_id, i, id;
 
-    for (id = 0; id < s->num_res; id++) {
+    for (id = 0; id < s->num_list_id; id++) {
         for (i = 0; s->res[i].id != LFB_VIDEO_SRSRC + id; i++) {
         }
         h = h * 31 + s->res[i].w;
@@ -1058,18 +1086,19 @@ static bool lfb_add_res(NubusLemuFbState *s, uint32_t w, uint32_t h,
     return true;
 }
 
+/* By width, then height: a long list is easier to read so */
 static int lfb_res_cmp(const void *a, const void *b)
 {
     const LfbRes *ra = a, *rb = b;
-    uint32_t pa = ra->w * ra->h, pb = rb->w * rb->h;
 
-    return pa != pb ? (pa < pb ? -1 : 1) : (int)ra->w - (int)rb->w;
+    return ra->w != rb->w ? (int)ra->w - (int)rb->w :
+                            (int)ra->h - (int)rb->h;
 }
 
 /*
  * The resolutions: the start size first (sResource 128), then the list in
  * modes ("WxH:WxH...", empty for none) or the standard one. Sorted, the
- * smallest first, as Monitors shows them.
+ * narrowest first, as Monitors shows them.
  */
 static bool lfb_make_res_list(NubusLemuFbState *s, Error **errp)
 {
@@ -1097,12 +1126,17 @@ static bool lfb_make_res_list(NubusLemuFbState *s, Error **errp)
                 return false;
             }
         }
-    } else {
+    }
+    s->num_list_id = s->num_res;
+    if (!s->modes) {
         for (i = 0; i < ARRAY_SIZE(lfb_std_res); i++) {
             w = lfb_std_res[i].w;
             h = lfb_std_res[i].h;
             if (lfb_res_depths(w, h) >= 4 && !lfb_add_res(s, w, h, errp)) {
                 return false;
+            }
+            if (i == LFB_STD_LIST_ID - 1) {
+                s->num_list_id = s->num_res;
             }
         }
     }
