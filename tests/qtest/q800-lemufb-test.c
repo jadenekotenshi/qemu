@@ -149,17 +149,27 @@ static void test_no_gamma_in_slot_space(void)
 }
 
 /*
- * The standard list, the start size first: Monitors lists them in this
- * order, the smallest first. Each is a video sResource: 128 is the start
- * size, the others follow.
+ * The standard list, as Monitors lists it: the narrowest first. Each size
+ * is a video sResource: 128 is the start size, the others follow in the
+ * order of the card's list, the sizes added later last. The biggest have
+ * fewer depths.
  */
 static void test_resolutions(void)
 {
-    static const uint32_t want[][3] = {
-        { 640, 480, 128 }, { 800, 600, 129 }, { 832, 624, 130 },
-        { 1024, 768, 131 }, { 1152, 870, 132 }, { 1280, 960, 133 },
-        { 1280, 1024, 134 }, { 1600, 1200, 135 }, { 1920, 1080, 136 },
-        { 2560, 1440, 137 },
+    static const uint32_t want[][4] = {
+        { 512, 342, 138, 0x85 }, { 512, 384, 139, 0x85 },
+        { 640, 480, 128, 0x85 }, { 640, 870, 140, 0x85 },
+        { 800, 600, 129, 0x85 }, { 832, 624, 130, 0x85 },
+        { 1024, 768, 131, 0x85 }, { 1152, 864, 141, 0x85 },
+        { 1152, 870, 132, 0x85 }, { 1280, 720, 142, 0x85 },
+        { 1280, 800, 143, 0x85 }, { 1280, 960, 133, 0x85 },
+        { 1280, 1024, 134, 0x85 }, { 1360, 768, 144, 0x85 },
+        { 1440, 900, 145, 0x85 }, { 1600, 900, 146, 0x85 },
+        { 1600, 1200, 135, 0x85 }, { 1680, 1050, 147, 0x85 },
+        { 1920, 1080, 136, 0x85 }, { 1920, 1200, 148, 0x85 },
+        { 2048, 1152, 149, 0x85 }, { 2560, 1080, 150, 0x85 },
+        { 2560, 1440, 137, 0x85 }, { 2560, 1600, 151, 0x84 },
+        { 3440, 1440, 152, 0x84 }, { 3840, 2160, 153, 0x83 },
     };
     QTestState *qts = lfb_init();
     uint32_t id = FIND_FIRST, w, h;
@@ -171,7 +181,7 @@ static void test_resolutions(void)
         g_assert_cmpuint(w, ==, want[i][0]);
         g_assert_cmpuint(h, ==, want[i][1]);
         g_assert_cmpuint(id, ==, want[i][2]);
-        g_assert_cmphex(max, ==, 0x85);
+        g_assert_cmphex(max, ==, want[i][3]);
     }
     qtest_writel(qts, PARAM, id);
     g_assert_cmpint(lfb_call(qts, CALL_STATUS, cscGetNextResolution, PB,
@@ -202,8 +212,8 @@ static void test_rom_directory(void)
         last = e >> 24;
         n++;
     }
-    g_assert_cmpint(n, ==, 1 + 10);
-    g_assert_cmpint(last, ==, 137);
+    g_assert_cmpint(n, ==, 1 + 26);
+    g_assert_cmpint(last, ==, 153);
     qtest_quit(qts);
 }
 
@@ -333,6 +343,107 @@ static void test_modes_property(void)
     qtest_quit(qts);
 }
 
+/* The target of the entry with this id in an sResource list in the ROM */
+static uint32_t rom_entry(QTestState *qts, uint32_t list, int id)
+{
+    uint32_t e;
+
+    for (e = qtest_readl(qts, list); e >> 24 != 0xff;
+         list += 4, e = qtest_readl(qts, list)) {
+        if (e >> 24 == id) {
+            return list + ((int32_t)(e << 8) >> 8);
+        }
+    }
+    g_assert_not_reached();
+}
+
+/*
+ * The list id, in the last word of the PrimaryInit and of the driver: they
+ * keep it in the PRAM with the sResource id of the size chosen
+ */
+static uint16_t lfb_list_id(QTestState *qts)
+{
+    uint32_t hdr = LFB_ROM_TOP - 19;
+    uint32_t dir = rom_entry(qts, hdr, 0);
+    uint32_t pinit = rom_entry(qts, rom_entry(qts, dir, 1), 34);
+    uint32_t drvr = rom_entry(qts, rom_entry(qts, rom_entry(qts, dir, 128),
+                                             4), 2);
+    uint16_t id = qtest_readw(qts, pinit + qtest_readl(qts, pinit) - 2);
+
+    g_assert_cmphex(qtest_readw(qts, drvr + qtest_readl(qts, drvr) - 2), ==,
+                    id);
+    return id;
+}
+
+/*
+ * A size saved in the PRAM with the first list (ten sizes, before the
+ * others came) still comes back: its list id and its sResource are the
+ * same. The ids are those of that list, with these start sizes.
+ */
+static void test_list_id_kept(void)
+{
+    static const struct {
+        const char *dev;
+        uint16_t id;
+    } lists[] = {
+        { "width=640,height=480", 0xf7 },
+        { "width=1920,height=1080", 0x5f },
+        { "width=1600,height=1200", 0xaf },
+    };
+    QTestState *qts;
+    uint16_t a, b;
+    int i;
+
+    for (i = 0; i < G_N_ELEMENTS(lists); i++) {
+        qts = lfb_init_args(lists[i].dev);
+        g_assert_cmphex(lfb_list_id(qts), ==, lists[i].id);
+        qtest_quit(qts);
+    }
+
+    /* 2560x1440 was the last of the first list: 137 with 1920x1080 */
+    qts = lfb_init_args("width=1920,height=1080");
+    g_assert_cmpint(lfb_switch(qts, 0x85, 137), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, R_SIZE), ==, 2560 << 16 | 1440);
+    qtest_quit(qts);
+
+    /* A list from modes is all in its id */
+    qts = lfb_init_args("width=640,height=480,modes=800x600");
+    a = lfb_list_id(qts);
+    qtest_quit(qts);
+    qts = lfb_init_args("width=640,height=480,modes=800x600:1024x768");
+    b = lfb_list_id(qts);
+    qtest_quit(qts);
+    g_assert_cmphex(a, !=, b);
+}
+
+/* The sizes added later switch too, with the depths that fit */
+static void test_switch_new_sizes(void)
+{
+    QTestState *qts = lfb_init();
+
+    g_assert_cmpint(lfb_switch(qts, 0x85, 145), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, R_SIZE), ==, 1440 << 16 | 900);
+    g_assert_cmpint(lfb_switch(qts, 0x80, 138), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, R_SIZE), ==, 512 << 16 | 342);
+    g_assert_cmpint(lfb_switch(qts, 0x84, 153), ==, paramErr);
+    g_assert_cmpint(lfb_switch(qts, 0x83, 153), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, R_SIZE), ==, 3840 << 16 | 2160);
+    g_assert_cmpint(lfb_switch(qts, 0x85, 151), ==, paramErr);
+    g_assert_cmpint(lfb_switch(qts, 0x84, 151), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, R_SIZE), ==, 2560 << 16 | 1600);
+
+    /* The timing of a size with a Display Manager timing, and one without */
+    qtest_writel(qts, PARAM, 140);              /* 640x870 */
+    g_assert_cmpint(lfb_call(qts, CALL_STATUS, cscGetModeTiming, PB, PARAM),
+                    ==, 0);
+    g_assert_cmpuint(qtest_readl(qts, PARAM + 12), ==, 160);
+    qtest_writel(qts, PARAM, 145);              /* 1440x900 */
+    g_assert_cmpint(lfb_call(qts, CALL_STATUS, cscGetModeTiming, PB, PARAM),
+                    ==, 0);
+    g_assert_cmpuint(qtest_readl(qts, PARAM + 12), ==, 0);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -348,6 +459,8 @@ int main(int argc, char **argv)
     qtest_add_func("/q800-lemufb/open-and-preferred",
                    test_open_and_preferred);
     qtest_add_func("/q800-lemufb/modes-property", test_modes_property);
+    qtest_add_func("/q800-lemufb/list-id-kept", test_list_id_kept);
+    qtest_add_func("/q800-lemufb/switch-new-sizes", test_switch_new_sizes);
 
     return g_test_run();
 }
