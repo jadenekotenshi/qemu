@@ -70,6 +70,10 @@
 
 #define IOP_HZ          10000000        /* 20 MHz crystal, divided by 2 */
 #define IOP_SLICE_NS    (1 * SCALE_MS)  /* run the V50 in 1 ms slices */
+#define IOPB_BASE       0x1000          /* RISC/os's struct iopb, in R2000 RAM */
+#define IOPB_SIZE       0x1000          /* with the blocks iop_alloc gives */
+#define IOPB_QUIET_CYCLES       (IOP_HZ / 2000)    /* 0.5 ms */
+#define IOPB_MAX_EXTRA_CYCLES   (IOP_HZ / 1000)    /* 1 ms */
 #define IOP_RAM_SIZE    (128 * KiB)
 #define IOP_ROM_SIZE    (256 * KiB)
 #define SCC_RXQ_SIZE    256
@@ -108,6 +112,7 @@ struct RX2030IOPState {
     QEMUTimer *timer;
     int64_t base_ns;            /* virtual time of V50 cycle 0 */
     uint64_t cycles;            /* V50 cycles since the last reset */
+    uint64_t iopb_written;      /* V50 cycle of its last write to the IOPB */
     bool rom_loaded;            /* without the EPROM the V50 does not run */
     bool r2k_held;
 
@@ -131,7 +136,6 @@ struct RX2030IOPState {
     uint8_t kbc_q[8];           /* the controller's own answers */
     unsigned kbc_qh, kbc_qt;
     uint8_t kbc_expect;         /* controller command waiting for its data */
-    uint64_t kbd_bat_due;       /* V50 cycle the keyboard ends its self-test */
 
     /* Z85C30: 0 = channel A, 1 = channel B */
     SCCChannel scc[2];
@@ -183,6 +187,9 @@ static uint8_t r2k_read(RX2030IOPState *s, uint32_t pa)
 
 static void r2k_write(RX2030IOPState *s, uint32_t pa, uint8_t val)
 {
+    if (pa >= IOPB_BASE && pa < IOPB_BASE + IOPB_SIZE) {
+        s->iopb_written = s->cycles;
+    }
     if (pa >= 0x1000 && pa < 0x1180 && (pa & 0xc) == 0x8) {
         trace_rx2030_iop_sem((pa - 0x1000) >> 4, pa & 3, val, s->cycles);
     }
@@ -450,19 +457,16 @@ static uint8_t kbc_read_status(RX2030IOPState *s)
 }
 
 /*
- * A real keyboard answers a reset at once, but sends the end of its
- * self-test (0xaa) only some 300 ms later, when RISC/os has sent the rest
- * of its commands. A 0xaa in the middle of them is taken as the ACK of the
- * next command: the kernel then runs one byte ahead of the IOP, which takes
- * a command only while the status semaphore is clear, and the two can wait
- * for each other forever. Here the commands can come slower in guest time,
- * so the 0xaa comes only after 300 ms without a byte from the host, and
- * not while a command waits in the keyboard IOCB.
+ * A real keyboard answers a reset at once, and sends the end of its
+ * self-test (0xaa) some 300 ms later. RISC/os sends its next command at
+ * once and never waits for the 0xaa. A 0xaa in the middle of its commands
+ * is taken as the ACK of the next one: the kernel then runs one byte ahead
+ * of the IOP, which takes a command only while the status semaphore is
+ * clear, and the two can wait for each other forever. Its LED commands
+ * come about 300 ms apart, so no delay is safe. Like MAME, which answers
+ * the reset as "set defaults", drop the 0xaa.
  */
-#define KBD_BAT_CYCLES  (IOP_HZ * 3 / 10)
-#define KBD_IOCB_CMDSEM 0x1138          /* IOCB 19, ioc_cmdsem */
-
-static void kbd_delay_bat(RX2030IOPState *s)
+static void kbd_drop_bat(RX2030IOPState *s)
 {
     PS2State *kbd = PS2_DEVICE(s->kbd);
 
@@ -470,22 +474,11 @@ static void kbd_delay_bat(RX2030IOPState *s)
         uint8_t b = ps2_read_data(kbd);
 
         if (b == 0xaa) {
-            s->kbd_bat_due = s->cycles + KBD_BAT_CYCLES;
+            trace_rx2030_iop_kbd_bat(s->cycles);
         } else {
             kbc_push(s, b);
         }
     }
-}
-
-static void kbd_tick(RX2030IOPState *s)
-{
-    if (r2k_read(s, KBD_IOCB_CMDSEM) || r2k_read(s, KBD_IOCB_CMDSEM + 1)) {
-        s->kbd_bat_due = s->cycles + IOP_HZ / 100;     /* look again later */
-        return;
-    }
-    s->kbd_bat_due = 0;
-    trace_rx2030_iop_kbd_bat(s->cycles);
-    ps2_queue(PS2_DEVICE(s->kbd), 0xaa);
 }
 
 static void kbc_write_data(RX2030IOPState *s, uint8_t val)
@@ -503,9 +496,7 @@ static void kbc_write_data(RX2030IOPState *s, uint8_t val)
         trace_rx2030_iop_kbd(val);
         ps2_write_keyboard(s->kbd, val);
         if (val == 0xff) {
-            kbd_delay_bat(s);
-        } else if (s->kbd_bat_due) {
-            s->kbd_bat_due = s->cycles + KBD_BAT_CYCLES;
+            kbd_drop_bat(s);
         }
         break;
     }
@@ -1610,6 +1601,25 @@ static void iop_log(void *opaque, const char *msg)
 
 /* ---- running the V50 --------------------------------------------------- */
 
+/*
+ * The two processors take turns here, a slice each, but on the board they
+ * run at once. The firmware updates the IOPB in steps: after a keyboard
+ * command it sets the status semaphore, puts the keyboard's answer in the
+ * queue and sets the status again. A turn that ends between the steps shows
+ * RISC/os a half-done update for a whole slice, where the real R2000 could
+ * see it for some microseconds. Its keyboard driver can then send the next
+ * command while the last one still waits in the IOCB, and spin with
+ * interrupts off until the firmware takes it. The late status comes, the
+ * firmware takes no command while a status is set, and about one boot in
+ * four hung. So a turn goes on until the V50 has not written to the IOPB
+ * for a while.
+ */
+static bool iop_iopb_busy(RX2030IOPState *s, uint64_t target)
+{
+    return s->cycles - s->iopb_written < IOPB_QUIET_CYCLES &&
+           s->cycles < target + IOPB_MAX_EXTRA_CYCLES;
+}
+
 static void rx2030_iop_run(void *opaque)
 {
     RX2030IOPState *s = opaque;
@@ -1617,16 +1627,13 @@ static void rx2030_iop_run(void *opaque)
     uint64_t target = muldiv64(now - s->base_ns, IOP_HZ,
                                NANOSECONDS_PER_SECOND);
 
-    while (s->cycles < target) {
+    while (s->cycles < target || iop_iopb_busy(s, target)) {
         s->cycles += v50_step(&s->v);
         if (aic6250_breq(&s->aic)) {
             iop_aic_kick_dma(s);        /* the firmware may have set up DMA */
         }
         if (s->cycles >= s->rtc_next) {
             rtc_tick(s);
-        }
-        if (s->kbd_bat_due && s->cycles >= s->kbd_bat_due) {
-            kbd_tick(s);
         }
         if (s->mouse && s->cycles >= s->mouse_next) {
             mouse_tick(s);
@@ -1667,7 +1674,6 @@ static void rx2030_iop_reset_hold(Object *obj, ResetType type)
     s->kbc_sys = s->kbc_a2 = s->kbc_obf = false;
     s->kbc_qh = s->kbc_qt = 0;
     s->kbc_expect = 0;
-    s->kbd_bat_due = 0;
 
     s->mouse_dx = s->mouse_dy = 0;
     s->mouse_btn = s->mouse_sent_btn = 0;
@@ -1704,6 +1710,7 @@ static void rx2030_iop_reset_exit(Object *obj, ResetType type)
 
     s->base_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     s->cycles = 0;
+    s->iopb_written = 0;
     s->rtc_next = IOP_HZ;
     if (s->rom_loaded) {
         timer_mod(s->timer, s->base_ns + IOP_SLICE_NS);

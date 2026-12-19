@@ -173,9 +173,16 @@ layout comes from MAME's `src/mame/mips/mips.cpp` (BSD-3-Clause).
   errors at boot and goes on.
 - The board's 8042 does not translate scan codes: the IOP sets the
   translate bit, but puts the keyboard in scan code set 1.
-- A real keyboard ends its self-test about 300 ms after a reset. RISC/os
-  sends its next command at once, and hangs if the 0xaa comes early, so
-  LEMU holds it back (MAME sends "set defaults" instead of the reset).
+- A real keyboard ends its self-test (0xaa) about 300 ms after a reset.
+  RISC/os never waits for it, and can hang when it comes in the middle of
+  its commands (its LED commands are about 300 ms apart), so LEMU drops
+  it. MAME does the same: it answers the reset as "set defaults".
+- The R2000 and the V50 take turns in LEMU, 1 ms each. The firmware
+  updates the IOPB (RISC/os's IOP blocks at 0x1000) in steps, and RISC/os
+  can hang when it sees a step half done: its keyboard driver then sends a
+  command while the last one still waits, and spins with interrupts off.
+  So the V50's turn goes on until it has not written to the IOPB for
+  0.5 ms (1 ms more at most).
 - The RISC/os kernel also has a driver for a mouse on the V50's own
   serial port (major 42, `mouse_dc`), but RISCwindows does not use it.
 - Memory has a parity bit per byte. The R2000 parity test stores words
