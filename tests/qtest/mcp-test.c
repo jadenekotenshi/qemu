@@ -7054,6 +7054,56 @@ static void media_fat12(int fd, uint32_t n, uint16_t v)
     g_assert(pwrite(fd, p, 2, off) == 2);
 }
 
+/* An image of @size bytes, @sig at 0 and @vol at 1024 (an HFS volume) */
+static char *media_image(const char *sig, const char *vol, size_t size)
+{
+    g_autofree uint8_t *b = g_malloc0(size);
+    char *path;
+    int fd = g_file_open_tmp("mcp-hfs-XXXXXX.img", &path, NULL);
+
+    g_assert(fd >= 0);
+    memcpy(b, sig, 2);
+    memcpy(b + 1024, vol, 2);
+    g_assert(write(fd, b, size) == size);
+    close(fd);
+    return path;
+}
+
+static QDict *media_insert_file(QTestState *qts, const char *device,
+                                const char *file)
+{
+    QDict *args = media_args("insert", device);
+
+    qdict_put_str(args, "file", file);
+    qdict_put_str(args, "format", "raw");
+    return media(qts, args, NULL);
+}
+
+/*
+ * A CD image that is a bare HFS volume: Mac OS does not mount it, and
+ * the summary says so; not for one with a partition map, nor a floppy
+ */
+static void test_media_hfs_disc(void)
+{
+    g_autofree char *bare = media_image("\0\0", "BD", 1474560);
+    g_autofree char *apm = media_image("ER", "BD", 1474560);
+    QTestState *qts = qtest_init(MEDIA_ARGS);
+    QDict *ret;
+
+    ret = media_insert_file(qts, "ide1-cd0", bare);
+    media_summary(ret, "bare HFS volume");
+    qobject_unref(ret);
+    ret = media_insert_file(qts, "ide1-cd0", apm);
+    g_assert(!strstr(qdict_get_str(ret, "summary"), "HFS"));
+    qobject_unref(ret);
+    ret = media_insert_file(qts, "floppy0", bare);
+    g_assert(!strstr(qdict_get_str(ret, "summary"), "HFS"));
+    qobject_unref(ret);
+    qtest_quit(qts);
+    unlink(bare);
+    unlink(apm);
+}
+
 /*
  * A floppy from host files, its files back from copy-out, also a file
  * the "guest" (this test) wrote with a long name, and a damaged FAT
@@ -7451,6 +7501,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/steps", test_steps);
     qtest_add_func("/mcp/media/disc", test_media_disc);
     qtest_add_func("/mcp/media/floppy", test_media_floppy);
+    qtest_add_func("/mcp/media/hfs-disc", test_media_hfs_disc);
     if (qtest_has_accel("tcg")) {
         qtest_add_func("/mcp/screen/text", test_screen_text);
         qtest_add_func("/mcp/debug/run", test_debug_run);

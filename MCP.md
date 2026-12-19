@@ -376,7 +376,9 @@ Use these:
   Mount it as the guest's CD or DOS file system (`hsfs`, `cdrfs`,
   `cdfs`, `iso9660`, `pcfs`, `msdos`). `copy-out` reads FAT12 and FAT16,
   with the long names Windows writes. A medium lemu made is deleted when
-  its drive gets another one, so copy out first.
+  its drive gets another one, so copy out first. Classic Mac OS mounts
+  a CD image only with ISO 9660 or an Apple partition map; `media` says
+  when an image is a bare HFS volume.
 - **Guests with `rshd`:** an rsh MCP server such as
   [rsh-mcp](https://github.com/tenox7/rsh-mcp) runs commands and copies
   files over the network, which is faster.

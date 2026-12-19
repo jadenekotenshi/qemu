@@ -18,6 +18,7 @@ adb_device_mouse_abs_stalled(void) "macos-abs: the guest takes no writes"
 adb_device_mouse_abs_disarm(const char *why) "macos-abs: %s"
 adb_device_mouse_abs_active(int on) "macos-abs: absolute %d"
 adb_device_mouse_abs_write(int x, int y, int n) "macos-abs: pointer to %d,%d (write %d)"
+adb_device_mouse_abs_evt(int ms, int taken) "macos-abs: the next move goes %d ms after the button (a program took it: %d)"
 
 # adb.c
 adb_bus_request(uint8_t addr, const char *cmd, int size) "device 0x%x %s cmdsize=%d"

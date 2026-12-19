@@ -37,7 +37,7 @@
 
 OBJECT_DECLARE_TYPE(MouseState, ADBMouseClass, ADB_MOUSE)
 
-#define ADB_MOUSE_BTN_QUEUE 8
+#define ADB_MOUSE_BTN_QUEUE 128
 
 /* A position from the host, for macos-abs */
 typedef struct ADBMouseAbsPos {
@@ -72,6 +72,8 @@ struct MouseState {
     uint32_t abs_ok_seq;        /* buttons after this one may go */
     int16_t abs_wr_v, abs_wr_h; /* ... where it went on the desktop */
     int abs_looks, abs_writes, abs_btn_looks;
+    bool abs_evt_wait;          /* moves wait for a program to take a click */
+    int64_t abs_evt_ms;         /* ... polled at this time */
     struct {
         uint8_t state;
         ADBMouseAbsPos pos;     /* the position when it came */
@@ -115,7 +117,13 @@ struct ADBMouseClass {
  * they came: a button waits until the guest has taken the move before it,
  * and the next move waits until the guest has polled the button, so a
  * click lands where the pointer went and a click is not taken for a drag.
+ * A program sees a click only when it takes the mouseDown from the event
+ * queue: TrackControl and the Finder then follow the pointer until the
+ * mouseUp, and a click whose pointer has gone away is no click. So the
+ * next move also waits until no mouse event is left in the queue, for a
+ * second at most, and clicks sent at once land one after the other.
  */
+#define MAC_EVENTQUEUE  0x14a   /* QHdr: flags, head, tail */
 #define MAC_ROMBASE     0x2ae   /* long: where the ROM is */
 #define MAC_MTEMP       0x828   /* Point (v, h): the mouse */
 #define MAC_RAWMOUSE    0x82c   /* Point: the mouse, pinned */
@@ -132,11 +140,19 @@ struct ADBMouseClass {
 #define GD_RECT         34      /* ... Rect: where it is on the desktop */
 #define GD_SCREEN       (1 << 13 | 1 << 15)     /* screenDevice, Active */
 
+#define EVQ_TYPE        4       /* EvQEl: word, evType */
+#define EVQ_WHAT        6       /* ... word: the event */
+#define EV_TYPE         4       /* qType of an event queue element */
+#define EV_MOUSEDOWN    1
+#define EV_MOUSEUP      2
+
 #define ABS_IDLE_MS     100     /* looks whether Mac OS runs this often */
 #define ABS_BUSY_MS     5       /* ... and whether the guest took a move */
 #define ABS_LOOKS_MAX   100     /* buttons wait for a move this many looks */
 #define ABS_WRITES_MAX  4       /* writes of one position the guest lost */
 #define ABS_OTHER_TICKS 10      /* idle looks till not Mac OS: relative */
+#define ABS_EVT_MIN_MS  20      /* the guest posts a button's event by then */
+#define ABS_EVT_MAX_MS  1000    /* moves wait this long for a busy program */
 
 typedef struct MacLowMem {
     int16_t raw[2];             /* v, h */
@@ -226,6 +242,58 @@ static void adb_mouse_abs_screen(int w, int h, int16_t *top, int16_t *left)
     }
 }
 
+/* Is a mouse event in Mac OS's event queue, that no program took yet? */
+static bool adb_mouse_abs_evt_pending(void)
+{
+    uint8_t b[EVQ_WHAT + 2], m32;
+    uint32_t p, mask;
+    int what, i;
+
+    if (cpu_memory_rw_debug(first_cpu, MAC_MMU32BIT, &m32, 1, false) ||
+        cpu_memory_rw_debug(first_cpu, MAC_EVENTQUEUE + 2, b, 4, false)) {
+        return false;
+    }
+    mask = m32 ? 0xffffffff : 0x00ffffff;
+    p = ldl_be_p(b) & mask;
+    for (i = 0; p && i < 64; i++) {
+        if (cpu_memory_rw_debug(first_cpu, p, b, sizeof(b), false) ||
+            lduw_be_p(b + EVQ_TYPE) != EV_TYPE) {
+            return false;
+        }
+        what = lduw_be_p(b + EVQ_WHAT);
+        if (what == EV_MOUSEDOWN || what == EV_MOUSEUP) {
+            return true;
+        }
+        p = ldl_be_p(b) & mask;
+    }
+    return false;
+}
+
+/*
+ * May a move go after the button the guest polled last? Not until a
+ * program has taken its event, or a click would follow the pointer away
+ */
+static bool adb_mouse_abs_evt_done(MouseState *s)
+{
+    int64_t ms;
+    bool pending;
+
+    if (!s->abs_evt_wait) {
+        return true;
+    }
+    ms = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) - s->abs_evt_ms;
+    if (ms < ABS_EVT_MIN_MS) {
+        return false;
+    }
+    pending = adb_mouse_abs_evt_pending();
+    if (pending && ms < ABS_EVT_MAX_MS) {
+        return false;
+    }
+    s->abs_evt_wait = false;
+    trace_adb_device_mouse_abs_evt(ms, !pending);
+    return true;
+}
+
 /* May the device write the pointer now? */
 static bool adb_mouse_abs_ready(MouseState *s, MacLowMem *lm)
 {
@@ -254,11 +322,12 @@ static void adb_mouse_abs_done(MouseState *s)
     }
 }
 
-/* Buttons wait for no move */
+/* Buttons wait for no move, moves for no program */
 static void adb_mouse_abs_release(MouseState *s)
 {
     s->abs_checking = false;
     s->abs_ok_seq = s->abs_pos.seq;
+    s->abs_evt_wait = false;
 }
 
 /* Has the guest moved the pointer from where it took it, as at boot? */
@@ -316,6 +385,10 @@ static void adb_mouse_abs_work(CPUState *cs, run_on_cpu_data data)
         } else {
             want = &s->btnq[0].pos;
         }
+    }
+    if (!hold && want->seq != s->abs_wr_seq && !adb_mouse_abs_evt_done(s)) {
+        /* a program has not taken the last click yet */
+        hold = true;
     }
     if (hold || want->seq == s->abs_wr_seq) {
         if (!rewrite) {
@@ -506,6 +579,11 @@ static int adb_mouse_buttons_next(MouseState *s)
     if (!s->macos_abs) {
         return s->buttons_state;
     }
+    while (s->btnq_n && s->btnq[0].state == s->last_buttons_state) {
+        /* no change, as after the queue was full: it would stay forever */
+        s->btnq_n--;
+        memmove(&s->btnq[0], &s->btnq[1], s->btnq_n * sizeof(s->btnq[0]));
+    }
     if (s->btnq_n && abs_seq_le(s->btnq[0].pos.seq, s->abs_ok_seq)) {
         return s->btnq[0].state;
     }
@@ -520,7 +598,9 @@ static void adb_mouse_buttons_taken(MouseState *s, int buttons)
         memmove(&s->btnq[0], &s->btnq[1], s->btnq_n * sizeof(s->btnq[0]));
         s->abs_btn_looks = 0;
         if (s->abs_armed) {
-            /* the move after it may go now */
+            /* the move after it may go once a program has taken it */
+            s->abs_evt_wait = true;
+            s->abs_evt_ms = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL);
             adb_mouse_abs_kick(s);
         }
     }
