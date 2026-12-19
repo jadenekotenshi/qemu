@@ -38,6 +38,11 @@ new QEMU work, merge QEMU's `master` into LEMU's `master`.
   touch other worktrees or build folders: VMs may run from them.
 - **No blanket strategies.** Never use `-s ours`, `-X ours` or
   `-X theirs`. They silently throw away one side.
+- **In a conflict, take QEMU's code.** Then test and verify: build,
+  qtests, and the guests that use that code. Put back a LEMU line only
+  when a test shows that a LEMU machine needs it. The user's rule.
+  Exceptions: the rows for `AGENTS.md` and the files LEMU replaced or
+  deleted, in the table under "Merge".
 - **Ask first.** Land on `master` and push only after the user says yes.
 - **Nothing goes to QEMU.** Never push to `upstream`.
 - **Not during a release.** If the user is building or testing kits, ask
@@ -141,7 +146,7 @@ git -c merge.conflictStyle=zdiff3 merge --no-ff --no-commit upstream/master
 | `target/alpha/`, `hw/alpha/` | LEMU replaced QEMU's Alpha code with its own (Jensen, ES40) | Keep LEMU's side. Read each QEMU commit there and port by hand what still applies. |
 | `hw/m68k/next-cube.c`, `hw/display/next-fb.c`, `include/hw/m68k/next-cube.h`, `tests/functional/m68k/test_nextcube.py`; `hw/m68k/next-kbd.c`, which LEMU deleted (`hw/input/next-kms.c` replaced it) | LEMU took over QEMU's NeXTcube and made it the board of all seven NeXT machines (`machines/next/`). QEMU deprecated it in 11.2 and may delete it | Keep LEMU's side, and keep the files if QEMU deletes them; keep `next-kbd.c` deleted. Port by hand any API change QEMU made there. |
 | `meson.build`, `Kconfig`, `trace-events`, `qapi/*.json`, `*.hx`, `system/vl.c`, `monitor/` | Both sides add entries | Keep both. Check commas and order. |
-| Any other QEMU file LEMU changed | Both sides changed the same lines | Understand both. Keep LEMU's behaviour and QEMU's cleanup. |
+| Any other QEMU file LEMU changed | Both sides changed the same lines | Take QEMU's side of each conflict hunk, then test. Put back a LEMU line only when a test fails without it, and say so in the merge commit. |
 
 Commands that help while the merge is open:
 
