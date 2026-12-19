@@ -55,7 +55,10 @@ if [ $os != nt ] && [ $os != nt351 ]; then
     cp "$here/../../../pc-bios/efi-pcnet.rom" "$r/bin/windows-x86_64/share/"
     cp "$here/../../../pc-bios/efi-pcnet.rom" "$r/bin/windows-arm64/share/"
 fi
-chmod 644 "$r"/*.qcow2 "$r/nvram.bin" "$r"/fw/*
+# os2beta1 has no disk image in the kit (see the qemu-img convert above),
+# so there is no *.qcow2 to chmod for it
+[ $os = os2beta1 ] || chmod 644 "$r"/*.qcow2
+chmod 644 "$r/nvram.bin" "$r"/fw/*
 
 COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --uid 0 --gid 0 \
     --uname root --gname root -C "$t" -cf - $name | plzip -9 > "$out"
