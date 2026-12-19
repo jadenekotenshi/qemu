@@ -26,7 +26,7 @@ compiles the same code 15 times, with slightly different features.
 | qemu-system-i386 | nt31x86, nt351x86, nt40x86, aix13ps2, aix13ps2-tcf, dellunix22, dgux420x86, sinixz542, unixware10x86, xenix234x86, 386ix20x86, sol7-x86, sol8-x86, sol9-x86 | `../pc/release/pack.sh` |
 | qemu-system-sparc | sunos414, sol21-ss20 to sol26-ss20, sol7-ss20, sol8-ss20, sol9-ss20 | `../sun4m/release/mkrelease.sh` |
 | qemu-system-sparc64 | sol7-ultra, sol8-ultra, sol9-ultra | `../sun4u/release/mkrelease.sh` |
-| qemu-system-m68k | aux311q800, machten23q800, macos753q800 | `../q800/release/mkrelease.sh` |
+| qemu-system-m68k | aux311q800, machten23q800, macos753q800, macminix15q800 | `../q800/release/mkrelease.sh` |
 | qemu-system-m68k | aux20macii, aux07macii | `../macii/release/mkrelease.sh` |
 | qemu-system-m68k | hpux910-hp9k370 | `../hp300/release/mkrelease.sh` |
 | qemu-system-m68k | ataritt-asv1106-ultimate | `../ataritt/release/mkrelease.sh` |
@@ -178,6 +178,7 @@ these folders in place of their own build, for example:
     sh ../q800/release/mkrelease.sh aux311 VMDIR STAGE/m68k aux311q800-lemu.tar.lz
     sh ../q800/release/mkrelease.sh machten23 VMDIR STAGE/m68k machten23q800-lemu.tar.lz
     sh ../q800/release/mkrelease.sh macos753 VMDIR STAGE/m68k macos753q800-lemu.tar.lz
+    sh ../q800/release/mkrelease.sh macminix VMDIR STAGE/m68k macminix15q800-lemu.tar.lz
     sh ../macii/release/mkrelease.sh aux20 VMDIR STAGE/m68k aux20macii-lemu.tar.lz
     sh ../macii/release/mkrelease.sh aux07 VMDIR STAGE/m68k aux07macii-lemu.tar.lz
     sh ../mac99/release/mkrelease.sh machten414 VMDIR STAGE/ppc machten414mac99-lemu.tar.lz
@@ -202,6 +203,6 @@ these folders in place of their own build, for example:
   enough.
 - Linux: `../rm200/release/ltest.sh amd64|arm64 IMAGE KITCOPY`,
   `../jensen/release/ltest.sh` and, for the PowerPC, HP-UX, SunOS,
-  A/UX and MachTen kits, `ltest-ppc.sh amd64|arm64 KITCOPY BINARY`. Use
+  A/UX, MachTen and MacMinix kits, `ltest-ppc.sh amd64|arm64 KITCOPY BINARY`. Use
   copies of the unpacked kits: a boot writes to the disk.
 - The Windows builds are not run.

@@ -213,6 +213,35 @@ with millions of colours and the seamless mouse (`abs-mouse=on`).
   Documents. Shut down, then zero the free HFS blocks of both disks with
   `release/hfszero.py`, and scan the raw images for the LAN's addresses.
 
+## MacMinix 1.5 kit
+
+[macminix/run.sh](macminix/run.sh) and [run.cmd](macminix/run.cmd) start
+the kit `macminix15q800-lemu` (see [README.txt](macminix/README.txt)):
+MacMinix 1.5.10.7, MINIX 1.5 as a Mac program, on Mac OS 7.5.3.
+
+    sh release/mkrelease.sh macminix VMDIR STAGE/m68k macminix15q800-lemu.tar.lz
+
+`VMDIR` holds the disk `macminix.img` (raw, one HFS volume), the PRAM
+`pram.img` and `Quadra800.rom`.
+
+- Mac OS runs in 24-bit mode (Memory control panel, 32-bit addressing
+  off: PRAM byte 0x8A is 0x40, 0x45 with it on), so the kit has `-m 8`,
+  the most 24-bit mode uses. In 32-bit mode MacMinix stops at the first
+  fork with a bus error: kernel `cp_mess()` adds
+  `(phys_bytes) (p_shadow - mem_phys) << 8` to a message address, and the
+  16-bit click difference is zero-extended, so a negative one gives an
+  address such as 0x01B6748E. 24-bit mode ignores the top byte. With more
+  than 16 MB of RAM in 32-bit mode the same write lands in other memory.
+- Screen: `builtin-video=off` and `nubus-lemufb` at 640x480. The TTY
+  window (Monaco 9) is 520x330.
+- MacBoot (the MacMinix program) has a 4096K partition and an alias in
+  Startup Items. `/` is a RAM disk from the file ROOT; `/usr` is the file
+  USR. Logins: root / Geheim, ast / Wachtwoord.
+- `sync`, Ctrl-D, File > Quit, then Special > Shut Down: QEMU exits.
+- Making the kit: MINIX writes only `/usr/adm/wtmp` (boot records, no
+  names). Shut down, then zero the free HFS blocks on a raw copy:
+  `python3 -I release/hfszero.py macminix.img --write`.
+
 ## Sony MD DATA drive
 
 `-device scsi-md` is a Sony MDH-10 (or, with `model=mdm110`, an

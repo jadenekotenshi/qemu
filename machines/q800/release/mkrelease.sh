@@ -11,13 +11,16 @@
 # macos753: Mac OS 7.5.3 with LEMU's NuBus video card. VMDIR holds the disks macos.img
 # (Macintosh HD) and extra.img (Extra HD), the PRAM pram.img and Quadra800.rom, as the
 # user's VM folder does. The kit gets them as macos753.qcow2 and extra.qcow2.
+# macminix: MacMinix 1.5.10.7 on Mac OS 7.5.3 in 24-bit mode. VMDIR holds the disk
+# macminix.img, the PRAM pram.img (32-bit addressing off, the NuBus card) and
+# Quadra800.rom.
 # VMDIR is only read. The pack converts the disk to qcow2, which leaves out the zeroed
 # free space.
 # BINDIR is STAGE/m68k from ../../release/stage.sh.
 # OUT names the kit: the folder inside is its file name without .tar.lz.
-# usage: mkrelease.sh aux311|machten23|macos753 VMDIR BINDIR OUT.tar.lz
+# usage: mkrelease.sh aux311|machten23|macos753|macminix VMDIR BINDIR OUT.tar.lz
 set -e
-[ $# -eq 4 ] || { echo "usage: $0 aux311|machten23|macos753 VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
+[ $# -eq 4 ] || { echo "usage: $0 aux311|machten23|macos753|macminix VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 top=$(cd "$here/../../.." && pwd)
 os=$1 vm=$2 bin=$3
@@ -25,6 +28,7 @@ case $os in
 aux311) disk=root.img pram=pram-aux.img extra="pram-portrait.img pram-hires.img" disk2= ;;
 machten23) disk=disk.img pram=pram.img extra= disk2= ;;
 macos753) disk=macos.img pram=pram.img extra= disk2=extra.img ;;
+macminix) disk=macminix.img pram=pram.img extra= disk2= ;;
 *) echo "unknown OS: $os" >&2; exit 1 ;;
 esac
 for f in "$disk" $disk2 "$pram" $extra Quadra800.rom; do
