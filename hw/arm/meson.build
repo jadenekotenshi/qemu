@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
 arm_common_ss = ss.source_set()
 arm_common_ss.add(when: 'CONFIG_ARM_VIRT', if_true: files('virt.c'))
 arm_common_ss.add(when: 'CONFIG_ACPI', if_true: files('virt-acpi-build.c'))
@@ -100,6 +101,13 @@ arm_common_ss.add(when: 'CONFIG_XEN', if_true: files(
 
 arm_common_ss.add(when: 'CONFIG_ARM_SMMUV3', if_true: files('smmu-common.c'))
 arm_common_ss.add(when: 'CONFIG_COLLIE', if_true: files('collie.c'))
+arm_common_ss.add(when: 'CONFIG_ACORN_ARCHIMEDES', if_true: files(
+  'archimedes.c', 'acorn_memc.c', 'acorn_ioc.c', 'acorn_kbd.c',
+  'acorn_ics_ide.c', 'acorn_aka31.c', 'acorn_ether1.c'))
+arm_common_ss.add(when: 'CONFIG_ACORN_ETHER3', if_true: files('acorn_ether3.c'))
+arm_common_ss.add(when: 'CONFIG_ACORN_82C710', if_true: files('acorn_82c710.c'))
+arm_common_ss.add(when: 'CONFIG_ACORN_RISCPC', if_true: files(
+  'riscpc.c', 'acorn_iomd.c'))
 arm_common_ss.add(when: 'CONFIG_EXYNOS4', if_true: files('exynos4_boards.c'))
 arm_common_ss.add(when: 'CONFIG_MAX78000FTHR', if_true: files('max78000fthr.c'))
 arm_common_ss.add(when: 'CONFIG_NETDUINO2', if_true: files('netduino2.c'))

@@ -1064,6 +1064,44 @@ static void cmd_mode_sense(IDEState *s, uint8_t *buf)
             buf[29] = 0;
             ide_atapi_cmd_reply(s, 30, max_len);
             break;
+        case 0x3f:
+            if (!s->bus->atapi_sff8020) {
+                goto error_cmd;
+            }
+            /*
+             * All pages, in order, as an SFF-8020 drive gives them: error
+             * recovery, CD parameters, audio control and capabilities.
+             * Acorn's CDFSSoftATAPI asks for this and needs pages 01, 0D
+             * and 2A, and a length of 60 bytes.
+             */
+            memset(buf, 0, 60);
+            stw_be_p(&buf[0], 60 - 2);
+            buf[2] = 0x70;
+            buf[8] = MODE_PAGE_R_W_ERROR;
+            buf[9] = 6;
+            buf[11] = 0x05;                     /* read retry count */
+            buf[16] = 0x0d;                     /* CD parameters */
+            buf[17] = 6;
+            buf[19] = 0x00;                     /* inactivity timer */
+            buf[21] = 60;                       /* seconds per minute */
+            buf[23] = 75;                       /* frames per second */
+            buf[24] = MODE_PAGE_AUDIO_CTL;
+            buf[25] = 14;
+            buf[40] = MODE_PAGE_CAPABILITIES;
+            buf[41] = 18;
+            buf[42] = 0x3b;
+            buf[44] = 0x71;
+            buf[45] = 3 << 5;
+            buf[46] = (1 << 0) | (1 << 3) | (1 << 5);
+            if (s->tray_locked) {
+                buf[46] |= 1 << 1;
+            }
+            stw_be_p(&buf[48], 704);            /* 4x read speed */
+            buf[51] = 2;                        /* two volume levels */
+            stw_be_p(&buf[52], 512);            /* 512k buffer */
+            stw_be_p(&buf[54], 704);            /* 4x current speed */
+            ide_atapi_cmd_reply(s, 60, max_len);
+            break;
         default:
             goto error_cmd;
         }
@@ -1245,6 +1283,57 @@ static void cmd_seek(IDEState *s, uint8_t* buf)
     }
 
     ide_atapi_cmd_ok(s);
+}
+
+void ide_atapi_mode_select_end(IDEState *s)
+{
+    ide_atapi_cmd_ok(s);
+    ide_bus_set_irq(s->bus);
+}
+
+/*
+ * MODE SELECT (6) and (10): take the parameter list from the host and
+ * ignore it, as nothing the pages set changes how an image reads.
+ * Acorn's CDFSSoftATAPI sets the CD parameters page this way.
+ */
+static void cmd_mode_select(IDEState *s, uint8_t *buf)
+{
+    int len = buf[0] == 0x15 ? buf[4] : lduw_be_p(buf + 7);
+
+    if (len == 0) {
+        ide_atapi_cmd_ok(s);
+        return;
+    }
+    len = MIN(len, s->io_buffer_total_len);
+    s->nsector = s->nsector & ~7;       /* data from the host */
+    s->lcyl = len & 0xff;
+    s->hcyl = len >> 8;
+    ide_bus_set_irq(s->bus);
+    ide_transfer_start(s, s->io_buffer, len, ide_atapi_mode_select_end);
+}
+
+/*
+ * READ HEADER: the data mode of a sector and its address, as LBA or MSF.
+ * Every sector of an image is mode 1 data.
+ */
+static void cmd_read_header(IDEState *s, uint8_t *buf)
+{
+    unsigned int lba = ldl_be_p(buf + 2);
+    int max_len = lduw_be_p(buf + 7);
+    bool msf = buf[1] & 2;
+
+    if (lba >= s->nb_sectors >> 2) {
+        ide_atapi_cmd_error(s, ILLEGAL_REQUEST, ASC_LOGICAL_BLOCK_OOR);
+        return;
+    }
+    memset(buf, 0, 8);
+    buf[0] = 1;
+    if (msf) {
+        lba_to_msf(buf + 5, lba);
+    } else {
+        stl_be_p(buf + 4, lba);
+    }
+    ide_atapi_cmd_reply(s, 8, max_len);
 }
 
 static void cmd_start_stop_unit(IDEState *s, uint8_t* buf)
@@ -1566,6 +1655,11 @@ enum {
      * handler level instead.
      */
     CONDDATA = 0x08,
+    /*
+     * SFF8020 - Only on a bus with atapi-sff8020: commands that older
+     * drives answer and QEMU's drive otherwise refuses.
+     */
+    SFF8020 = 0x10,
 };
 
 static const struct AtapiCmd {
@@ -1575,6 +1669,7 @@ static const struct AtapiCmd {
     [ 0x00 ] = { cmd_test_unit_ready,               CHECK_READY | NONDATA },
     [ 0x03 ] = { cmd_request_sense,                 ALLOW_UA },
     [ 0x12 ] = { cmd_inquiry,                       ALLOW_UA },
+    [ 0x15 ] = { cmd_mode_select, /* (6) */         SFF8020 },
     [ 0x1b ] = { cmd_start_stop_unit,               NONDATA }, /* [1] */
     [ 0x1e ] = { cmd_prevent_allow_medium_removal,  NONDATA },
     [ 0x25 ] = { cmd_read_cdvd_capacity,            CHECK_READY },
@@ -1582,9 +1677,11 @@ static const struct AtapiCmd {
     [ 0x2b ] = { cmd_seek,                          CHECK_READY | NONDATA },
     [ 0x42 ] = { cmd_read_subchannel,               CHECK_READY },
     [ 0x43 ] = { cmd_read_toc_pma_atip,             CHECK_READY },
+    [ 0x44 ] = { cmd_read_header,                   CHECK_READY | SFF8020 },
     [ 0x46 ] = { cmd_get_configuration,             ALLOW_UA },
     [ 0x4a ] = { cmd_get_event_status_notification, ALLOW_UA },
     [ 0x51 ] = { cmd_read_disc_information,         CHECK_READY },
+    [ 0x55 ] = { cmd_mode_select, /* (10) */        SFF8020 },
     [ 0x5a ] = { cmd_mode_sense, /* (10) */         0 },
     [ 0xa8 ] = { cmd_read, /* (12) */               CHECK_READY },
     [ 0xad ] = { cmd_read_dvd_structure,            CHECK_READY },
@@ -1597,7 +1694,13 @@ static const struct AtapiCmd {
 void ide_atapi_cmd(IDEState *s)
 {
     uint8_t *buf = s->io_buffer;
-    const struct AtapiCmd *cmd = &atapi_cmd_table[s->io_buffer[0]];
+    struct AtapiCmd known = atapi_cmd_table[s->io_buffer[0]];
+    const struct AtapiCmd *cmd = &known;
+
+    /* without atapi-sff8020, these are unknown commands, as before */
+    if ((known.flags & SFF8020) && !s->bus->atapi_sff8020) {
+        known = (struct AtapiCmd) { 0 };
+    }
 
     trace_ide_atapi_cmd(s, s->io_buffer[0]);
 

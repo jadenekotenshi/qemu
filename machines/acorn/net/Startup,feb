@@ -1,0 +1,15 @@
+| !Internet start-up for QEMU's user network, for LEMU's kits.
+| Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
+|
+| The Ether3 (ea0) is 10.0.2.15; QEMU's gateway is 10.0.2.2 and its name
+| server 10.0.2.3. Change them here for another network.
+Set Inet$HostName acorn
+Set Inet$LocalDomain lemu
+ifconfig -e lo0 127.0.0.1 up
+CheckError
+ifconfig -e ea0 10.0.2.15 netmask 255.255.255.0 up
+CheckError
+route -e add default 10.0.2.2
+CheckError
+Set Inet$Resolvers 10.0.2.3
+RMEnsure Resolver 0.00 RMLoad System:Modules.Network.Resolver

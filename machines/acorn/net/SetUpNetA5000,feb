@@ -1,0 +1,16 @@
+| Network set-up for the Acorn AEH54 (Ether3), for LEMU's kits.
+| Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
+|
+| The card's ROM may start its own Ether3 1.08 driver and InternetA, which
+| the Internet 5 stack cannot use: put Acorn's DCI 4 driver in their place.
+Set Alias$LEMUKill SetEval LEMU$Kill 1|MRMEnsure %%0 0.00 SetEval LEMU$Kill 0|MIf LEMU$Kill Then RMKill %%0|MUnset LEMU$Kill
+LEMUKill InternetA
+RMEnsure Ether3 4.00 LEMUKill Ether3
+Unset Alias$LEMUKill
+RMEnsure Ether3 4.00 /ADFS::4.$.!Internet.bin.X RMLoad System:Modules.Network.Ether3-16
+| Start the Internet 5 stack with Choices:Internet.Startup, if there is
+| a card (not when QEMU was started with -nic none)
+SetEval LEMU$Net 1
+RMEnsure Ether3 4.00 SetEval LEMU$Net 0
+If LEMU$Net Then /ADFS::4.$.!Internet
+Unset LEMU$Net

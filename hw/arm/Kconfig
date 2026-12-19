@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
 config ARM_VIRT
     bool
     default y
@@ -212,6 +213,44 @@ config STRONGARM
     bool
     select PXA2XX_TIMER
     select SSI
+
+config ACORN_ARCHIMEDES
+    bool
+    default y
+    depends on TCG && ARM
+    select I2C
+    select BITBANG_I2C
+    select PCF8583
+    select WD1772
+    select MOS6551
+    select IDE_MMIO
+    select OR_IRQ
+    select WD33C93
+    select I82586
+    select ACORN_ETHER3
+    select HD63463
+    select ACORN_82C710
+
+config ACORN_ETHER3
+    bool
+    select SEEQ8005
+
+config ACORN_82C710
+    bool
+    select UPD72065
+    select SERIAL_MM
+    select IDE_MMIO
+
+config ACORN_RISCPC
+    bool
+    default y
+    depends on TCG && ARM
+    select ACORN_ETHER3
+    select I2C
+    select BITBANG_I2C
+    select PCF8583
+    select PS2
+    select ACORN_82C710
 
 config COLLIE
     bool

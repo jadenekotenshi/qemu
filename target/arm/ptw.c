@@ -1,6 +1,8 @@
 /*
  * ARM page table walking.
  *
+ * Copyright (c) 2026 Natalia Portillo <claunia@claunia.com> (external MMU)
+ *
  * This code is licensed under the GNU GPL v2 or later.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
@@ -10,6 +12,7 @@
 #include "qemu/log.h"
 #include "qemu/range.h"
 #include "qemu/main-loop.h"
+#include "hw/arm/ext-mmu.h"
 #include "exec/page-protection.h"
 #include "exec/target_page.h"
 #include "exec/tlb-flags.h"
@@ -3813,6 +3816,41 @@ static bool get_phys_addr_twostage(CPUARMState *env, S1Translate *ptw,
     return true;
 }
 
+/*
+ * LEMU: a CPU without an MMU of its own (ARM2, ARM3) asks the board's
+ * MMU (the MEMC) for every translation.
+ */
+static bool get_phys_addr_ext(CPUARMState *env, S1Translate *ptw,
+                              vaddr address, MMUAccessType access_type,
+                              GetPhysAddrResult *result,
+                              ARMMMUFaultInfo *fi)
+{
+    ARMCPU *cpu = env_archcpu(env);
+    ArmExternalMMUClass *k;
+    hwaddr phys;
+    int prot, lg_page_size;
+
+    if (!cpu->ext_mmu) {
+        return get_phys_addr_disabled(env, ptw, address, access_type,
+                                      result, fi);
+    }
+    k = ARM_EXTERNAL_MMU_GET_CLASS(cpu->ext_mmu);
+    if (!k->translate(ARM_EXTERNAL_MMU(cpu->ext_mmu), address, access_type,
+                      regime_is_user(ptw->in_mmu_idx), ptw->in_debug,
+                      &phys, &prot, &lg_page_size)) {
+        fi->type = ARMFault_Permission;
+        fi->level = 2;
+        fi->domain = 0;
+        return false;
+    }
+    result->f.phys_addr = phys;
+    result->f.prot = prot;
+    result->f.lg_page_size = lg_page_size;
+    result->cacheattrs.attrs = 0xff;    /* Normal, write-back */
+    result->cacheattrs.shareability = 0;
+    return true;
+}
+
 static bool get_phys_addr_nogpc(CPUARMState *env, S1Translate *ptw,
                                       vaddr address,
                                       MMUAccessType access_type, MemOp memop,
@@ -3933,6 +3971,10 @@ static bool get_phys_addr_nogpc(CPUARMState *env, S1Translate *ptw,
                       result->f.prot & PAGE_EXEC ? 'x' : '-');
 
         return ret;
+    }
+
+    if (arm_feature(env, ARM_FEATURE_EXT_MMU)) {
+        return get_phys_addr_ext(env, ptw, address, access_type, result, fi);
     }
 
     /* Definitely a real MMU, not an MPU */

@@ -592,3 +592,16 @@ bcm57xx_config_read(uint32_t addr, uint32_t value, unsigned size) "addr=0x%02" P
 bcm57xx_config_write(uint32_t addr, uint32_t value, unsigned size) "addr=0x%02" PRIx32 " value=0x%08" PRIx32 " size=%u"
 bcm57xx_tx_descriptor(unsigned ring, uint32_t flags, uint32_t vlan_mss, uint64_t addr) "ring=%u flags=0x%08" PRIx32 " vlan_mss=0x%08" PRIx32 " dma=0x%016" PRIx64
 bcm57xx_tso(unsigned len, unsigned mss, unsigned header) "len=%u mss=%u header=%u"
+
+# i82586.c
+i82586_init(uint16_t sysbus, uint32_t iscp, uint32_t base, uint16_t scb) "SCP sysbus 0x%04x ISCP 0x%06x SCB base 0x%06x offset 0x%04x"
+i82586_ca(uint16_t cmd, uint16_t status) "channel attention, command 0x%04x status 0x%04x"
+i82586_command(int cmd, uint32_t blk) "command %d at 0x%06x"
+i82586_transmit(int len) "transmit %d bytes"
+i82586_receive(size_t len, uint16_t rfd) "receive %zu bytes into RFD 0x%04x"
+
+# seeq8005.c
+seeq8005_read(unsigned reg, uint16_t val) "reg %u -> 0x%04x"
+seeq8005_write(unsigned reg, uint16_t val) "reg %u <- 0x%04x"
+seeq8005_rx(size_t len, uint16_t next, uint8_t status, uint32_t crc, uint32_t fcs) "frame of %zu bytes in, next at 0x%04x, status 0x%02x, crc 0x%08x fcs 0x%08x"
+seeq8005_tx(size_t len, uint16_t next, uint8_t cmd) "frame of %zu bytes out, next header 0x%04x, command 0x%02x"

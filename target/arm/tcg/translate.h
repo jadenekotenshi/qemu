@@ -1,3 +1,6 @@
+/*
+ * Copyright (c) 2026 Natalia Portillo <claunia@claunia.com> (26-bit modes)
+ */
 #ifndef TARGET_ARM_TRANSLATE_H
 #define TARGET_ARM_TRANSLATE_H
 
@@ -113,6 +116,8 @@ typedef struct DisasContext {
     uint64_t features; /* CPU features bits */
     bool aarch64;
     bool thumb;
+    /* LEMU: in a 26-bit mode (R15 holds the PSR). */
+    bool a26;
     bool lse2;
     /*
      * Because unallocated encodings generate different exception syndrome

@@ -201,3 +201,9 @@ config WD8003
     bool
     default y
     depends on ISA_BUS
+
+config I82586
+    bool
+
+config SEEQ8005
+    bool

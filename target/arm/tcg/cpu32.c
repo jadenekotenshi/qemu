@@ -2,6 +2,7 @@
  * QEMU ARM TCG-only CPUs.
  *
  * Copyright (c) 2012 SUSE LINUX Products GmbH
+ * Copyright (c) 2026 Natalia Portillo <claunia@claunia.com> (26-bit cores)
  *
  * This code is licensed under the GNU GPL v2 or later.
  *
@@ -720,7 +721,89 @@ static void sa1110_initfn(Object *obj)
     cpu->reset_sctlr = 0x00000070;
 }
 
+/*
+ * LEMU: Acorn-era cores with the 26-bit modes.
+ *
+ * ARM2 (ARMv2) and ARM250 and ARM3 (ARMv2a, which adds SWP) have only the
+ * 26-bit modes, no MMU (the MEMC translates) and, but for the ARM3's cache
+ * controller, no cp15.  The ARM610 and ARM710 (ARMv3) add the 32-bit modes,
+ * SPSRs, MRS/MSR and an MMU; they reset into SVC26 with SCTLR.P clear.
+ * The SA-110 (ARMv4) still has the 26-bit modes but takes exceptions in
+ * 32-bit modes only.
+ */
+static void arm2_initfn(Object *obj)
+{
+    ARMCPU *cpu = ARM_CPU(obj);
+
+    set_feature(&cpu->env, ARM_FEATURE_26BIT);
+    set_feature(&cpu->env, ARM_FEATURE_ONLY26);
+    set_feature(&cpu->env, ARM_FEATURE_V3);
+    set_feature(&cpu->env, ARM_FEATURE_NO_SWP);
+    set_feature(&cpu->env, ARM_FEATURE_EXT_MMU);
+    SET_IDREG(&cpu->isar, MIDR, 0x41560200);
+}
+
+static void arm250_initfn(Object *obj)
+{
+    ARMCPU *cpu = ARM_CPU(obj);
+
+    set_feature(&cpu->env, ARM_FEATURE_26BIT);
+    set_feature(&cpu->env, ARM_FEATURE_ONLY26);
+    set_feature(&cpu->env, ARM_FEATURE_V3);
+    set_feature(&cpu->env, ARM_FEATURE_EXT_MMU);
+    SET_IDREG(&cpu->isar, MIDR, 0x41560250);
+}
+
+static void arm3_initfn(Object *obj)
+{
+    ARMCPU *cpu = ARM_CPU(obj);
+
+    set_feature(&cpu->env, ARM_FEATURE_26BIT);
+    set_feature(&cpu->env, ARM_FEATURE_ONLY26);
+    set_feature(&cpu->env, ARM_FEATURE_V3);
+    set_feature(&cpu->env, ARM_FEATURE_EXT_MMU);
+    set_feature(&cpu->env, ARM_FEATURE_ARM3CP);
+    SET_IDREG(&cpu->isar, MIDR, 0x41560300);
+}
+
+static void arm610_initfn(Object *obj)
+{
+    ARMCPU *cpu = ARM_CPU(obj);
+
+    set_feature(&cpu->env, ARM_FEATURE_26BIT);
+    set_feature(&cpu->env, ARM_FEATURE_V3);
+    SET_IDREG(&cpu->isar, MIDR, 0x41560610);
+    cpu->reset_sctlr = 0x00000000;
+}
+
+static void arm710_initfn(Object *obj)
+{
+    ARMCPU *cpu = ARM_CPU(obj);
+
+    set_feature(&cpu->env, ARM_FEATURE_26BIT);
+    set_feature(&cpu->env, ARM_FEATURE_V3);
+    SET_IDREG(&cpu->isar, MIDR, 0x41007100);
+    cpu->reset_sctlr = 0x00000040;
+}
+
+static void sa110_initfn(Object *obj)
+{
+    ARMCPU *cpu = ARM_CPU(obj);
+
+    set_feature(&cpu->env, ARM_FEATURE_26BIT);
+    set_feature(&cpu->env, ARM_FEATURE_STRONGARM);
+    set_feature(&cpu->env, ARM_FEATURE_DUMMY_C15_REGS);
+    SET_IDREG(&cpu->isar, MIDR, 0x4401A102);
+    cpu->reset_sctlr = 0x00000070;
+}
+
 static const ARMCPUInfo arm_tcg_cpus[] = {
+    { .name = "arm2",        .initfn = arm2_initfn },
+    { .name = "arm250",      .initfn = arm250_initfn },
+    { .name = "arm3",        .initfn = arm3_initfn },
+    { .name = "arm610",      .initfn = arm610_initfn },
+    { .name = "arm710",      .initfn = arm710_initfn },
+    { .name = "sa110",       .initfn = sa110_initfn },
     { .name = "arm926",      .initfn = arm926_initfn },
     { .name = "arm946",      .initfn = arm946_initfn },
     { .name = "arm1026",     .initfn = arm1026_initfn },

@@ -106,5 +106,8 @@ config DW8250
     bool
     select SERIAL_MM
 
+config MOS6551
+    bool
+
 config SUN_BPP
     bool

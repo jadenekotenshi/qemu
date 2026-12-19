@@ -289,6 +289,12 @@ s3_vga_io_writeb(uint32_t addr, uint32_t val) "write addr=%04x: 0x%02x"
 s3_vga_io_writew(uint32_t addr, uint32_t val) "write addr=%04x: 0x%04x"
 s3_vga_io_writel(uint32_t addr, uint32_t val) "write addr=%04x: 0x%08x"
 
+# acorn_vidc.c
+acorn_vidc_timing(unsigned reg, unsigned val14, uint32_t raw) "reg 0x%02x = 0x%x (raw 0x%06x)"
+
+# acorn_vidc20.c
+acorn_vidc20_sound(uint32_t val) "sound register write 0x%08x"
+
 # nubus-lemufb.c
 nubus_lemufb_call(int op, int code, uint32_t pb, uint32_t trap, int result) "op %d csCode %d pb 0x%08x ioTrap 0x%04x result %d"
 

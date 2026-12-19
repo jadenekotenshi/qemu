@@ -43,6 +43,8 @@ system_ss.add(when: 'CONFIG_CG6', if_true: files('cg6.c'))
 system_ss.add(when: 'CONFIG_MACFB', if_true: files('macfb.c', 'nubus-lemufb.c', 'nubus-mdc824.c',
                                                    'nubus-toby.c'))
 system_ss.add(when: 'CONFIG_NEXTCUBE', if_true: files('next-fb.c', 'bt463.c'))
+system_ss.add(when: 'CONFIG_ACORN_ARCHIMEDES', if_true: files('acorn_vidc.c'))
+system_ss.add(when: 'CONFIG_ACORN_RISCPC', if_true: files('acorn_vidc20.c'))
 
 system_ss.add(when: 'CONFIG_VGA', if_true: files('vga.c'))
 system_ss.add(when: 'CONFIG_VIRTIO', if_true: files('virtio-dmabuf.c'))

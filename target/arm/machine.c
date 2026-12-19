@@ -1,3 +1,9 @@
+/*
+ * ARM CPU state saving
+ *
+ * Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
+ */
+
 #include "qemu/osdep.h"
 #include "cpu.h"
 #include "cpregs.h"
@@ -816,7 +822,12 @@ static int get_cpsr(QEMUFile *f, void *opaque, size_t size,
         return 0;
     }
 
-    env->aarch64 = ((val & PSTATE_nRW) == 0);
+    /*
+     * M[4] clear is AArch64, but also the 26-bit modes (LEMU's ARM2 to
+     * SA-110) of CPUs with no AArch64.
+     */
+    env->aarch64 = arm_feature(env, ARM_FEATURE_AARCH64) &&
+                   (val & PSTATE_nRW) == 0;
 
     if (is_a64(env)) {
         pstate_write(env, val);
@@ -860,7 +871,12 @@ static int get_pstate64(QEMUFile *f, void *opaque, size_t size,
     CPUARMState *env = &cpu->env;
     uint64_t val = qemu_get_be64(f);
 
-    env->aarch64 = ((val & PSTATE_nRW) == 0);
+    /*
+     * M[4] clear is AArch64, but also the 26-bit modes (LEMU's ARM2 to
+     * SA-110) of CPUs with no AArch64.
+     */
+    env->aarch64 = arm_feature(env, ARM_FEATURE_AARCH64) &&
+                   (val & PSTATE_nRW) == 0;
     if (is_a64(env)) {
         pstate_write(env, val);
     } else {

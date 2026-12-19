@@ -122,3 +122,23 @@ next_mo_reg_write(unsigned reg, uint8_t val) "reg 0x%02x <- 0x%02x"
 next_mo_drive_cmd(int drive, uint16_t cmd, int complete) "drive %d command 0x%04x (complete %d)"
 next_mo_signals(int drive, int complete, int attn) "drive %d complete %d attn %d"
 next_mo_fmt(int mode, uint32_t sector_id, uint32_t want) "formatter mode %d at 0x%06x, looking for 0x%06x"
+
+# wd1772.c
+wd1772_command(uint8_t cmd, int drive, int side, int track, uint8_t treg, uint8_t sreg, uint8_t data) "cmd 0x%02x drive %d side %d head track %d track reg %u sector %u data 0x%02x"
+wd1772_done(uint8_t status) "done status 0x%02x"
+wd1772_select(int drive, int side, int motor) "drive %d side %d motor %d"
+
+# hd63463.c
+hd63463_command(uint8_t cmd) "command 0x%02x"
+hd63463_transfer(uint8_t cmd, int drive, uint32_t cyl, uint32_t head, uint32_t sect, uint32_t count) "command 0x%02x drive %d C/H/S %u/%u/%u count %u"
+hd63463_read(unsigned off, uint32_t val) "read 0x%02x = 0x%04x"
+hd63463_write(unsigned off, uint32_t val) "write 0x%02x = 0x%04x"
+
+# upd72065.c
+upd72065_read(unsigned reg, uint8_t val) "reg %u -> 0x%02x"
+upd72065_write(unsigned reg, uint8_t val) "reg %u <- 0x%02x"
+upd72065_command(uint8_t c0, uint8_t c1, uint8_t c2, uint8_t c3, uint8_t c4, uint8_t c5, uint8_t c6) "command %02x %02x %02x %02x %02x %02x %02x"
+upd72065_result(int len, uint8_t st0, uint8_t st1, uint8_t st2) "result %d bytes: %02x %02x %02x"
+upd72065_sector(const char *op, int drive, int track, int head, int sector) "%s drive %d C%d H%d R%d"
+upd72065_seek(int drive, int track) "drive %d to track %d"
+upd72065_dack(uint32_t pos, uint8_t val, bool tc) "byte %u = 0x%02x tc %d"

@@ -1,6 +1,7 @@
 # A32 conditional instructions
 #
 #  Copyright (c) 2019 Linaro, Ltd
+#  Copyright (c) 2026 Natalia Portillo <claunia@claunia.com> (26-bit modes)
 #
 # This library is free software; you can redistribute it and/or
 # modify it under the terms of the GNU Lesser General Public
@@ -71,6 +72,11 @@ TST_xrri         .... 000 1000 1 .... 0000 ..... .. 0 ....    @S_xrr_shi
 TEQ_xrri         .... 000 1001 1 .... 0000 ..... .. 0 ....    @S_xrr_shi
 CMP_xrri         .... 000 1010 1 .... 0000 ..... .. 0 ....    @S_xrr_shi
 CMN_xrri         .... 000 1011 1 .... 0000 ..... .. 0 ....    @S_xrr_shi
+# LEMU: 26-bit TSTP, TEQP, CMPP, CMNP (Rd = 15)
+TSTP_xrri        .... 000 1000 1 .... 1111 ..... .. 0 ....    @S_xrr_shi
+TEQP_xrri        .... 000 1001 1 .... 1111 ..... .. 0 ....    @S_xrr_shi
+CMPP_xrri        .... 000 1010 1 .... 1111 ..... .. 0 ....    @S_xrr_shi
+CMNP_xrri        .... 000 1011 1 .... 1111 ..... .. 0 ....    @S_xrr_shi
 ORR_rrri         .... 000 1100 . .... .... ..... .. 0 ....    @s_rrr_shi
 MOV_rxri         .... 000 1101 . 0000 .... ..... .. 0 ....    @s_rxr_shi
 BIC_rrri         .... 000 1110 . .... .... ..... .. 0 ....    @s_rrr_shi
@@ -103,6 +109,10 @@ TST_xrrr         .... 000 1000 1 .... 0000 .... 0 .. 1 ....   @S_xrr_shr
 TEQ_xrrr         .... 000 1001 1 .... 0000 .... 0 .. 1 ....   @S_xrr_shr
 CMP_xrrr         .... 000 1010 1 .... 0000 .... 0 .. 1 ....   @S_xrr_shr
 CMN_xrrr         .... 000 1011 1 .... 0000 .... 0 .. 1 ....   @S_xrr_shr
+TSTP_xrrr        .... 000 1000 1 .... 1111 .... 0 .. 1 ....   @S_xrr_shr
+TEQP_xrrr        .... 000 1001 1 .... 1111 .... 0 .. 1 ....   @S_xrr_shr
+CMPP_xrrr        .... 000 1010 1 .... 1111 .... 0 .. 1 ....   @S_xrr_shr
+CMNP_xrrr        .... 000 1011 1 .... 1111 .... 0 .. 1 ....   @S_xrr_shr
 ORR_rrrr         .... 000 1100 . .... .... .... 0 .. 1 ....   @s_rrr_shr
 MOV_rxrr         .... 000 1101 . 0000 .... .... 0 .. 1 ....   @s_rxr_shr
 BIC_rrrr         .... 000 1110 . .... .... .... 0 .. 1 ....   @s_rrr_shr
@@ -131,6 +141,10 @@ TST_xri          .... 001 1000 1 .... 0000 ............       @S_xri_rot
 TEQ_xri          .... 001 1001 1 .... 0000 ............       @S_xri_rot
 CMP_xri          .... 001 1010 1 .... 0000 ............       @S_xri_rot
 CMN_xri          .... 001 1011 1 .... 0000 ............       @S_xri_rot
+TSTP_xri         .... 001 1000 1 .... 1111 ............       @S_xri_rot
+TEQP_xri         .... 001 1001 1 .... 1111 ............       @S_xri_rot
+CMPP_xri         .... 001 1010 1 .... 1111 ............       @S_xri_rot
+CMNP_xri         .... 001 1011 1 .... 1111 ............       @S_xri_rot
 ORR_rri          .... 001 1100 . .... .... ............       @s_rri_rot
 MOV_rxi          .... 001 1101 . 0000 .... ............       @s_rxi_rot
 BIC_rri          .... 001 1110 . .... .... ............       @s_rri_rot

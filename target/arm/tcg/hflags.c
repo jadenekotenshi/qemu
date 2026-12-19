@@ -1,6 +1,8 @@
 /*
  * ARM hflags
  *
+ * Copyright (c) 2026 Natalia Portillo <claunia@claunia.com> (26-bit modes)
+ *
  * This code is licensed under the GNU GPL v2 or later.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
@@ -310,6 +312,11 @@ static CPUARMTBFlags rebuild_hflags_a32(CPUARMState *env, int fp_el,
 
     if (arm_el_is_aa64(env, 1)) {
         DP_TBFLAG_A32(flags, VFPEN, 1);
+    }
+
+    /* LEMU: 26-bit modes. */
+    if (env->a26) {
+        DP_TBFLAG_A32(flags, A26, 1);
     }
 
     if (el < 2 && env->cp15.hstr_el2 && arm_is_el2_enabled(env) &&

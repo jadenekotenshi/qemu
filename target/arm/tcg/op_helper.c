@@ -2,6 +2,7 @@
  *  ARM helper routines
  *
  *  Copyright (c) 2005-2007 CodeSourcery, LLC
+ *  Copyright (c) 2026 Natalia Portillo <claunia@claunia.com> (26-bit modes)
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -782,6 +783,22 @@ void HELPER(exception_with_syndrome)(CPUARMState *env, uint32_t excp,
 uint32_t HELPER(cpsr_read)(CPUARMState *env)
 {
     return cpsr_read(env) & ~CPSR_EXEC;
+}
+
+/* LEMU: the PSR bits that R15 shows in a 26-bit mode. */
+uint32_t HELPER(r15_psr26)(CPUARMState *env)
+{
+    return arm_r15_psr26(env);
+}
+
+/*
+ * LEMU: MOVS PC, LDM ^ with PC (set_pc) and TEQP/TSTP/CMPP/CMNP in a
+ * 26-bit mode write the PSR from the R15-format value.
+ */
+void HELPER(write_psr26)(CPUARMState *env, uint32_t val, uint32_t set_pc)
+{
+    arm_write_psr26(env, val, set_pc);
+    arm_rebuild_hflags(env);
 }
 
 void HELPER(cpsr_write)(CPUARMState *env, uint32_t val, uint32_t mask)

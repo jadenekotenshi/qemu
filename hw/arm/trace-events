@@ -100,3 +100,31 @@ bcm2838_gic_set_irq(int irq, int level) "gic irq:%d lvl:%d"
 # bcm2838_pcie.c
 bcm2838_pcie_host_read(unsigned int size, uint64_t offset, uint64_t value) "%u bytes @ 0x%04"PRIx64": 0x%016"PRIx64
 bcm2838_pcie_host_write(unsigned int size, uint64_t offset, uint64_t value) "%u bytes @ 0x%04"PRIx64": 0x%016"PRIx64
+
+# acorn_memc.c
+acorn_memc_cam(uint32_t log, uint32_t phys, unsigned ppl, unsigned shift) "logical page 0x%x -> physical page 0x%x ppl %u page size %u"
+acorn_memc_reg(unsigned reg, uint32_t val) "register %u = 0x%x"
+acorn_memc_fault(uint32_t addr, int access, int user) "abort at 0x%07x access %d user %d"
+
+# acorn_kbd.c
+acorn_kbd_host(uint8_t val, int state) "host sent 0x%02x in state %d"
+acorn_kbd_send(uint8_t val, int state) "keyboard sends 0x%02x (state %d)"
+acorn_kbd_queue(uint8_t rc, int down, int used) "key 0x%02x down %d (queued bytes %d)"
+
+# acorn_ics_ide.c
+acorn_ics_ide_data_write(uint32_t addr, unsigned size, uint64_t val, uint64_t pc) "+0x%02x size %u val 0x%08"PRIx64" pc 0x%"PRIx64
+acorn_ics_ide_data_read(uint32_t addr, unsigned size, uint64_t val, uint64_t pc) "+0x%02x size %u val 0x%02"PRIx64" pc 0x%"PRIx64
+
+# acorn_aka31.c
+acorn_aka31_page(uint64_t val) "page register 0x%02" PRIx64
+acorn_aka31_dma(int to_mem, int n, uint32_t addr, uint16_t count) "dma to_mem %d %d bytes, next address 0x%04x count 0x%04x"
+acorn_aka31_dma_reg(unsigned reg, uint8_t val) "uPD71071 reg 0x%x = 0x%02x"
+acorn_aka31_ram_read(uint64_t addr, unsigned size, uint32_t off, uint64_t pc) "RAM read 0x%04" PRIx64 " size %u -> offset 0x%04x pc 0x%" PRIx64
+
+# acorn_ether1.c
+acorn_ether1_ctrl(uint64_t val) "control 0x%02" PRIx64
+
+# acorn_iomd.c
+acorn_iomd_kbd_latch(uint8_t val) "keyboard byte 0x%02x in"
+acorn_iomd_kbd_read(uint8_t val, bool full) "keyboard data read 0x%02x (full %d)"
+acorn_iomd_kbd_write(uint8_t val) "keyboard command 0x%02x"

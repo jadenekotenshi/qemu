@@ -12,7 +12,7 @@
 # comes with Windows.
 # usage: build-windows.sh amd64|arm64 SRC OUT
 set -e
-BINS="qemu-system-i386 qemu-system-ppc qemu-system-ppc64 qemu-system-alpha qemu-system-mips64el qemu-system-mips64 qemu-system-hppa qemu-system-sparc qemu-system-sparc64 qemu-system-m68k qemu-system-ia64 qemu-system-x86_64"
+BINS="qemu-system-i386 qemu-system-ppc qemu-system-ppc64 qemu-system-alpha qemu-system-mips64el qemu-system-mips64 qemu-system-hppa qemu-system-sparc qemu-system-sparc64 qemu-system-m68k qemu-system-ia64 qemu-system-x86_64 qemu-system-arm"
 if [ "$1" != --container ]; then
     [ $# -eq 3 ] && { [ "$1" = amd64 ] || [ "$1" = arm64 ]; } ||
         { echo "usage: $0 amd64|arm64 SRC OUT" >&2; exit 1; }
@@ -82,7 +82,7 @@ tar -C /src --exclude=./.git --exclude='./build*' --exclude=.env -cf - . | tar -
 cd /b/build
 # the source is copied without .git, so pass the git id for --version
 ../configure ${PKGVERSION:+--with-pkgversion=$PKGVERSION} $cross \
-    --target-list=i386-softmmu,ppc-softmmu,ppc64-softmmu,alpha-softmmu,mips64el-softmmu,mips64-softmmu,hppa-softmmu,sparc-softmmu,sparc64-softmmu,m68k-softmmu,ia64-softmmu,x86_64-softmmu \
+    --target-list=i386-softmmu,ppc-softmmu,ppc64-softmmu,alpha-softmmu,mips64el-softmmu,mips64-softmmu,hppa-softmmu,sparc-softmmu,sparc64-softmmu,m68k-softmmu,ia64-softmmu,x86_64-softmmu,arm-softmmu \
     --without-default-features --enable-system --enable-tcg --enable-hmp --enable-sdl \
     --enable-dsound --enable-pixman --enable-slirp --enable-fdt=internal --enable-vnc --enable-rdp \
     --enable-vvfat --enable-qcow1 --enable-vdi --enable-vmdk --enable-vpc --enable-vhdx \

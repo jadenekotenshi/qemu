@@ -38,5 +38,14 @@ config VHOST_USER_BLK
 config SWIM
     bool
 
+config WD1772
+    bool
+
+config UPD72065
+    bool
+
+config HD63463
+    bool
+
 config SUN4V_VDISK
     bool

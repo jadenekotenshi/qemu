@@ -65,6 +65,9 @@ DEF_HELPER_1(sev, void, env)
 DEF_HELPER_3(cpsr_write, void, env, i32, i32)
 DEF_HELPER_2(cpsr_write_eret, void, env, i32)
 DEF_HELPER_1(cpsr_read, i32, env)
+/* LEMU: 26-bit modes */
+DEF_HELPER_1(r15_psr26, i32, env)
+DEF_HELPER_3(write_psr26, void, env, i32, i32)
 
 DEF_HELPER_3(v7m_msr, void, env, i32, i32)
 DEF_HELPER_2(v7m_mrs, i32, env, i32)

@@ -2,6 +2,7 @@
  * QEMU ARM CPU
  *
  * Copyright (c) 2012 SUSE LINUX Products GmbH
+ * Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
  *
  * This program is free software; you can redistribute it and/or
  * modify it under the terms of the GNU General Public License
@@ -19,6 +20,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "hw/arm/ext-mmu.h"
 #include "qemu/qemu-print.h"
 #include "qemu/timer.h"
 #include "qemu/log.h"
@@ -476,6 +478,14 @@ static void arm_cpu_reset_hold(Object *obj, ResetType type)
         env->uncached_cpsr = ARM_CPU_MODE_SVC;
     }
     env->daif = PSTATE_D | PSTATE_A | PSTATE_I | PSTATE_F;
+
+    /*
+     * LEMU: the ARM2, ARM3 and ARM6/7 (PROG32 clear) start in SVC26;
+     * the SA-110 starts in SVC32.
+     */
+    env->a26 = arm_feature(env, ARM_FEATURE_26BIT) &&
+        (arm_feature(env, ARM_FEATURE_ONLY26) ||
+         arm_feature(env, ARM_FEATURE_V3));
 
     /* AArch32 has a hard highvec setting of 0xFFFF0000.  If we are currently
      * executing as AArch32 then check if highvecs are enabled and
@@ -2728,9 +2738,17 @@ static const TypeInfo arm_cpu_type_info = {
     .class_init = arm_cpu_class_init,
 };
 
+/* LEMU: an MMU outside the core (the Acorn MEMC); see hw/arm/ext-mmu.h */
+static const TypeInfo arm_external_mmu_info = {
+    .name = TYPE_ARM_EXTERNAL_MMU,
+    .parent = TYPE_INTERFACE,
+    .class_size = sizeof(ArmExternalMMUClass),
+};
+
 static void arm_cpu_register_types(void)
 {
     type_register_static(&arm_cpu_type_info);
+    type_register_static(&arm_external_mmu_info);
 }
 
 type_init(arm_cpu_register_types)

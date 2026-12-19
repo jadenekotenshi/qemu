@@ -1,6 +1,8 @@
 /*
  * ARM generic helpers.
  *
+ * Copyright (c) 2026 Natalia Portillo <claunia@claunia.com> (26-bit modes)
+ *
  * This code is licensed under the GNU GPL v2 or later.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
@@ -3049,6 +3051,65 @@ static const ARMCPRegInfo vmsa_pmsa_cp_reginfo[] = {
       .vhe_redir_to_el01 = ENCODE_AA64_CP_REG(3, 5, 6, 0, 0),
       .fieldoffset = offsetof(CPUARMState, cp15.far_el[1]),
       .resetvalue = 0, },
+};
+
+/*
+ * LEMU: ARMv3 (ARM610, ARM710) fault registers.  Reads give the FSR (c5)
+ * and the FAR (c6); writes flush the whole TLB (c5) or one entry (c6).
+ */
+static uint64_t v3_fsr_read(CPUARMState *env, const ARMCPRegInfo *ri)
+{
+    return A32_BANKED_CURRENT_REG_GET(env, dfsr);
+}
+
+static uint64_t v3_far_read(CPUARMState *env, const ARMCPRegInfo *ri)
+{
+    return A32_BANKED_CURRENT_REG_GET(env, dfar);
+}
+
+static void v3_tlb_flush_write(CPUARMState *env, const ARMCPRegInfo *ri,
+                               uint64_t value)
+{
+    tlb_flush(env_cpu(env));
+}
+
+static const ARMCPRegInfo v3_fault_cp_reginfo[] = {
+    { .name = "V3_FSR_TLBFLUSH", .cp = 15, .crn = 5, .crm = CP_ANY,
+      .opc1 = CP_ANY, .opc2 = CP_ANY, .access = PL1_RW,
+      .type = ARM_CP_NO_RAW | ARM_CP_OVERRIDE,
+      .readfn = v3_fsr_read, .writefn = v3_tlb_flush_write },
+    { .name = "V3_FAR_TLBPURGE", .cp = 15, .crn = 6, .crm = CP_ANY,
+      .opc1 = CP_ANY, .opc2 = CP_ANY, .access = PL1_RW,
+      .type = ARM_CP_NO_RAW | ARM_CP_OVERRIDE,
+      .readfn = v3_far_read, .writefn = v3_tlb_flush_write },
+};
+
+/*
+ * LEMU: the ARM3 cache controller.  Register 0 is the ID, 1 flushes the
+ * cache, 2 is the control register (cache on), 3 to 5 set the cacheable,
+ * updateable and disruptive areas.  The cache itself is not modelled.
+ */
+static const ARMCPRegInfo arm3_cp_reginfo[] = {
+    { .name = "ARM3_ID", .cp = 15, .crn = 0, .crm = CP_ANY,
+      .opc1 = CP_ANY, .opc2 = CP_ANY, .access = PL1_RW,
+      .type = ARM_CP_CONST, .resetvalue = 0x41560300 },
+    { .name = "ARM3_FLUSH", .cp = 15, .crn = 1, .crm = CP_ANY,
+      .opc1 = CP_ANY, .opc2 = CP_ANY, .access = PL1_RW,
+      .type = ARM_CP_CONST, .resetvalue = 0 },
+    { .name = "ARM3_CONTROL", .cp = 15, .crn = 2, .crm = CP_ANY,
+      .opc1 = CP_ANY, .opc2 = CP_ANY, .access = PL1_RW,
+      .resetvalue = 0,
+      .fieldoffset = offsetof(CPUARMState, cp15.c9_insn) },
+    { .name = "ARM3_CACHEABLE", .cp = 15, .crn = 3, .crm = CP_ANY,
+      .opc1 = CP_ANY, .opc2 = CP_ANY, .access = PL1_RW,
+      .resetvalue = 0,
+      .fieldoffset = offsetof(CPUARMState, cp15.c9_data) },
+    { .name = "ARM3_UPDATEABLE", .cp = 15, .crn = 4, .crm = CP_ANY,
+      .opc1 = CP_ANY, .opc2 = CP_ANY, .access = PL1_RW,
+      .type = ARM_CP_CONST, .resetvalue = 0 },
+    { .name = "ARM3_DISRUPTIVE", .cp = 15, .crn = 5, .crm = CP_ANY,
+      .opc1 = CP_ANY, .opc2 = CP_ANY, .access = PL1_RW,
+      .type = ARM_CP_CONST, .resetvalue = 0 },
 };
 
 static const ARMCPRegInfo vmsa_cp_reginfo[] = {
@@ -6563,6 +6624,17 @@ void register_cp_regs_for_features(ARMCPU *cpu)
         return;
     }
 
+    /*
+     * LEMU: the ARM2 and ARM250 have no cp15 at all; the ARM3 has only its
+     * cache controller.  Their MMU is outside the CPU (the MEMC).
+     */
+    if (arm_feature(env, ARM_FEATURE_ONLY26)) {
+        if (arm_feature(env, ARM_FEATURE_ARM3CP)) {
+            define_arm_cp_regs(cpu, arm3_cp_reginfo);
+        }
+        return;
+    }
+
     define_arm_cp_regs(cpu, cp_reginfo);
     if (!arm_feature(env, ARM_FEATURE_V8)) {
         /*
@@ -7318,7 +7390,11 @@ void register_cp_regs_for_features(ARMCPU *cpu)
             define_arm_cp_regs(cpu, pmsav5_cp_reginfo);
         }
     } else {
-        define_arm_cp_regs(cpu, vmsa_pmsa_cp_reginfo);
+        if (arm_feature(env, ARM_FEATURE_V3)) {
+            define_arm_cp_regs(cpu, v3_fault_cp_reginfo);
+        } else {
+            define_arm_cp_regs(cpu, vmsa_pmsa_cp_reginfo);
+        }
         define_arm_cp_regs(cpu, vmsa_cp_reginfo);
         /* TTCBR2 is introduced with ARMv8.2-AA32HPD.  */
         if (cpu_isar_feature(aa32_hpd, cpu)) {
@@ -8513,7 +8589,9 @@ uint32_t cpsr_read(CPUARMState *env)
 {
     int ZF;
     ZF = (env->ZF == 0);
-    return env->uncached_cpsr | (env->NF & 0x80000000) | (ZF << 30) |
+    /* LEMU: a 26-bit mode reads back with M[4] clear. */
+    return (env->uncached_cpsr & ~(env->a26 ? 0x10 : 0)) |
+        (env->NF & 0x80000000) | (ZF << 30) |
         (env->CF << 29) | ((env->VF & 0x80000000) >> 3) | (env->QF << 27)
         | (env->thumb << 5) | ((env->condexec_bits & 3) << 25)
         | ((env->condexec_bits & 0xfc) << 8)
@@ -8526,6 +8604,17 @@ void cpsr_write(CPUARMState *env, uint32_t val, uint32_t mask,
     uint32_t changed_daif;
     bool rebuild_hflags = (write_type != CPSRWriteRaw) &&
         (mask & (CPSR_M | CPSR_E | CPSR_IL));
+    bool new_a26 = env->a26;
+
+    /*
+     * LEMU: a 26-bit mode (M[4] clear) is kept as the 32-bit mode that
+     * shares its registers, plus env->a26.  The ARM2 and ARM3 have only
+     * the 26-bit modes.
+     */
+    if (arm_feature(env, ARM_FEATURE_26BIT) && (mask & CPSR_M)) {
+        new_a26 = arm_feature(env, ARM_FEATURE_ONLY26) || !(val & 0x10);
+        val = (val & ~CPSR_M) | 0x10 | (val & (new_a26 ? 3 : CPSR_M));
+    }
 
     if (mask & CPSR_NZCV) {
         env->ZF = (~val) & CPSR_Z;
@@ -8653,8 +8742,40 @@ void cpsr_write(CPUARMState *env, uint32_t val, uint32_t mask,
     }
     mask &= ~CACHED_CPSR_BITS;
     env->uncached_cpsr = (env->uncached_cpsr & ~mask) | (val & mask);
+    if (mask & CPSR_M) {
+        env->a26 = new_a26;
+    }
     if (tcg_enabled() && rebuild_hflags) {
         arm_rebuild_hflags(env);
+    }
+}
+
+/*
+ * LEMU: the PSR as R15 holds it in a 26-bit mode: NZCV in [31:28],
+ * I in [27], F in [26] and the mode in [1:0].
+ */
+uint32_t arm_r15_psr26(CPUARMState *env)
+{
+    uint32_t cpsr = cpsr_read(env);
+
+    return (cpsr & 0xf0000000) | ((cpsr & (CPSR_I | CPSR_F)) << 20) |
+        (cpsr & 3);
+}
+
+/*
+ * LEMU: write the PSR from a 26-bit R15 value, as MOVS PC, TEQP and
+ * LDM ^ do in a 26-bit mode.  User mode may change only NZCV.
+ */
+void arm_write_psr26(CPUARMState *env, uint32_t val, bool set_pc)
+{
+    if ((env->uncached_cpsr & CPSR_M) == ARM_CPU_MODE_USR) {
+        cpsr_write(env, val, CPSR_NZCV, CPSRWriteByInstr);
+    } else {
+        cpsr_write(env, (val & 0xf0000000) | ((val >> 20) & 0xc0) | (val & 3),
+                   CPSR_NZCV | CPSR_I | CPSR_F | CPSR_M, CPSRWriteByInstr);
+    }
+    if (set_pc) {
+        env->regs[15] = val & 0x03fffffc;
     }
 }
 
@@ -9051,6 +9172,51 @@ void aarch64_sync_64_to_32(CPUARMState *env)
     env->regs[15] = env->pc;
 }
 
+/*
+ * LEMU: do exceptions enter the 26-bit modes?  Always on the ARM2 and
+ * ARM3.  On the ARM6/ARM7 only from a 26-bit mode with SCTLR.P (PROG32)
+ * clear; the SA-110 keeps PROG32 set.
+ */
+static bool arm_exception_is_26bit(CPUARMState *env)
+{
+    if (!arm_feature(env, ARM_FEATURE_26BIT)) {
+        return false;
+    }
+    if (arm_feature(env, ARM_FEATURE_ONLY26)) {
+        return true;
+    }
+    return env->a26 && !(env->cp15.sctlr_ns & SCTLR_P);
+}
+
+/*
+ * LEMU: take an exception into a 26-bit mode.  Undefined instructions,
+ * aborts and address exceptions all enter SVC26.  R14 gets the return
+ * address together with the old PSR; there is no SPSR.
+ */
+static void take_aarch26_exception(CPUARMState *env, int new_mode,
+                                   uint32_t mask, uint32_t offset,
+                                   uint32_t newpc)
+{
+    uint32_t lr;
+
+    if (new_mode != ARM_CPU_MODE_IRQ && new_mode != ARM_CPU_MODE_FIQ) {
+        new_mode = ARM_CPU_MODE_SVC;
+    }
+    lr = ((env->regs[15] + offset) & 0x03fffffc) | arm_r15_psr26(env);
+    qemu_log_mask(CPU_LOG_INT, "26-bit exception to 0x%02x from PC 0x%07x\n",
+                  newpc, env->regs[15]);
+
+    switch_mode(env, new_mode);
+    env->uncached_cpsr = (env->uncached_cpsr & ~CPSR_M) | new_mode;
+    env->a26 = true;
+    env->condexec_bits = 0;
+    env->thumb = false;
+    env->daif |= mask & (CPSR_I | CPSR_F);
+    env->regs[14] = lr;
+    env->regs[15] = newpc;
+    arm_rebuild_hflags(env);
+}
+
 static void take_aarch32_exception(CPUARMState *env, int new_mode,
                                    uint32_t mask, uint32_t offset,
                                    uint32_t newpc)
@@ -9070,6 +9236,12 @@ static void take_aarch32_exception(CPUARMState *env, int new_mode,
     env->condexec_bits = 0;
     /* Switch to the new mode, and to the correct instruction set.  */
     env->uncached_cpsr = (env->uncached_cpsr & ~CPSR_M) | new_mode;
+    /*
+     * LEMU: an ARM6/ARM7 with PROG32 set, or the SA-110, takes exceptions
+     * in the 32-bit modes even from a 26-bit one; the SPSR above keeps
+     * the 26-bit mode to go back to.
+     */
+    env->a26 = false;
 
     /* This must be after mode switching. */
     new_el = arm_current_el(env);
@@ -9252,6 +9424,17 @@ static void arm_cpu_do_interrupt_aarch32(CPUState *cs)
     uint32_t offset;
     uint32_t moe;
 
+    /*
+     * LEMU: an LDM or STM that aborts on the ARM2 to ARM7 still writes
+     * its base back (see a26_note_writeback in translate.c).
+     */
+    if (env->a26_wb_reg) {
+        if (cs->exception_index == EXCP_DATA_ABORT) {
+            env->regs[env->a26_wb_reg - 1] = env->a26_wb_val;
+        }
+        env->a26_wb_reg = 0;
+    }
+
     /* If this is a debug exception we must update the DBGDSCR.MOE bits */
     switch (syn_get_ec(env->exception.syndrome)) {
     case EC_BREAKPOINT:
@@ -9422,6 +9605,11 @@ static void arm_cpu_do_interrupt_aarch32(CPUState *cs)
     default:
         cpu_abort(cs, "Unhandled exception 0x%x\n", cs->exception_index);
         return; /* Never happens.  Keep compiler happy.  */
+    }
+
+    if (arm_exception_is_26bit(env)) {
+        take_aarch26_exception(env, new_mode, mask, offset, addr);
+        return;
     }
 
     if (new_mode == ARM_CPU_MODE_MON) {

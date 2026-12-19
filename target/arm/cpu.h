@@ -2,6 +2,7 @@
  * ARM virtual CPU header
  *
  *  Copyright (c) 2003 Fabrice Bellard
+ *  Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
@@ -266,6 +267,19 @@ typedef struct CPUArchState {
     uint64_t pstate;
     bool aarch64; /* True if CPU is in aarch64 state; inverse of PSTATE.nRW */
     bool thumb;   /* True if CPU is in thumb mode; cpsr[5] */
+    /*
+     * LEMU: true in a 26-bit mode (CPSR.M[4] clear).  The mode itself is
+     * kept in uncached_cpsr as the matching 32-bit mode, which shares its
+     * registers; cpsr_read() hands back the 26-bit encoding.
+     */
+    bool a26;
+    /*
+     * LEMU: the writeback of the LDM or STM in progress on the ARM2 to
+     * ARM7, which happens even if the transfer aborts: register + 1
+     * (0 for none) and the value.  Applied when a data abort is taken.
+     */
+    uint32_t a26_wb_reg;
+    uint32_t a26_wb_val;
 
     /* Cached TBFLAGS state.  See below for which bits are included.  */
     CPUARMTBFlags hflags;
@@ -949,6 +963,12 @@ struct ArchCPU {
     CPUState parent_obj;
 
     CPUARMState env;
+
+    /*
+     * LEMU: the board's MMU for a CPU with ARM_FEATURE_EXT_MMU, an object
+     * implementing TYPE_ARM_EXTERNAL_MMU.  NULL maps addresses flat.
+     */
+    Object *ext_mmu;
 
     /* Coprocessor information */
     GHashTable *cp_regs;
@@ -1690,6 +1710,10 @@ typedef enum CPSRWriteType {
 void cpsr_write(CPUARMState *env, uint32_t val, uint32_t mask,
                 CPSRWriteType write_type);
 
+/* LEMU: the PSR bits of R15 in a 26-bit mode, and writing them back. */
+uint32_t arm_r15_psr26(CPUARMState *env);
+void arm_write_psr26(CPUARMState *env, uint32_t val, bool set_pc);
+
 /* Return the current xPSR value.  */
 static inline uint32_t xpsr_read(CPUARMState *env)
 {
@@ -2221,6 +2245,24 @@ enum arm_features {
     ARM_FEATURE_NEON_TRAPS,
     /* Does the CPU implement CPACR.D32DIS ? */
     ARM_FEATURE_D32DIS,
+    /*
+     * LEMU: pre-v4 Acorn-era cores.
+     * 26BIT: has the 26-bit modes (USR26, FIQ26, IRQ26, SVC26), where
+     *   R15 holds both the PC and the PSR.
+     * ONLY26: has no 32-bit modes, no SPSRs and no MRS/MSR (ARM2, ARM3).
+     * V3: ARMv3 or older: no halfword or signed byte loads, no long
+     *   multiplies, no SYS mode; ARMv3 cp15 (c5/c6 writes flush the TLB).
+     * NO_SWP: has no SWP/SWPB (ARM2).
+     * EXT_MMU: the CPU has no MMU of its own; the board translates
+     *   every access through an ArmExternalMMU (the MEMC).
+     * ARM3CP: the ARM3 cache controller as cp15.
+     */
+    ARM_FEATURE_26BIT,
+    ARM_FEATURE_ONLY26,
+    ARM_FEATURE_V3,
+    ARM_FEATURE_NO_SWP,
+    ARM_FEATURE_EXT_MMU,
+    ARM_FEATURE_ARM3CP,
 };
 
 static inline int arm_feature(const CPUARMState *env, int feature)
@@ -2552,6 +2594,8 @@ FIELD(TBFLAG_A32, SME_TRAP_NONSTREAMING, 11, 1)
 FIELD(TBFLAG_A32, NEONEXC_EL, 12, 2)
 /* Should VFP insns touching D16..D31 UNDEF? (CPACR.D32DIS) */
 FIELD(TBFLAG_A32, D32DIS, 14, 1)
+/* LEMU: in a 26-bit mode: R15 holds the PSR, the PC is 26 bits wide. */
+FIELD(TBFLAG_A32, A26, 15, 1)
 
 /*
  * Bit usage when in AArch32 state, for M-profile only.

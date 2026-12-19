@@ -1,0 +1,14 @@
+| Boot file for the A5000 kit: RISC OS 3.10, then TCP/IP on the AEH54 (Ether3)
+| Copyright (c) 2026 Natalia Portillo <claunia@claunia.com>
+Run ADFS::4.$.!System
+Run ADFS::4.$.!Scrap
+Run ADFS::4.$.!Fonts
+| Network: the AEH54 (Ether3) with Acorn's Internet 5 stack, for LEMU's kit
+| RISC OS 3.10 has no *IfThere: Acorn's boot sequence gives it in Library
+Set Run$Path <Run$Path>,ADFS::4.$.Library.
+Set Choices$Path ADFS::4.$.Choices.
+Set Choices$Write ADFS::4.$.Choices
+Obey ADFS::4.$.Choices.SetUpNet
+| Programs run above (ifconfig, route) leave RISC OS 3.10 at the * prompt
+| when they end: start the desktop from here
+Desktop
