@@ -514,11 +514,48 @@ static bool mcp_blk_read(void *opaque, uint64_t offset, void *buf,
     return true;
 }
 
+/* The BlockBackend of drive @bi, or NULL */
+static BlockBackend *mcp_drive_blk(BlockInfo *bi)
+{
+    BlockBackend *blk;
+
+    for (blk = blk_all_next(NULL); blk; blk = blk_all_next(blk)) {
+        g_autofree char *qdev = blk_get_attached_dev_id(blk);
+
+        if (*bi->device ? !strcmp(blk_name(blk), bi->device)
+                        : bi->qdev && !strcmp(qdev, bi->qdev)) {
+            return blk;
+        }
+    }
+    return NULL;
+}
+
+/*
+ * Is the disc in drive @bi a bare HFS volume, with no Apple partition
+ * map? Classic Mac OS's CD-ROM driver mounts ISO 9660, audio and HFS
+ * behind a partition map, as Mac CDs have; such a disc it calls
+ * unreadable. Mac floppies are bare HFS volumes, so only discs count.
+ */
+static bool mcp_media_bare_hfs(BlockInfo *bi)
+{
+    BlockBackend *blk = mcp_drive_blk(bi);
+    uint8_t b[1026];
+
+    if (!blk || !blk_is_inserted(blk) ||
+        blk_pread(blk, 0, sizeof(b), b, 0) < 0) {
+        return false;
+    }
+    /* the driver descriptor map, then the HFS or HFS+ volume header */
+    return memcmp(b, "ER", 2) &&
+           (!memcmp(b + 1024, "BD", 2) || !memcmp(b + 1024, "H+", 2) ||
+            !memcmp(b + 1024, "HX", 2));
+}
+
 /* Copy the files on the floppy in drive @bi into the host folder @to */
 static bool mcp_media_copy_out(BlockInfo *bi, const char *device,
                                const char *to, GString *s, Error **errp)
 {
-    BlockBackend *blk;
+    BlockBackend *blk = mcp_drive_blk(bi);
     McpImageInfo info;
     int64_t len;
     bool ok;
@@ -531,14 +568,6 @@ static bool mcp_media_copy_out(BlockInfo *bi, const char *device,
         error_setg(errp, "copy-out reads a floppy the guest wrote; %s is a "
                    "CD-ROM drive", device);
         return false;
-    }
-    for (blk = blk_all_next(NULL); blk; blk = blk_all_next(blk)) {
-        g_autofree char *qdev = blk_get_attached_dev_id(blk);
-
-        if (*bi->device ? !strcmp(blk_name(blk), bi->device)
-                        : bi->qdev && !strcmp(qdev, bi->qdev)) {
-            break;
-        }
     }
     if (!blk || !blk_is_inserted(blk)) {
         error_setg(errp, "there is no medium in %s", device);
@@ -653,6 +682,15 @@ McpMediaResult *qmp_media(McpMediaAction action, const char *device,
             } else {
                 g_string_printf(s, "inserted %s into %s%s", file, device,
                                 ro ? " (read-only)" : "");
+                if (disc && mcp_media_bare_hfs(bi)) {
+                    g_string_append(s, "; it is a bare HFS volume with no "
+                                    "Apple partition map: classic Mac OS "
+                                    "does not mount such a CD (it calls it "
+                                    "unreadable and wants to initialize "
+                                    "it). For Mac OS use an ISO 9660 disc "
+                                    "('files') or HFS behind an Apple "
+                                    "partition map, as Mac CDs have");
+                }
             }
         } else if (action == MCP_MEDIA_ACTION_EJECT) {
             qmp_eject(dev, id, has_force, force, errp);

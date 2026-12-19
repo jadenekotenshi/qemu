@@ -202,6 +202,25 @@ Software for Macintosh" 1.81 mounts, reads, writes and formats its discs:
 - **A read-only image** is a write-protected disc.
 - **Trace:** `-trace "scsi_md_*"` logs every command and its sense.
 
+## CD-ROM
+
+`-device scsi-cd,scsi-id=3,drive=cd0 -drive media=cdrom,if=none,id=cd0`
+is an empty AppleCD drive. Change discs with the `media` tool, also
+while Mac OS runs: the Apple CD-ROM driver polls the drive every 2 s.
+
+- **Mac OS mounts** ISO 9660 discs (`media` `insert` with `files` makes
+  one), audio CDs, and HFS behind an Apple partition map, as Mac CDs and
+  Toast images have. Make an HFS disc like a hard disk image: a
+  partition map with an Apple_HFS partition, then `hformat ... 1`.
+- **A bare HFS volume** (`hformat` of a whole file) does not mount, at
+  boot or inserted: Mac OS calls it unreadable, says "Disk
+  initialization failed because the disk is locked!" and ejects it.
+  `media` says when an image is one.
+- **Dim menu bar, nothing on screen:** after such a disc, Mac OS 7.5
+  can put that alert off the screen (it places it by an invisible
+  dialog) and wait for it. The Finder then takes no disc and its menus
+  stay off. Press Return.
+
 ## Floppy drive
 
 The q800 has its SWIM2 and an internal Apple SuperDrive (Sony MFD-75W).
