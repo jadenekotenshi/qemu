@@ -1703,14 +1703,17 @@ void ppc_set_platform_le(CPUPPCState *env, bool le);
 #define PPC_FETCH_SHADOW 6
 /*
  * The 601's instruction queue holds eight instructions, one 32-byte cache
- * sector, and fills from the cache in a single cycle. When HID0[LM] changes,
- * the instructions already queued still run in the old order; the switch only
- * affects the fetch after them. A branch, sc, rfi or isync refetches and ends
- * the window sooner. Both the PReP firmware and OS/2 pad exactly that distance
- * with instructions encoded in the old order, followed by endian-neutral
- * ones, so the code after the padding must already use the new order.
+ * sector, and fills from the cache in a single cycle. Going big-endian to
+ * little-endian, the queued instructions still run big-endian and OS/2 pads
+ * exactly that distance before code in the new order.
+ *
+ * Going little-endian to big-endian, the 601 keeps fetching in the old order
+ * until the stream is refetched by a branch, sc, rfi or isync. Firmware runs
+ * a little-endian-encoded rfi in that window to make the switch, so bound it
+ * generously and let insn_refetches() end it at that rfi.
  */
 #define PPC_FETCH_SHADOW_601 8
+#define PPC_FETCH_SHADOW_601_LEAVE 32
 void ppc_fetch_order_switched(CPUPPCState *env, bool old_le);
 
 /* Time-base and decrementer management */
