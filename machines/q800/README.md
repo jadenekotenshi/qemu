@@ -56,9 +56,19 @@ The disk holds three partitions:
   monitor (it senses none), so the card is the only screen. Mac OS 7.5.3
   and A/UX 3.1.1 run on it. The kit's run-hires.sh starts it at 1600x1200
   with millions of colours.
-- The card keeps its depth in slot C's PRAM, bytes 94-96: `4C 46` (its
-  board id, 'LF') and the depth, 0x80 (1 bit) to 0x85 (32 bits). With no
-  monitor on the built-in video, bytes 72-75 are `00 A0 A0 07`.
+- The card is a multiple-scan display: Monitors > Options lists 640x480,
+  800x600, 832x624, 1024x768, 1152x870, 1280x960, 1280x1024, 1600x1200,
+  1920x1080 and 2560x1440, and W x H if it is not one of them, each with
+  the depths that fit. The change is live (the Display Manager calls
+  cscSwitchMode) and the QEMU window follows; the Mac starts in it again
+  next time. `modes=WxH:WxH...` gives another list (`modes=` for W x H
+  only). W x H is the start size: after a change of W, H or modes, the Mac
+  starts in it again.
+- The card keeps its depth and size in slot C's PRAM, bytes 94-98: `4C 46`
+  (its board id, 'LF'), the depth, 0x80 (1 bit) to 0x85 (32 bits), the
+  size's sResource (0x80 is W x H, or 0 for it) and the id of the list it
+  is from. With no monitor on the built-in video, bytes 72-75 are
+  `00 A0 A0 07`.
 - With the built-in video on, the card is a second screen. Mac OS uses
   both. A/UX draws windows on it but not the pointer: in Monitors, drag the
   menu bar to the card, then Special > Logout, and A/UX runs on the card.
