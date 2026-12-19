@@ -73,6 +73,7 @@ struct QemuFramesWaiter {
     int64_t begin_ms;
     int64_t first_ms;           /* first counted change, -1 if none */
     int64_t last_ms;            /* last counted change, -1 if none */
+    int64_t before_ms;          /* the last one before the begin, or -1 */
     int pixels;
     bool has_box;
     QemuFramesRect box;
@@ -707,14 +708,18 @@ QemuFramesWaiter *qemu_frames_wait_begin(QemuFrames *f,
     wt->begin_ms = frames_now_ms();
     wt->first_ms = -1;
     wt->last_ms = -1;
-    /* an animation that runs already is known from the start */
+    wt->before_ms = -1;
+    /*
+     * An animation that runs already is known from the start.  And the
+     * last change the wait would have counted, had it begun earlier: a
+     * wait for a change that came before it can then say so.
+     */
     QTAILQ_FOREACH(u, &f->history, node) {
         QemuFramesRect box = u->box;
         bool ignored = false;
         int i;
 
-        if (u->blink || u->whole || u->pixels < MAX(1, c->min_pixels) ||
-            wt->begin_ms - u->ended_ms > FRAMES_ANIM_LOOKBACK_MS) {
+        if (u->blink || u->pixels < MAX(1, c->min_pixels)) {
             continue;
         }
         if (c->has_region && !frames_rect_clip(&box, &c->region)) {
@@ -723,7 +728,12 @@ QemuFramesWaiter *qemu_frames_wait_begin(QemuFrames *f,
         for (i = 0; i < c->n_ignore && !ignored; i++) {
             ignored = frames_rect_inside(&box, &c->ignore[i]);
         }
-        if (!ignored) {
+        if (ignored) {
+            continue;
+        }
+        wt->before_ms = MAX(wt->before_ms, u->ended_ms);
+        if (!u->whole &&
+            wt->begin_ms - u->ended_ms <= FRAMES_ANIM_LOOKBACK_MS) {
             frames_anim_feed(wt, &box, u->ended_ms, max_area);
         }
     }
@@ -785,6 +795,8 @@ void coroutine_fn qemu_frames_co_wait_finish(QemuFrames *f,
     r->changed_after_ms = wt->first_ms >= 0 ? wt->first_ms - wt->begin_ms
                                             : -1;
     r->stable_after_ms = wt->last_ms >= 0 ? wt->last_ms - wt->begin_ms : -1;
+    r->changed_before_ms = wt->before_ms >= 0 ? wt->begin_ms - wt->before_ms
+                                              : -1;
     r->changed_pixels = wt->pixels;
     r->has_box = wt->has_box;
     r->box = wt->box;
