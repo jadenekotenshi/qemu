@@ -67,13 +67,13 @@
 #define SEEK_NS         (1 * SCALE_MS)      /* $55 to a read or write done */
 
 enum {
-    P_IDLE,
-    P_REPLY,        /* reply on the bus, BSY low, waiting for CMD to rise */
-    P_COMMAND,      /* taking the command bytes */
-    P_RECEIVE,      /* taking a block to write */
-    P_SEND,         /* giving status and data */
-    P_WAIT,         /* busy, then next_state */
-    P_WDONE,        /* a Widget's blocks are all written: answer $27 */
+    PROF_IDLE,
+    PROF_REPLY,     /* reply on the bus, BSY low, waiting for CMD to rise */
+    PROF_COMMAND,   /* taking the command bytes */
+    PROF_RECEIVE,   /* taking a block to write */
+    PROF_SEND,      /* giving status and data */
+    PROF_WAIT,      /* busy, then next_state */
+    PROF_WDONE,     /* a Widget's blocks are all written: answer $27 */
 };
 
 static void profile_set_busy(LisaProfileState *s, bool busy)
@@ -273,7 +273,7 @@ static void widget_command_done(LisaProfileState *s)
         s->multi_left = MAX(s->command[2], 1);
         if (s->command[1] == 1) {
             /* the first block to write follows at once */
-            s->state = P_RECEIVE;
+            s->state = PROF_RECEIVE;
             s->pos = 0;
             s->len = PROFILE_BLOCK;
         }
@@ -286,11 +286,11 @@ static void profile_timer(void *opaque)
 {
     LisaProfileState *s = opaque;
 
-    if (s->state == P_IDLE && s->cmd) {
+    if (s->state == PROF_IDLE && s->cmd) {
         /* CMD went low: reply */
-        s->state = P_REPLY;
+        s->state = PROF_REPLY;
         profile_set_busy(s, true);
-    } else if (s->state == P_WAIT) {
+    } else if (s->state == PROF_WAIT) {
         s->state = s->next_state;
         profile_set_busy(s, false);
     }
@@ -300,7 +300,7 @@ static void profile_timer(void *opaque)
 static uint8_t profile_reply_for(LisaProfileState *s, int state)
 {
     switch (state) {
-    case P_COMMAND:
+    case PROF_COMMAND:
         if (widget_cmd(s)) {
             switch (s->command[0]) {
             case 0x26:
@@ -321,14 +321,14 @@ static uint8_t profile_reply_for(LisaProfileState *s, int state)
         default:
             return 0x02;
         }
-    case P_RECEIVE:
+    case PROF_RECEIVE:
         if (widget_cmd(s)) {
             return 0x23;        /* a block to write is in */
         }
         return 0x06;
-    case P_WDONE:
+    case PROF_WDONE:
         return 0x27;
-    case P_SEND:
+    case PROF_SEND:
         if (widget_cmd(s) && s->command[0] == 0x26 && s->command[1] == 0 &&
             s->multi_left > 0) {
             return 0x22;        /* the next block of a read */
@@ -347,31 +347,31 @@ void lisa_profile_control(LisaProfileState *s, bool cmd_low, bool lisa_reads,
     s->lisa_reads = lisa_reads;
     s->cmd = cmd_low;
     if (cmd_low && !was) {
-        if (s->state == P_WAIT) {
+        if (s->state == PROF_WAIT) {
             return;
         }
         s->reply = profile_reply_for(s, s->state);
         trace_lisa_profile_reply(s->reply);
         s->next_state = s->state;
-        s->state = P_IDLE;
+        s->state = PROF_IDLE;
         timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + REPLY_NS);
-    } else if (!cmd_low && was && s->state == P_REPLY) {
+    } else if (!cmd_low && was && s->state == PROF_REPLY) {
         int64_t delay = HANDSHAKE_NS;
 
         trace_lisa_profile_answer(bus);
         if (bus != 0x55) {
-            s->next_state = P_IDLE;
+            s->next_state = PROF_IDLE;
         } else {
             switch (s->reply) {
             case 0x01:
                 s->ncommand = 0;
                 memset(s->command, 0, sizeof(s->command));
                 s->multi_left = 0;
-                s->next_state = P_COMMAND;
+                s->next_state = PROF_COMMAND;
                 break;
             case 0x02:
                 profile_read(s, profile_block(s));
-                s->next_state = P_SEND;
+                s->next_state = PROF_SEND;
                 delay = SEEK_NS;
                 break;
             case 0x03:
@@ -380,29 +380,29 @@ void lisa_profile_control(LisaProfileState *s, bool cmd_low, bool lisa_reads,
                     memset(s->buf, 0, 4);
                     s->pos = 0;
                     s->len = 4;
-                    s->next_state = P_SEND;
+                    s->next_state = PROF_SEND;
                     break;
                 }
                 /* fall through */
             case 0x04:
                 s->pos = 0;
                 s->len = PROFILE_BLOCK;
-                s->next_state = P_RECEIVE;
+                s->next_state = PROF_RECEIVE;
                 break;
             case 0x06:
                 profile_write(s, profile_block(s));
-                s->next_state = P_SEND;
+                s->next_state = PROF_SEND;
                 delay = SEEK_NS;
                 break;
             case 0x0f:
                 widget_spare_table(s);
-                s->next_state = P_SEND;
+                s->next_state = PROF_SEND;
                 delay = SEEK_NS;
                 break;
             case 0x22:
                 profile_read(s, s->multi_block++);
                 s->multi_left--;
-                s->next_state = P_SEND;
+                s->next_state = PROF_SEND;
                 delay = SEEK_NS;
                 break;
             case 0x23:
@@ -410,20 +410,20 @@ void lisa_profile_control(LisaProfileState *s, bool cmd_low, bool lisa_reads,
                 s->multi_left--;
                 s->pos = 0;
                 s->len = PROFILE_BLOCK;
-                s->next_state = s->multi_left > 0 ? P_RECEIVE : P_WDONE;
+                s->next_state = s->multi_left > 0 ? PROF_RECEIVE : PROF_WDONE;
                 delay = SEEK_NS;
                 break;
             case 0x27:
                 memset(s->buf, 0, 4);
                 s->pos = 0;
                 s->len = 4;
-                s->next_state = P_SEND;
+                s->next_state = PROF_SEND;
                 break;
             }
         }
-        s->state = P_WAIT;
+        s->state = PROF_WAIT;
         timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + delay);
-    } else if (!cmd_low && was && s->state == P_IDLE) {
+    } else if (!cmd_low && was && s->state == PROF_IDLE) {
         /* CMD came and went before the drive replied */
         timer_del(s->timer);
         s->state = s->next_state;
@@ -433,7 +433,7 @@ void lisa_profile_control(LisaProfileState *s, bool cmd_low, bool lisa_reads,
 void lisa_profile_strobe(LisaProfileState *s, uint8_t bus)
 {
     switch (s->state) {
-    case P_COMMAND:
+    case PROF_COMMAND:
         if (s->ncommand < sizeof(s->command)) {
             s->command[s->ncommand++] = bus;
         }
@@ -442,12 +442,12 @@ void lisa_profile_strobe(LisaProfileState *s, uint8_t bus)
             widget_command_done(s);
         }
         break;
-    case P_RECEIVE:
+    case PROF_RECEIVE:
         if (s->pos < s->len) {
             s->buf[4 + s->pos++] = bus;
         }
         break;
-    case P_SEND:
+    case PROF_SEND:
         if (s->pos < s->len) {
             s->pos++;
         }
@@ -457,10 +457,10 @@ void lisa_profile_strobe(LisaProfileState *s, uint8_t bus)
 
 int lisa_profile_data(LisaProfileState *s)
 {
-    if (s->state == P_REPLY) {
+    if (s->state == PROF_REPLY) {
         return s->reply;
     }
-    if (s->state == P_SEND && s->lisa_reads) {
+    if (s->state == PROF_SEND && s->lisa_reads) {
         return s->pos < s->len ? s->buf[s->pos] : 0;
     }
     return -1;
@@ -474,8 +474,8 @@ bool lisa_profile_busy(LisaProfileState *s)
 void lisa_profile_reset(LisaProfileState *s)
 {
     timer_del(s->timer);
-    s->state = P_IDLE;
-    s->next_state = P_IDLE;
+    s->state = PROF_IDLE;
+    s->next_state = PROF_IDLE;
     s->cmd = false;
     profile_set_busy(s, false);
 }
@@ -548,11 +548,11 @@ static int lisa_profile_post_load(void *opaque, int version_id)
     LisaProfileState *s = opaque;
 
     /* a block taken goes to buf[4 + pos], a block given comes from buf[pos] */
-    if (s->state < P_IDLE || s->state > P_WDONE ||
-        s->next_state < P_IDLE || s->next_state > P_WDONE ||
+    if (s->state < PROF_IDLE || s->state > PROF_WDONE ||
+        s->next_state < PROF_IDLE || s->next_state > PROF_WDONE ||
         s->ncommand < 0 || s->ncommand > sizeof(s->command) ||
         s->len < 0 || s->len > sizeof(s->buf) ||
-        (s->state == P_RECEIVE && s->len > PROFILE_BLOCK) ||
+        (s->state == PROF_RECEIVE && s->len > PROFILE_BLOCK) ||
         s->pos < 0 || s->pos > s->len) {
         return -EINVAL;
     }
