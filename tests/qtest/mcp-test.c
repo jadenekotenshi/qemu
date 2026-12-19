@@ -330,6 +330,57 @@ static void test_screen_change(void)
     screen_free(&s);
 }
 
+/*
+ * A wait for a change that came just before it: it times out, as it
+ * should, but says when the screen last changed, so the agent can look
+ * instead of waiting again
+ */
+static void test_screen_change_before(void)
+{
+    Screen s;
+    QDict *rsp, *ret, *wait;
+
+    screen_init(&s);
+    qtest_qmp_assert_success(s.qts, "{'execute': 'wait-screen', 'arguments':"
+                             " {'until': 'stable', 'stable-ms': 300,"
+                             " 'timeout-ms': 5000, 'screenshot': false}}");
+    screen_fill(&s, 100, 50, 40, 20, 0xffffff);
+    /* the box is seen, then a while later the agent waits */
+    qtest_qmp_assert_success(s.qts, "{'execute': 'wait-screen', 'arguments':"
+                             " {'until': 'stable', 'stable-ms': 300,"
+                             " 'timeout-ms': 5000, 'screenshot': false}}");
+    g_usleep(400 * 1000);
+
+    rsp = qtest_qmp(s.qts, "{'execute': 'wait-screen', 'arguments':"
+                    " {'until': 'change-then-stable', 'timeout-ms': 300,"
+                    " 'screenshot': false}}");
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(ret);
+    wait = qdict_get_qdict(ret, "wait");
+    g_assert(!qdict_get_bool(wait, "matched"));
+    g_assert_cmpint(qdict_get_int(wait, "changed-before-ms"), >=, 400);
+    g_assert_cmpint(qdict_get_int(wait, "changed-before-ms"), <, 60000);
+    g_assert(strstr(qdict_get_str(ret, "summary"), "; the screen last changed"
+                    " "));
+    g_assert(strstr(qdict_get_str(ret, "summary"), " ms before the wait"
+                    " began"));
+    qobject_unref(rsp);
+
+    /* a wait that saw a change does not say it */
+    qtest_qmp_send(s.qts, "{'execute': 'wait-screen', 'arguments':"
+                   " {'until': 'change', 'timeout-ms': 5000,"
+                   " 'screenshot': false}}");
+    g_usleep(300 * 1000);
+    screen_fill(&s, 100, 50, 40, 20, 0x000000);
+    rsp = screen_wait_reply(&s);
+    wait = qdict_get_qdict(qdict_get_qdict(rsp, "return"), "wait");
+    g_assert(qdict_get_bool(wait, "matched"));
+    g_assert(!qdict_haskey(wait, "changed-before-ms"));
+    qobject_unref(rsp);
+
+    screen_free(&s);
+}
+
 /* Toggle a text-cursor-sized box every 150 ms during a "stable" wait */
 static bool blink_wait(Screen *s, bool ignore_blink)
 {
@@ -7524,6 +7575,7 @@ int main(int argc, char **argv)
 
     qtest_add_func("/mcp/keys", test_keys);
     qtest_add_func("/mcp/screen/change", test_screen_change);
+    qtest_add_func("/mcp/screen/change-before", test_screen_change_before);
     qtest_add_func("/mcp/screen/blink", test_screen_blink);
     qtest_add_func("/mcp/screen/layout", test_screen_layout);
     qtest_add_func("/mcp/screen/none", test_screen_none);

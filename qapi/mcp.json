@@ -184,6 +184,10 @@
 #
 # @frame: frame number at the end
 #
+# @changed-before-ms: on a wait that counted no change: how long
+#     before it began the screen last changed (a change the wait does
+#     not count, which may be the one waited for)
+#
 # @animations: areas that kept changing on their own during the wait,
 #     such as a clock or a graph
 #
@@ -196,7 +200,8 @@
             '*changed-after-ms': 'int', '*stable-after-ms': 'int',
             'changed-pixels': 'int', '*box': 'ScreenRegion',
             '*changes': 'int', '*last-box': 'ScreenRegion',
-            'frame': 'int', '*animations': [ 'ScreenRegion' ],
+            'frame': 'int', '*changed-before-ms': 'int',
+            '*animations': [ 'ScreenRegion' ],
             '*found': 'McpTextMatch' } }
 
 ##
@@ -572,7 +577,10 @@
 #     Wait until the screen changes, becomes stable, a pixel has a
 #     colour, or a text-mode screen shows some text.  Use it instead
 #     of sleeping.  change-then-stable waits for something to happen,
-#     then for it to settle.  Changes smaller than @min-pixels and
+#     then for it to settle; a change before the call does not count
+#     (if none comes, the answer says when the screen last changed:
+#     it may already show what you waited for, so give an input its
+#     own "then").  Changes smaller than @min-pixels and
 #     blinking text cursors are not counted.  One call can wait up to
 #     25 minutes; for a longer install, call it again.  If a clock or
 #     a graph keeps the screen from settling, use @ignore-animation.

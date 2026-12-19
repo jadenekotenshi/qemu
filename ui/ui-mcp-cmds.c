@@ -323,12 +323,31 @@ static McpWaitInfo *mcp_wait_info(const QemuFramesResult *r)
         w->last_box = mcp_region_new(&r->last_box);
     }
     w->frame = r->frame;
+    if (!r->changes && r->changed_before_ms >= 0) {
+        w->has_changed_before_ms = true;
+        w->changed_before_ms = r->changed_before_ms;
+    }
     for (i = r->n_animations - 1; i >= 0; i--) {
         QAPI_LIST_PREPEND(w->animations,
                           mcp_region_new(&r->animations[i]));
         w->has_animations = true;
     }
     return w;
+}
+
+/*
+ * A wait for a change saw none: say when the screen last changed before
+ * the wait began.  That change may be the one the agent waited for.
+ */
+static void mcp_wait_before(GString *s, const QemuFramesResult *r)
+{
+    if (r->changed_before_ms < 0) {
+        return;
+    }
+    g_string_append_printf(s, "; the screen last changed %" PRId64 " ms"
+                           " before the wait began, so what you waited for"
+                           " may have come before it: look with screenshot",
+                           r->changed_before_ms);
 }
 
 /* What kept a wait from settling */
@@ -378,6 +397,7 @@ static void mcp_wait_summary(GString *s, QemuFramesUntil until,
     case QEMU_FRAMES_CHANGE:
         g_string_append_printf(s, "no change within %" PRId64 " ms",
                                r->elapsed_ms);
+        mcp_wait_before(s, r);
         break;
     case QEMU_FRAMES_STABLE:
         if (!r->changes) {
@@ -396,6 +416,7 @@ static void mcp_wait_summary(GString *s, QemuFramesUntil until,
                                    " (it waits for a change first: on a"
                                    " still screen, use until stable)",
                                    r->elapsed_ms);
+            mcp_wait_before(s, r);
         } else {
             g_string_append_printf(s, "screen changed after %" PRId64
                                    " ms but was still changing after %"

@@ -56,6 +56,11 @@ typedef struct QemuFramesResult {
     int changes;                /* how many changes were counted */
     QemuFramesRect last_box;    /* the last of them, if any */
     uint64_t frame;
+    /*
+     * The last change before the wait began that it would have counted,
+     * in ms before the begin; -1 if the history has none
+     */
+    int64_t changed_before_ms;
     /* areas that kept changing on their own during the wait */
     int n_animations;
     QemuFramesRect animations[QEMU_FRAMES_ANIM_MAX];
