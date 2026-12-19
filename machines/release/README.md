@@ -11,7 +11,7 @@ compiles the same code 15 times, with slightly different features.
 
 | Binary | Kits (`<name>-lemu.tar.lz`) | Pack script |
 |---|---|---|
-| qemu-system-ppc | aix415rs6k, aix433rs6k, aix51rs6k, nt351powerpc, nt40powerpc, os2powerpc, sol251powerpc | `../40p/release/mkrelease.sh` |
+| qemu-system-ppc | aix415rs6k, aix433rs6k, aix51rs6k, nt351powerpc, nt40powerpc, os2powerpc, os2powerpc-beta1, sol251powerpc | `../40p/release/mkrelease.sh` |
 | qemu-system-ppc | aix325rs6000 | `../7006/release/mkrelease.sh` |
 | qemu-system-ppc | aos40amigaone | `../amigaone/release/mkrelease.sh` |
 | qemu-system-ppc | aos41sam440ep | `../sam440ep/release/mkrelease.sh` |

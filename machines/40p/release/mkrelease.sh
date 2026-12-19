@@ -1,13 +1,14 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -e
-[ $# -eq 4 ] || { echo "usage: $0 nt|nt351|os2|solaris|aix41|aix43|aix51 VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
+[ $# -eq 4 ] || { echo "usage: $0 nt|nt351|os2|os2beta1|solaris|aix41|aix43|aix51 VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 os=$1 vm=$2 bin=$3 out=$4
 case $os in
 nt) name=nt40powerpc-lemu disk=nt40 nvram=nvram.bin ;;
 nt351) name=nt351powerpc-lemu disk=nt351 nvram=nvram.bin ;;
 os2) name=os2powerpc-lemu disk=os2 nvram=nvram-os2.bin ;;
+os2beta1) name=os2powerpc-beta1-lemu disk=os2beta1 nvram=nvram.bin ;;
 solaris) name=sol251powerpc-lemu disk=sol251 nvram=nvram-sol.bin ;;
 aix41) name=aix415rs6k-lemu disk=aix415 nvram=nvram.bin ;;
 aix43) name=aix433rs6k-lemu disk=aix433 nvram=nvram43.bin ;;
@@ -29,11 +30,14 @@ trap 'rm -rf "$t"' EXIT
 r=$t/$name
 mkdir -p "$r/bin/share/qemu/keymaps" "$r/fw"
 
-qemu-img convert -O qcow2 "$img" "$r/$disk.qcow2"
+# the OS/2 Beta 1 kit has no pre-installed disk: the user installs from the
+# bundled CD on the first run, so there is no disk image to convert
+[ $os = os2beta1 ] || qemu-img convert -O qcow2 "$img" "$r/$disk.qcow2"
 cp "$vm/$nvram" "$r/nvram.bin"
 cp "$fw/P12H0456.IMG" "$r/fw/"
 case $os in nt|aix*) cp "$fw/gxt110p.bin" "$r/fw/" ;; esac
 [ $os = os2 ] && cp "$vm/disk/os2ppc.iso" "$r/"
+[ $os = os2beta1 ] && cp "$vm/disk/os2-ppc-b1-cd1-os.iso" "$r/"
 for f in "$here/../$os"/*; do
     case $f in
     *.cmd) sed 's/$/\r/' "$f" > "$r/${f##*/}" ;;
@@ -51,7 +55,10 @@ if [ $os != nt ] && [ $os != nt351 ]; then
     cp "$here/../../../pc-bios/efi-pcnet.rom" "$r/bin/windows-x86_64/share/"
     cp "$here/../../../pc-bios/efi-pcnet.rom" "$r/bin/windows-arm64/share/"
 fi
-chmod 644 "$r"/*.qcow2 "$r/nvram.bin" "$r"/fw/*
+# os2beta1 has no disk image in the kit (see the qemu-img convert above),
+# so there is no *.qcow2 to chmod for it
+[ $os = os2beta1 ] || chmod 644 "$r"/*.qcow2
+chmod 644 "$r/nvram.bin" "$r"/fw/*
 
 COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --uid 0 --gid 0 \
     --uname root --gname root -C "$t" -cf - $name | plzip -9 > "$out"

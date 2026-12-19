@@ -50,6 +50,7 @@ struct PREPPCIState {
     AddressSpace pci_io_as;
     MemoryRegion pci_io;
     MemoryRegion pci_io_non_contiguous;
+    MemoryRegion pci_io_non_contiguous_prep;
     MemoryRegion pci_io_system;
     MemoryRegion pci_io_mmio_alias;
     MemoryRegion pci_memory;
@@ -60,6 +61,7 @@ struct PREPPCIState {
     AddressSpace bm_as;
 
     int contiguous_map;
+    bool prep_non_contiguous_io;
 };
 
 #define PCI_IO_BASE_ADDR    0x80000000  /* Physical address on main bus */
@@ -179,14 +181,12 @@ static inline hwaddr raven_io_address(PREPPCIState *s,
     return addr;
 }
 
-static uint64_t raven_io_read(void *opaque, hwaddr addr,
-                              unsigned int size)
+static uint64_t raven_io_read_port(PREPPCIState *s, hwaddr port,
+                                   unsigned int size)
 {
-    PREPPCIState *s = opaque;
     uint8_t buf[4];
 
-    addr = raven_io_address(s, addr);
-    address_space_read(&s->pci_io_as, addr,
+    address_space_read(&s->pci_io_as, port,
                        MEMTXATTRS_UNSPECIFIED, buf, size);
 
     if (size == 1) {
@@ -200,13 +200,10 @@ static uint64_t raven_io_read(void *opaque, hwaddr addr,
     }
 }
 
-static void raven_io_write(void *opaque, hwaddr addr,
-                           uint64_t val, unsigned int size)
+static void raven_io_write_port(PREPPCIState *s, hwaddr port,
+                                uint64_t val, unsigned int size)
 {
-    PREPPCIState *s = opaque;
     uint8_t buf[4];
-
-    addr = raven_io_address(s, addr);
 
     if (size == 1) {
         buf[0] = val;
@@ -218,13 +215,86 @@ static void raven_io_write(void *opaque, hwaddr addr,
         g_assert_not_reached();
     }
 
-    address_space_write(&s->pci_io_as, addr,
+    address_space_write(&s->pci_io_as, port,
                         MEMTXATTRS_UNSPECIFIED, buf, size);
+}
+
+static uint64_t raven_io_read(void *opaque, hwaddr addr,
+                              unsigned int size)
+{
+    PREPPCIState *s = opaque;
+
+    return raven_io_read_port(s, raven_io_address(s, addr), size);
+}
+
+static void raven_io_write(void *opaque, hwaddr addr,
+                           uint64_t val, unsigned int size)
+{
+    PREPPCIState *s = opaque;
+
+    raven_io_write_port(s, raven_io_address(s, addr), val, size);
+}
+
+/*
+ * A second window with the Raven's non-contiguous I/O translation, at the
+ * fixed base 0xF0800000 and always in the 8 MB mode, independent of the
+ * GPIO that switches the window at 0x80000000: guests such as the OS/2 for
+ * PowerPC Beta 1 reach an ISA port with inb(0xF0800000 + ((port & 0xffe0)
+ * << 7) + (port & 0x1f)).
+ *
+ * The translation itself is documented hardware behavior: it spreads the
+ * 64 KB ISA I/O space over 8 MB of CPU address space, mapping the first
+ * 32 bytes of every 4 KB page to the matching 32 bytes of ISA I/O, so a
+ * processor can map each I/O device on its own page and protect it with
+ * the page-protection mechanism (IBM patent US5548746, "Non-contiguous
+ * mapping of I/O addresses to use page protection of a process", filed
+ * 1994 for the PowerPC 601 to PCI/ISA bridge; IBM PowerPC 603/604
+ * Reference Design Technical Specification MPRH01TSU-02, section 2.3.1
+ * "Address Mapping for Non-Contiguous I/O").
+ *
+ * The base 0xF0800000 is not in any public datasheet found so far. The
+ * only known user is IBM's own OS/2 for PowerPC Beta 1 kernel, which
+ * hardcodes it in its inb/outb/inl/outl entry points (disassembly of
+ * MACHKERN.PPC, symbol inb at 0xf0107d90: lis 0x8000; addis 0x7080). No
+ * 0xF0800000 constant appears in the planar firmware P12H0456.IMG, and no
+ * other guest needs the window: AIX, Windows NT and Solaris use the Raven
+ * windows at 0x80000000, and the OS/2 PowerPC GA switches to the GPIO
+ * non-contiguous map there instead.
+ *
+ * The window hides PCI memory 0x30800000-0x30FFFFFF, so it is off by
+ * default; the os2beta1 kit turns it on with
+ * -global raven-pcihost.prep-non-contiguous-io=on.
+ */
+static uint64_t raven_prep_io_read(void *opaque, hwaddr addr,
+                                   unsigned int size)
+{
+    PREPPCIState *s = opaque;
+
+    addr = (addr & 0x1f) | ((addr & 0x007FFF000) >> 7);
+    return raven_io_read_port(s, addr, size);
+}
+
+static void raven_prep_io_write(void *opaque, hwaddr addr,
+                                uint64_t val, unsigned int size)
+{
+    PREPPCIState *s = opaque;
+
+    addr = (addr & 0x1f) | ((addr & 0x007FFF000) >> 7);
+    raven_io_write_port(s, addr, val, size);
 }
 
 static const MemoryRegionOps raven_io_ops = {
     .read = raven_io_read,
     .write = raven_io_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .impl.max_access_size = 4,
+    .impl.unaligned = true,
+    .valid.unaligned = true,
+};
+
+static const MemoryRegionOps raven_prep_io_ops = {
+    .read = raven_prep_io_read,
+    .write = raven_prep_io_write,
     .endianness = DEVICE_LITTLE_ENDIAN,
     .impl.max_access_size = 4,
     .impl.unaligned = true,
@@ -274,6 +344,9 @@ static void raven_pcihost_realizefn(DeviceState *d, Error **errp)
     memory_region_init(&s->pci_io, obj, "pci-io", UINT32_MAX);
     memory_region_init_io(&s->pci_io_non_contiguous, obj, &raven_io_ops, s,
                           "pci-io-non-contiguous", 0x00800000);
+    memory_region_init_io(&s->pci_io_non_contiguous_prep, obj,
+                          &raven_prep_io_ops, s,
+                          "pci-io-non-contiguous-prep", 0x00800000);
     memory_region_init_io(&s->pci_io_mmio_alias, obj, &raven_io_mmio_alias_ops,
                           s, "pci-io-mmio-alias", PCI_IO_MMIO_ALIAS_SIZE);
     memory_region_init(&s->pci_memory, obj, "pci-memory", 0x3f000000);
@@ -285,6 +358,7 @@ static void raven_pcihost_realizefn(DeviceState *d, Error **errp)
      * pci_io_non_contiguous and pci_io_mmio_alias as re-entrancy safe.
      */
     s->pci_io_non_contiguous.disable_reentrancy_guard = true;
+    s->pci_io_non_contiguous_prep.disable_reentrancy_guard = true;
     s->pci_io_mmio_alias.disable_reentrancy_guard = true;
 
     memory_region_add_subregion_overlap(address_space_mem, 0x0,
@@ -298,6 +372,10 @@ static void raven_pcihost_realizefn(DeviceState *d, Error **errp)
                                 &s->pci_io_system);
     memory_region_add_subregion_overlap(address_space_mem, PCI_IO_BASE_ADDR,
                                         &s->pci_io_non_contiguous, 1);
+    if (s->prep_non_contiguous_io) {
+        memory_region_add_subregion_overlap(address_space_mem, 0xF0800000,
+                                            &s->pci_io_non_contiguous_prep, 1);
+    }
     memory_region_add_subregion(address_space_mem, 0xc0000000, &s->pci_memory);
     memory_region_add_subregion_overlap(address_space_mem,
                                         PCI_IO_MMIO_ALIAS_BASE_ADDR,
@@ -363,12 +441,18 @@ static void raven_pcihost_reset(DeviceState *d)
     RAVEN_PCI_HOST_BRIDGE(d)->contiguous_map = 0;
 }
 
+static const Property raven_pcihost_props[] = {
+    DEFINE_PROP_BOOL("prep-non-contiguous-io", PREPPCIState,
+                     prep_non_contiguous_io, false),
+};
+
 static void raven_pcihost_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
 
     dc->realize = raven_pcihost_realizefn;
     device_class_set_legacy_reset(dc, raven_pcihost_reset);
+    device_class_set_props(dc, raven_pcihost_props);
     dc->fw_name = "pci";
 }
 

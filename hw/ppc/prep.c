@@ -244,16 +244,51 @@ static int prep_set_cmos_checksum(DeviceState *dev, void *opaque)
     return 0;
 }
 
-static PCIDevice *prep_vga;
 static PCIBus *prep_pci_bus;
+static PCIDevice *prep_vga;
 
-static void prep_vga_bar_reset(void *opaque)
+/* -M 40p,vga-bar=on also assigns the BARs of command-line display devices */
+static bool prep_vga_bar;
+
+static bool ibm_40p_get_vga_bar(Object *obj, Error **errp)
 {
-    PCIDevice *vga = opaque;
+    return prep_vga_bar;
+}
 
-    pci_default_write_config(vga, PCI_BASE_ADDRESS_0, PREP_VGA_FB_BASE, 4);
-    pci_default_write_config(vga, PCI_COMMAND,
-                             pci_get_word(vga->config + PCI_COMMAND) |
+static void ibm_40p_set_vga_bar(Object *obj, bool value, Error **errp)
+{
+    prep_vga_bar = value;
+}
+
+static void prep_vga_bar_assign(PCIBus *bus, PCIDevice *d, void *opaque)
+{
+    if (pci_get_byte(d->config + PCI_CLASS_DEVICE + 1) != PCI_BASE_CLASS_DISPLAY ||
+        !d->io_regions[0].size) {
+        return;
+    }
+
+    /*
+     * The video framebuffer lives at the fixed PCI memory address
+     * PREP_VGA_FB_BASE (CPU 0xC2800000), where the S3 PMI drivers of OS/2
+     * for PowerPC look for it; the constant is driver expectation, not
+     * something the planar documents (no 0x02800000 appears in the P12
+     * ROM). The P12 ROM never programs video memory BARs itself, so a
+     * guest that expects a pre-assigned framebuffer finds none when the
+     * VGA comes from the command line instead of the machine's own
+     * pci_vga_init(): the OS/2 PPC Beta 1 video layer computed a bogus
+     * VRAM address and its conmgr gave up with "Memory range does not
+     * start on page alignment".
+     *
+     * The machine's own VGA always gets the BAR, as it has since the
+     * NT-port days. Command-line display devices only get it behind the
+     * vga-bar machine property: the other 40p kits all pass their own
+     * card (-device s3-trio64 with a 64 MB BAR on AIX and NT, p9100 on
+     * NT 3.51 and Solaris, s3-trio on the OS/2 GA) and never got an
+     * assigned BAR before, so they must stay untouched by default.
+     */
+    pci_default_write_config(d, PCI_BASE_ADDRESS_0, PREP_VGA_FB_BASE, 4);
+    pci_default_write_config(d, PCI_COMMAND,
+                             pci_get_word(d->config + PCI_COMMAND) |
                              PCI_COMMAND_MEMORY, 2);
 }
 
@@ -288,21 +323,24 @@ static void prep_nic_bar_assign(PCIBus *bus, PCIDevice *d, void *opaque)
                              PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER, 2);
 }
 
-static void prep_nic_bar_reset(void *opaque)
+static void prep_pci_bar_reset(void *opaque)
 {
+    PCIBus *bus = opaque;
     PrepNicWindows w = { PREP_NIC_IO_BASE, PREP_NIC_MEM_BASE };
 
-    pci_for_each_device(opaque, 0, prep_nic_bar_assign, &w);
+    if (prep_vga) {
+        prep_vga_bar_assign(bus, prep_vga, NULL);
+    }
+    if (prep_vga_bar) {
+        pci_for_each_device(bus, 0, prep_vga_bar_assign, NULL);
+    }
+    pci_for_each_device(bus, 0, prep_nic_bar_assign, &w);
 }
 
 static void prep_machine_done(Notifier *notifier, void *data)
 {
-    if (prep_vga) {
-        qemu_register_reset(prep_vga_bar_reset, prep_vga);
-        prep_vga_bar_reset(prep_vga);
-    }
-    qemu_register_reset(prep_nic_bar_reset, prep_pci_bus);
-    prep_nic_bar_reset(prep_pci_bus);
+    qemu_register_reset(prep_pci_bar_reset, prep_pci_bus);
+    prep_pci_bar_reset(prep_pci_bus);
 }
 
 static Notifier prep_machine_done_notifier = {
@@ -654,6 +692,12 @@ static void ibm_40p_machine_init(MachineClass *mc)
     object_class_property_set_description(OBJECT_CLASS(mc), "idle",
         "Halt the CPU while AIX, Windows NT, Solaris or OS/2 is idle, "
         "instead of spinning (default: on)");
+    object_class_property_add_bool(OBJECT_CLASS(mc), "vga-bar",
+                                   ibm_40p_get_vga_bar, ibm_40p_set_vga_bar);
+    object_class_property_set_description(OBJECT_CLASS(mc), "vga-bar",
+        "Assign the fixed framebuffer BAR to command-line display devices "
+        "too, as the OS/2 for PowerPC Beta 1 video layer expects "
+        "(default: off)");
 }
 
 DEFINE_MACHINE("40p", ibm_40p_machine_init)
