@@ -71,6 +71,8 @@ typedef struct ESCCChannelState {
     uint64_t kbd_reply_delay_ns; /* 0: answer at once */
     uint8_t kbd_resp[4];
     int kbd_resp_len;
+    /* the Tx buffer empties when it fires (tx-pace-ns) */
+    QEMUTimer *tx_timer;
 } ESCCChannelState;
 
 struct ESCCState {
@@ -84,6 +86,7 @@ struct ESCCState {
     uint32_t disabled;
     uint32_t frequency;
     bool txint_follows_ie;      /* clearing WR1 Tx IE drops a pending one */
+    uint64_t tx_pace_ns;        /* serial Tx buffer busy this long, 0: never */
 };
 
 #endif
