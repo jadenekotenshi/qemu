@@ -306,6 +306,15 @@ trap_state *cpu_tsptr(CPUSPARCState* env)
  */
 static bool do_modify_softint(CPUSPARCState *env, uint32_t value)
 {
+#if !defined(CONFIG_USER_ONLY)
+    /* Once the guest clears a timer's bit, it is no longer latched. */
+    if (!(value & SOFTINT_TIMER)) {
+        env->tick->latched = false;
+    }
+    if (!(value & SOFTINT_STIMER)) {
+        env->stick->latched = false;
+    }
+#endif
     if (env->softint != value) {
         env->softint = value;
 #if !defined(CONFIG_USER_ONLY)

@@ -21,6 +21,7 @@ sparc64_cpu_tick_set_count(const char *name, uint64_t real_count, const char *np
 sparc64_cpu_tick_get_count(const char *name, uint64_t real_count, const char *npt, void *p) "%s get_count count=0x%"PRIx64" (npt %s) p=%p"
 sparc64_cpu_tick_set_limit(const char *name, uint64_t real_limit, const char *dis, void *p, uint64_t limit, uint64_t t, uint64_t dt) "%s set_limit limit=0x%"PRIx64 " (%s) p=%p called with limit=0x%"PRIx64" at 0x%"PRIx64" (delta=0x%"PRIx64")"
 sparc64_cpu_tick_set_limit_zero(const char *name) "%s set_limit limit=ZERO - not starting timer"
+sparc64_cpu_tick_drop_latched(const char *name, uint32_t softint) "%s compare turned off with its interrupt latched: softint 0x%x"
 ebus_pc87332_read(uint64_t addr, uint8_t index, uint8_t val) "port %"PRIu64" index 0x%02x -> 0x%02x"
 ebus_pc87332_write(uint64_t addr, uint8_t index, uint64_t val) "port %"PRIu64" index 0x%02x <- 0x%02"PRIx64
 ebus_dma_read(int n, uint64_t reg, uint32_t val) "engine %d reg 0x%"PRIx64" -> 0x%08x"

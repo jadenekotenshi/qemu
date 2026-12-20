@@ -153,3 +153,4 @@ mos6551_rx(uint8_t val) "received 0x%02x"
 sab82532_read(char channel, int reg, uint8_t val) "channel %c reg 0x%02x -> 0x%02x"
 sab82532_write(char channel, int reg, uint64_t val) "channel %c reg 0x%02x <- 0x%02"PRIx64
 sab82532_command(char channel, uint8_t cmd) "channel %c command 0x%02x"
+sab82532_break(char channel) "channel %c break"

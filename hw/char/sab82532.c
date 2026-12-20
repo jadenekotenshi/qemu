@@ -17,6 +17,13 @@
  * control and the modem lines do not matter to a chardev; CTS reads as
  * asserted.
  *
+ * A masked interrupt is held, not lost: unless VIS is set in IPC, ISR0
+ * and ISR1 show only the unmasked bits and a read clears only those, and
+ * a held bit interrupts when its mask bit is cleared. NetBSD's and
+ * OpenBSD's sab driver start output by clearing the mask of XPR, which
+ * the end of the previous frame left held. A BREAK on the chardev gives
+ * BRK and BRKT (break detected, break terminated).
+ *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
@@ -70,8 +77,13 @@
 #define RFC_RFTH   0x0c /* threshold: 1, 4, 16 or 32 bytes */
 
 /* ISR1 */
+#define ISR1_BRK   0x80 /* break detected */
+#define ISR1_BRKT  0x40 /* break terminated */
 #define ISR1_ALLS  0x20 /* all sent */
 #define ISR1_XPR   0x01 /* transmit pool ready */
+
+/* IPC */
+#define IPC_VIS    0x80 /* masked interrupt bits visible in ISR0/ISR1 */
 
 /* GIS */
 #define GIS_ISA1   0x08
@@ -95,20 +107,28 @@ static void sab82532_update_irq(SAB82532State *s)
     qemu_set_irq(s->irq, level);
 }
 
+/* What a read of ISR0/ISR1 shows: held masked bits only with VIS */
+static uint8_t sab82532_isr_visible(SAB82532State *s, uint8_t isr,
+                                    uint8_t imr)
+{
+    return s->ipc & IPC_VIS ? isr : isr & ~imr;
+}
+
 static uint8_t sab82532_gis(SAB82532State *s)
 {
+    SAB82532Channel *a = &s->chn[0], *b = &s->chn[1];
     uint8_t gis = 0;
 
-    if (s->chn[0].isr0) {
+    if (sab82532_isr_visible(s, a->isr0, a->imr0)) {
         gis |= GIS_ISA0;
     }
-    if (s->chn[0].isr1) {
+    if (sab82532_isr_visible(s, a->isr1, a->imr1)) {
         gis |= GIS_ISA1;
     }
-    if (s->chn[1].isr0) {
+    if (sab82532_isr_visible(s, b->isr0, b->imr0)) {
         gis |= GIS_ISB0;
     }
-    if (s->chn[1].isr1) {
+    if (sab82532_isr_visible(s, b->isr1, b->imr1)) {
         gis |= GIS_ISB1;
     }
     return gis;
@@ -224,13 +244,13 @@ static uint64_t sab82532_read(void *opaque, hwaddr addr, unsigned size)
         val = s->ipc;
         break;
     case R_ISR0:
-        val = c->isr0;
-        c->isr0 = 0;
+        val = sab82532_isr_visible(s, c->isr0, c->imr0);
+        c->isr0 &= ~val;
         sab82532_update_irq(s);
         break;
     case R_ISR1:
-        val = c->isr1;
-        c->isr1 = 0;
+        val = sab82532_isr_visible(s, c->isr1, c->imr1);
+        c->isr1 &= ~val;
         sab82532_update_irq(s);
         break;
     case R_PVR:
@@ -353,6 +373,25 @@ static void sab82532_receive_b(void *opaque, const uint8_t *buf, int size)
     sab82532_update_irq(s);
 }
 
+static void sab82532_break(SAB82532State *s, int n, QEMUChrEvent event)
+{
+    if (event == CHR_EVENT_BREAK) {
+        trace_sab82532_break(n ? 'B' : 'A');
+        s->chn[n].isr1 |= ISR1_BRK | ISR1_BRKT;
+        sab82532_update_irq(s);
+    }
+}
+
+static void sab82532_event_a(void *opaque, QEMUChrEvent event)
+{
+    sab82532_break(opaque, 0, event);
+}
+
+static void sab82532_event_b(void *opaque, QEMUChrEvent event)
+{
+    sab82532_break(opaque, 1, event);
+}
+
 static int sab82532_can_receive_a(void *opaque)
 {
     SAB82532State *s = opaque;
@@ -390,9 +429,11 @@ static void sab82532_realize(DeviceState *dev, Error **errp)
     SAB82532State *s = SAB82532(dev);
 
     qemu_chr_fe_set_handlers(&s->chn[0].chr, sab82532_can_receive_a,
-                             sab82532_receive_a, NULL, NULL, s, NULL, true);
+                             sab82532_receive_a, sab82532_event_a, NULL, s,
+                             NULL, true);
     qemu_chr_fe_set_handlers(&s->chn[1].chr, sab82532_can_receive_b,
-                             sab82532_receive_b, NULL, NULL, s, NULL, true);
+                             sab82532_receive_b, sab82532_event_b, NULL, s,
+                             NULL, true);
 }
 
 static void sab82532_init(Object *obj)
