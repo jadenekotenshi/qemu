@@ -41,7 +41,6 @@
 #include "system/memory.h"
 #include "qom/object.h"
 #include "qemu/memfd.h"
-#include "qemu/target-info.h"
 #include "ui/vt100.h"
 #include "vgafont.h"
 #include "ui/qemu-spice.h"
@@ -1364,15 +1363,6 @@ bool qemu_console_is_gl_blocked(QemuConsole *con)
 {
     assert(con != NULL);
     return con->gl_block;
-}
-
-char *qemu_display_title(const char *ui, int width, int height)
-{
-    if (width > 0 && height > 0) {
-        return g_strdup_printf("LEMU/%s %dx%d %s", ui, width, height,
-                               target_name());
-    }
-    return g_strdup_printf("LEMU/%s %s", ui, target_name());
 }
 
 char *qemu_console_get_label(QemuConsole *con)

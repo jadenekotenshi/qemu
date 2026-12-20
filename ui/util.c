@@ -20,6 +20,7 @@
 #include "hw/pci/pci_device.h"
 #include "hw/pci/pci_bus.h"
 #include "qapi/error.h"
+#include "qemu/target-info.h"
 #include "ui/console.h"
 
 /*
@@ -71,4 +72,13 @@ bool qemu_console_fill_device_address(QemuConsole *con,
     }
 
     return true;
+}
+
+char *qemu_display_title(const char *ui, int width, int height)
+{
+    if (width > 0 && height > 0) {
+        return g_strdup_printf("LEMU/%s %dx%d %s", ui, width, height,
+                               target_name());
+    }
+    return g_strdup_printf("LEMU/%s %s", ui, target_name());
 }
