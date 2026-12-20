@@ -826,6 +826,13 @@ typedef struct CPUArchState {
 #define CP0St_ERL   2
 #define CP0St_EXL   1
 #define CP0St_IE    0
+/* R2000/R3000 Status: a stack of three KU/IE pairs and cache control */
+#define R3000St_IEc  0
+#define R3000St_KUc  1
+#define R3000St_IsC  16  /* isolate cache */
+#define R3000St_SwC  17  /* swap caches */
+#define R3000St_PZ   18  /* store with zero parity bits */
+#define R3000St_CM   19  /* last isolated load missed */
     int32_t CP0_IntCtl;
 #define CP0IntCtl_IPTI 29
 #define CP0IntCtl_IPPCI 26
@@ -1204,8 +1211,9 @@ typedef struct CPUArchState {
 #define MIPS_HFLAG_ELPA  0x4000000
 #define MIPS_HFLAG_ITC_CACHE  0x8000000 /* CACHE instr. operates on ITC tag */
 #define MIPS_HFLAG_ERL   0x10000000 /* error level flag */
+#define MIPS_HFLAG_ISC   0x80000000 /* R3000: data cache isolated (IsC) */
 #define MIPS_HFLAG_TB_MASK (MIPS_HFLAG_TMASK | MIPS_HFLAG_BMASK | \
-                            MIPS_HFLAG_HWRENA_ULR)
+                            MIPS_HFLAG_HWRENA_ULR | MIPS_HFLAG_ISC)
 
 #define TB_FLAG_MIPS_FIXADE  0x40000000
     target_ulong btarget;        /* Jump / branch target               */
@@ -1221,6 +1229,12 @@ typedef struct CPUArchState {
     bool tlb_has_xaddr;
 #endif
     uint32_t count_read; /* the last Count the guest read */
+    /*
+     * R2000/R3000 Random counts down once per cycle. mfc0 reads it as
+     * this base less the instruction's place in its block of code; the
+     * base moves on with exceptions and TLBWR.
+     */
+    uint32_t r3000_random;
 
     /* Fields up to this point are cleared by a CPU reset */
     struct {} end_reset_fields;
@@ -1241,6 +1255,9 @@ typedef struct CPUArchState {
     const mips_def_t *cpu_model;
     QEMUTimer *timer; /* Internal timer */
     target_ulong exception_base; /* ExceptionBase input to the core */
+#if !defined(CONFIG_USER_ONLY)
+    bool r3000_dcache; /* R2000/R3000: model the data cache */
+#endif
 } CPUMIPSState;
 
 /**
@@ -1274,6 +1291,35 @@ struct ArchCPU {
     vaddr nt_idle_dpc;
     int64_t nt_idle_since;
     int64_t nt_idle_last;
+
+#if !defined(CONFIG_USER_ONLY)
+    /*
+     * R2000/R3000 caches, seen only while Status.IsC isolates them
+     * (target/mips/system/r3000.c). Index 0 is the data cache, 1 the
+     * instruction cache; Status.SwC swaps them. One word per line.
+     */
+    MemoryRegion r3000_isc;
+    MemoryRegion r3000_dc;
+    bool r3000_dcache;        /* property: model the data cache */
+    /* property: also in user mode, not only until the first user program */
+    bool r3000_dcache_user;
+    bool r3000_dcache_stopping;
+    /* property: with -icount, the extra cost of an uncached instruction fetch */
+    uint32_t r3000_uc_fetch;
+    uint32_t r3000_cache_size[2];
+    uint32_t *r3000_data[2];
+    uint32_t *r3000_tag[2];
+    uint32_t r3000_iso_gen;   /* counts the times IsC was cleared */
+    bool *r3000_iover;        /* instruction cache line holds stored code */
+    uint32_t r3000_noverride;
+    /* memory words with bad parity, from stores with Status.PZ set */
+    MemoryRegion r3000_uc;
+    struct {
+        uint32_t addr;
+        uint8_t bytes;        /* bit n: the byte at addr + n */
+    } r3000_bad[16];
+    unsigned r3000_nbad;
+#endif
 };
 
 /**
@@ -1305,19 +1351,67 @@ uint32_t cpu_rddsp(uint32_t mask_num, const CPUMIPSState *env);
 #define MMU_KERNEL_IDX 0
 #define MMU_USER_IDX 2
 #define MMU_ERL_IDX 3
+/*
+ * R2000/R3000 caches (target/mips/system/r3000.c). With Status.IsC set,
+ * loads and stores reach only the cache (MMU_ISC_IDX). Otherwise, when
+ * the data cache is modelled, cached loads and stores use
+ * MMU_DC_KERNEL_IDX and MMU_DC_USER_IDX; instruction fetches never do.
+ * mips_cpu_tlb_fill maps such accesses to these physical windows, where
+ * the CPU's cache regions answer.
+ */
+#define MMU_ISC_IDX 4
+#define MMU_DC_KERNEL_IDX 5
+#define MMU_DC_USER_IDX 6
+#define R3000_ISC_BASE 0x100000000ULL
+#define R3000_DC_BASE  0x200000000ULL
+#define R3000_UC_BASE  0x300000000ULL
 
 static inline int hflags_mmu_index(uint32_t hflags)
 {
-    if (hflags & MIPS_HFLAG_ERL) {
+    if (hflags & MIPS_HFLAG_ISC) {
+        return MMU_ISC_IDX;
+    } else if (hflags & MIPS_HFLAG_ERL) {
         return MMU_ERL_IDX;
     } else {
         return hflags & MIPS_HFLAG_KSU;
     }
 }
 
+/* the MMU index of data accesses */
+static inline int mips_data_mmu_index(const CPUMIPSState *env,
+                                      uint32_t hflags)
+{
+    int idx = hflags_mmu_index(hflags);
+
+#if !defined(CONFIG_USER_ONLY)
+    if (env->r3000_dcache) {
+        if (idx == MMU_KERNEL_IDX) {
+            return MMU_DC_KERNEL_IDX;
+        } else if (idx == MMU_USER_IDX) {
+            return MMU_DC_USER_IDX;
+        }
+    }
+#endif
+    return idx;
+}
+
 static inline int mips_env_mmu_index(const CPUMIPSState *env)
 {
-    return hflags_mmu_index(env->hflags);
+    return mips_data_mmu_index(env, env->hflags);
+}
+
+/* the mode an MMU index stands for: kernel, supervisor, user or ERL */
+static inline int mips_mmu_index_mode(int idx)
+{
+    switch (idx) {
+    case MMU_ISC_IDX:
+    case MMU_DC_KERNEL_IDX:
+        return MMU_KERNEL_IDX;
+    case MMU_DC_USER_IDX:
+        return MMU_USER_IDX;
+    default:
+        return idx;
+    }
 }
 
 /* Exceptions */

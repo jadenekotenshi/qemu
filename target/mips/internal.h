@@ -161,14 +161,32 @@ struct CPUMIPSTLBContext {
 };
 
 void sync_c0_status(const CPUMIPSState *env, CPUMIPSState *cpu, int tc);
+void r3000_cache_init(MIPSCPU *cpu);
+void r3000_cache_reset(MIPSCPU *cpu);
+void r3000_cache_unisolate(MIPSCPU *cpu);
+void r3000_dcache_user_access(MIPSCPU *cpu);
+uint32_t r3000_icache_fetch(MIPSCPU *cpu, target_ulong pc, uint32_t insn);
+bool r3000_parity_page(MIPSCPU *cpu, hwaddr addr);
 void cpu_mips_store_status(CPUMIPSState *env, target_ulong val);
 void cpu_mips_store_cause(CPUMIPSState *env, target_ulong val);
 
 extern const VMStateDescription vmstate_mips_cpu;
 
+/*
+ * Two MIPS-I models share MMU_TYPE_R3000. The R3000A of the R3000 Jazz
+ * machine runs on the MIPS32 code paths with the checks below; the R2000
+ * and R3000 of the RS2030 (INSN_R3000, with the cache model in
+ * system/r3000.c) have code of their own.
+ */
+static inline bool mips_is_r3000a(const CPUMIPSState *env)
+{
+    return env->cpu_model->mmu_type == MMU_TYPE_R3000 &&
+           !(env->insn_flags & INSN_R3000);
+}
+
 static inline bool cpu_mips_hw_interrupts_enabled(const CPUMIPSState *env)
 {
-    if (env->cpu_model->mmu_type == MMU_TYPE_R3000) {
+    if (mips_is_r3000a(env)) {
         /*
          * MIPS-I has no EXL/ERL: Status bits 1 and 2 are KUc and IEp,
          * so only IEc gates interrupts.  A user process still takes an
@@ -179,6 +197,9 @@ static inline bool cpu_mips_hw_interrupts_enabled(const CPUMIPSState *env)
             !(env->active_tc.CP0_TCStatus & (1 << CP0TCSt_IXMT));
     }
 
+    if (env->insn_flags & INSN_R3000) {
+        return env->CP0_Status & (1 << R3000St_IEc);
+    }
     return (env->CP0_Status & (1 << CP0St_IE)) &&
         !(env->CP0_Status & (1 << CP0St_EXL)) &&
         !(env->CP0_Status & (1 << CP0St_ERL)) &&
@@ -325,8 +346,9 @@ static inline void compute_hflags(CPUMIPSState *env)
                      MIPS_HFLAG_F64 | MIPS_HFLAG_FPU | MIPS_HFLAG_KSU |
                      MIPS_HFLAG_AWRAP | MIPS_HFLAG_DSP | MIPS_HFLAG_DSP_R2 |
                      MIPS_HFLAG_DSP_R3 | MIPS_HFLAG_SBRI | MIPS_HFLAG_MSA |
-                     MIPS_HFLAG_FRE | MIPS_HFLAG_ELPA | MIPS_HFLAG_ERL);
-    if (env->cpu_model->mmu_type == MMU_TYPE_R3000) {
+                     MIPS_HFLAG_FRE | MIPS_HFLAG_ELPA | MIPS_HFLAG_ERL |
+                     MIPS_HFLAG_ISC);
+    if (mips_is_r3000a(env) || (env->insn_flags & INSN_R3000)) {
         /*
          * MIPS-I has no EXL/ERL/KSU fields: Status bits 0..5 are the
          * three-level interrupt/user pipeline (IEc/KUc, IEp/KUp, IEo/KUo).
@@ -334,8 +356,11 @@ static inline void compute_hflags(CPUMIPSState *env)
          * saved bits as ERL/KSU would make kernel code look like user code
          * after an exception and trigger bogus address errors.
          */
-        if (env->CP0_Status & (1 << 1)) {
+        if (env->CP0_Status & (1 << R3000St_KUc)) {
             env->hflags |= MIPS_HFLAG_UM;
+        } else if ((env->insn_flags & INSN_R3000) &&
+                   (env->CP0_Status & (1 << R3000St_IsC))) {
+            env->hflags |= MIPS_HFLAG_ISC;
         }
     } else {
         if (env->CP0_Status & (1 << CP0St_ERL)) {

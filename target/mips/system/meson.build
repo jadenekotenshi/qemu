@@ -5,4 +5,5 @@ mips_system_ss.add(files(
   'machine.c',
   'mips-qmp-cmds.c',
   'physaddr.c',
+  'r3000.c',
 ))

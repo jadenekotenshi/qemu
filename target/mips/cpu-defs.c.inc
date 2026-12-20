@@ -576,6 +576,38 @@ const mips_def_t mips_defs[] =
 #endif
 #if defined(TARGET_MIPS64)
     {
+        /*
+         * MIPS R2000A with an R2010A FPU, as in the MIPS RC2030/RS2030.
+         * MIPS I, R3000 TLB (64 entries), no Config registers: Config1
+         * is only used internally.
+         */
+        .name = "R2000",
+        .CP0_PRid = 0x00000210,
+        .CP0_Config1 = (1 << CP0C1_FP) | (63 << CP0C1_MMU),
+        .CP0_Status_rw_bitmask = 0xF07FFF3F,
+        .CP1_fcr0 = 0x00000310,
+        .CP1_fcr31 = 0,
+        .CP1_fcr31_rw_bitmask = 0x0083FFFF,
+        .SEGBITS = 32,
+        .PABITS = 32,
+        .insn_flags = CPU_MIPS1 | INSN_R3000,
+        .mmu_type = MMU_TYPE_R3000,
+    },
+    {
+        /* R3000A with an R3010A FPU */
+        .name = "R3000",
+        .CP0_PRid = 0x00000230,
+        .CP0_Config1 = (1 << CP0C1_FP) | (63 << CP0C1_MMU),
+        .CP0_Status_rw_bitmask = 0xF27FFF3F,
+        .CP1_fcr0 = 0x00000330,
+        .CP1_fcr31 = 0,
+        .CP1_fcr31_rw_bitmask = 0x0083FFFF,
+        .SEGBITS = 32,
+        .PABITS = 32,
+        .insn_flags = CPU_MIPS1 | INSN_R3000,
+        .mmu_type = MMU_TYPE_R3000,
+    },
+    {
         .name = "R4000",
         .CP0_PRid = 0x00000400,
         /* No L2 cache, icache size 8k, dcache size 8k, uncached coherency. */

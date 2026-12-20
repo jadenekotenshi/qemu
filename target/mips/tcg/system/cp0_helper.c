@@ -209,7 +209,9 @@ uint32_t cpu_mips_get_random(const CPUMIPSState *env)
     static uint32_t seed = 1;
     static uint32_t prev_idx;
     uint32_t idx;
-    uint32_t nb_rand_tlb = env->tlb->nb_tlb - env->CP0_Wired;
+    /* R3000: Random counts down from 63 to 8 */
+    uint32_t wired = env->insn_flags & INSN_R3000 ? 8 : env->CP0_Wired;
+    uint32_t nb_rand_tlb = env->tlb->nb_tlb - wired;
 
     if (nb_rand_tlb == 1) {
         return env->tlb->nb_tlb - 1;
@@ -222,7 +224,7 @@ uint32_t cpu_mips_get_random(const CPUMIPSState *env)
          * from ISO/IEC 9899 standard.
          */
         seed = 1103515245 * seed + 12345;
-        idx = (seed >> 16) % nb_rand_tlb + env->CP0_Wired;
+        idx = (seed >> 16) % nb_rand_tlb + wired;
     } while (idx == prev_idx);
     prev_idx = idx;
     return idx;
@@ -247,8 +249,20 @@ target_ulong HELPER(mfc0_mvpconf1)(CPUMIPSState *env)
     return cpu->mvp->CP0_MVPConf1;
 }
 
+/*
+ * R2000/R3000: Random goes from 63 down to 8, once per cycle. Power-on
+ * tests read it twice a few instructions apart and check the difference.
+ */
+target_ulong HELPER(r3k_mfc0_random)(CPUMIPSState *env, uint32_t insn)
+{
+    return (63 - (env->r3000_random + insn) % 56) << 8;
+}
+
 target_ulong HELPER(mfc0_random)(CPUMIPSState *env)
 {
+    if (env->insn_flags & INSN_R3000) {
+        return cpu_mips_get_random(env) << 8;
+    }
     return (int32_t)cpu_mips_get_random(env);
 }
 
@@ -515,6 +529,12 @@ void HELPER(mtc0_index)(CPUMIPSState *env, target_ulong arg1)
 {
     uint32_t index_p = env->CP0_Index & 0x80000000;
     uint32_t tlb_index = arg1 & 0x7fffffff;
+
+    if (env->insn_flags & INSN_R3000) {
+        /* the entry number is in bits 13:8 */
+        env->CP0_Index = index_p | (arg1 & 0x3f00);
+        return;
+    }
     if (tlb_index < env->tlb->nb_tlb) {
         if (env->insn_flags & ISA_MIPS_R6) {
             index_p |= arg1 & 0x80000000;
@@ -668,6 +688,12 @@ void HELPER(mtc0_entrylo0)(CPUMIPSState *env, target_ulong arg1)
 {
     /* 1k pages not implemented */
     target_ulong rxi = arg1 & (env->CP0_PageGrain & (3u << CP0PG_XIE));
+
+    if (env->insn_flags & INSN_R3000) {
+        /* PFN 31:12, N, D, V, G 11:8 */
+        env->CP0_EntryLo0 = (uint32_t)arg1 & 0xffffff00;
+        return;
+    }
     env->CP0_EntryLo0 = (arg1 & MTC0_ENTRYLO_MASK(env))
                         | (rxi << (CP0EnLo_XI - 30));
 }
@@ -883,6 +909,12 @@ void HELPER(dmtc0_entrylo1)(CPUMIPSState *env, uint64_t arg1)
 
 void HELPER(mtc0_context)(CPUMIPSState *env, target_ulong arg1)
 {
+    if (env->insn_flags & INSN_R3000) {
+        /* PTEBase 31:21, BadVPN 20:2 */
+        env->CP0_Context = (env->CP0_Context & 0x001FFFFF) |
+                           (arg1 & ~(target_ulong)0x001FFFFF);
+        return;
+    }
     env->CP0_Context = (env->CP0_Context & 0x007FFFFF) | (arg1 & ~0x007FFFFF);
 }
 
@@ -1120,6 +1152,16 @@ void HELPER(mtc0_entryhi_r3000)(CPUMIPSState *env, target_ulong arg1)
 void HELPER(mtc0_entryhi)(CPUMIPSState *env, target_ulong arg1)
 {
     target_ulong old, val, mask;
+
+    if (env->insn_flags & INSN_R3000) {
+        /* VPN 31:12, ASID 11:6 */
+        old = env->CP0_EntryHi;
+        env->CP0_EntryHi = arg1 & (target_ulong)(int32_t)0xffffffc0;
+        if ((old ^ env->CP0_EntryHi) & 0xfc0) {
+            tlb_flush(env_cpu(env));
+        }
+        return;
+    }
     mask = (TARGET_PAGE_MASK << 1) | env->CP0_EntryHi_ASID_mask;
     if (((env->CP0_Config4 >> CP0C4_IE) & 0x3) >= 2) {
         mask |= 1 << CP0EnHi_EHINV;
@@ -1182,7 +1224,7 @@ void HELPER(mtc0_status)(CPUMIPSState *env, target_ulong arg1)
      * entered or left.  Otherwise the PROM's cache-zeroing loop leaves stale
      * KSEG0 translations that make the copied ARC code read as zeros.
      */
-    if (env->cpu_model->mmu_type == MMU_TYPE_R3000 &&
+    if (mips_is_r3000a(env) &&
         ((old ^ val) & (1 << 16))) {
         CPUState *cs = env_cpu(env);
 
@@ -1207,7 +1249,7 @@ void HELPER(mtc0_status)(CPUMIPSState *env, target_ulong arg1)
                 old, old & env->CP0_Cause & CP0Ca_IP_mask,
                 val, val & env->CP0_Cause & CP0Ca_IP_mask,
                 env->CP0_Cause);
-        switch (mips_env_mmu_index(env)) {
+        switch (mips_mmu_index_mode(mips_env_mmu_index(env))) {
         case 3:
             qemu_log(", ERL\n");
             break;
