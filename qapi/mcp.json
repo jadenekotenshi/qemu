@@ -778,7 +778,9 @@
 #     mouse-drag), never homing or measuring there.  On such a guest
 #     a look nudges the mouse in steps the guest does not speed up,
 #     so the pointer ends where it was; with a button held it nudges
-#     sideways only, so the pointer stays on its menu row.
+#     sideways only, so the pointer stays on its menu row.  Where a
+#     nudge changes the pointer's shape, as from an I-beam onto a
+#     window's frame, a look nudges another way, half as far.
 #
 # @absolute: the mouse takes absolute positions
 #
@@ -1515,7 +1517,9 @@
 #     corner, the tip of an arrow, or its top-right corner for X's own
 #     arrow, which points up and to the right, as in X's menus.
 #     When it sees only a part of the pointer, it fits the image it
-#     last saw whole to the screen.  A busy guest may draw the
+#     last saw whole to the screen.  Where the nudge changes the
+#     pointer's shape (an I-beam that goes onto a window's frame), it
+#     nudges another way, half as far.  A busy guest may draw the
 #     pointer late; it waits up to a second
 #     for that.  Use it when clicks land in the wrong place.  When it
 #     cannot find the pointer (a shape it does not know), find the

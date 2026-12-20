@@ -1815,6 +1815,25 @@ static void test_pointer_edge(void)
 }
 
 /*
+ * The root window's X just left of a window's frame: a wiggle down and
+ * right takes it onto the frame, where X shows the resize pointer, then
+ * the window's arrow, so no image moved with the mouse.  pointer-locate
+ * must wiggle the other way and find the middle of the X.
+ */
+static void test_pointer_turn(void)
+{
+    FakeGuest g;
+
+    fake_init(&g, 1, 0);
+    g.frame = true;
+    fake_draw(&g, g.x, g.y);
+    fake_move(&g, 120, 110, 0, NULL);
+    fake_locate_at(&g, FRAME_X - 4, 250, "the middle of the pointer image",
+                   1, 1);
+    screen_free(&g.s);
+}
+
+/*
  * When the user tells where the pointer is (the guest moved it, and
  * nothing could find it), lemu takes that, and moves from there
  */
@@ -7666,6 +7685,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/xcur", test_pointer_xcur);
     qtest_add_func("/mcp/pointer/side", test_pointer_side);
     qtest_add_func("/mcp/pointer/edge", test_pointer_edge);
+    qtest_add_func("/mcp/pointer/turn", test_pointer_turn);
     qtest_add_func("/mcp/pointer/gate", test_pointer_gate);
     qtest_add_func("/mcp/pointer/first", test_pointer_first);
     qtest_add_func("/mcp/pointer/frame", test_pointer_frame);

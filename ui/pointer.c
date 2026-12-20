@@ -1252,6 +1252,17 @@ typedef struct PointerMoved {
     bool middle;                /* the hotspot is in the image's middle */
     bool bar;                   /* ... on the bars of a resize pointer */
     bool side;                  /* ... in the middle of one side */
+    /*
+     * it moved as the pointer does; else it is one small change, taken
+     * for the pointer without @hot, and @dx, @dy are 0
+     */
+    bool moved;
+    /*
+     * not found: the pointer may have changed its shape on the way, or
+     * what it went onto changed (a window's frame lights up), so a
+     * wiggle another way may find it
+     */
+    bool turn;
 } PointerMoved;
 
 static inline uint32_t pointer_old(const PointerDiff *d, int x, int y)
@@ -2439,7 +2450,8 @@ static int pointer_group_parts(const PointerDiff *d, const int *cell, int gw,
  * the pointer's group is the one whose pixels moved with the mouse, so
  * a blinking text cursor elsewhere is not taken for part of it.  True
  * with @m, its hotspot as pointer_hotspot() guesses it with @hot, else
- * the top-left corner of the group; else @why says what was seen.
+ * the top-left corner of where it was; else @why says what was seen,
+ * and @m->turn whether the pointer may have changed its shape.
  */
 static bool pointer_find_moved(pixman_image_t *a, pixman_image_t *b,
                                bool hot, const PointerRange *r,
@@ -2693,16 +2705,22 @@ static bool pointer_find_moved(pixman_image_t *a, pixman_image_t *b,
         }
         *m = (PointerMoved) {
             .x0 = bx0, .y0 = by0, .x1 = bx1, .y1 = by1,
-            .dx = best >= POINTER_MOVED_MIN ? bdx : 0,
-            .dy = best >= POINTER_MOVED_MIN ? bdy : 0,
-            .hx = bx0, .hy = by0,
+            .moved = best >= POINTER_MOVED_MIN,
         };
+        if (m->moved) {
+            m->dx = bdx;
+            m->dy = bdy;
+        }
+        /* the group spans where it was and where it went */
+        m->hx = bx0 - MIN(0, m->dx);
+        m->hy = by0 - MIN(0, m->dy);
         if (hot) {
             pointer_hotspot(&d, bx0, by0, bx1, by1, bdx, bdy, r->shapes,
                             &m->hx, &m->hy, &m->middle, &m->bar, &m->side);
         }
         return true;
     }
+    m->turn = groups && (big || moved_wrong || (!far_off && busy < groups));
     if (!groups) {
         g_strlcpy(why, "nothing on the screen moved with the mouse",
                   why_size);
@@ -2721,9 +2739,10 @@ static bool pointer_find_moved(pixman_image_t *a, pixman_image_t *b,
         g_strlcpy(why, "all that changed also moves by itself, as an"
                   " animation", why_size);
     } else {
-        snprintf(why, why_size, "%d places on the screen changed while the"
-                 " mouse moved, and none moved with it; the pointer may have"
-                 " changed its shape there", groups);
+        snprintf(why, why_size, "%d place%s on the screen changed while"
+                 " the mouse moved, and none moved with it; the pointer may"
+                 " have changed its shape there", groups,
+                 groups == 1 ? "" : "s");
     }
     return false;
 }
@@ -3003,6 +3022,51 @@ static pixman_image_t *coroutine_fn pointer_co_still(QemuInputCtx *ctx,
     return NULL;
 }
 
+/*
+ * A wiggle did not bring the pointer back to where it was (@m forward,
+ * @mb back, in @r): the guest lost a part of it, or still draws it, a
+ * part at a time, as X on a slow machine that reads the mouse now and
+ * then.  A moment later, if the screen around there changed, *@back is
+ * the screen then and *@late is true.  False only on error.
+ */
+static bool coroutine_fn pointer_co_late(QemuInputCtx *ctx, QemuConsole *con,
+                                         pixman_image_t **back,
+                                         const PointerMoved *m,
+                                         const PointerMoved *mb,
+                                         const PointerRange *r, bool *late,
+                                         Error **errp)
+{
+    int w = pixman_image_get_width(*back), h = pixman_image_get_height(*back);
+    int px = MAX(abs(r->x_lo), abs(r->x_hi));
+    int py = MAX(abs(r->y_lo), abs(r->y_hi));
+    pixman_image_t *later;
+
+    *late = false;
+    qemu_co_sleep_ns_wakeable(&ctx->sleep, QEMU_CLOCK_REALTIME,
+                              POINTER_DRAWN_MAX_MS * SCALE_MS);
+    if (ctx->cancelled) {
+        error_setg(errp, "cancelled");
+        return false;
+    }
+    later = qemu_console_co_capture(con, NULL, 1.0, errp);
+    if (!later) {
+        return false;
+    }
+    if (pixman_image_get_width(later) != w ||
+        pixman_image_get_height(later) != h ||
+        pointer_same_box(*back, later, MAX(0, MIN(m->x0, mb->x0) - px),
+                         MAX(0, MIN(m->y0, mb->y0) - py),
+                         MIN(w - 1, MAX(m->x1, mb->x1) + px),
+                         MIN(h - 1, MAX(m->y1, mb->y1) + py))) {
+        pixman_image_unref(later);
+        return true;
+    }
+    pixman_image_unref(*back);
+    *back = later;
+    *late = true;
+    return true;
+}
+
 /* How far a wiggle of @counts moves the pointer at @gain px a count */
 static void pointer_wiggle_range(int counts, double gain, int *lo, int *hi)
 {
@@ -3032,9 +3096,19 @@ static void pointer_wiggle_range(int counts, double gain, int *lo, int *hi)
  * calibration found the guest takes as they are, as far as
  * POINTER_WIGGLE_PX.  With a button held, as down a menu, it wiggles
  * sideways only, so the pointer stays on the row.
+ *
+ * Where the pointer changes its shape on the way, as from an I-beam
+ * over text to a resize pointer on a window's frame in X, or what it
+ * goes onto changes (a frame that lights up), the wiggle shows no image
+ * that moved: then it wiggles half as far, the other way, up and left,
+ * then across the other diagonal, then down and right again, as one of
+ * them stays on what the pointer is over, even on a small button.
  */
 #define POINTER_WIGGLE_PX       8       /* px a wiggle in small steps goes */
 #define POINTER_WIGGLE_COUNTS   48      /* ... in this many counts at most */
+
+static const int pointer_turns[][2] = { { 1, 1 }, { -1, -1 }, { 1, -1 },
+                                        { -1, 1 }, { 1, 1 } };
 
 static bool coroutine_fn pointer_co_find(QemuConsole *con, QemuInputCtx *ctx,
                                          bool hot, double gx, double gy,
@@ -3052,7 +3126,8 @@ static bool coroutine_fn pointer_co_find(QemuConsole *con, QemuInputCtx *ctx,
     bool on, flat = qemu_input_button_held(con);
     int wig_counts = POINTER_WIGGLE, wig_step = POINTER_WIGGLE_STEP;
     int wig_ms = POINTER_WIGGLE_STEP_MS, dir = 1;
-    int i;
+    int grow = 0, turn = 0, turns = flat ? 3 : ARRAY_SIZE(pointer_turns);
+    bool found, waited, late;
 
     if (sure_out) {
         *sure_out = false;
@@ -3082,32 +3157,34 @@ static bool coroutine_fn pointer_co_find(QemuConsole *con, QemuInputCtx *ctx,
     g_strlcpy(why, "nothing on the screen moved with the mouse", sizeof(why));
     /*
      * Look again if something else changed just then, or the guest lags
-     * or loses most of the wiggle: longer each time
+     * or loses most of the wiggle: longer each time; another way if the
+     * pointer may have changed its shape
      */
-    for (i = 0; i < POINTER_FIND_TRIES; i++) {
-        int wig = wig_counts * (i + 1);
+    while (grow < POINTER_FIND_TRIES && turn < turns) {
+        int wig = (turn ? MAX(1, wig_counts / 2) : wig_counts) * (grow + 1);
+        int lo, hi;
+        int sx = dir * pointer_turns[turn][0];
+        int sy = flat ? 0 : pointer_turns[turn][1];
         g_autoptr(pixman_image_t) before = NULL;
         g_autoptr(pixman_image_t) after = NULL;
         g_autoptr(pixman_image_t) back = NULL;
-        int max_ms = POINTER_DRAW_MAX_MS * (i + 1);
-        PointerMoved m, mb;
+        int max_ms = POINTER_DRAW_MAX_MS * (grow + 1);
+        PointerMoved m = { 0 }, mb = { 0 };
         char why_back[160];
 
         fwd = (PointerRange) { 0 };
-        pointer_wiggle_range(wig, gx, &fwd.x_lo, &fwd.x_hi);
-        if (dir < 0) {
-            int lo = fwd.x_lo;
-
-            fwd.x_lo = -fwd.x_hi;
-            fwd.x_hi = -lo;
-        }
+        pointer_wiggle_range(wig, gx, &lo, &hi);
+        fwd.x_lo = sx > 0 ? lo : -hi;
+        fwd.x_hi = sx > 0 ? hi : -lo;
         if (flat) {
             fwd.y_lo = -POINTER_CAL_SLACK;
             fwd.y_hi = POINTER_CAL_SLACK;
             fwd.ratio = 0;
         } else {
-            pointer_wiggle_range(wig, gy, &fwd.y_lo, &fwd.y_hi);
-            fwd.ratio = gx > 0 && gy > 0 ? gy / gx : 1;
+            pointer_wiggle_range(wig, gy, &lo, &hi);
+            fwd.y_lo = sy > 0 ? lo : -hi;
+            fwd.y_hi = sy > 0 ? hi : -lo;
+            fwd.ratio = (gx > 0 && gy > 0 ? gy / gx : 1) * sx * sy;
         }
         fwd.near_x = near_x;
         fwd.near_y = near_y;
@@ -3124,28 +3201,53 @@ static bool coroutine_fn pointer_co_find(QemuConsole *con, QemuInputCtx *ctx,
         if (!before) {
             return false;
         }
-        after = pointer_co_nudge(ctx, con, dir * wig, flat ? 0 : wig,
+        after = pointer_co_nudge(ctx, con, sx * wig, sy * wig,
                                  wig_step, wig_ms, before, max_ms, errp);
         if (!after) {
             return false;
         }
-        back = pointer_co_nudge(ctx, con, -dir * wig, flat ? 0 : -wig,
+        back = pointer_co_nudge(ctx, con, -sx * wig, -sy * wig,
                                 wig_step, wig_ms, after, max_ms, errp);
         if (!back) {
             return false;
         }
-        if (!pointer_find_moved(before, after, hot, &fwd, &m, why,
-                                sizeof(why))) {
+        found = pointer_find_moved(before, after, hot, &fwd, &m, why,
+                                   sizeof(why));
+        if (found && !m.moved && (sx < 0 || sy < 0)) {
+            /* one change that did not move: which corner is where it was? */
+            g_strlcpy(why, "what changed with the mouse did not move as the"
+                      " pointer would; the pointer may have changed its"
+                      " shape there", sizeof(why));
+            found = false;
+            m.turn = true;
+        }
+        if (!found) {
+            trace_pointer_look_why(near_x, near_y, fwd.x_lo, fwd.x_hi,
+                                   fwd.y_lo, fwd.y_hi, why);
+            /*
+             * after a turn, any way may fail (an edge stops the pointer
+             * there): the next
+             */
+            if (m.turn || turn) {
+                turn++;
+            } else {
+                grow++;
+            }
             continue;
         }
+        waited = false;
+back_again:
         /* the same image must go back: else it was not the pointer */
         if (!pointer_find_moved(after, back, false, &rev, &mb, why_back,
                                 sizeof(why_back))) {
+            trace_pointer_look_why(near_x, near_y, rev.x_lo, rev.x_hi,
+                                   rev.y_lo, rev.y_hi, why_back);
             g_strlcpy(why, pointer_same_screen(after, back) ?
                       "the pointer did not come back from the wiggle in"
                       " time; the guest is busy" :
                       "what moved with the mouse did not move back with it",
                       sizeof(why));
+            grow++;
             continue;
         }
         /* where the pointer was in @after must be in what moved back */
@@ -3153,6 +3255,7 @@ static bool coroutine_fn pointer_co_find(QemuConsole *con, QemuInputCtx *ctx,
             m.hy + m.dy < mb.y0 - 3 || m.hy + m.dy > mb.y1 + 3) {
             g_strlcpy(why, "what moved with the mouse did not move back"
                       " with it", sizeof(why));
+            grow++;
             continue;
         }
         if (pointer_same_box(before, back, MIN(m.x0, mb.x0),
@@ -3162,6 +3265,29 @@ static bool coroutine_fn pointer_co_find(QemuConsole *con, QemuInputCtx *ctx,
             *x = m.hx;
             *y = m.hy;
         } else {
+            if (!waited) {
+                waited = true;
+                if (!pointer_co_late(ctx, con, &back, &m, &mb, &fwd, &late,
+                                     errp)) {
+                    return false;
+                }
+                if (late) {
+                    goto back_again;    /* it moved on: go by the screen now */
+                }
+            }
+            if (!mb.moved) {
+                /*
+                 * it did not come back, and what changed did not move as
+                 * the pointer does: where it is now is not known (the
+                 * shape changed), so it must not count as where it went
+                 */
+                g_strlcpy(why, "what moved with the mouse did not move back"
+                          " with it", sizeof(why));
+                trace_pointer_look_why(near_x, near_y, rev.x_lo, rev.x_hi,
+                                       rev.y_lo, rev.y_hi, why);
+                grow++;
+                continue;
+            }
             /* the guest lost a part of a wiggle */
             *x = MAX(0, MIN(w - 1, m.hx + m.dx + mb.dx));
             *y = MAX(0, MIN(h - 1, m.hy + m.dy + mb.dy));

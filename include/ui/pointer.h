@@ -83,7 +83,7 @@ typedef struct QemuPointerResult {
     double gain_was;            /* looks changed the gain from this
                                    (across); 0: they did not */
     bool calibrated;            /* the step and gain were measured now */
-    char cal_error[192];        /* calibrated: why they could not be */
+    char cal_error[256];        /* calibrated: why they could not be */
     bool cal_kept;              /* ... so what was measured before stays */
     /*
      * the guess of a failed calibration (cal_error, without cal_kept)
@@ -103,7 +103,7 @@ typedef struct QemuPointerResult {
     int check_dx, check_dy;     /* checked: how far off it was, in px */
     bool check_over;            /* checked: further than meant, not short */
     bool check_stayed;          /* checked: and left it there */
-    char check_error[160];      /* check: why it could not look */
+    char check_error[256];      /* check: why it could not look */
 } QemuPointerResult;
 
 void qemu_pointer_opts_init(QemuPointerOpts *o);
