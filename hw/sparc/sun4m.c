@@ -1196,6 +1196,19 @@ static void sun4m_set_solaris_smp_idle(Object *obj, bool value, Error **errp)
     sun4m_solaris_smp_idle = value;
 }
 
+/* Halt the CPU in the Linux 2.2-2.6 idle loop, see target/sparc/linux_idle.c */
+static bool sun4m_linux_idle = true;
+
+static bool sun4m_get_linux_idle(Object *obj, Error **errp)
+{
+    return sun4m_linux_idle;
+}
+
+static void sun4m_set_linux_idle(Object *obj, bool value, Error **errp)
+{
+    sun4m_linux_idle = value;
+}
+
 /*
  * On the SS-600MP a CPU store to the SBus that the SBus answers with an error
  * acknowledge comes back as an M-to-S write error in the IOMMU's AFSR and
@@ -1505,6 +1518,7 @@ static void sun4m_hw_init(MachineState *machine)
         SPARC_CPU(cpus[i])->env.sunos_idle = sun4m_sunos_idle && smp_cpus == 1;
         SPARC_CPU(cpus[i])->env.solaris_idle = sun4m_solaris_idle &&
                                                smp_cpus == 1;
+        SPARC_CPU(cpus[i])->env.linux_idle = sun4m_linux_idle && smp_cpus == 1;
         /* That loop wakes a CPU when another queues work for it */
         SPARC_CPU(cpus[i])->env.solaris_idle_mp = sun4m_solaris_smp_idle &&
                                                   smp_cpus > 1;
@@ -2116,6 +2130,12 @@ static void sun4m_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "solaris-smp-idle",
         "Halt idle CPUs of Solaris 2.5.1 to 9 with more than one CPU, "
         "instead of spinning (default: on)");
+
+    object_class_property_add_bool(oc, "linux-idle", sun4m_get_linux_idle,
+                                   sun4m_set_linux_idle);
+    object_class_property_set_description(oc, "linux-idle",
+        "Halt the CPU while Linux 2.2 to 2.6 is idle, instead of spinning "
+        "(default: on)");
     mc->get_hotplug_handler = sun4m_get_hotplug_handler;
     hc->pre_plug = sun4m_machine_pre_plug;
     hc->plug = sun4m_machine_plug;
