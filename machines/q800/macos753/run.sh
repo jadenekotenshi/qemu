@@ -14,6 +14,8 @@ esac
 # Notes: machines/q800/README.md in the QEMU source.
 # Screen: the built-in video is off, the card in slot C is the only screen. MAC_W and
 #   MAC_H set its start size (W a multiple of 8); Monitors > Options lists 26 sizes.
+#   Resize the window and Mac OS takes its size (LemuResize in the Extensions folder;
+#   MAC_RESIZE=off stops it).
 # MAC_MEM sets the RAM in MB (MacMinix runs alone with MAC_MEM=16).
 # Mouse: abs-mouse=on, the Mac pointer follows the host pointer (no grab).
 # Disks: macos753.qcow2 (Macintosh HD) at SCSI ID 0, extra.qcow2 (Extra HD) at 1.
@@ -28,7 +30,7 @@ fi
 exec "$q" \
 	-name "Mac OS 7.5.3 68040 Quadra 800" \
 	-M q800,builtin-video=off,abs-mouse=on -m "${MAC_MEM:-256}" -bios Quadra800.rom \
-	-device nubus-lemufb,width="${MAC_W:-1920}",height="${MAC_H:-1080}" \
+	-device nubus-lemufb,width="${MAC_W:-1920}",height="${MAC_H:-1080}",resize="${MAC_RESIZE:-on}" \
 	-drive file=pram.img,format=raw,if=mtd \
 	-drive file=macos753.qcow2,if=none,id=hd0,format=qcow2 \
 	-device scsi-hd,scsi-id=0,drive=hd0 \
