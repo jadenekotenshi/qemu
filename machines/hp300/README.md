@@ -4,7 +4,8 @@
 ROM, with a 98550 colour display (1280 x 1024) as the console.
 `hpux910/run.sh` starts it. `release/mkrelease.sh` packs the
 hpux910-hp9k370-lemu kit. HP-UX 7.0 runs on the hp9k370 too: `hpux70/run.sh`,
-kit hpux70-hp9k370-lemu.
+kit hpux70-hp9k370-lemu, and `hpux70tape/run.sh`, kit hpux70tape-hp9k370-lemu (a new
+install from the tapes).
 
 ## Machines
 

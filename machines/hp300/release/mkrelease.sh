@@ -10,15 +10,17 @@
 # OUT names the kit: the folder inside is its file name without .tar.lz.
 # hpux70: HP-UX 7.0 on the HP 9000/370. VMDIR holds the disks hpux70.qcow2 and
 # frame.qcow2 (FrameMaker 2.1X on /usr/frame), and rom/.
-# usage: mkrelease.sh hpux910|hpux70 VMDIR BINDIR OUT.tar.lz
+# hpux70tape: HP-UX 7.0 installed from tapes. VMDIR holds hpux70tape.qcow2 and rom/.
+# usage: mkrelease.sh hpux910|hpux70|hpux70tape VMDIR BINDIR OUT.tar.lz
 set -e
-[ $# -eq 4 ] || { echo "usage: $0 hpux910|hpux70 VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
+[ $# -eq 4 ] || { echo "usage: $0 hpux910|hpux70|hpux70tape VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 top=$(cd "$here/../../.." && pwd)
 os=$1 vm=$2 bin=$3
 case $os in
 hpux910) disks=hpux910.qcow2 ;;
 hpux70) disks="hpux70.qcow2 frame.qcow2" ;;
+hpux70tape) disks=hpux70tape.qcow2 ;;
 *) echo "unknown OS: $os" >&2; exit 1 ;;
 esac
 roms="hp9k370.rom hp9k380.rom 1820-4784.bin 98550a.bin 98544_1818-1999.bin 1818-3907.bin"
