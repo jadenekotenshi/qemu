@@ -15,7 +15,7 @@
  *   0xc000  NOVRAM (X2210, 64 x 4): 64 words, data in the low 4 bits;
  *           the kernel tests all of them. Words 4-15 hold the
  *           MAC address, a nibble each, words 30-31 the low byte of the
- *           sum of its 6 bytes
+ *           sum of its 6 bytes. A card reset recalls them
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -134,8 +134,15 @@ static void lan_novram_init(HP98643State *s)
     s->novram[31] = sum & 15;
 }
 
+/*
+ * A reset of the card also recalls the NOVRAM from its EEPROM. The HP-UX 7
+ * driver's self-test writes patterns to all 64 words, clears them, resets
+ * the card and then checks the MAC address's sum: without the recall the
+ * card keeps the test pattern as its address and takes no frames.
+ */
 static void lan_reset_card(HP98643State *s)
 {
+    lan_novram_init(s);
     s->sc = SC_REV | ((s->level - 3) << 4);
     pcnet_h_reset(&s->lance);
     lan_update(s);
