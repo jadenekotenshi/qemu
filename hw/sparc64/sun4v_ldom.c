@@ -682,6 +682,14 @@ static void sun4v_ldom_instance_init(Object *obj)
         "(default off)");
 }
 
+static void sun4v_ldom_instance_finalize(Object *obj)
+{
+    Sun4vLdomMachineState *s = SUN4V_LDOM_MACHINE(obj);
+
+    g_free(s->nvram);
+    g_free(s->domaining);
+}
+
 static void sun4v_ldom_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
@@ -706,6 +714,7 @@ static const TypeInfo sun4v_ldom_type = {
     .parent = TYPE_MACHINE,
     .instance_size = sizeof(Sun4vLdomMachineState),
     .instance_init = sun4v_ldom_instance_init,
+    .instance_finalize = sun4v_ldom_instance_finalize,
     .class_init = sun4v_ldom_class_init,
     .interfaces = (const InterfaceInfo[]) {
         { TYPE_NMI },
