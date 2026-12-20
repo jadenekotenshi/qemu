@@ -6,7 +6,7 @@ The ICL boot floppies are lost. This was installed in 2026 from the ICL CD "NX V
 - All packages of the CD are installed, with the Recommended Repair Packages to V7L7I8.
 - The SDK too: the Optimizing C Compilation System (CCS 2.0, cc in /usr/ccs/bin), the enhanced debugger, kdb, MooLIT and X development. Its packages want a FLEXlm "SDK" licence at install time, and remove their files without one. Only the install checks it: no program checks a licence later. So the licence test was taken out of their install scripts.
 - Licences: DRS/NX's licence daemon (/sbin/sysmon) found no FLEXlm licence for TCP/IP and then turned TCP off ("Network is down"). Its inittab entry (gc) is off. And the FLEXlm boot script (/etc/init.d/flexlm) stopped all later boot scripts when there was no licence: that kill -2 0 is taken out, so the default route and the rest start again.
-- X: 1024x768 with 256 colours, with the ICL X server's ET4000 ("SPEEDSTAR") mode.
+- X: 1024x768 with 256 colours, with the ICL X server's ET4000 ("SPEEDSTAR") mode. The font path in /usr/X/defaults/Xwinfont ends at the 75dpi fonts (old file: Xwinfont.orig): with the 100dpi and Type 1 fonts in it, all text was too large.
 - The keyboard is a UK keyboard (the repair packages set it).
 Network: a Western Digital WD8003E ISA card (I/O 0x280, IRQ 3, memory 0xD8000) with the ICL wd driver. QEMU user mode NAT: DRS/NX is 10.0.2.15 (host name iclnx), the default route is 10.0.2.2 and DNS 10.0.2.3. telnet localhost 27023 reaches it; the port listens on this computer only. Log in as owner, answer n to "Display Desktop", then su - (password icl4nx).
 CD: the drive is empty. Type change cd0 FILE.iso in the QEMU monitor (the terminal that started run.sh), then as root mount -F cdfs -r /dev/cdrom/c1t2l0 /cdrom.
