@@ -856,28 +856,43 @@ static bool mcp_serial_run_found(McpSerialScan *s, void *opaque)
 /*
  * Command output as a terminal shows it: a carriage return that does not
  * end a line goes back to the start of the line, and what follows
- * replaces it.  Progress meters (pkg, wget, curl) print one line many
- * times that way; only its last version is kept.
+ * replaces it.  A backspace goes back one character, and what follows
+ * overwrites the line from there.  Progress meters (pkg, wget, curl)
+ * print one line many times that way, with either; only its last version
+ * is kept.
  */
 static GString *mcp_serial_run_screen(const uint8_t *raw, size_t len)
 {
     g_autofree uint8_t *buf = g_malloc(len + 1);
-    size_t i, n = 0, line = 0;
+    size_t i, n = 0, end = 0, line = 0;
 
+    /* n: where the next character goes; end: the end of the line so far */
     for (i = 0; i < len; i++) {
         uint8_t c = raw[i];
 
-        if (c == '\r' && i + 1 < len && raw[i + 1] != '\n' &&
-            raw[i + 1] != '\r') {
-            n = line;
+        if (c == '\r') {
+            /* before a line end it changes nothing on the screen */
+            if (i + 1 < len && raw[i + 1] != '\n' && raw[i + 1] != '\r') {
+                n = end = line;
+            }
             continue;
         }
+        if (c == '\b') {
+            if (n > line) {
+                n--;
+            }
+            continue;
+        }
+        if (c == '\n') {
+            n = end;
+        }
         buf[n++] = c;
+        end = MAX(end, n);
         if (c == '\n') {
             line = n;
         }
     }
-    return mcp_serial_text(buf, n, true, NULL);
+    return mcp_serial_text(buf, end, true, NULL);
 }
 
 static void mcp_serial_chomp(GString *s)
