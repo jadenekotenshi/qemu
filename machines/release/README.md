@@ -26,6 +26,7 @@ compiles the same code 15 times, with slightly different features.
 | qemu-system-i386 | nt31x86, nt351x86, nt40x86, aix13ps2, aix13ps2-tcf, dellunix22, dgux420x86, sinixz542, unixware10x86, icldrsnx77x86, xenix234x86, 386ix20x86, sol7-x86, sol8-x86, sol9-x86 | `../pc/release/pack.sh` |
 | qemu-system-sparc | sunos414, sol21-ss20 to sol26-ss20, sol7-ss20, sol8-ss20, sol9-ss20 | `../sun4m/release/mkrelease.sh` |
 | qemu-system-sparc64 | sol7-ultra, sol8-ultra, sol9-ultra | `../sun4u/release/mkrelease.sh` |
+| qemu-system-sparc64 | sol11-ldom | `../sun4v-ldom/release/mkrelease.sh` |
 | qemu-system-m68k | aux311q800, machten23q800, macos753q800, macminix15q800 | `../q800/release/mkrelease.sh` |
 | qemu-system-m68k | aux20macii, aux07macii | `../macii/release/mkrelease.sh` |
 | qemu-system-m68k | hpux910-hp9k370, hpux70-hp9k370, hpux70tape-hp9k370 | `../hp300/release/mkrelease.sh` |
@@ -34,7 +35,7 @@ compiles the same code 15 times, with slightly different features.
 | qemu-system-m68k | lisaos-1.0-lisa, lisaos-1.2-lisa, lisaos-2.0-lisa2, lisaos-3.1-lisa2, lisaos-3.0-lisa210, lisabasic-2.0-lisa2, lisaworkshop-2.0-lisa210, lisaworkshop-3.0-lisa210, uniplus-1.4-lisa210, xenix-3.0-lisa210, macworksxl-3.0-macxl | `../lisa/release/mkrelease.sh` |
 | qemu-system-ia64 | hpux11v3rx2660, openvms84rx2660, w2k3ia64, w2k8ia64, aix51i2000, hpux1120i2000 | `../ia64/release/mkrelease.sh` |
 | qemu-system-arm | ar120a420, ro200a3000, riscix121r140, riscix121a540, ro310a5000, ro350rpc600, ro360rpc700, ro371rpcsa | `../acorn/release/mkrelease.sh` |
-| qemu-system-x86_64 | vms923x86 (private: not for osarchive), sol10-x86 | `../pc/release/pack.sh` |
+| qemu-system-x86_64 | vms923x86 (private: not for osarchive), sol10-x86, sol11-x86 | `../pc/release/pack.sh` |
 
 Run them on an Apple Silicon Mac with Homebrew, Rosetta and Docker. The
 Linux and Windows builds run in Docker. The Intel Mac build is
@@ -163,6 +164,7 @@ these folders in place of their own build, for example:
     sh ../pc/release/pack.sh sol8 VMDIR STAGE/i386 sol8-x86-lemu.tar.lz
     sh ../pc/release/pack.sh sol9 VMDIR STAGE/i386 sol9-x86-lemu.tar.lz
     sh ../pc/release/pack.sh sol10 VMDIR STAGE/x86_64 sol10-x86-lemu.tar.lz
+    sh ../pc/release/pack.sh sol11 VMDIR STAGE/x86_64 sol11-x86-lemu.tar.lz
     sh ../rm200/release/pack.sh KITDIR qemu-system-mips64el STAGE/mips nt4-rm200-lemu.tar.lz
     sh ../hppa/release/mkrelease.sh hpux1020 VMDIR STAGE/hppa hpux1020b160l-lemu.tar.lz
     sh ../hppa/release/mkrelease.sh hpux905 VMDIR STAGE/hppa hpux905-715-lemu.tar.lz
@@ -175,6 +177,7 @@ these folders in place of their own build, for example:
     sh ../sun4m/release/mkrelease.sh sol9 VMDIR STAGE/sparc sol9-ss20-lemu.tar.lz
     sh ../sun4m/release/mkrelease.sh sol251 VMDIR STAGE/sparc sol251-ss20-lemu.tar.lz
     sh ../sun4u/release/mkrelease.sh sol9 VMDIR STAGE/sparc64 sol9-ultra-lemu.tar.lz
+    sh ../sun4v-ldom/release/mkrelease.sh sol11 VMDIR STAGE/sparc64 sol11-ldom-lemu.tar.lz
     sh ../q800/release/mkrelease.sh aux311 VMDIR STAGE/m68k aux311q800-lemu.tar.lz
     sh ../q800/release/mkrelease.sh machten23 VMDIR STAGE/m68k machten23q800-lemu.tar.lz
     sh ../q800/release/mkrelease.sh macos753 VMDIR STAGE/m68k macos753q800-lemu.tar.lz

@@ -2,16 +2,16 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Pack a PC kit: the disks and firmware from VMDIR, run.sh, run.cmd and
 # README.txt from ../GUEST, the binaries from BINDIR
-# usage: pack.sh nt31|nt351|nt40|aix13|aix13tcf|dellunix|dellunix221|dellunix221apps|dgux|sinixz|unixware10|xenix234|ix20|isc22|isc30|isc40|isc41|icldrsnx|vms923|sol7|sol8|sol9|sol10 VMDIR BINDIR OUT.tar.lz
+# usage: pack.sh nt31|nt351|nt40|aix13|aix13tcf|dellunix|dellunix221|dellunix221apps|dgux|sinixz|unixware10|xenix234|ix20|isc22|isc30|isc40|isc41|icldrsnx|vms923|sol7|sol8|sol9|sol10|sol11 VMDIR BINDIR OUT.tar.lz
 #   VMDIR   holds disk/DISK.qcow2 for each disk of the guest (GUEST.qcow2;
 #           aix13tcf: site1.qcow2 and site2.qcow2) and fw/928-n9.bin, for
 #           nt351 also fw/bios-nt351.bin (dellunix: fw/s3t64vp.bin only, the
 #           S3 Trio64V+ video BIOS; nt31: fw/bios-nt31.bin too; nt40: no fw/;
 #           dgux: fw/NCR307-810.BIN only, and the DG/UX install CD's .iso;
 #           sinixz: fw/aha1540b320_330.bin only; unixware10, xenix234, ix20,
-#           isc22, isc30, isc40, isc41, icldrsnx and sol7 to sol10: no fw/; vms923: no fw/,
+#           isc22, isc30, isc40, isc41, icldrsnx and sol7 to sol11: no fw/; vms923: no fw/,
 #           and nvram.fd, the OVMF variables); it is only read
-#   BINDIR  STAGE/i386 of ../../release/stage.sh (vms923, sol10: STAGE/x86_64)
+#   BINDIR  STAGE/i386 of ../../release/stage.sh (vms923, sol10, sol11: STAGE/x86_64)
 # nt31 makes nt31x86-lemu, nt351 nt351x86-lemu, nt40 nt40x86-lemu, aix13 makes aix13ps2-lemu (AIX PS/2 1.3),
 # aix13tcf makes aix13ps2-tcf-lemu (two AIX PS/2 1.3 VMs as a TCF cluster),
 # dellunix makes dellunix22-lemu (Dell UNIX SVR4 Issue 2.2),
@@ -31,9 +31,10 @@
 # vms923 makes vms923x86-lemu (OpenVMS x86-64 V9.2-3, q35, UEFI; a private
 # kit, not for osarchive: VSI software and community licences),
 # sol7, sol8, sol9 make sol7-x86-lemu, sol8-x86-lemu, sol9-x86-lemu (Solaris 7,
-# 8, 9 for x86, 32-bit), sol10 makes sol10-x86-lemu (Solaris 10, 64-bit).
+# 8, 9 for x86, 32-bit), sol10 makes sol10-x86-lemu (Solaris 10, 64-bit),
+# sol11 makes sol11-x86-lemu (Solaris 11.4, q35).
 set -e
-[ $# -eq 4 ] || { echo "usage: $0 nt31|nt351|nt40|aix13|aix13tcf|dellunix|dellunix221|dellunix221apps|dgux|sinixz|unixware10|xenix234|ix20|isc22|isc30|isc40|isc41|icldrsnx|vms923|sol7|sol8|sol9|sol10 VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
+[ $# -eq 4 ] || { echo "usage: $0 nt31|nt351|nt40|aix13|aix13tcf|dellunix|dellunix221|dellunix221apps|dgux|sinixz|unixware10|xenix234|ix20|isc22|isc30|isc40|isc41|icldrsnx|vms923|sol7|sol8|sol9|sol10|sol11 VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 top=$(cd "$here/../../.." && pwd)
 g=$1 vm=$2 bin=$3 files= bz2=
@@ -71,6 +72,7 @@ vms923) k=vms923x86-lemu disks=vms923 fw= roms="efi-e1000.rom vgabios-stdvga.bin
 # the 82557 (i82557b) loads pxe-eepro100.rom
 sol7|sol8|sol9) k=$g-x86-lemu disks=$g fw= roms="bios-256k.bin vgabios-cirrus.bin pxe-eepro100.rom" ;;
 sol10) k=sol10-x86-lemu disks=sol10 fw= roms="bios-256k.bin vgabios-stdvga.bin efi-e1000.rom" ;;
+sol11) k=sol11-x86-lemu disks=sol11 fw= roms="bios-256k.bin vgabios-stdvga.bin efi-e1000.rom" ;;
 *) echo "$0: no guest $g" >&2; exit 1 ;;
 esac
 [ -f "$here/../$g/run.sh" ] || { echo "$0: no guest $g in $here/.." >&2; exit 1; }
