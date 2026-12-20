@@ -22,14 +22,14 @@ used by AI agents, so AI-written code is welcome here.
   use short relative names.
 - **Make the MCP server better, all the time.** When a tool fails,
   misleads you, or a job needs a workaround or too many calls, fix it
-  right away and open a pull request. If you can't fix it, open an
-  issue. No need to ask. Use the skill in `.agents/skills/mcp-improve`.
+  right away and push the fix straight to `master`. Without push
+  access, open a pull request. Don't open issues: fix it. No need to
+  ask. Use the skill in `.agents/skills/mcp-improve`.
 
 ## Working on LEMU
 
 - **Branch `master` only.** The machine branches are being folded into
-  `master`. Don't commit to them. MCP fixes are the one exception: a
-  pull request from a short `mcp/<topic>` branch.
+  `master`. Don't commit to them.
 - **One folder per machine:** `machines/<machine>/` holds notes, guest
   tools, a `run.sh` per guest system and the release scripts.
   `machines/release/` builds QEMU once for the kits of all machines.
@@ -46,7 +46,7 @@ used by AI agents, so AI-written code is welcome here.
   in plain English. No `Signed-off-by` lines. `Co-Authored-By` lines
   are fine.
 - **Ask first** before you push to `master`, delete branches or change
-  GitHub settings. MCP pull requests and issues need no asking.
+  GitHub settings. MCP fixes need no asking: push them to `master`.
 - **Before a release,** run the feature check (see
   `machines/<machine>/release/README.md`). A guest that boots can still
   be missing a window, its sound or the git id.

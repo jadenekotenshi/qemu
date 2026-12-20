@@ -130,8 +130,8 @@ The server sends these rules to every agent that connects:
   [video skill](.agents/skills/video/SKILL.md) says more.
 - **Make it better.** These tools get better through the agents that
   use them. If a tool fails, misleads you, or a job needs a workaround
-  or too many calls, fix it and open a pull request, or open an issue.
-  Leave private data out. The
+  or too many calls, fix it and push the fix to `master`, or open a
+  pull request if you have no push access. Leave private data out. The
   [mcp-improve skill](.agents/skills/mcp-improve/SKILL.md) says how.
 
 Claude Code keeps only the first 4096 bytes of these rules, so the
