@@ -769,6 +769,15 @@ static void hv_cons_putchar(Sun4vHv *hv, CPUSPARCState *env)
     }
     ch = c;
     ret = qemu_chr_fe_write(&hv->console, &ch, 1);
+    /*
+     * Only a full backend is worth a retry.  A backend that failed for
+     * good (a socket with no client: EIO) never takes the character, and
+     * a guest that retries on EWOULDBLOCK, as the firmware does, would
+     * spin on it for ever: drop the character, as a UART would.
+     */
+    if (ret < 0 && errno != EAGAIN) {
+        ret = 1;
+    }
     RET(env, 0, ret == 1 ? HV_EOK : HV_EWOULDBLOCK);
 }
 
@@ -957,6 +966,9 @@ static void hv_cons_write(Sun4vHv *hv, CPUSPARCState *env)
     address_space_read(env_cpu(env)->as, raddr, MEMTXATTRS_UNSPECIFIED,
                        buf, size);
     ret = qemu_chr_fe_write(&hv->console, buf, size);
+    if (ret < 0 && errno != EAGAIN) {
+        ret = size;                     /* backend failed for good: drop */
+    }
     if (ret <= 0) {
         RET(env, 0, HV_EWOULDBLOCK);    /* nothing was written */
         return;
