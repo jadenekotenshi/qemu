@@ -22,6 +22,7 @@
 #include "qemu/main-loop.h"
 #include "qemu/range.h"
 #include "qemu/main-loop.h"
+#include "hw/core/irq.h"
 #include "cpu.h"
 #include "tcg/tcg.h"
 #include "exec/helper-proto.h"
@@ -2259,7 +2260,15 @@ void HELPER(st_asi)(CPUSPARCState *env, target_ulong addr, target_ulong val,
         demap_tlb(env->dtlb, addr, "dmmu", env);
         return;
     case ASI_INTR_RECEIVE: /* Interrupt data receive */
-        env->ivec_status = val & 0x20;
+        {
+            BQL_LOCK_GUARD();
+            bool taken = (env->ivec_status & 0x20) && !(val & 0x20);
+
+            env->ivec_status = val & 0x20;
+            if (taken && env->ivec_taken) {
+                qemu_irq_pulse(env->ivec_taken);
+            }
+        }
         return;
     case ASI_INTR_W: /* SDB registers, interrupt vector dispatch */
         switch (addr & 0x7f) {
