@@ -22,4 +22,4 @@ Not there yet: the SCSI tape, the floppy, and a printer on the parallel port.
 macOS: if the binary is blocked, run xattr -cr . in this folder.
 
 AI agents (macOS, Linux): in this folder, claude mcp add lemu -s user -- "$PWD/bin/macos-arm64/qemu-system-mips64" -mcp-bridge (on an Intel Mac bin/macos-x86_64, on Linux bin/linux-x86_64 or bin/linux-aarch64) lets an agent such as Claude Code see the screen and use the keyboard, mouse and serial ports of the running VM. See MCP.md in the QEMU source.
-QEMU source: https://github.com/tenox7/lemu branch riscos (GPLv2, see bin/COPYING). qemu-system-mips64 --version names the commit. Notes: machines/rc2030/README.md.
+QEMU source: https://github.com/tenox7/lemu (GPLv2, see bin/COPYING). qemu-system-mips64 --version names the commit. Notes: machines/rc2030/README.md.
