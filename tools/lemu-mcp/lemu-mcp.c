@@ -78,8 +78,9 @@ static const char vm_wait_tool[] =
     " host sends an answer, such as a port that hostfwd forwards to the"
     " guest; for a server that waits for the client to talk first (rsh,"
     " http), give send. It connects from a source port below 1024 when"
-    " this host allows it, as rshd wants. A telnet server (its first"
-    " bytes are IAC) gets its options answered as serial-connect does"
+    " this host allows it, as rshd wants. A telnet server (it sends"
+    " telnet options, at once or after a greeting as SVR4 telnetd does)"
+    " gets its options answered as serial-connect does"
     " (terminal type VT100), so that it goes on to its banner; expect"
     " then matches the text that follows, without the telnet commands,"
     " such as a login prompt.\","
@@ -1596,6 +1597,23 @@ static void port_succeed(Wait *w)
 }
 
 /*
+ * Telnet: IAC with WILL, WONT, DO or DONT.  Most servers begin with it;
+ * SVR4 in.telnetd (UnixWare, ICL DRS/NX) sends its "Unix(r) System V"
+ * greeting first.  No text protocol sends these bytes.
+ */
+static bool port_is_telnet(const char *buf, size_t len)
+{
+    for (size_t i = 0; i + 1 < len; i++) {
+        uint8_t c = buf[i + 1];
+
+        if ((uint8_t)buf[i] == MCP_TELNET_IAC && c >= 251 && c <= 254) {
+            return true;
+        }
+    }
+    return len && (uint8_t)buf[0] == MCP_TELNET_IAC;
+}
+
+/*
  * A telnet server waits for answers to its options before it shows its
  * banner: answer them, and keep only the text.  False if the answer
  * could not be sent.
@@ -1655,8 +1673,8 @@ static gboolean port_io(int fd, GIOCondition cond, gpointer opaque)
         return G_SOURCE_CONTINUE;
     }
     if (n > 0) {
-        if (!w->got && (uint8_t)buf[0] == MCP_TELNET_IAC) {
-            w->telnet = true;   /* no text protocol begins with 0xff */
+        if (!w->telnet && port_is_telnet(buf, n)) {
+            w->telnet = true;   /* the text before it stays in answer */
         }
         w->got += n;
         if (!w->telnet) {

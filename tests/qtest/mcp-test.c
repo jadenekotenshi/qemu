@@ -22,7 +22,7 @@
  * or alone once binary is on, as QEMU's -serial telnet server asks.
  * The bridge's "vm-wait" until port must answer the options of a
  * telnetd that shows its login banner only then, and match expect on
- * the text.
+ * the text, also when the telnetd sends a greeting before its options.
  *
  * The steps test runs several tools in one call over MCP: it must stop
  * at the first wait that is not met or the first error, and run nothing
@@ -7500,6 +7500,70 @@ out:
 }
 
 /*
+ * SVR4 in.telnetd (UnixWare, ICL DRS/NX) sends its greeting before its
+ * first option, and the login prompt only after the terminal type.
+ */
+static gpointer telnet_greet_server(gpointer opaque)
+{
+    TelnetServer *ts = opaque;
+    int fd = telnet_accept(ts->fd);
+
+    TN_SEND(fd, "\r\n\r\nUnix(r) System V Release 4.2 (svr4)\r\n\r\n"
+                TN_IAC TN_DO TN_TTYPE);
+    if (!TN_EXPECT(ts, fd, "option answer", TN_IAC TN_WILL TN_TTYPE)) {
+        goto out;
+    }
+    TN_SEND(fd, TN_IAC TN_SB TN_TTYPE "\x01" TN_IAC TN_SE);
+    if (!TN_EXPECT(ts, fd, "terminal type",
+                   TN_IAC TN_SB TN_TTYPE "\x00" "VT100" TN_IAC TN_SE)) {
+        goto out;
+    }
+    TN_SEND(fd, "svr4 Login: ");
+    telnet_drain(ts, fd);
+out:
+    close(fd);
+    return NULL;
+}
+
+static void test_bridge_wait_telnet_greet(void)
+{
+    TelnetServer ts = { 0 };
+    Bridge b;
+    g_autofree char *call = NULL;
+    g_autoptr(QDict) json = NULL;
+    QDict *ret;
+
+    ts.fd = telnet_listen(&ts.port, true);
+    ts.thread = g_thread_new("telnet", telnet_greet_server, &ts);
+    bridge_start(&b);
+
+    call = g_strdup_printf("{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\":"
+                           " \"tools/call\", \"params\": {\"name\":"
+                           " \"vm-wait\", \"arguments\": {\"until\":"
+                           " \"port\", \"port\": %d, \"expect\": \"Login:\","
+                           " \"timeout-ms\": 20000}}}", ts.port);
+    ret = bridge_call(&b, call);
+    g_test_message("vm-wait: %s", bridge_text(ret, 0));
+    g_assert(!qdict_get_bool(ret, "isError"));
+    json = qobject_to(QDict, qobject_from_json(bridge_text(ret, 1),
+                                               &error_abort));
+    g_assert(qdict_get_bool(json, "done"));
+    g_assert(qdict_get_bool(json, "telnet"));
+    g_assert_cmpint(qdict_get_int(json, "tries"), ==, 1);
+    g_assert(strstr(qdict_get_str(json, "answer"), "System V Release 4.2"));
+    g_assert(strstr(qdict_get_str(json, "answer"), "svr4 Login: "));
+    qobject_unref(ret);
+
+    bridge_stop(&b);
+    g_thread_join(ts.thread);
+    close(ts.fd);
+    if (ts.failed) {
+        g_test_message("telnet server: %s", ts.failed);
+        g_assert_not_reached();
+    }
+}
+
+/*
  * vm-wait until port with expect on a telnet port: it must answer the
  * options, or the server never shows the text expect waits for
  */
@@ -7572,6 +7636,8 @@ int main(int argc, char **argv)
 
     qtest_add_func("/mcp/bridge", test_bridge);
     qtest_add_func("/mcp/bridge/wait-telnet", test_bridge_wait_telnet);
+    qtest_add_func("/mcp/bridge/wait-telnet-greet",
+                   test_bridge_wait_telnet_greet);
 
     qtest_add_func("/mcp/keys", test_keys);
     qtest_add_func("/mcp/screen/change", test_screen_change);
