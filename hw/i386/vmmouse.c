@@ -80,9 +80,18 @@ static void vmmouse_get_data(uint64_t *data)
     X86CPU *cpu = X86_CPU(current_cpu);
     CPUX86State *env = &cpu->env;
 
-    data[0] = env->regs[R_EAX]; data[1] = env->regs[R_EBX];
-    data[2] = env->regs[R_ECX]; data[3] = env->regs[R_EDX];
-    data[4] = env->regs[R_ESI]; data[5] = env->regs[R_EDI];
+    /*
+     * The backdoor takes 32-bit values.  A 64-bit guest may leave
+     * anything in the upper halves (Solaris 11 does in RBX), which
+     * turned VMMOUSE_DISABLE into an unknown command and a data
+     * request into "too much data".
+     */
+    data[0] = (uint32_t)env->regs[R_EAX];
+    data[1] = (uint32_t)env->regs[R_EBX];
+    data[2] = (uint32_t)env->regs[R_ECX];
+    data[3] = (uint32_t)env->regs[R_EDX];
+    data[4] = (uint32_t)env->regs[R_ESI];
+    data[5] = (uint32_t)env->regs[R_EDI];
 }
 
 static void vmmouse_set_data(const uint64_t *data)
