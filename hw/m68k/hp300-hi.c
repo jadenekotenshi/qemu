@@ -1001,11 +1001,24 @@ static void hi_input_event(DeviceState *dev, QemuConsole *src,
     }
 }
 
+/*
+ * Mouse counts the guest has not polled yet.  Steps that come between
+ * two polls go to the guest as one, and X on HP-UX speeds up a big one:
+ * with this, the pointer tools wait for each poll.
+ */
+static int hi_mouse_backlog(DeviceState *dev)
+{
+    HP300HIState *s = HP300_HI(dev);
+
+    return abs(s->mouse_dx) + abs(s->mouse_dy);
+}
+
 static const QemuInputHandler hi_input_handler = {
     .name  = "HP-HIL",
     .mask  = INPUT_EVENT_MASK_KEY | INPUT_EVENT_MASK_BTN |
              INPUT_EVENT_MASK_REL,
     .event = hi_input_event,
+    .backlog = hi_mouse_backlog,
 };
 
 /* ---- device ---- */
