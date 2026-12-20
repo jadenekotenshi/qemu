@@ -32,7 +32,10 @@ Requirements
 
 * ``qemu-system-sparc64``, with a CPU that has the sun4v hypervisor feature.
   The default CPU is ``Sun-UltraSparc-T1``; the machine refuses CPUs
-  without a hypervisor.
+  without a hypervisor.  The CPU model sets the ``hwcap-list`` that the
+  guest sees: ``vis`` for ``Sun-UltraSparc-T1``, ``popc vis vis2`` for
+  ``-cpu Sun-UltraSparc-T2``.  Solaris 11.4 needs the T2: some of its
+  programs (``gdb``) and code that GCC builds need VIS 2.
 * The firmware image, a flat binary built from the sun4v port of OpenBIOS
   (see ``Documentation/sun4v-ldom.txt`` in the OpenBIOS sources).  Pass it
   with ``-bios``; without ``-bios`` QEMU looks for a file named
@@ -255,8 +258,15 @@ Tried so far (boots are TCG, single process, default multi-threaded TCG):
      - The installation DVD boots to the installer's first menu.  It needs
        about 2.5 minutes on a current PC to get there.
    * - Solaris 11.4
-     - The text installer image boots to its keyboard layout prompt.  It
-       has not been taken further.
+     - Installs from the 11.4.42 text installer onto a virtual disk (ZFS
+       root on a slice) and boots to a login prompt, and ``pkg update``
+       takes it to SRU 90 (11.4.90); tried with 4 virtual CPUs and 4 GB
+       RAM.  Use ``-cpu Sun-UltraSparc-T2`` (see Requirements).  The
+       installer's root file system is in RAM, and its last step runs out
+       of memory with 4 GB: before the install, add a swap volume on an
+       extra virtual disk from the installer's shell (``zpool create``,
+       ``zfs create -V``, ``swap -a``).  With more than 4 GB RAM the boot
+       loader stops with an unhandled trap.
    * - Other guests
      - Not tried.
 

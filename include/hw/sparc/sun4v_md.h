@@ -95,6 +95,10 @@ typedef struct Sun4vMdParams {
     uint64_t mac;               /* 48-bit mac-address of the domain */
     uint64_t serial;            /* platform serial# */
 
+    /* the cpus' hwcap-list (what the CPU model has in hardware) */
+    const char *const *hwcaps;
+    unsigned int nhwcaps;
+
     const Sun4vMdDisk *disks;   /* the virtual disks, in cfg-handle order */
     unsigned int ndisks;
     const Sun4vMdVnet *vnets;   /* the virtual network devices */

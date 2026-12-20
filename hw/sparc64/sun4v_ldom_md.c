@@ -29,15 +29,14 @@
 #include "hw/sparc/sun4v_md.h"
 
 /*
- * CPU properties.  hwcap-list is ORed into cpu_hwcap_flags by the kernel's
+ * CPU properties.  hwcap-list (Sun4vMdParams.hwcaps, chosen by the machine
+ * from the CPU model) is ORed into cpu_hwcap_flags by the kernel's
  * get_hwcaps(), which accepts exactly the tokens of its names2bits table
- * (mul32 div32 fsmuld v8plus popc vis vis2 ASIBlkInit fmaf ...).  Only "vis"
- * is published: it matches the "sparcv9+vis" isalist that the generic sun4v
- * CPU module sets regardless, and the VIS 1 subset UltraSPARC T1 implements.
- * mul32/div32/v8plus are added by the kernel itself for 32-bit programs
- * (bind_hwcap ORs 0xb), and the real S7 LDom does not list fsmuld either.
- * popc and vis2 are executed by QEMU but are emulated on a real T1, so they
- * stay unpublished: userland keeps to the code paths a T1 guest always used.
+ * (mul32 div32 fsmuld v8plus popc vis vis2 ASIBlkInit fmaf ...).  The
+ * isalist stays "sparcv9+vis": the generic sun4v CPU module sets that
+ * regardless.  mul32/div32/v8plus are added by the kernel itself for 32-bit
+ * programs (bind_hwcap ORs 0xb), and the real S7 LDom does not list fsmuld
+ * either.
  */
 static const char *const cpu_isalist[] = {
     "sparcv9+vis", "sparcv9", "sparcv8plus+vis", "sparcv8plus", "sparcv8",
@@ -45,7 +44,6 @@ static const char *const cpu_isalist[] = {
 };
 static const char *const cpu_memory_models[] = { "tso" };
 static const char *const cpu_compatible[] = { "SUNW,sun4v-cpu", "sun4v" };
-static const char *const cpu_hwcaps[] = { "vis" };
 
 /* MMU of the machine: the numbers the native hypervisor implements (cpu.h) */
 #define MD_MMU_CONTEXT_BITS     13      /* = SPARC_HV_CTX_MASK + 1 */
@@ -134,7 +132,9 @@ static void md_cpu_props(MdNode *cpu, const Sun4vMdParams *p, unsigned int id)
     md_prop_val(cpu, "q-nonresumable-#bits", SUN4V_Q_BITS_NONRESUMABLE);
     md_prop_strlist(cpu, "compatible", cpu_compatible,
                     ARRAY_SIZE(cpu_compatible));
-    md_prop_strlist(cpu, "hwcap-list", cpu_hwcaps, ARRAY_SIZE(cpu_hwcaps));
+    if (p->nhwcaps) {
+        md_prop_strlist(cpu, "hwcap-list", p->hwcaps, p->nhwcaps);
+    }
 }
 
 uint8_t *sun4v_ldom_build_md(const Sun4vMdParams *p, size_t *len)
