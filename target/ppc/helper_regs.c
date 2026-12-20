@@ -894,18 +894,17 @@ void HELPER(store_hid0_601)(CPUPPCState *env, target_ulong val)
         return;
     }
     /*
-     * Either way the 601 keeps executing what it has already queued in the
-     * old order: the eight instructions of its instruction queue, and only
-     * switches sooner when the instruction stream is refetched by a branch,
-     * sc, rfi or isync, which HELPER(fetch_shadow_step) uses to end the
-     * window.
+     * Going little-endian, only the eight queued instructions keep the old
+     * order. Going big-endian, the 601 keeps fetching little-endian until
+     * the instruction stream is refetched by a branch, sc, rfi or isync;
+     * HELPER(fetch_shadow_step) ends the window at that instruction.
      *
-     * Firmware depends on that. It writes HID0 and then runs a stretch of
-     * instructions encoded in the old order, such as the syncs and the PReP
-     * latch store that follow the write here, up to the synchronization that
-     * turns the new order on.
+     * Firmware depends on the longer window: after clearing HID0[LM] it runs
+     * a little-endian-encoded rfi, and a short window decodes that rfi as a
+     * big-endian oris and falls through into an invalid opcode at 0x700.
      */
-    env->fetch_shadow = PPC_FETCH_SHADOW_601;
+    env->fetch_shadow = old_le ? PPC_FETCH_SHADOW_601_LEAVE
+                               : PPC_FETCH_SHADOW_601;
     env->fetch_shadow_le = old_le;
     hreg_compute_hflags(env);
 }
