@@ -297,6 +297,8 @@ acorn_vidc20_sound(uint32_t val) "sound register write 0x%08x"
 
 # nubus-lemufb.c
 nubus_lemufb_call(int op, int code, uint32_t pb, uint32_t trap, int result) "op %d csCode %d pb 0x%08x ioTrap 0x%04x result %d"
+nubus_lemufb_ui_info(uint32_t w, uint32_t h, uint32_t sw, uint32_t sh) "window %ux%u: screen %ux%u"
+nubus_lemufb_resize(int id, int w, int h, int depth) "offer mode %d %dx%d depth %d"
 
 # cg14.c
 cg14_reg_read(uint64_t addr, unsigned size, uint64_t val) "read 0x%04"PRIx64" size %u = 0x%"PRIx64

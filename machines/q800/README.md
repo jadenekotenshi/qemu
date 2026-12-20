@@ -78,6 +78,19 @@ The disk holds three partitions:
   both. A/UX draws windows on it but not the pointer: in Monitors, drag the
   menu bar to the card, then Special > Logout, and A/UX runs on the card.
   In A/UX a change in Monitors takes effect after Logout.
+- `resize=on`: the Mac screen follows the size of the QEMU window. Drag
+  the SDL window's edge (or a VNC viewer's SetDesktopSize) and Mac OS
+  switches to that size, rounded down to a multiple of 8 wide. It needs
+  the program LEMU Resize in the Extensions folder
+  ([lemuresize](lemuresize/README.md)); without it the window only scales
+  the picture. The card has two more sizes for it, the window modes,
+  which Monitors lists while one is in use. The depth stays: a window too
+  large for it (above about 2630x1480 in millions of colours) gets the
+  largest screen of its shape that fits, and the window shrinks to it;
+  choose fewer colours in Monitors for a larger one. A size chosen in
+  Monitors stays, and the window follows it. The Mac starts in W x H.
+  `qom-set DEV window WxH` does what a window of that size does, for
+  scripts. The Cocoa display does not follow the window yet: use SDL.
 
 ## Mouse
 

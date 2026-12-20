@@ -6,13 +6,16 @@
  * through the card's registers, with parameter blocks in RAM: a call from
  * 24-bit mode gives pointers with flags in their top byte, which the card
  * must strip, or it reads and writes the wrong memory. The Display
- * Manager's calls list the resolutions and switch between them.
+ * Manager's calls list the resolutions and switch between them. With
+ * resize=on, the card makes a window mode of the size it is given, as the
+ * guest's LEMU Resize program asks it.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
 #include "qemu/osdep.h"
 #include "libqtest.h"
+#include "qobject/qdict.h"
 
 #define LFB_BASE        0xfc000000u
 #define LFB_REGS        (LFB_BASE + 0xf00000)
@@ -46,9 +49,13 @@
 #define cscGetNextResolution 17
 #define cscGetVideoParameters 18
 
+#define cscLemuResize   0x4c52      /* 'LR' */
+#define RESIZE          0x10400     /* LemuResizeRec, at csParam */
+
 #define FIND_FIRST      0xfffffffeu
 #define NO_MORE         0xfffffffdu
 #define paramErr        (-50)
+#define statusErr       (-18)
 
 /* A call to the card, as the driver makes it; returns the result */
 static int32_t lfb_call(QTestState *qts, int call, int code, uint32_t pb,
@@ -444,6 +451,138 @@ static void test_switch_new_sizes(void)
     qtest_quit(qts);
 }
 
+/* The checksum of the declaration ROM, as the Slot Manager checks it */
+static void check_rom_crc(QTestState *qts)
+{
+    uint32_t hdr = LFB_ROM_TOP - 19;
+    uint32_t len = qtest_readl(qts, hdr + 4);
+    uint32_t start = LFB_ROM_TOP + 1 - len, crc = 0, i;
+    g_autofree uint8_t *rom = g_malloc(len);
+
+    qtest_memread(qts, start, rom, len);
+    for (i = 0; i < len; i++) {
+        crc = (crc << 1) | (crc >> 31);
+        if (start + i < hdr + 8 || start + i >= hdr + 12) {
+            crc += rom[i];
+        }
+    }
+    g_assert_cmphex(qtest_readl(qts, hdr + 8), ==, crc);
+}
+
+/* The host window has this size now */
+static void set_window(QTestState *qts, const char *size)
+{
+    QDict *rsp = qtest_qmp(qts, "{'execute': 'qom-set', 'arguments': "
+                           "{'path': '/machine/peripheral/lfb', "
+                           "'property': 'window', 'value': %s}}", size);
+
+    g_assert(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
+}
+
+/* The guest program's question: returns the mode to switch to, or 0 */
+static uint32_t lfb_resize(QTestState *qts, uint32_t *depth, uint32_t *w,
+                           uint32_t *h)
+{
+    g_assert_cmpint(lfb_call(qts, CALL_STATUS, cscLemuResize, PB, RESIZE),
+                    ==, 0);
+    *depth = qtest_readl(qts, RESIZE + 8);
+    *w = qtest_readw(qts, RESIZE + 12);
+    *h = qtest_readw(qts, RESIZE + 14);
+    return qtest_readl(qts, RESIZE + 4);
+}
+
+/* Without resize=on the card does not answer the program */
+static void test_resize_off(void)
+{
+    QTestState *qts = lfb_init();
+
+    g_assert_cmpint(lfb_call(qts, CALL_STATUS, cscLemuResize, PB, RESIZE),
+                    ==, statusErr);
+    qtest_quit(qts);
+}
+
+/*
+ * resize=on: two more video sResources, the window modes, which Monitors
+ * lists only while one is in use or offered. A new window size makes the
+ * one not in use that size, in a ROM made again with a good checksum.
+ */
+static void test_resize(void)
+{
+    QTestState *qts = lfb_init_args("width=640,height=480,resize=on,id=lfb");
+    uint32_t id, w, h, depth;
+    uint16_t max;
+
+    check_rom_crc(qts);
+    qtest_writel(qts, R_PB, PB);
+    qtest_writel(qts, R_CALL, CALL_OPEN | 128 << 16);
+    g_assert_cmpint(qtest_readl(qts, R_RESULT), ==, 0);
+
+    /* The window has the screen's size: nothing to do */
+    g_assert_cmpuint(lfb_resize(qts, &depth, &w, &h), ==, 0);
+    g_assert_cmpuint(w, ==, 640);
+    g_assert_cmpuint(h, ==, 480);
+
+    /* Not listed yet: the list ends with 3840x2160 */
+    for (id = FIND_FIRST; (id = lfb_next_res(qts, id, &w, &h, &max)) != 153;) {
+        g_assert_cmpuint(id, <, 154);
+    }
+    g_assert_cmphex(lfb_next_res(qts, id, &w, &h, &max), ==, NO_MORE);
+
+    /* A window 1001x700: the screen 1000x700, the first window mode */
+    set_window(qts, "1001x700");
+    g_assert_cmpuint(lfb_resize(qts, &depth, &w, &h), ==, 154);
+    g_assert_cmphex(depth, ==, 0x80);
+    g_assert_cmpuint(w, ==, 1000);
+    g_assert_cmpuint(h, ==, 700);
+    g_assert_cmpuint(qtest_readl(qts, RESIZE), ==, 1);    /* seq */
+    check_rom_crc(qts);
+    g_assert_cmphex(lfb_next_res(qts, 153, &w, &h, &max), ==, 154);
+    g_assert_cmpuint(w, ==, 1000);
+    g_assert_cmpuint(h, ==, 700);
+
+    /* The switch: the card says it is the one in use */
+    g_assert_cmpint(lfb_switch(qts, 0x80, 154), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, R_SIZE), ==, 1000 << 16 | 700);
+    g_assert_cmpuint(lfb_resize(qts, &depth, &w, &h), ==, 0);
+    g_assert_cmpint(lfb_call(qts, CALL_STATUS, cscGetPref, PB, PARAM), ==, 0);
+    g_assert_cmpuint(qtest_readl(qts, PARAM + 2), ==, 154);
+
+    /* The next size goes to the other window mode, in 32 bits */
+    g_assert_cmpint(lfb_switch(qts, 0x85, 154), ==, 0);
+    set_window(qts, "800x600");
+    g_assert_cmpuint(lfb_resize(qts, &depth, &w, &h), ==, 155);
+    g_assert_cmphex(depth, ==, 0x85);
+    g_assert_cmpint(lfb_switch(qts, 0x85, 155), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, R_SIZE), ==, 800 << 16 | 600);
+    check_rom_crc(qts);
+
+    /*
+     * Too large for 32 bits: the depth stays, and the screen is the
+     * largest of the window's shape that fits
+     */
+    set_window(qts, "4096x2304");
+    g_assert_cmpuint(lfb_resize(qts, &depth, &w, &h), ==, 154);
+    g_assert_cmphex(depth, ==, 0x85);
+    g_assert_cmpuint(w % 8, ==, 0);
+    g_assert_cmpuint(w * h * 4, <=, 0xf00000);
+    g_assert_cmpuint(w, >, 2500);
+    g_assert_cmpuint(h * 16 / 9, >=, w - 16);
+    g_assert_cmpuint(h * 16 / 9, <=, w + 16);
+
+    /* The Display Manager did not switch: after 3 offers, no more */
+    g_assert_cmpuint(lfb_resize(qts, &depth, &w, &h), ==, 154);
+    g_assert_cmpuint(lfb_resize(qts, &depth, &w, &h), ==, 154);
+    g_assert_cmpuint(lfb_resize(qts, &depth, &w, &h), ==, 0);
+
+    /* A size chosen in Monitors stays: the window follows it */
+    g_assert_cmpint(lfb_switch(qts, 0x85, 131), ==, 0);
+    g_assert_cmpuint(lfb_resize(qts, &depth, &w, &h), ==, 0);
+    g_assert_cmpuint(w, ==, 1024);
+    g_assert_cmpuint(h, ==, 768);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -461,6 +600,8 @@ int main(int argc, char **argv)
     qtest_add_func("/q800-lemufb/modes-property", test_modes_property);
     qtest_add_func("/q800-lemufb/list-id-kept", test_list_id_kept);
     qtest_add_func("/q800-lemufb/switch-new-sizes", test_switch_new_sizes);
+    qtest_add_func("/q800-lemufb/resize-off", test_resize_off);
+    qtest_add_func("/q800-lemufb/resize", test_resize);
 
     return g_test_run();
 }

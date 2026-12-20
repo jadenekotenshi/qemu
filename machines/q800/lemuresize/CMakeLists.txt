@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.10)
+project(LemuResize C)
+add_application(LemuResize lemuresize.c lemuresize.r TYPE "appe" CREATOR "LMRZ")
+set_target_properties(LemuResize PROPERTIES COMPILE_OPTIONS -ffunction-sections)
+set_target_properties(LemuResize PROPERTIES LINK_FLAGS "-Wl,-gc-sections")

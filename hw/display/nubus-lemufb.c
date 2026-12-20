@@ -23,6 +23,19 @@
  * left. On cscSwitchMode the driver puts the new one in the slot resource
  * table in place of the old.
  *
+ * With resize=on the screen follows the host window. QEMU gives the card
+ * the window's size (ui_info), and the host window can be resized. The ROM
+ * has two more video sResources, whose size the card changes: the window
+ * modes. A program in the guest's Extensions folder (machines/q800/
+ * lemuresize) asks the card twice a second with a Status call
+ * (LFB_CSC_RESIZE). If the window has another size than the screen, the
+ * card gives the window mode that is not in use that size, makes the ROM
+ * again (same layout, new checksum) and answers with its id; the program
+ * switches to it with the Display Manager. Two modes, so that the switch
+ * is always to another sResource. Monitors lists a window mode only while
+ * it is in use or offered. A switch made in Monitors sets the size the
+ * window should have, so the window follows it and stays.
+ *
  * Slot space: VRAM at offset 0, registers at 0xF00000, the Declaration ROM
  * at the top. The driver keeps the gamma table in RAM.
  *
@@ -74,6 +87,11 @@ OBJECT_DECLARE_SIMPLE_TYPE(NubusLemuFbState, NUBUS_LEMUFB)
 #define LFB_CALL_ARG(v)   (((v) >> 16) & 0xff) /* Open: the sResource id */
 
 #define LFB_FIRST_MODE  128
+#define LFB_CSC_RESIZE  0x4c52      /* 'LR': Status, the window size */
+#define LFB_MIN_W       512         /* the smallest window mode */
+#define LFB_MIN_H       342
+#define LFB_MAX_WH      4096
+#define LFB_RESIZE_TRIES 3          /* offers of one size before giving up */
 #define LFB_VIDEO_SRSRC 128
 #define LFB_BOARD_ID    0x4c46
 
@@ -148,6 +166,7 @@ typedef struct LfbRes {
     uint16_t w, h;
     uint8_t num_depths;
     uint8_t id;                 /* its sResource: the Display Manager's mode */
+    bool win;                   /* a window mode: its size changes */
 } LfbRes;
 
 struct NubusLemuFbState {
@@ -179,6 +198,15 @@ struct NubusLemuFbState {
     uint32_t cur;               /* index in res[] */
     uint8_t pref;               /* the sResource for the next start */
     uint32_t palette[256];
+
+    bool resize;                /* the screen follows the host window */
+    uint32_t req_w, req_h;      /* the size the screen should have */
+    uint32_t req_seq;           /* window sizes from QEMU */
+    int32_t win[2];             /* res[] of the window modes */
+    int32_t offer;              /* res[] of the window mode offered, or -1 */
+    uint32_t offer_seq, offer_tries;
+    uint16_t win_w[2], win_h[2]; /* their sizes, for the migration stream */
+    uint32_t rom_len;
 };
 
 static uint32_t lfb_res_rowbytes(uint32_t w, int depth)
@@ -450,6 +478,18 @@ static int32_t lfb_switch_mode(NubusLemuFbState *s, uint32_t p)
     s->cur = r;
     lfb_set_depth(s, mode);
     lfb_wr(s, p + 8, lfb_base(s), 4);
+    /*
+     * The window mode offered: Monitors marks it as the one in use (it
+     * shows the preferred mode), so its OK keeps it. The PRAM, written
+     * only by cscSavePreferredConfiguration, keeps the start mode.
+     */
+    if (r == s->offer) {
+        s->pref = s->res[r].id;
+    } else {
+        /* A size chosen in Monitors stays: the window follows it */
+        s->req_w = lfb_cur(s)->w;
+        s->req_h = lfb_cur(s)->h;
+    }
     return noErr;
 }
 
@@ -517,6 +557,12 @@ static int32_t lfb_control(NubusLemuFbState *s, uint32_t pb)
     return controlErr;
 }
 
+/* Monitors lists a window mode only while it is in use or offered */
+static bool lfb_res_listed(NubusLemuFbState *s, int i)
+{
+    return !s->res[i].win || i == s->cur || i == s->offer;
+}
+
 /* cscGetNextResolution: VDResolutionInfoRec, narrowest first */
 static int32_t lfb_next_res(NubusLemuFbState *s, uint32_t p)
 {
@@ -534,10 +580,14 @@ static int32_t lfb_next_res(NubusLemuFbState *s, uint32_t p)
         if (i < 0) {
             return paramErr;
         }
-        if (++i == s->num_res) {
-            lfb_wr(s, p + 4, kDisplayModeIDNoMoreResolutions, 4);
-            return noErr;
-        }
+        i++;
+    }
+    while (i < s->num_res && !lfb_res_listed(s, i)) {
+        i++;
+    }
+    if (i == s->num_res) {
+        lfb_wr(s, p + 4, kDisplayModeIDNoMoreResolutions, 4);
+        return noErr;
     }
     r = &s->res[i];
     std = lfb_std(r);
@@ -592,6 +642,8 @@ static int32_t lfb_mode_timing(NubusLemuFbState *s, uint32_t p)
     return noErr;
 }
 
+static int32_t lfb_resize_status(NubusLemuFbState *s, uint32_t p);
+
 static int32_t lfb_status(NubusLemuFbState *s, uint32_t pb)
 {
     int code = lfb_rd(s, pb + 26, 2);
@@ -645,6 +697,8 @@ static int32_t lfb_status(NubusLemuFbState *s, uint32_t pb)
         return lfb_next_res(s, p);
     case 18: /* cscGetVideoParameters */
         return lfb_video_params(s, p);
+    case LFB_CSC_RESIZE:
+        return lfb_resize_status(s, p);
     }
     qemu_log_mask(LOG_UNIMP, "nubus-lemufb: status %d\n", code);
     return statusErr;
@@ -700,6 +754,8 @@ static void lfb_regs_write(void *opaque, hwaddr addr, uint64_t val,
                     lfb_set_depth(s, 0);
                 }
             }
+            s->req_w = lfb_cur(s)->w;
+            s->req_h = lfb_cur(s)->h;
             lfb_gray_palette(s);
             s->ier = 1;
             s->result = noErr;
@@ -814,9 +870,18 @@ static bool lfb_update_display(void *opaque)
     return true;
 }
 
+static void lfb_ui_info(void *opaque, uint32_t head, QemuUIInfo *info);
+
 static const GraphicHwOps lfb_gfx_ops = {
     .invalidate = lfb_invalidate,
     .gfx_update = lfb_update_display,
+};
+
+/* resize=on: the host window can be resized, and QEMU says to what size */
+static const GraphicHwOps lfb_gfx_ops_resize = {
+    .invalidate = lfb_invalidate,
+    .gfx_update = lfb_update_display,
+    .ui_info = lfb_ui_info,
 };
 
 /* Declaration ROM */
@@ -964,14 +1029,16 @@ static GByteArray *lfb_make_rom(NubusLemuFbState *s)
     /* A video sResource for each resolution, its modes for each depth */
     for (m = 0; m < s->num_res; m++) {
         LfbRes *res = &s->res[m];
+        /* A window mode has room for all depths: the layout stays */
+        uint32_t nd = res->win ? LFB_NUM_DEPTHS : res->num_depths;
 
-        for (i = 0; i < res->num_depths; i++) {
+        for (i = 0; i < nd; i++) {
             vp[i] = rb_pos(r);
             rb_u32(r, LFB_VPBLOCK_SIZE + 4); /* block length */
             lfb_vpblock(b, res, i);
             g_byte_array_append(r->b, b, sizeof(b));
         }
-        for (i = 0; i < res->num_depths; i++) {
+        for (i = 0; i < nd; i++) {
             modes[i] = rb_pos(r);
             rb_ofs(r, 1, vp[i]);    /* mVidParams */
             rb_dat(r, 3, 1);        /* mPageCnt */
@@ -990,6 +1057,9 @@ static GByteArray *lfb_make_rom(NubusLemuFbState *s)
             rb_ofs(r, LFB_FIRST_MODE + i, modes[i]);
         }
         rb_end(r);
+        for (i = res->num_depths; i < nd; i++) {
+            rb_u32(r, 0);
+        }
     }
 
     vendor_info = rb_pos(r);
@@ -1038,6 +1108,31 @@ static GByteArray *lfb_make_rom(NubusLemuFbState *s)
 }
 
 static DeviceRealize lfb_parent_realize;
+
+/*
+ * window: the size the screen should have, "WxH". Setting it does what a
+ * host window of that size does: for scripts and tests without a window.
+ */
+static char *lfb_get_window(Object *obj, Error **errp)
+{
+    NubusLemuFbState *s = NUBUS_LEMUFB(obj);
+
+    return g_strdup_printf("%ux%u", s->req_w, s->req_h);
+}
+
+static void lfb_set_window(Object *obj, const char *str, Error **errp)
+{
+    NubusLemuFbState *s = NUBUS_LEMUFB(obj);
+    QemuUIInfo info = { 0 };
+    char end;
+
+    if (sscanf(str, "%ux%u%c", &info.width, &info.height, &end) != 2 ||
+        !info.width || !info.height) {
+        error_setg(errp, "nubus-lemufb: window: '%s' is not WxH", str);
+        return;
+    }
+    lfb_ui_info(s, 0, &info);
+}
 
 /* Depths whose screen fits the VRAM and QuickDraw's row limit */
 static int lfb_res_depths(uint32_t w, uint32_t h)
@@ -1141,7 +1236,108 @@ static bool lfb_make_res_list(NubusLemuFbState *s, Error **errp)
         }
     }
     qsort(s->res, s->num_res, sizeof(s->res[0]), lfb_res_cmp);
+
+    /* The window modes, last, at the start size until the window changes */
+    s->offer = -1;
+    for (i = 0; s->resize && i < 2; i++) {
+        if (s->num_res == LFB_MAX_RES) {
+            error_setg(errp, "nubus-lemufb: at most %d resolutions with resize",
+                       LFB_MAX_RES - 2);
+            return false;
+        }
+        s->win[i] = s->num_res;
+        s->res[s->num_res] = (LfbRes) {
+            .w = s->width, .h = s->height,
+            .num_depths = lfb_res_depths(s->width, s->height),
+            .id = LFB_VIDEO_SRSRC + s->num_res, .win = true,
+        };
+        s->num_res++;
+    }
     return true;
+}
+
+/* The ROM again, after a window mode changed its size: same layout */
+static void lfb_update_rom(NubusLemuFbState *s)
+{
+    GByteArray *rom = lfb_make_rom(s);
+    uint64_t size = memory_region_size(&s->rom);
+
+    assert(rom->len == s->rom_len);
+    memcpy((uint8_t *)memory_region_get_ram_ptr(&s->rom) + size - rom->len,
+           rom->data, rom->len);
+    g_byte_array_free(rom, true);
+}
+
+/* QEMU: the host window has this size now */
+static void lfb_ui_info(void *opaque, uint32_t head, QemuUIInfo *info)
+{
+    NubusLemuFbState *s = opaque;
+    uint32_t w = info->width & ~7, h = info->height;
+
+    if (!info->width || !info->height) {
+        return;
+    }
+    w = MIN(MAX(w, LFB_MIN_W), LFB_MAX_WH);
+    h = MIN(MAX(h, LFB_MIN_H), LFB_MAX_WH);
+    trace_nubus_lemufb_ui_info(info->width, info->height, w, h);
+    if (w == s->req_w && h == s->req_h) {
+        return;
+    }
+    s->req_w = w;
+    s->req_h = h;
+    s->req_seq++;
+}
+
+/*
+ * The guest's program asks: LemuResizeRec seq, mode, depth (32 bits each),
+ * width, height (16 bits). mode 0: the screen has the size it should.
+ * Else the window mode not in use has that size now: switch to it.
+ */
+static int32_t lfb_resize_status(NubusLemuFbState *s, uint32_t p)
+{
+    uint32_t w = s->req_w, h = s->req_h;
+    LfbRes *r;
+    int t;
+
+    if (!s->resize) {
+        return statusErr;
+    }
+    /*
+     * The depth stays: a window too large for it gets the largest screen
+     * of its shape that fits, and the host window follows the screen.
+     */
+    while (w && lfb_res_depths(w, h) <= s->depth && w > LFB_MIN_W) {
+        w -= 8;
+        h = MAX(s->req_h * w / s->req_w, LFB_MIN_H);
+    }
+    lfb_wr(s, p, s->req_seq, 4);
+    lfb_wr(s, p + 4, 0, 4);
+    lfb_wr(s, p + 8, 0, 4);
+    lfb_wr(s, p + 12, w, 2);
+    lfb_wr(s, p + 14, h, 2);
+    if (!w || (lfb_cur(s)->w == w && lfb_cur(s)->h == h)) {
+        return noErr;
+    }
+    /* The Display Manager did not take it: wait for another size */
+    if (s->offer_seq == s->req_seq && s->offer_tries >= LFB_RESIZE_TRIES) {
+        return noErr;
+    }
+    if (s->offer_seq != s->req_seq) {
+        s->offer_seq = s->req_seq;
+        s->offer_tries = 0;
+    }
+    s->offer_tries++;
+    t = s->cur == s->win[0] ? s->win[1] : s->win[0];
+    r = &s->res[t];
+    r->w = w;
+    r->h = h;
+    r->num_depths = lfb_res_depths(w, h);
+    s->offer = t;
+    lfb_update_rom(s);
+    lfb_wr(s, p + 4, r->id, 4);
+    lfb_wr(s, p + 8, LFB_FIRST_MODE + s->depth, 4);
+    trace_nubus_lemufb_resize(r->id, w, h, s->depth);
+    return noErr;
 }
 
 static void lfb_realize(DeviceState *dev, Error **errp)
@@ -1166,6 +1362,9 @@ static void lfb_realize(DeviceState *dev, Error **errp)
         }
     }
     s->vram_size = ROUND_UP(vram, 64 * KiB) + LFB_VRAM_SPARE;
+    if (s->resize) {
+        s->vram_size = LFB_VRAM_MAX;    /* any window that fits */
+    }
     s->default_mode = LFB_VIDEO_SRSRC;
     s->pref = LFB_VIDEO_SRSRC;
 
@@ -1188,6 +1387,7 @@ static void lfb_realize(DeviceState *dev, Error **errp)
     memory_region_add_subregion(&nd->slot_mem, LFB_REGS_OFS, &s->regs);
 
     rom = lfb_make_rom(s);
+    s->rom_len = rom->len;
     rom_size = ROUND_UP(rom->len, 4 * KiB);
     memory_region_init_rom(&s->rom, OBJECT(dev), "nubus-lemufb-rom", rom_size,
                            errp);
@@ -1201,7 +1401,8 @@ static void lfb_realize(DeviceState *dev, Error **errp)
     memory_region_add_subregion(&nd->slot_mem, NUBUS_SLOT_SIZE - rom_size,
                                 &s->rom);
 
-    s->con = qemu_graphic_console_create(dev, 0, &lfb_gfx_ops, s);
+    s->con = qemu_graphic_console_create(dev, 0, s->resize ?
+                                         &lfb_gfx_ops_resize : &lfb_gfx_ops, s);
     qemu_console_resize(s->con, lfb_cur(s)->w, lfb_cur(s)->h);
 
     s->vbl_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, lfb_vbl, s);
@@ -1226,10 +1427,41 @@ static void lfb_reset(DeviceState *dev)
     lfb_update_irq(s);
 }
 
+static int lfb_pre_save(void *opaque)
+{
+    NubusLemuFbState *s = opaque;
+    int i;
+
+    for (i = 0; s->resize && i < 2; i++) {
+        s->win_w[i] = s->res[s->win[i]].w;
+        s->win_h[i] = s->res[s->win[i]].h;
+    }
+    return 0;
+}
+
 static int lfb_post_load(void *opaque, int version_id)
 {
     NubusLemuFbState *s = opaque;
+    int i;
 
+    for (i = 0; s->resize && i < 2 && s->win_w[i]; i++) {
+        LfbRes *r = &s->res[s->win[i]];
+
+        if ((s->win_w[i] & 7) || !s->win_h[i] ||
+            s->win_w[i] > LFB_MAX_WH || s->win_h[i] > LFB_MAX_WH ||
+            !lfb_res_depths(s->win_w[i], s->win_h[i])) {
+            return -EINVAL;
+        }
+        r->w = s->win_w[i];
+        r->h = s->win_h[i];
+        r->num_depths = lfb_res_depths(r->w, r->h);
+    }
+    if (s->resize) {
+        if (s->offer >= s->num_res) {
+            s->offer = -1;
+        }
+        lfb_update_rom(s);
+    }
     if (s->cur >= s->num_res || s->depth >= lfb_cur(s)->num_depths) {
         return -EINVAL;
     }
@@ -1238,8 +1470,9 @@ static int lfb_post_load(void *opaque, int version_id)
 
 static const VMStateDescription vmstate_lfb = {
     .name = "nubus-lemufb",
-    .version_id = 2,
+    .version_id = 3,
     .minimum_version_id = 1,
+    .pre_save = lfb_pre_save,
     .post_load = lfb_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32(pb, NubusLemuFbState),
@@ -1253,6 +1486,12 @@ static const VMStateDescription vmstate_lfb = {
         VMSTATE_TIMER_PTR(vbl_timer, NubusLemuFbState),
         VMSTATE_UINT32_V(cur, NubusLemuFbState, 2),
         VMSTATE_UINT8_V(pref, NubusLemuFbState, 2),
+        VMSTATE_UINT32_V(req_w, NubusLemuFbState, 3),
+        VMSTATE_UINT32_V(req_h, NubusLemuFbState, 3),
+        VMSTATE_UINT32_V(req_seq, NubusLemuFbState, 3),
+        VMSTATE_INT32_V(offer, NubusLemuFbState, 3),
+        VMSTATE_UINT16_ARRAY_V(win_w, NubusLemuFbState, 2, 3),
+        VMSTATE_UINT16_ARRAY_V(win_h, NubusLemuFbState, 2, 3),
         VMSTATE_END_OF_LIST()
     }
 };
@@ -1261,6 +1500,7 @@ static const Property lfb_properties[] = {
     DEFINE_PROP_UINT32("width", NubusLemuFbState, width, 1600),
     DEFINE_PROP_UINT32("height", NubusLemuFbState, height, 1200),
     DEFINE_PROP_STRING("modes", NubusLemuFbState, modes),
+    DEFINE_PROP_BOOL("resize", NubusLemuFbState, resize, false),
 };
 
 static void lfb_class_init(ObjectClass *klass, const void *data)
@@ -1273,6 +1513,10 @@ static void lfb_class_init(ObjectClass *klass, const void *data)
     device_class_set_legacy_reset(dc, lfb_reset);
     dc->vmsd = &vmstate_lfb;
     device_class_set_props(dc, lfb_properties);
+    object_class_property_add_str(klass, "window", lfb_get_window,
+                                  lfb_set_window);
+    object_class_property_set_description(klass, "window",
+        "with resize=on: the size of the host window, WxH");
     set_bit(DEVICE_CATEGORY_DISPLAY, dc->categories);
 }
 
