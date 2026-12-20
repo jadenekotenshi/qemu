@@ -103,6 +103,12 @@ OBJECT_DECLARE_SIMPLE_TYPE(AHA154xState, AHA154X)
 
 typedef struct AHA154xState AHA154xState;
 
+/* A mailbox in that waits until the host has taken the last one. */
+typedef struct AHAMbi {
+    uint32_t ccb;
+    uint8_t code;
+} AHAMbi;
+
 typedef struct AHARequest {
     AHA154xState *s;
     SCSIRequest *sreq;
@@ -155,6 +161,9 @@ struct AHA154xState {
     uint32_t mbi_addr;
     uint32_t mbo_pos;
     uint32_t mbi_pos;
+    AHAMbi mbi_q[256];
+    uint32_t mbi_q_head;
+    uint32_t mbi_q_len;
     uint8_t bus_on;
     uint8_t bus_off;
     uint8_t dma_speed;
@@ -218,6 +227,8 @@ static void aha_raise(AHA154xState *s, bool suppress, uint8_t bits)
     }
 }
 
+static void aha_post_mbi(AHA154xState *s, uint32_t ccb, uint8_t code);
+
 static void aha_clear_irq(AHA154xState *s)
 {
     s->intr = 0;
@@ -227,6 +238,14 @@ static void aha_clear_irq(AHA154xState *s)
 
         s->pending_intr = 0;
         aha_raise(s, false, p);
+    }
+    /* The host took the last mailbox in: give it the next one. */
+    if (s->mbi_q_len && !(s->intr & INTR_MBIF)) {
+        AHAMbi m = s->mbi_q[s->mbi_q_head];
+
+        s->mbi_q_head = (s->mbi_q_head + 1) % ARRAY_SIZE(s->mbi_q);
+        s->mbi_q_len--;
+        aha_post_mbi(s, m.ccb, m.code);
     }
 }
 
@@ -285,6 +304,8 @@ static void aha_reset_state(AHA154xState *s)
     s->mb_count = 0;
     s->mbo_pos = 0;
     s->mbi_pos = 0;
+    s->mbi_q_head = 0;
+    s->mbi_q_len = 0;
 }
 
 static void aha_reset_done(void *opaque)
@@ -309,12 +330,27 @@ static void aha_reset_ctrl(AHA154xState *s, bool hard)
     }
 }
 
-/* Mailbox in: return a CCB to the host. */
-static void aha_mbi(AHA154xState *s, uint32_t ccb, uint8_t code,
-                    uint8_t hs, uint8_t ts)
+static void aha_post_mbi(AHA154xState *s, uint32_t ccb, uint8_t code)
 {
     uint8_t mb[4];
 
+    mb[0] = code;
+    put24(mb + 1, ccb);
+    aha_write(s->mbi_addr + s->mbi_pos * 4, mb, 4);
+    trace_aha154x_mbi(s->mbi_pos, ccb, code);
+    s->mbi_pos = (s->mbi_pos + 1) % s->mb_count;
+    aha_raise(s, false, INTR_MBIF | (s->mbo_intr ? INTR_MBOA : 0));
+}
+
+/*
+ * Mailbox in: return a CCB to the host. Like the board, give one at a
+ * time: the next waits until the host clears the interrupt (IRST).
+ * Drivers that take one mailbox in per interrupt (the SVR4 adsc driver
+ * of UnixWare 1.x) lose a CCB that completes before their handler runs.
+ */
+static void aha_mbi(AHA154xState *s, uint32_t ccb, uint8_t code,
+                    uint8_t hs, uint8_t ts)
+{
     if (code != MBI_NOT_FOUND) {
         uint8_t st[2] = { hs, ts };
 
@@ -323,12 +359,18 @@ static void aha_mbi(AHA154xState *s, uint32_t ccb, uint8_t code,
     if (!s->mb_count) {
         return;
     }
-    mb[0] = code;
-    put24(mb + 1, ccb);
-    aha_write(s->mbi_addr + s->mbi_pos * 4, mb, 4);
-    trace_aha154x_mbi(s->mbi_pos, ccb, code, hs, ts);
-    s->mbi_pos = (s->mbi_pos + 1) % s->mb_count;
-    aha_raise(s, false, INTR_MBIF | (s->mbo_intr ? INTR_MBOA : 0));
+    if (s->mbi_q_len || ((s->intr | s->pending_intr) & INTR_MBIF)) {
+        if (s->mbi_q_len < ARRAY_SIZE(s->mbi_q)) {
+            uint32_t i = (s->mbi_q_head + s->mbi_q_len) % ARRAY_SIZE(s->mbi_q);
+
+            s->mbi_q[i].ccb = ccb;
+            s->mbi_q[i].code = code;
+            s->mbi_q_len++;
+            trace_aha154x_mbi_wait(ccb, code, s->mbi_q_len);
+        }
+        return;
+    }
+    aha_post_mbi(s, ccb, code);
 }
 
 /* BIOS command completion code from the sense data, as 86Box does. */
@@ -730,6 +772,8 @@ static void aha_run_cmd(AHA154xState *s)
         s->mbi_addr = s->mbo_addr + s->mb_count * 4;
         s->mbo_pos = 0;
         s->mbi_pos = 0;
+        s->mbi_q_head = 0;
+        s->mbi_q_len = 0;
         s->status &= ~STAT_INIT;
         trace_aha154x_mbinit(s->mb_count, s->mbo_addr);
         break;
