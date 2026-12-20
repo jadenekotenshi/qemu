@@ -110,6 +110,7 @@ void sdl2_2d_switch(DisplayChangeListener *dcl,
                 (surface_height(old_surface) != surface_height(new_surface)))) {
         sdl2_window_resize(scon);
     }
+    sdl_update_caption(scon);
 
     SDL_RenderSetLogicalSize(scon->real_renderer,
                              surface_width(new_surface),

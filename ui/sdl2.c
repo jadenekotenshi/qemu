@@ -80,8 +80,6 @@ static QEMUTimer *sdl2_input_timer;
 #define SDL_HINT_RENDER_BATCHING "SDL_RENDER_BATCHING"
 #endif
 
-static void sdl_update_caption(struct sdl2_console *scon);
-
 static struct sdl2_console *get_scon_from_window(uint32_t window_id)
 {
     int i;
@@ -231,11 +229,13 @@ static void sdl2_redraw(struct sdl2_console *scon)
     }
 }
 
-static void sdl_update_caption(struct sdl2_console *scon)
+void sdl_update_caption(struct sdl2_console *scon)
 {
     char win_title[1024];
     char icon_title[1024];
     const char *status = "";
+    char *prefix;
+    int width = 0, height = 0;
 
     if (!runstate_is_running()) {
         status = " [Stopped]";
@@ -257,14 +257,28 @@ static void sdl_update_caption(struct sdl2_console *scon)
         }
     }
 
+    /* the guest's screen size, not the window's, which may be scaled */
+#ifdef CONFIG_OPENGL
+    if (scon->opengl && scon->scanout_mode) {
+        width = scon->w;
+        height = scon->h;
+    } else
+#endif
+    if (scon->surface && !surface_is_placeholder(scon->surface)) {
+        width = surface_width(scon->surface);
+        height = surface_height(scon->surface);
+    }
+    prefix = qemu_display_title("SDL", width, height);
+
     if (qemu_name) {
-        snprintf(win_title, sizeof(win_title), "LEMU/SDL (%s-%d)%s", qemu_name,
-                 scon->idx, status);
+        snprintf(win_title, sizeof(win_title), "%s (%s-%d)%s", prefix,
+                 qemu_name, scon->idx, status);
         snprintf(icon_title, sizeof(icon_title), "LEMU (%s)", qemu_name);
     } else {
-        snprintf(win_title, sizeof(win_title), "LEMU/SDL%s", status);
+        snprintf(win_title, sizeof(win_title), "%s%s", prefix, status);
         snprintf(icon_title, sizeof(icon_title), "LEMU");
     }
+    g_free(prefix);
 
     if (scon->real_window) {
         SDL_SetWindowTitle(scon->real_window, win_title);

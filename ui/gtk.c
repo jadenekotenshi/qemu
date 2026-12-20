@@ -231,13 +231,24 @@ static void gd_update_caption(GtkDisplayState *s)
     gchar *title;
     const char *grab = "";
     bool is_paused = !runstate_is_running();
+    VirtualConsole *cur = gd_vc_find_current(s);
+    char *ui;
     int i;
 
-    if (qemu_name) {
-        prefix = g_strdup_printf("LEMU/GTK (%s)", qemu_name);
+    /* the guest's screen size, not the window's, which may be scaled */
+    if (cur && cur->type == GD_VC_GFX && cur->gfx.ds &&
+        !surface_is_placeholder(cur->gfx.ds)) {
+        ui = qemu_display_title("GTK", surface_width(cur->gfx.ds),
+                                surface_height(cur->gfx.ds));
     } else {
-        prefix = g_strdup_printf("LEMU/GTK");
+        ui = qemu_display_title("GTK", 0, 0);
     }
+    if (qemu_name) {
+        prefix = g_strdup_printf("%s (%s)", ui, qemu_name);
+    } else {
+        prefix = g_strdup(ui);
+    }
+    g_free(ui);
 
     if (s->ptr_owner != NULL &&
         s->ptr_owner->window == NULL) {
@@ -345,6 +356,7 @@ void gd_update_windowsize(VirtualConsole *vc)
         gtk_window_resize(GTK_WINDOW(vc->window ? vc->window : s->window),
                           VC_WINDOW_X_MIN, VC_WINDOW_Y_MIN);
     }
+    gd_update_caption(s);
 }
 
 static void gd_update_full_redraw(VirtualConsole *vc)

@@ -199,6 +199,7 @@ static void handleAnyDeviceErrors(Error * err)
 - (void) switchSurface:(pixman_image_t *)image;
 - (void) grabMouse;
 - (void) ungrabMouse;
+- (void) updateTitle;
 - (void) setFullGrab:(id)sender;
 - (void) handleMonitorInput:(NSEvent *)event;
 - (bool) handleEvent:(NSEvent *)event;
@@ -602,6 +603,7 @@ static CGEventRef handleTapEvent(CGEventTapProxy proxy, CGEventType type, CGEven
         screen.height = h;
         [self resizeWindow];
         [self updateBounds];
+        [self updateTitle];
     }
 
     // update screenBuffer
@@ -1084,27 +1086,37 @@ static CGEventRef handleTapEvent(CGEventTapProxy proxy, CGEventType type, CGEven
 {
     COCOA_DEBUG("QemuCocoaView: grabMouse\n");
 
-    if (qemu_name)
-        [[self window] setTitle:[NSString stringWithFormat:@"LEMU/Cocoa %s - (Press  " UC_CTRL_KEY " " UC_CMD_KEY "  to release Mouse)", qemu_name]];
-    else
-        [[self window] setTitle:@"LEMU/Cocoa - (Press  " UC_CTRL_KEY " " UC_CMD_KEY "  to release Mouse)"];
     [self hideCursor];
     CGAssociateMouseAndMouseCursorPosition(isAbsoluteEnabled);
     isMouseGrabbed = TRUE; // while isMouseGrabbed = TRUE, QemuCocoaApp sends all events to [cocoaView handleEvent:]
+    [self updateTitle];
 }
 
 - (void) ungrabMouse
 {
     COCOA_DEBUG("QemuCocoaView: ungrabMouse\n");
 
-    if (qemu_name)
-        [[self window] setTitle:[NSString stringWithFormat:@"LEMU/Cocoa %s", qemu_name]];
-    else
-        [[self window] setTitle:@"LEMU/Cocoa"];
     [self unhideCursor];
     CGAssociateMouseAndMouseCursorPosition(TRUE);
     isMouseGrabbed = FALSE;
+    [self updateTitle];
     [self raiseAllButtons];
+}
+
+/* "LEMU/Cocoa 1024x768 alpha (name)": the guest's screen size, not the window's */
+- (void) updateTitle
+{
+    char *prefix = qemu_display_title("Cocoa", screen.width, screen.height);
+    NSMutableString *title = [NSMutableString stringWithUTF8String:prefix];
+
+    g_free(prefix);
+    if (qemu_name) {
+        [title appendFormat:@" (%s)", qemu_name];
+    }
+    if (isMouseGrabbed) {
+        [title appendString:@" - (Press  " UC_CTRL_KEY " " UC_CMD_KEY "  to release Mouse)"];
+    }
+    [[self window] setTitle:title];
 }
 
 - (void) notifyMouseModeChange {
@@ -1209,8 +1221,8 @@ static CGEventRef handleTapEvent(CGEventTapProxy proxy, CGEventType type, CGEven
         }
         [window setAcceptsMouseMovedEvents:YES];
         [window setCollectionBehavior:NSWindowCollectionBehaviorFullScreenPrimary];
-        [window setTitle:qemu_name ? [NSString stringWithFormat:@"LEMU/Cocoa %s", qemu_name] : @"LEMU/Cocoa"];
         [window setContentView:cocoaView];
+        [cocoaView updateTitle];
         [window makeKeyAndOrderFront:self];
         [window center];
         [window setDelegate: self];

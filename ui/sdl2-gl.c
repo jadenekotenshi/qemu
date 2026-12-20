@@ -105,6 +105,7 @@ void sdl2_gl_switch(DisplayChangeListener *dcl,
                 (surface_height(old_surface) != surface_height(new_surface)))) {
         sdl2_window_resize(scon);
     }
+    sdl_update_caption(scon);
 
     surface_gl_create_texture(scon->gls, scon->surface);
 }
@@ -214,6 +215,7 @@ void sdl2_gl_scanout_disable(DisplayChangeListener *dcl)
     scon->w = 0;
     scon->h = 0;
     sdl2_set_scanout_mode(scon, false);
+    sdl_update_caption(scon);
 }
 
 void sdl2_gl_scanout_texture(DisplayChangeListener *dcl,
@@ -226,6 +228,7 @@ void sdl2_gl_scanout_texture(DisplayChangeListener *dcl,
                              void *d3d_tex2d)
 {
     struct sdl2_console *scon = container_of(dcl, struct sdl2_console, dcl);
+    bool resized = !scon->scanout_mode || scon->w != (int)w || scon->h != (int)h;
 
     assert(scon->opengl);
     scon->x = x;
@@ -237,6 +240,9 @@ void sdl2_gl_scanout_texture(DisplayChangeListener *dcl,
     SDL_GL_MakeCurrent(scon->real_window, scon->winctx);
 
     sdl2_set_scanout_mode(scon, true);
+    if (resized) {
+        sdl_update_caption(scon);
+    }
     egl_fb_setup_for_tex(&scon->guest_fb, backing_width, backing_height,
                          backing_id, false);
 }

@@ -402,6 +402,12 @@ bool qemu_console_is_graphic(QemuConsole *con);
 bool qemu_console_is_fixedsize(QemuConsole *con);
 bool qemu_console_is_gl_blocked(QemuConsole *con);
 char *qemu_console_get_label(QemuConsole *con);
+/*
+ * The start of a display window's title: "LEMU/<ui> <width>x<height>
+ * <target>", such as "LEMU/SDL 1024x768 alpha". A size of 0 leaves the
+ * size out.
+ */
+char *qemu_display_title(const char *ui, int width, int height);
 int qemu_console_get_index(QemuConsole *con);
 uint32_t qemu_console_get_head(QemuConsole *con);
 int qemu_console_get_width(QemuConsole *con, int fallback);
