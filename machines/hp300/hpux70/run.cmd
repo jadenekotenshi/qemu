@@ -16,5 +16,7 @@ bin\windows-%arch%\qemu-system-m68k.exe ^
  %display% -serial mon:stdio ^
  -drive file=hpux70.qcow2,if=none,id=hd0,format=qcow2 ^
  -device scsi-hd,scsi-id=0,drive=hd0,vendor=HP,product=97548S ^
+ -drive file=frame.qcow2,if=none,id=hd1,format=qcow2 ^
+ -device scsi-hd,scsi-id=1,drive=hd1,vendor=HP,product=97548S ^
  -nic user,model=hp98643,hostfwd=tcp:127.0.0.1:7023-:23,hostfwd=tcp:127.0.0.1:7021-:21 ^
  %*

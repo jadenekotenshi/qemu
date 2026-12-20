@@ -15,8 +15,9 @@ esac
 # The console is the 98550 colour display (1280 x 1024) with the HP-HIL
 # keyboard and mouse. GFX=none: no window, a serial console on this terminal.
 # The serial port is on this terminal; Ctrl-A C switches to the QEMU monitor.
-# The disk is at SCSI ID 0 on the 98265A at select code 14. Log in as root,
-# no password. X11: type xinit on the console.
+# The disks are on the 98265A at select code 14: hpux70.qcow2 (SCSI ID 0) and
+# frame.qcow2 (SCSI ID 1, /usr/frame: FrameMaker 2.1X). Log in as root,
+# no password. X11: type xinit on the console. FrameMaker: maker in an hpterm.
 # The network is QEMU's user network on the 98643 card (lan0): HP-UX is
 # 10.0.2.15, the host side 10.0.2.2. telnet 127.0.0.1 7023, ftp port 7021.
 gfx=${GFX:-98550}
@@ -28,5 +29,7 @@ exec "$q" \
 	$display -serial mon:stdio \
 	-drive file=hpux70.qcow2,if=none,id=hd0,format=qcow2 \
 	-device scsi-hd,scsi-id=0,drive=hd0,vendor=HP,product=97548S \
+	-drive file=frame.qcow2,if=none,id=hd1,format=qcow2 \
+	-device scsi-hd,scsi-id=1,drive=hd1,vendor=HP,product=97548S \
 	-nic user,model=hp98643,hostfwd=tcp:127.0.0.1:7023-:23,hostfwd=tcp:127.0.0.1:7021-:21 \
 	"$@"

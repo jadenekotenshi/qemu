@@ -8,7 +8,8 @@
 # zeroed free space and the snapshots.
 # BINDIR is STAGE/m68k from ../../release/stage.sh.
 # OUT names the kit: the folder inside is its file name without .tar.lz.
-# hpux70: HP-UX 7.0 on the HP 9000/370. VMDIR holds the disk hpux70.qcow2 and rom/.
+# hpux70: HP-UX 7.0 on the HP 9000/370. VMDIR holds the disks hpux70.qcow2 and
+# frame.qcow2 (FrameMaker 2.1X on /usr/frame), and rom/.
 # usage: mkrelease.sh hpux910|hpux70 VMDIR BINDIR OUT.tar.lz
 set -e
 [ $# -eq 4 ] || { echo "usage: $0 hpux910|hpux70 VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
@@ -16,12 +17,12 @@ here=$(cd "$(dirname "$0")" && pwd)
 top=$(cd "$here/../../.." && pwd)
 os=$1 vm=$2 bin=$3
 case $os in
-hpux910) disk=hpux910.qcow2 ;;
-hpux70) disk=hpux70.qcow2 ;;
+hpux910) disks=hpux910.qcow2 ;;
+hpux70) disks="hpux70.qcow2 frame.qcow2" ;;
 *) echo "unknown OS: $os" >&2; exit 1 ;;
 esac
 roms="hp9k370.rom hp9k380.rom 1820-4784.bin 98550a.bin 98544_1818-1999.bin 1818-3907.bin"
-for f in "$disk" $(for r in $roms; do echo "rom/$r"; done); do
+for f in $disks $(for r in $roms; do echo "rom/$r"; done); do
     [ -f "$vm/$f" ] || { echo "$0: no $vm/$f" >&2; exit 1; }
 done
 plats="macos-arm64 macos-x86_64 linux-x86_64 linux-aarch64 windows-x86_64 windows-arm64"
@@ -41,7 +42,10 @@ trap 'rm -rf "$t"' EXIT
 r=$t/$name
 mkdir -p "$r/bin/share/qemu/keymaps" "$r/rom"
 
-qemu-img convert -O qcow2 "$vm/$disk" "$r/$os.qcow2"
+for d in $disks; do
+    qemu-img convert -O qcow2 "$vm/$d" "$r/$d"
+    chmod 644 "$r/$d"
+done
 for f in $roms; do
     cp "$vm/rom/$f" "$r/rom/"
     chmod 644 "$r/rom/$f"
@@ -54,7 +58,6 @@ find "$top/pc-bios/keymaps" -type f ! -name meson.build \
 for p in $plats; do
     cp -a "$bin/$p" "$r/bin/"
 done
-chmod 644 "$r/$os.qcow2"
 
 COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --uid 0 --gid 0 \
     --uname root --gname root -C "$t" -cf - "$name" | plzip -9 > "$out.tmp"
