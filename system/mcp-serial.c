@@ -853,6 +853,33 @@ static bool mcp_serial_run_found(McpSerialScan *s, void *opaque)
     return true;
 }
 
+/*
+ * Command output as a terminal shows it: a carriage return that does not
+ * end a line goes back to the start of the line, and what follows
+ * replaces it.  Progress meters (pkg, wget, curl) print one line many
+ * times that way; only its last version is kept.
+ */
+static GString *mcp_serial_run_screen(const uint8_t *raw, size_t len)
+{
+    g_autofree uint8_t *buf = g_malloc(len + 1);
+    size_t i, n = 0, line = 0;
+
+    for (i = 0; i < len; i++) {
+        uint8_t c = raw[i];
+
+        if (c == '\r' && i + 1 < len && raw[i + 1] != '\n' &&
+            raw[i + 1] != '\r') {
+            n = line;
+            continue;
+        }
+        buf[n++] = c;
+        if (c == '\n') {
+            line = n;
+        }
+    }
+    return mcp_serial_text(buf, n, true, NULL);
+}
+
 static void mcp_serial_chomp(GString *s)
 {
     while (s->len && g_ascii_isspace(s->str[s->len - 1])) {
@@ -1344,7 +1371,10 @@ McpSerialRunResult *coroutine_fn qmp_serial_run(const char *port_name,
     /* the command went with the session: nothing to wait for */
     closed = !done && mcp_serial_closed(port);
 
-    out = g_string_new_len(s.text->str + r.out, r.ms - r.out);
+    out = mcp_serial_run_screen(s.buf + (mcp_serial_scan_offset(&s, r.out) -
+                                         s.start),
+                                mcp_serial_scan_offset(&s, r.ms) -
+                                mcp_serial_scan_offset(&s, r.out));
     if (out->len && out->str[out->len - 1] == '\n') {
         g_string_truncate(out, out->len - 1);
     }
