@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.10)
+project(Run256 C)
+add_application(Run256 run256.c run256.r TYPE "APPL" CREATOR "R256")
+set_target_properties(Run256 PROPERTIES COMPILE_OPTIONS -ffunction-sections)
+set_target_properties(Run256 PROPERTIES LINK_FLAGS "-Wl,-gc-sections")

@@ -95,6 +95,9 @@ The disk holds three partitions:
   ([lemuresize](lemuresize/README.md)). With no Display Manager the screen
   keeps its mode and depth and takes the window's size in place; there
   are no window modes in Monitors. Back to W x H at reset.
+- Games that need 256 colours, such as Pirates! Gold, quit in thousands
+  or millions. Run in 256 Colors ([run256](run256/README.md)) sets 256
+  colours, starts the game and sets the depth back after it.
 
 ## Mouse
 
