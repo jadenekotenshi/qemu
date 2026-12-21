@@ -604,6 +604,8 @@ typedef struct FakeGuest {
     bool hidden;                /* no pointer drawn, as one a look cannot
                                    follow */
     bool mark;                  /* a ruler mark follows the pointer's x */
+    bool title;                 /* a GEM menu title near the top-left */
+    int title_hits;             /* ... packets that left the pointer on it */
     bool arrow;                 /* an arrow on a dithered desktop */
     bool rarrow;                /* ... X's arrow, that points up right */
     bool corner;                /* a resize pointer right of CORNER_X */
@@ -902,6 +904,9 @@ static uint32_t fake_desktop(const FakeGuest *g, int x, int y)
 
 #define MARK_Y  432             /* the ruler mark: 12x40 at the bottom */
 #define MARK_W  12
+#define TITLE_X0 8              /* the first menu title of a GEM menu bar */
+#define TITLE_X1 60
+#define TITLE_H  20
 #define MARK_H  40
 
 /*
@@ -1074,6 +1079,10 @@ static void fake_packet(FakeGuest *g, const uint8_t *p)
 
     g->fx = MAX(0, MIN(SCR_W - 1, g->fx + dx * k));
     g->fy = MAX(0, MIN(SCR_H - 1, g->fy - dy * k));     /* PS/2 y is up */
+    if (g->title && g->fx >= TITLE_X0 && g->fx <= TITLE_X1 &&
+        g->fy < TITLE_H) {
+        g->title_hits++;        /* GEM would open that menu */
+    }
     if (g->track) {
         double ux = g->lx1 - g->lx0, uy = g->ly1 - g->ly0;
         double d = hypot(ux, uy), px = g->fx - g->lx0, py = g->fy - g->ly0;
@@ -1403,6 +1412,24 @@ static void test_pointer_ruler(void)
     g_assert_cmpint(abs((int)qdict_get_int(ptr, "x") - g.x), <=, 1);
     g_assert_cmpint(abs((int)qdict_get_int(ptr, "y") - g.y), <=, 1);
     qobject_unref(rsp);
+    screen_free(&g.s);
+}
+
+/*
+ * GEM opens a menu when the pointer rests on its title, and the first one
+ * is near the top-left corner: homing, calibration and a move from the
+ * corner must not pass over it, or the next click only closes the menu
+ */
+static void test_pointer_menu_bar(void)
+{
+    FakeGuest g;
+
+    fake_init(&g, 1, 0);
+    g.title = true;
+    fake_move(&g, 195, 35, 0, NULL);
+    g_assert_cmpint(g.title_hits, ==, 0);
+    fake_move_opts(&g, 100, 300, ", 'home': 'always'", 0, NULL);
+    g_assert_cmpint(g.title_hits, ==, 0);
     screen_free(&g.s);
 }
 
@@ -7746,6 +7773,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/slow", test_pointer_slow);
     qtest_add_func("/mcp/pointer/lossy", test_pointer_lossy);
     qtest_add_func("/mcp/pointer/ruler", test_pointer_ruler);
+    qtest_add_func("/mcp/pointer/menu-bar", test_pointer_menu_bar);
     qtest_add_func("/mcp/pointer/arrow", test_pointer_arrow);
     qtest_add_func("/mcp/pointer/arrow-far", test_pointer_arrow_far);
     qtest_add_func("/mcp/pointer/rarrow", test_pointer_rarrow);
