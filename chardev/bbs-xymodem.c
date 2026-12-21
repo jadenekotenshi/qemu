@@ -27,6 +27,18 @@
 #define X_BLOCK_MS  10000
 #define X_CHAR_MS   2000
 #define X_RETRIES   10
+#define X_TURN_MS   20          /* see x_turn */
+
+/*
+ * Receivers such as lrzsz empty their input just after they send 'C',
+ * NAK or ACK. On a real line the next block comes later than that; here
+ * it can come at once, and the receiver throws its start away. So wait
+ * a little before the next block, as the line would.
+ */
+static void x_turn(void)
+{
+    g_usleep(X_TURN_MS * 1000);
+}
 
 static void x_cancel(Bbs *b)
 {
@@ -293,10 +305,12 @@ static int x_wait_start(Bbs *b, bool *crc, int ms)
         }
         if (c == 'C') {
             *crc = true;
+            x_turn();
             return 0;
         }
         if (c == NAK) {
             *crc = false;
+            x_turn();
             return 0;
         }
         if (c == CAN && bbs_getc(b, X_CHAR_MS) == CAN) {
@@ -341,6 +355,7 @@ static int x_send_block(Bbs *b, int blk, const uint8_t *data, int len,
             int c = left > 0 ? bbs_getc(b, left) : BBS_TIMEOUT;
 
             if (c == ACK) {
+                x_turn();
                 return 0;
             }
             if (c == NAK) {
