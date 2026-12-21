@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Mac OS 7.5.3 on a Quadra 800 (q800): 68040, 256 MB RAM, LEMU's NuBus video card
-# (nubus-lemufb) at 1920x1080 with millions of colours, two SCSI disks.
+# (nubus-lemufb) at 1920x1080 in 256 colours, two SCSI disks.
 cd "$(dirname "$0")" || exit 1
 case "$(uname -s)-$(uname -m)" in
 Darwin-arm64) q=bin/macos-arm64/qemu-system-m68k ;;
