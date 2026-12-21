@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 # MacMinix 1.5.10.7 (MINIX 1.5 for the Macintosh) on Mac OS 7.5.3, Quadra 800 (q800):
-# 68040, 8 MB RAM, 640x480 screen on LEMU's NuBus video card.
+# 68040, 8 MB RAM, 640x480 screen in 256 colours on LEMU's NuBus video card.
 cd "$(dirname "$0")" || exit 1
 case "$(uname -s)-$(uname -m)" in
 Darwin-arm64) q=bin/macos-arm64/qemu-system-m68k ;;
