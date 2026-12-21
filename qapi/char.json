@@ -455,12 +455,20 @@
 # @ssh-keys: let ssh use the host user's keys, ssh agent, ssh
 #     configuration and known_hosts (default: false)
 #
+# @rtscts: RTS/CTS flow control (default: true).  A guest that never
+#     raises RTS is not held.
+#
+# @xonxoff: XON/XOFF flow control, not during XMODEM and YMODEM
+#     (default: false)
+#
 # Since: 11.2
 ##
 { 'struct': 'ChardevBbs',
   'data': { '*dir': 'str',
             '*net': 'bool',
-            '*ssh-keys': 'bool' },
+            '*ssh-keys': 'bool',
+            '*rtscts': 'bool',
+            '*xonxoff': 'bool' },
   'base': 'ChardevCommon' }
 
 ##

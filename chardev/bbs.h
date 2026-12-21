@@ -21,6 +21,10 @@
 
 #define BBS_LINE_MAX    256
 
+/* Flow control */
+#define BBS_FLOW_RTSCTS  1      /* RTS from the guest, CTS to it */
+#define BBS_FLOW_XONXOFF 2      /* XON and XOFF in the data, both ways */
+
 /* The line is gone: the guest hung up, or the chardev goes away */
 static inline bool bbs_gone(int r)
 {
@@ -43,6 +47,8 @@ typedef struct BbsOps {
     void (*drop_output)(void *opaque);
     /* After a hangup: start a new session */
     void (*reset)(void *opaque);
+    /* The flow control to use from now on: BBS_FLOW_* */
+    void (*flow)(void *opaque, int flow);
 } BbsOps;
 
 typedef struct Bbs {
@@ -54,6 +60,7 @@ typedef struct Bbs {
     char *root_real;            /* the same, symbolic links resolved */
     bool net;                   /* telnet and ssh allowed */
     bool ssh_keys;              /* ssh may use the host user's keys */
+    int flow_opt;               /* BBS_FLOW_*, after ATZ and a hangup */
 
     /* Input */
     uint8_t ibuf[4096];
@@ -64,6 +71,7 @@ typedef struct Bbs {
 
     /* Session */
     char *cwd;                  /* folder below root: "" or "a/b" */
+    int flow;                   /* BBS_FLOW_*, AT&K and flow change it */
     bool greeted;
     bool prompt;
     bool last_cr;
@@ -78,6 +86,7 @@ void bbs_puts(Bbs *b, const char *s);
 void G_GNUC_PRINTF(2, 3) bbs_printf(Bbs *b, const char *fmt, ...);
 void bbs_purge(Bbs *b, int quiet_ms);
 void bbs_drop_output(Bbs *b);
+void bbs_raw(Bbs *b, bool raw);
 int64_t bbs_now_ms(void);
 
 /* The session: runs until the chardev goes away */

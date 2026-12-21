@@ -1008,6 +1008,12 @@ QemuOptsList qemu_chardev_opts = {
             .name = "ssh-keys",
             .type = QEMU_OPT_BOOL,
         },{
+            .name = "rtscts",
+            .type = QEMU_OPT_BOOL,
+        },{
+            .name = "xonxoff",
+            .type = QEMU_OPT_BOOL,
+        },{
             .name = "width",
             .type = QEMU_OPT_NUMBER,
         },{

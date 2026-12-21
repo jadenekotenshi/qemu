@@ -12,7 +12,15 @@
  *
  * The session runs in a thread of its own and works on the line like a
  * program on a terminal (bbs-shell.c). This file only moves the bytes
- * between the serial port and two queues. Lowering DTR hangs up.
+ * between the serial port and two queues, and does the flow control.
+ * Lowering DTR hangs up.
+ *
+ * RTS/CTS (on by default): the BBS sends nothing while the guest holds
+ * RTS low, and lowers CTS while its input queue is almost full. A guest
+ * that never raises RTS is not held. XON/XOFF (off by default): the
+ * guest's XOFF stops the BBS until XON, and the BBS sends XOFF and XON
+ * for its input queue. Not during XMODEM and YMODEM: their data holds
+ * these bytes.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -28,6 +36,11 @@
 
 #define BBS_IN_SIZE     65536
 #define BBS_OUT_SIZE    8192
+#define BBS_IN_HIGH     (BBS_IN_SIZE * 3 / 4)   /* stop the guest here */
+#define BBS_IN_LOW      (BBS_IN_SIZE / 4)       /* and let it go here */
+
+#define XON             0x11
+#define XOFF            0x13
 
 typedef struct BbsRing {
     uint8_t *buf;
@@ -49,6 +62,14 @@ typedef struct BbsChardev {
     int tiocm;
     bool hangup;
     bool quit;
+
+    /* Flow control */
+    int flow;                   /* BBS_FLOW_* in use now */
+    bool rts_seen;              /* the guest raised RTS: RTS low stops us */
+    bool xoff;                  /* the guest sent XOFF */
+    bool in_full;               /* the input queue is past BBS_IN_HIGH */
+    bool xoff_sent;             /* so we sent XOFF to the guest */
+    uint8_t ctl;                /* XON or XOFF to send first, or 0 */
 } BbsChardev;
 
 #define TYPE_CHARDEV_BBS "chardev-bbs"
@@ -89,6 +110,45 @@ static void ring_clear(BbsRing *r)
     r->head = r->len = 0;
 }
 
+/* Flow control, with the lock held */
+
+/* Does the guest hold our output? */
+static bool bbs_held(BbsChardev *d)
+{
+    if (d->xoff) {
+        return true;
+    }
+    return (d->flow & BBS_FLOW_RTSCTS) && d->rts_seen &&
+           !(d->tiocm & CHR_TIOCM_RTS);
+}
+
+/* The input queue filled or emptied: tell the guest with XOFF or XON */
+static bool bbs_in_check(BbsChardev *d)
+{
+    if (!d->in_full && d->in.len > BBS_IN_HIGH) {
+        d->in_full = true;
+        if (d->flow & BBS_FLOW_XONXOFF) {
+            d->ctl = XOFF;
+            d->xoff_sent = true;
+            return true;
+        }
+    } else if (d->in_full && d->in.len < BBS_IN_LOW) {
+        d->in_full = false;
+        if (d->xoff_sent) {
+            d->ctl = XON;
+            d->xoff_sent = false;
+            return true;
+        }
+    }
+    return false;
+}
+
+static void bbs_flow_reset(BbsChardev *d)
+{
+    d->xoff = d->in_full = d->xoff_sent = false;
+    d->ctl = 0;
+}
+
 /* Main loop side */
 
 static void bbs_flush(BbsChardev *d)
@@ -103,9 +163,18 @@ static void bbs_flush(BbsChardev *d)
             break;
         }
         qemu_mutex_lock(&d->lock);
-        n = ring_pop(&d->out, buf, MIN(n, sizeof(buf)));
-        if (n) {
-            qemu_cond_broadcast(&d->cond);
+        if (d->ctl) {
+            /* XON and XOFF go out first, even while we are held */
+            buf[0] = d->ctl;
+            d->ctl = 0;
+            n = 1;
+        } else if (bbs_held(d)) {
+            n = 0;
+        } else {
+            n = ring_pop(&d->out, buf, MIN(n, sizeof(buf)));
+            if (n) {
+                qemu_cond_broadcast(&d->cond);
+            }
         }
         qemu_mutex_unlock(&d->lock);
         if (!n) {
@@ -120,33 +189,75 @@ static void bbs_bh(void *opaque)
     bbs_flush(opaque);
 }
 
+/*
+ * The guest took bytes. Refill later, not from inside its read of the
+ * receive register: else the FIFO is never empty, the guest's interrupt
+ * handler never ends, and its tty layer gets no time to lower RTS.
+ */
 static void bbs_chr_accept_input(Chardev *chr)
 {
-    bbs_flush(BBS_CHARDEV(chr));
+    qemu_bh_schedule(BBS_CHARDEV(chr)->bh);
 }
 
-/* The guest wrote: queue it for the session, drop what does not fit */
+/*
+ * The guest wrote: queue it for the session, drop what does not fit.
+ * With XON/XOFF, take those two out of the data.
+ */
 static int bbs_chr_write(Chardev *chr, const uint8_t *buf, int len)
 {
     BbsChardev *d = BBS_CHARDEV(chr);
+    bool kick;
 
     qemu_mutex_lock(&d->lock);
-    ring_push(&d->in, buf, len);
+    if (d->flow & BBS_FLOW_XONXOFF) {
+        bool was = d->xoff;
+
+        for (int i = 0; i < len; i++) {
+            /* Not 0x91 and 0x93: they are in UTF-8 text */
+            switch (buf[i]) {
+            case XOFF:
+                d->xoff = true;
+                break;
+            case XON:
+                d->xoff = false;
+                break;
+            default:
+                ring_push(&d->in, buf + i, 1);
+                break;
+            }
+        }
+        kick = was && !d->xoff;
+    } else {
+        ring_push(&d->in, buf, len);
+        kick = false;
+    }
+    kick |= bbs_in_check(d);
     qemu_cond_broadcast(&d->cond);
     qemu_mutex_unlock(&d->lock);
+    if (kick) {
+        /* Not from here: we are inside the serial port's transmit */
+        qemu_bh_schedule(d->bh);
+    }
     return len;
 }
 
 static int bbs_chr_ioctl(Chardev *chr, int cmd, void *arg)
 {
     BbsChardev *d = BBS_CHARDEV(chr);
+    bool kick = false;
     int v;
 
     switch (cmd) {
     case CHR_IOCTL_SERIAL_GET_TIOCM:
         /* Always a carrier: the line is wired straight to the BBS */
-        *(int *)arg = CHR_TIOCM_CTS | CHR_TIOCM_DSR | CHR_TIOCM_CAR |
-                      (d->tiocm & (CHR_TIOCM_DTR | CHR_TIOCM_RTS));
+        qemu_mutex_lock(&d->lock);
+        v = CHR_TIOCM_DSR | CHR_TIOCM_CAR |
+            (d->tiocm & (CHR_TIOCM_DTR | CHR_TIOCM_RTS));
+        if (!(d->flow & BBS_FLOW_RTSCTS) || !d->in_full) {
+            v |= CHR_TIOCM_CTS;
+        }
+        qemu_mutex_unlock(&d->lock);
+        *(int *)arg = v;
         return 0;
     case CHR_IOCTL_SERIAL_SET_TIOCM:
         v = *(int *)arg;
@@ -156,10 +267,19 @@ static int bbs_chr_ioctl(Chardev *chr, int cmd, void *arg)
             d->hangup = true;
             ring_clear(&d->in);
             ring_clear(&d->out);
+            bbs_flow_reset(d);
+            d->rts_seen = false;
             qemu_cond_broadcast(&d->cond);
+        }
+        if (v & CHR_TIOCM_RTS) {
+            kick = !(d->tiocm & CHR_TIOCM_RTS);
+            d->rts_seen = true;
         }
         d->tiocm = v;
         qemu_mutex_unlock(&d->lock);
+        if (kick) {
+            qemu_bh_schedule(d->bh);
+        }
         return 0;
     case CHR_IOCTL_SERIAL_SET_PARAMS:
     case CHR_IOCTL_SERIAL_SET_BREAK:
@@ -189,6 +309,9 @@ static int bbs_io_read(void *opaque, uint8_t *buf, int len, int ms)
         }
         if (d->in.len) {
             r = ring_pop(&d->in, buf, len);
+            if (bbs_in_check(d)) {
+                qemu_bh_schedule(d->bh);
+            }
             break;
         }
         if (ms == 0) {
@@ -260,11 +383,33 @@ static void bbs_io_reset(void *opaque)
     qemu_mutex_unlock(&d->lock);
 }
 
+static void bbs_io_flow(void *opaque, int flow)
+{
+    BbsChardev *d = opaque;
+
+    qemu_mutex_lock(&d->lock);
+    if (!(flow & BBS_FLOW_XONXOFF)) {
+        /* Let go of a guest we stopped, and take no XOFF from it */
+        if (d->xoff_sent) {
+            d->ctl = XON;
+            d->xoff_sent = false;
+        }
+        d->xoff = false;
+    } else if (d->in_full && !(d->flow & BBS_FLOW_XONXOFF)) {
+        d->ctl = XOFF;
+        d->xoff_sent = true;
+    }
+    d->flow = flow;
+    qemu_mutex_unlock(&d->lock);
+    qemu_bh_schedule(d->bh);
+}
+
 static const BbsOps bbs_chardev_ops = {
     .read = bbs_io_read,
     .write = bbs_io_write,
     .drop_output = bbs_io_drop_output,
     .reset = bbs_io_reset,
+    .flow = bbs_io_flow,
 };
 
 static void *bbs_thread(void *opaque)
@@ -298,6 +443,14 @@ static bool bbs_chr_open(Chardev *chr, ChardevBackend *backend, Error **errp)
     }
     d->bbs.net = !opts->has_net || opts->net;
     d->bbs.ssh_keys = opts->has_ssh_keys && opts->ssh_keys;
+    d->bbs.flow_opt = 0;
+    if (!opts->has_rtscts || opts->rtscts) {
+        d->bbs.flow_opt |= BBS_FLOW_RTSCTS;
+    }
+    if (opts->has_xonxoff && opts->xonxoff) {
+        d->bbs.flow_opt |= BBS_FLOW_XONXOFF;
+    }
+    d->bbs.flow = d->flow = d->bbs.flow_opt;
     d->bbs.ops = &bbs_chardev_ops;
     d->bbs.opaque = d;
 
@@ -354,6 +507,10 @@ static void bbs_chr_parse(QemuOpts *opts, ChardevBackend *backend,
     bbs->net = qemu_opt_get_bool(opts, "net", true);
     bbs->has_ssh_keys = qemu_opt_get(opts, "ssh-keys");
     bbs->ssh_keys = qemu_opt_get_bool(opts, "ssh-keys", false);
+    bbs->has_rtscts = qemu_opt_get(opts, "rtscts");
+    bbs->rtscts = qemu_opt_get_bool(opts, "rtscts", true);
+    bbs->has_xonxoff = qemu_opt_get(opts, "xonxoff");
+    bbs->xonxoff = qemu_opt_get_bool(opts, "xonxoff", false);
 }
 
 static void bbs_class_init(ObjectClass *oc, const void *data)

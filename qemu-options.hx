@@ -4220,6 +4220,7 @@ DEF("chardev", HAS_ARG, QEMU_OPTION_chardev,
     "         [,mux=on|off][,logfile=PATH][,logappend=on|off][,encoding=ENCODING]\n"
     "-chardev ringbuf,id=id[,size=size][,logfile=PATH][,logappend=on|off]\n"
     "-chardev bbs,id=id[,dir=PATH][,net=on|off][,ssh-keys=on|off]\n"
+    "         [,rtscts=on|off][,xonxoff=on|off]\n"
     "-chardev file,id=id,path=path[,input-path=input-file][,mux=on|off][,logfile=PATH][,logappend=on|off]\n"
     "-chardev pipe,id=id,path=path[,mux=on|off][,logfile=PATH][,logappend=on|off]\n"
 #ifdef _WIN32
@@ -4484,7 +4485,7 @@ The available backends are:
     Create a ring buffer with fixed size ``size``. size must be a power
     of two and defaults to ``64K``.
 
-``-chardev bbs,id=id[,dir=PATH][,net=on|off][,ssh-keys=on|off]``
+``-chardev bbs,id=id[,dir=PATH][,net=on|off][,ssh-keys=on|off][,rtscts=on|off][,xonxoff=on|off]``
     The LEMU BBS: a command line for the guest's terminal program, with
     a ``lemu>`` prompt. From there the guest moves files to and from the
     host folder ``dir`` with ZMODEM (``sz``, ``rz``), YMODEM (``sb``,
@@ -4497,6 +4498,13 @@ The available backends are:
     telnet and ssh. ``ssh-keys=on`` lets ssh log in with the host
     user's keys and ssh agent, and use their ssh configuration and
     ``known_hosts``; by default ssh asks for a password.
+
+    Flow control: with ``rtscts=on`` (the default) the BBS sends nothing
+    while the guest holds RTS low, and it lowers CTS while its input is
+    almost full. A guest that never raises RTS is not held.
+    ``xonxoff=on`` does the same with XOFF and XON in the data, but not
+    during XMODEM and YMODEM; telnet and ssh then do not get Ctrl-S and
+    Ctrl-Q. The ``flow`` command and ``AT&K`` change it for the session.
 
 ``-chardev file,id=id,path=path[,input-path=input-path]``
     Log all traffic received from the guest to a file.

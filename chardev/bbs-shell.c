@@ -137,6 +137,18 @@ void bbs_drop_output(Bbs *b)
     b->ops->drop_output(b->opaque);
 }
 
+/* XMODEM and YMODEM data holds XON and XOFF: no XON/XOFF while raw */
+void bbs_raw(Bbs *b, bool raw)
+{
+    b->ops->flow(b->opaque, raw ? b->flow & ~BBS_FLOW_XONXOFF : b->flow);
+}
+
+static void bbs_set_flow(Bbs *b, int flow)
+{
+    b->flow = flow;
+    b->ops->flow(b->opaque, flow);
+}
+
 /* Checks: CRC-16/XMODEM and the CRC-32 of ZMODEM, without the inversions */
 
 uint16_t bbs_crc16(uint16_t crc, const uint8_t *buf, size_t len)
@@ -816,7 +828,9 @@ static void bbs_cmd_sz(Bbs *b, int argc, char **argv)
     if (!g_ascii_strcasecmp(argv[0], "sz")) {
         bbs_zmodem_send(b, files);
     } else {
+        bbs_raw(b, true);
         bbs_xmodem_send(b, files, true, true);
+        bbs_raw(b, false);
     }
 }
 
@@ -830,7 +844,9 @@ static void bbs_cmd_rz(Bbs *b, int argc, char **argv)
         bbs_zmodem_recv(b);
     } else {
         bbs_puts(b, "Start the YMODEM upload now, Ctrl-X twice to stop.\n");
+        bbs_raw(b, true);
         bbs_xmodem_recv(b, NULL, true);
+        bbs_raw(b, false);
     }
 }
 
@@ -850,7 +866,9 @@ static void bbs_cmd_sx(Bbs *b, int argc, char **argv)
     }
     files = bbs_files(b, 1, argv + i, true);
     if (files->len == 1) {
+        bbs_raw(b, true);
         bbs_xmodem_send(b, files, false, k1);
+        bbs_raw(b, false);
     } else if (files->len) {
         bbs_puts(b, "XMODEM sends one file: use sb or sz for more\n");
     }
@@ -866,7 +884,9 @@ static void bbs_cmd_rx(Bbs *b, int argc, char **argv)
         return;
     }
     bbs_puts(b, "Start the XMODEM upload now, Ctrl-X twice to stop.\n");
+    bbs_raw(b, true);
     bbs_xmodem_recv(b, argv[1], false);
+    bbs_raw(b, false);
 }
 
 static void bbs_cmd_kermit(Bbs *b, int argc, char **argv)
@@ -922,6 +942,48 @@ static void bbs_cmd_ssh(Bbs *b, int argc, char **argv)
     bbs_ssh(b, argc, argv);
 }
 
+static const char *const bbs_flow_names[] = {
+    [0] = "none",
+    [BBS_FLOW_RTSCTS] = "rts",
+    [BBS_FLOW_XONXOFF] = "xon",
+    [BBS_FLOW_RTSCTS | BBS_FLOW_XONXOFF] = "both",
+};
+
+static void bbs_show_flow(Bbs *b)
+{
+    static const char *const what[] = {
+        [0] = "none",
+        [BBS_FLOW_RTSCTS] = "RTS/CTS",
+        [BBS_FLOW_XONXOFF] = "XON/XOFF",
+        [BBS_FLOW_RTSCTS | BBS_FLOW_XONXOFF] = "RTS/CTS and XON/XOFF",
+    };
+
+    bbs_printf(b, "Flow control: %s\n", what[b->flow]);
+}
+
+/* flow [none|rts|xon|both] */
+static void bbs_cmd_flow(Bbs *b, int argc, char **argv)
+{
+    if (argc == 2) {
+        int i;
+
+        for (i = 0; i < ARRAY_SIZE(bbs_flow_names); i++) {
+            if (!g_ascii_strcasecmp(argv[1], bbs_flow_names[i])) {
+                break;
+            }
+        }
+        if (i == ARRAY_SIZE(bbs_flow_names)) {
+            bbs_puts(b, "Usage: flow [none|rts|xon|both]\n");
+            return;
+        }
+        bbs_set_flow(b, i);
+    } else if (argc != 1) {
+        bbs_puts(b, "Usage: flow [none|rts|xon|both]\n");
+        return;
+    }
+    bbs_show_flow(b);
+}
+
 static void bbs_cmd_bye(Bbs *b, int argc, char **argv)
 {
     bbs_puts(b, "Bye.\n");
@@ -946,6 +1008,7 @@ static const BbsCmd bbs_cmds[] = {
     { "kermit", bbs_cmd_kermit, "[-s FILE...|-r]",  "Kermit server, send or receive" },
     { "telnet", bbs_cmd_telnet, "[-E] HOST [PORT]", "log in to another computer" },
     { "ssh",    bbs_cmd_ssh,    "[-E] [-p PORT] [USER@]HOST", "log in with ssh" },
+    { "flow",   bbs_cmd_flow,   "[none|rts|xon|both]", "show or set flow control" },
     { "bye",    bbs_cmd_bye,    "",                 "end the session" },
     { "exit",   bbs_cmd_bye,    NULL,               NULL },
     { "quit",   bbs_cmd_bye,    NULL,               NULL },
@@ -971,23 +1034,88 @@ static void bbs_cmd_help(Bbs *b, int argc, char **argv)
 /*
  * Hayes commands, so that terminal programs can dial: ATZ and the like
  * answer OK, ATD HOST[:PORT] dials a telnet host, ATD alone (or ATD
- * LEMU) gives this command line.
+ * LEMU) gives this command line. Flow control: AT&K0 none, &K3 RTS/CTS,
+ * &K4 XON/XOFF, &K6 both; \Q0, \Q1 and \Q3 the same. ATZ and AT&F set
+ * it back, AT&V shows it.
  */
 static void bbs_at(Bbs *b, const char *cmd)
 {
-    const char *d = NULL;
+    const char *p = cmd, *d = NULL;
     g_autofree char *host = NULL;
+    bool info = false, show = false;
     char *port;
 
-    for (const char *p = cmd; *p; p++) {
-        if (*p == 'D' || *p == 'd') {
-            d = p + 1;
+    while (*p) {
+        char pre = 0, c = g_ascii_toupper(*p++);
+        int num = 0;
+
+        if (c == '&' || c == '\\' || c == '%') {
+            pre = c;
+            c = g_ascii_toupper(*p);
+            if (*p) {
+                p++;
+            }
+        } else if (c == '+') {
+            /* An extended command: to the next ; */
+            while (*p && *p++ != ';') {
+                /* skip */
+            }
+            continue;
+        } else if (c == 'D') {
+            d = p;
             break;
+        } else if (c == 'S') {
+            /* S7=45, S0? */
+            while (g_ascii_isdigit(*p)) {
+                p++;
+            }
+            if (*p == '?') {
+                p++;
+            } else if (*p == '=') {
+                p++;
+                while (g_ascii_isdigit(*p)) {
+                    p++;
+                }
+            }
+            continue;
+        }
+        while (g_ascii_isdigit(*p)) {
+            num = num * 10 + (*p++ - '0');
+        }
+        if ((!pre && c == 'Z') || (pre == '&' && c == 'F')) {
+            bbs_set_flow(b, b->flow_opt);
+        } else if (!pre && c == 'I') {
+            info = num == 0;
+        } else if (pre == '&' && c == 'V') {
+            show = true;
+        } else if ((pre == '&' && c == 'K') || (pre == '\\' && c == 'Q')) {
+            static const int8_t k[] = {
+                0, -1, -1, BBS_FLOW_RTSCTS, BBS_FLOW_XONXOFF,
+                BBS_FLOW_XONXOFF, BBS_FLOW_RTSCTS | BBS_FLOW_XONXOFF,
+            };
+            static const int8_t q[] = {
+                0, BBS_FLOW_XONXOFF, -1, BBS_FLOW_RTSCTS,
+            };
+            int f = -1;
+
+            if (pre == '&' && num < ARRAY_SIZE(k)) {
+                f = k[num];
+            } else if (pre == '\\' && num < ARRAY_SIZE(q)) {
+                f = q[num];
+            }
+            if (f < 0) {
+                bbs_puts(b, "ERROR\n");
+                return;
+            }
+            bbs_set_flow(b, f);
         }
     }
     if (!d) {
-        if (!g_ascii_strcasecmp(cmd, "I") || !g_ascii_strcasecmp(cmd, "I0")) {
+        if (info) {
             bbs_puts(b, "LEMU BBS\n");
+        }
+        if (show) {
+            bbs_show_flow(b);
         }
         bbs_puts(b, "OK\n");
         return;
@@ -1067,6 +1195,7 @@ void bbs_main(Bbs *b)
             b->greeted = b->prompt = b->last_cr = false;
             g_free(b->cwd);
             b->cwd = g_strdup("");
+            bbs_set_flow(b, b->flow_opt);
         }
         if (b->prompt) {
             bbs_puts(b, "lemu> ");
