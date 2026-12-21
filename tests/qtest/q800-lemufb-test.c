@@ -25,6 +25,8 @@
 #define R_RESULT        (LFB_REGS + 0x0c)
 #define R_MODE          (LFB_REGS + 0x18)
 #define R_SIZE          (LFB_REGS + 0x1c)
+#define R_WANT          (LFB_REGS + 0x20)
+#define R_INPLACE       (LFB_REGS + 0x24)
 #define LFB_ROM_TOP     (LFB_BASE + 0xffffff)
 
 #define CALL_OPEN       1
@@ -583,6 +585,70 @@ static void test_resize(void)
     qtest_quit(qts);
 }
 
+/* The size cscGetNextResolution gives for this sResource */
+static void lfb_res_size(QTestState *qts, uint32_t want, uint32_t *w,
+                         uint32_t *h, uint16_t *max_depth)
+{
+    uint32_t id = FIND_FIRST;
+
+    do {
+        id = lfb_next_res(qts, id, w, h, max_depth);
+        g_assert_cmphex(id, !=, NO_MORE);
+    } while (id != want);
+}
+
+/*
+ * Without the Display Manager (A/UX): the program reads the size the screen
+ * should have, and the mode in use takes it in place, in the ROM too. The
+ * mode keeps its depths; reset gives it back its size.
+ */
+static void test_resize_inplace(void)
+{
+    QTestState *qts = lfb_init();
+    uint32_t w, h, want;
+    uint16_t max;
+
+    g_assert_cmphex(qtest_readl(qts, R_WANT), ==, 0);   /* resize=off */
+    qtest_quit(qts);
+
+    qts = lfb_init_args("width=640,height=480,resize=on,id=lfb");
+    qtest_writel(qts, R_PB, PB);
+    qtest_writel(qts, R_CALL, CALL_OPEN | 128 << 16);
+    g_assert_cmpint(qtest_readl(qts, R_RESULT), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, R_WANT), ==, 640 << 16 | 480);
+
+    set_window(qts, "1001x700");
+    g_assert_cmphex(qtest_readl(qts, R_WANT), ==, 1000 << 16 | 700);
+    g_assert_cmphex(qtest_readl(qts, R_SIZE), ==, 640 << 16 | 480);
+    qtest_writel(qts, R_INPLACE, 1);
+    g_assert_cmphex(qtest_readl(qts, R_SIZE), ==, 1000 << 16 | 700);
+    check_rom_crc(qts);
+    lfb_res_size(qts, 128, &w, &h, &max);
+    g_assert_cmpuint(w, ==, 1000);
+    g_assert_cmpuint(h, ==, 700);
+    g_assert_cmphex(max, ==, 0x85);
+
+    /* Too large for 32 bits: the largest of the window's shape that fits */
+    set_window(qts, "4096x2304");
+    want = qtest_readl(qts, R_WANT);
+    w = want >> 16;
+    h = want & 0xffff;
+    g_assert_cmpuint(w % 8, ==, 0);
+    g_assert_cmpuint(w * h * 4, <=, 0xf00000);
+    g_assert_cmpuint(w, >, 2500);
+    qtest_writel(qts, R_INPLACE, 1);
+    g_assert_cmphex(qtest_readl(qts, R_SIZE), ==, want);
+    check_rom_crc(qts);
+
+    qtest_system_reset(qts);
+    g_assert_cmphex(qtest_readl(qts, R_SIZE), ==, 640 << 16 | 480);
+    check_rom_crc(qts);
+    lfb_res_size(qts, 128, &w, &h, &max);
+    g_assert_cmpuint(w, ==, 640);
+    g_assert_cmpuint(h, ==, 480);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -602,6 +668,7 @@ int main(int argc, char **argv)
     qtest_add_func("/q800-lemufb/switch-new-sizes", test_switch_new_sizes);
     qtest_add_func("/q800-lemufb/resize-off", test_resize_off);
     qtest_add_func("/q800-lemufb/resize", test_resize);
+    qtest_add_func("/q800-lemufb/resize-inplace", test_resize_inplace);
 
     return g_test_run();
 }

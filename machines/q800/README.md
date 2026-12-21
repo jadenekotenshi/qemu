@@ -91,6 +91,10 @@ The disk holds three partitions:
   Monitors stays, and the window follows it. The Mac starts in W x H.
   `qom-set DEV window WxH` does what a window of that size does, for
   scripts. The Cocoa display does not follow the window yet: use SDL.
+- `resize=on` in A/UX 3.1.1: put LEMU Resize in Startup Items
+  ([lemuresize](lemuresize/README.md)). With no Display Manager the screen
+  keeps its mode and depth and takes the window's size in place; there
+  are no window modes in Monitors. Back to W x H at reset.
 
 ## Mouse
 

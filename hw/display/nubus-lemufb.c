@@ -36,6 +36,15 @@
  * it is in use or offered. A switch made in Monitors sets the size the
  * window should have, so the window follows it and stays.
  *
+ * Without the Display Manager (A/UX's Toolbox is System 7.0.1) the program
+ * reads the size the screen should have from a register (LFB_WANT). If it
+ * differs from the screen's (LFB_SIZE), a write to LFB_INPLACE gives the
+ * mode in use that size in place, in the ROM too, and the program sets the
+ * depth again (SetDepth), which reads the size from the ROM. The sizes come
+ * back at reset. Registers, not driver calls: A/UX's kernel passes only
+ * the Control and Status calls it knows to the driver, and its Toolbox
+ * has the whole slot mapped.
+ *
  * Slot space: VRAM at offset 0, registers at 0xF00000, the Declaration ROM
  * at the top. The driver keeps the gamma table in RAM.
  *
@@ -78,6 +87,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(NubusLemuFbState, NUBUS_LEMUFB)
 #define LFB_IER         0x14
 #define LFB_MODE        0x18
 #define LFB_SIZE        0x1c        /* width << 16 | height, read only */
+#define LFB_WANT        0x20        /* ... the size it should have, read */
+#define LFB_INPLACE     0x24        /* write: the mode in use takes it */
 
 #define LFB_CALL_OPEN     1
 #define LFB_CALL_CONTROL  2
@@ -167,6 +178,7 @@ typedef struct LfbRes {
     uint8_t num_depths;
     uint8_t id;                 /* its sResource: the Display Manager's mode */
     bool win;                   /* a window mode: its size changes */
+    uint16_t orig_w, orig_h;    /* its size at the start */
 } LfbRes;
 
 struct NubusLemuFbState {
@@ -206,6 +218,7 @@ struct NubusLemuFbState {
     int32_t offer;              /* res[] of the window mode offered, or -1 */
     uint32_t offer_seq, offer_tries;
     uint16_t win_w[2], win_h[2]; /* their sizes, for the migration stream */
+    uint16_t cur_w, cur_h;      /* ... and the mode in use's */
     uint32_t rom_len;
 };
 
@@ -493,6 +506,8 @@ static int32_t lfb_switch_mode(NubusLemuFbState *s, uint32_t p)
     return noErr;
 }
 
+static uint32_t lfb_inplace(NubusLemuFbState *s, bool set);
+
 static int32_t lfb_control(NubusLemuFbState *s, uint32_t pb)
 {
     int code = lfb_rd(s, pb + 26, 2);
@@ -723,6 +738,8 @@ static uint64_t lfb_regs_read(void *opaque, hwaddr addr, unsigned size)
         return LFB_FIRST_MODE + s->depth;
     case LFB_SIZE:
         return lfb_cur(s)->w << 16 | lfb_cur(s)->h;
+    case LFB_WANT:
+        return lfb_inplace(s, false);
     }
     return 0;
 }
@@ -787,6 +804,9 @@ static void lfb_regs_write(void *opaque, hwaddr addr, uint64_t val,
     case LFB_IER:
         s->ier = val & 1;
         lfb_update_irq(s);
+        break;
+    case LFB_INPLACE:
+        lfb_inplace(s, true);
         break;
     }
 }
@@ -1340,6 +1360,40 @@ static int32_t lfb_resize_status(NubusLemuFbState *s, uint32_t p)
     return noErr;
 }
 
+/*
+ * The size the screen should have without the Display Manager: the
+ * window's, made to fit the depths of the mode in use, for the ROM keeps
+ * its layout. @set: the mode in use takes it (LFB_INPLACE). 0 without
+ * resize=on.
+ */
+static uint32_t lfb_inplace(NubusLemuFbState *s, bool set)
+{
+    LfbRes *r = lfb_cur(s);
+    uint32_t w = s->req_w, h = s->req_h;
+    int need = r->win ? s->depth + 1 : r->num_depths;
+
+    if (!s->resize || !w || !h) {
+        return 0;
+    }
+    while (lfb_res_depths(w, h) < need && w > LFB_MIN_W) {
+        w -= 8;
+        h = MAX(s->req_h * w / s->req_w, LFB_MIN_H);
+    }
+    if (lfb_res_depths(w, h) < need) {
+        return 0;
+    }
+    if (set && (w != r->w || h != r->h)) {
+        r->w = w;
+        r->h = h;
+        if (r->win) {
+            r->num_depths = lfb_res_depths(w, h);
+        }
+        lfb_update_rom(s);
+        trace_nubus_lemufb_inplace(r->id, w, h, s->depth);
+    }
+    return w << 16 | h;
+}
+
 static void lfb_realize(DeviceState *dev, Error **errp)
 {
     ERRP_GUARD();
@@ -1351,6 +1405,10 @@ static void lfb_realize(DeviceState *dev, Error **errp)
 
     if (!lfb_make_res_list(s, errp)) {
         return;
+    }
+    for (i = 0; i < s->num_res; i++) {
+        s->res[i].orig_w = s->res[i].w;
+        s->res[i].orig_h = s->res[i].h;
     }
     /* VRAM for the largest screen at its deepest */
     for (i = 0; i < s->num_res; i++) {
@@ -1420,6 +1478,24 @@ static void lfb_reset(DeviceState *dev)
     s->isr = 0;
     s->gray = 0;
     lfb_gray_palette(s);
+    if (s->resize && s->rom_len) {
+        bool changed = false;
+        uint32_t i;
+
+        /* A size changed in place (LFB_INPLACE) */
+        for (i = 0; i < s->num_res; i++) {
+            LfbRes *r = &s->res[i];
+
+            if (!r->win && (r->w != r->orig_w || r->h != r->orig_h)) {
+                r->w = r->orig_w;
+                r->h = r->orig_h;
+                changed = true;
+            }
+        }
+        if (changed) {
+            lfb_update_rom(s);
+        }
+    }
     if (s->vram_ptr) {
         memset(s->vram_ptr, 0, s->vram_size);
         lfb_invalidate(s);
@@ -1436,6 +1512,8 @@ static int lfb_pre_save(void *opaque)
         s->win_w[i] = s->res[s->win[i]].w;
         s->win_h[i] = s->res[s->win[i]].h;
     }
+    s->cur_w = lfb_cur(s)->w;
+    s->cur_h = lfb_cur(s)->h;
     return 0;
 }
 
@@ -1456,13 +1534,26 @@ static int lfb_post_load(void *opaque, int version_id)
         r->h = s->win_h[i];
         r->num_depths = lfb_res_depths(r->w, r->h);
     }
+    if (s->cur >= s->num_res) {
+        return -EINVAL;
+    }
+    if (s->resize && s->cur_w && !lfb_cur(s)->win) {
+        /* a size changed in place keeps the mode's depths */
+        if ((s->cur_w & 7) || !s->cur_h || s->cur_w > LFB_MAX_WH ||
+            s->cur_h > LFB_MAX_WH ||
+            lfb_res_depths(s->cur_w, s->cur_h) < lfb_cur(s)->num_depths) {
+            return -EINVAL;
+        }
+        lfb_cur(s)->w = s->cur_w;
+        lfb_cur(s)->h = s->cur_h;
+    }
     if (s->resize) {
         if (s->offer >= s->num_res) {
             s->offer = -1;
         }
         lfb_update_rom(s);
     }
-    if (s->cur >= s->num_res || s->depth >= lfb_cur(s)->num_depths) {
+    if (s->depth >= lfb_cur(s)->num_depths) {
         return -EINVAL;
     }
     return 0;
@@ -1470,7 +1561,7 @@ static int lfb_post_load(void *opaque, int version_id)
 
 static const VMStateDescription vmstate_lfb = {
     .name = "nubus-lemufb",
-    .version_id = 3,
+    .version_id = 4,
     .minimum_version_id = 1,
     .pre_save = lfb_pre_save,
     .post_load = lfb_post_load,
@@ -1492,6 +1583,8 @@ static const VMStateDescription vmstate_lfb = {
         VMSTATE_INT32_V(offer, NubusLemuFbState, 3),
         VMSTATE_UINT16_ARRAY_V(win_w, NubusLemuFbState, 2, 3),
         VMSTATE_UINT16_ARRAY_V(win_h, NubusLemuFbState, 2, 3),
+        VMSTATE_UINT16_V(cur_w, NubusLemuFbState, 4),
+        VMSTATE_UINT16_V(cur_h, NubusLemuFbState, 4),
         VMSTATE_END_OF_LIST()
     }
 };
