@@ -2,6 +2,7 @@
 
 `-M ataritt` is an Atari TT030. It runs TOS 3.06 and Atari System V R4.0 (ASV).
 TOS sees an EtherNEC with `-nic model=atari-ethernec` (STinG: ENEC.STX).
+The MCP mouse tools read TOS's pointer position (Line-A GCURX/GCURY), so clicks land exactly (closed loop).
 `asv/run.sh` starts ASV. The device logic comes from Hatari; Hatari is not linked in.
 Kit: `release/mkrelease.sh asv VMDIR STAGE/m68k ataritt-asv1106-ultimate-lemu.tar.lz`.
 
