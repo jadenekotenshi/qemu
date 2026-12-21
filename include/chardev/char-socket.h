@@ -72,6 +72,8 @@ struct SocketChardev {
     TCPChardevTelnetInit *telnet_init;
 
     bool is_websock;
+    bool is_modemctl;
+    int modem_state;            /* CHR_TIOCM_* lines, with modemctl */
 
     GSource *reconnect_timer;
     int64_t reconnect_time_ms;

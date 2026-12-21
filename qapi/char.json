@@ -262,6 +262,11 @@
 # @websocket: enable websocket protocol on server sockets
 #     (default: false) (Since: 3.1)
 #
+# @modemctl: let the guest's serial port control the socket like a
+#     modem line: lowering DTR hangs up and refuses new connections,
+#     and DCD shows whether a peer is connected (default: false)
+#     (Since: 11.2)
+#
 # @reconnect-ms: For a client socket, if a socket is disconnected,
 #     then attempt a reconnect after the given number of milliseconds.
 #     Setting this to zero disables this function.
@@ -279,6 +284,7 @@
             '*telnet': 'bool',
             '*tn3270': 'bool',
             '*websocket': 'bool',
+            '*modemctl': 'bool',
             '*reconnect-ms': 'int' },
   'base': 'ChardevCommon' }
 
