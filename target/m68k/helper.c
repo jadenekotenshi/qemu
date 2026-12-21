@@ -847,9 +847,10 @@ static int check_TTR(uint32_t ttr, int *prot, target_ulong addr,
     return 1;
 }
 
-static int get_physical_address(CPUM68KState *env, hwaddr *physical,
-                                int *prot, target_ulong address,
-                                int access_type, target_ulong *page_size)
+static int get_physical_address_root(CPUM68KState *env, hwaddr *physical,
+                                     int *prot, target_ulong address,
+                                     int access_type, target_ulong *page_size,
+                                     uint32_t root)
 {
     CPUState *cs = env_cpu(env);
     uint32_t entry;
@@ -879,11 +880,7 @@ static int get_physical_address(CPUM68KState *env, hwaddr *physical,
     if (access_type & ACCESS_CODE) {
         *prot |= PAGE_EXEC;
     }
-    if (access_type & ACCESS_SUPER) {
-        next = env->mmu.srp;
-    } else {
-        next = env->mmu.urp;
-    }
+    next = root;
 
     /* Root Index */
     entry = M68K_POINTER_BASE(next) | M68K_ROOT_INDEX(address);
@@ -1041,6 +1038,45 @@ txfail:
      * For now just return that the translation failed.
      */
     return -1;
+}
+
+static int get_physical_address(CPUM68KState *env, hwaddr *physical,
+                                int *prot, target_ulong address,
+                                int access_type, target_ulong *page_size)
+{
+    return get_physical_address_root(env, physical, prot, address,
+                                     access_type, page_size,
+                                     access_type & ACCESS_SUPER ?
+                                     env->mmu.srp : env->mmu.urp);
+}
+
+/*
+ * As a user process whose root pointer is @root sees @addr on the 68040,
+ * whatever process runs now: for A/UX's Toolbox, see hw/m68k/q800.c
+ */
+bool m68k_cpu_translate_root(CPUState *cs, vaddr addr, uint32_t root,
+                             TranslateForDebugResult *result)
+{
+    CPUM68KState *env = cpu_env(cs);
+    M68kCPU *cpu = M68K_CPU(cs);
+    target_ulong page_size;
+    hwaddr phys_addr;
+    int prot;
+
+    if (cpu->board_mmu || m68k_feature(env, M68K_FEATURE_M68030) ||
+        !m68k_feature(env, M68K_FEATURE_M68040) ||
+        !(env->mmu.tcr & M68K_TCR_ENABLED) ||
+        get_physical_address_root(env, &phys_addr, &prot, addr,
+                                  ACCESS_DATA | ACCESS_DEBUG, &page_size,
+                                  root) != 0) {
+        return false;
+    }
+    *result = (TranslateForDebugResult) {
+        .physaddr = phys_addr,
+        .lg_page_size = TARGET_PAGE_BITS,
+        .attrs.debug = 1,
+    };
+    return true;
 }
 
 bool m68k_cpu_translate_for_debug(CPUState *cs, vaddr addr,

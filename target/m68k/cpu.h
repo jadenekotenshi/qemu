@@ -283,6 +283,8 @@ bool m68k_cpu_translate_for_debug(CPUState *cpu, vaddr addr,
                                   TranslateForDebugResult *result);
 bool m68k_cpu_translate_debug(CPUState *cpu, vaddr addr, bool super,
                               TranslateForDebugResult *result);
+bool m68k_cpu_translate_root(CPUState *cpu, vaddr addr, uint32_t root,
+                             TranslateForDebugResult *result);
 #endif /* !CONFIG_USER_ONLY */
 void m68k_cpu_dump_state(CPUState *cpu, FILE *f, int flags);
 int m68k_cpu_gdb_read_register(CPUState *cpu, GByteArray *buf, int reg);

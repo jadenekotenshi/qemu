@@ -74,6 +74,7 @@ struct MouseState {
     int abs_looks, abs_writes, abs_btn_looks;
     bool abs_evt_wait;          /* moves wait for a program to take a click */
     ADBMouseMacMemFn abs_mem;   /* Mac OS's memory, if the board knows it */
+    ADBMouseMacLookFn abs_look; /* ... and what runs */
     void *abs_mem_opaque;
     int64_t abs_evt_ms;         /* ... polled at this time */
     struct {
@@ -103,7 +104,12 @@ struct ADBMouseClass {
  * CrsrNew makes the cursor task, which runs at each VBL, move the cursor
  * there. The buttons still go through ADB. The guest needs no driver.
  *
- * Other systems (A/UX, NetBSD, Linux) keep other things in that memory, so
+ * A/UX runs the Toolbox as a UNIX process with Mac OS's low memory at its
+ * own address 0, and its kernel moves the cursor from MTemp, RawMouse and
+ * CrsrNew as the cursor task would; it has no JCrsrTask. A board that
+ * knows how to reach that memory says so (adb_mouse_set_macos_mem()).
+ *
+ * Other systems (NetBSD, Linux) keep other things in that memory, so
  * the property is off by default. When it is on, the memory is written
  * only while it looks like Mac OS's: ROMBase points at the ROM, CrsrPin is
  * a screen and JCrsrTask is set. After a reset or a RESET instruction (the
@@ -184,9 +190,12 @@ static bool adb_mouse_abs_read(MouseState *s, MacLowMem *lm)
     uint8_t b[MAC_LOWMEM_END - MAC_MTEMP];
     uint8_t rom[4];
     uint32_t rombase, task;
+    ADBMouseMacKind kind;
     int i;
 
-    if (!mac_mem(s, MAC_ROMBASE, rom, sizeof(rom), false) ||
+    kind = s->abs_look ? s->abs_look(s->abs_mem_opaque) : ADB_MAC_MACOS;
+    if (kind == ADB_MAC_NONE ||
+        !mac_mem(s, MAC_ROMBASE, rom, sizeof(rom), false) ||
         !mac_mem(s, MAC_MTEMP, b, sizeof(b), false)) {
         return false;
     }
@@ -197,7 +206,7 @@ static bool adb_mouse_abs_read(MouseState *s, MacLowMem *lm)
         return false;
     }
     task = ldl_be_p(b + MAC_JCRSRTASK - MAC_MTEMP);
-    if (!task || (task & 1)) {
+    if (kind == ADB_MAC_MACOS && (!task || (task & 1))) {
         return false;
     }
     for (i = 0; i < 2; i++) {
@@ -565,11 +574,12 @@ static void adb_mouse_abs_disarm(MouseState *s, const char *why)
 }
 
 void adb_mouse_set_macos_mem(DeviceState *dev, ADBMouseMacMemFn fn,
-                             void *opaque)
+                             ADBMouseMacLookFn look, void *opaque)
 {
     MouseState *s = ADB_MOUSE(dev);
 
     s->abs_mem = fn;
+    s->abs_look = look;
     s->abs_mem_opaque = opaque;
 }
 

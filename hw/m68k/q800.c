@@ -115,6 +115,8 @@ static void main_cpu_reset(void *opaque)
     M68kCPU *cpu = &m->cpu;
 
     cpu_reset(CPU(cpu));
+    m->aux_root = 0;
+    m->aux_seen = false;
     cpu->env.aregs[7] = m->reset_sp;
     cpu->env.pc = m->reset_pc;
 }
@@ -254,18 +256,38 @@ static const MemoryRegionOps ramio_ops = {
  * supervisor mode, whatever mode the CPU is in. MachTen runs its UNIX
  * processes in user mode, with page tables of their own, and there address
  * 0 is not Mac OS's low memory.
+ *
+ * A/UX runs the Toolbox as a UNIX process too (startmac, in user mode):
+ * Mac OS's low memory is at that process's address 0, and the other
+ * Toolbox processes (CommandShell) share it. A/UX's kernel moves the
+ * cursor from MTemp, RawMouse and CrsrNew there, as Mac OS's cursor task
+ * does, and JCrsrTask is 0. Supervisor address 0 keeps what Mac OS left
+ * when it started A/UX: it looks like Mac OS's, but nothing reads it.
+ *
+ * So the board looks for the Toolbox's low memory in the process the CPU
+ * has now: ROMBase points at the ROM, CrsrPin is a screen, JCrsrTask is 0,
+ * and the page is not supervisor page 0. Then it keeps that process's root
+ * pointer and walks its page tables, also while other processes run. Once
+ * it found the Toolbox, until the next reset, it takes the supervisor view
+ * no more: with no Toolbox (after a logout, on the console) the mouse is
+ * relative.
  */
-static bool q800_macos_mem(void *opaque, uint32_t addr, void *buf, int len,
-                           bool is_write)
+#define MAC_ROMBASE     0x2ae
+#define MAC_CRSRPIN     0x834
+#define MAC_JCRSRTASK   0x8ee
+
+/* @root 0: as Mac OS sees it; else as the process with that root pointer */
+static bool q800_mac_rw(CPUState *cs, uint32_t root, uint32_t addr,
+                        void *buf, int len, bool is_write)
 {
-    CPUState *cs = CPU(opaque);
     uint8_t *p = buf;
 
     while (len > 0) {
         TranslateForDebugResult tres;
         int l = MIN(len, 0x1000 - (addr & 0xfff));     /* the 68040's page */
 
-        if (!m68k_cpu_translate_debug(cs, addr, true, &tres) ||
+        if (!(root ? m68k_cpu_translate_root(cs, addr, root, &tres)
+                   : m68k_cpu_translate_debug(cs, addr, true, &tres)) ||
             address_space_rw(cs->as, tres.physaddr, tres.attrs, p, l,
                              is_write) != MEMTX_OK) {
             return false;
@@ -275,6 +297,62 @@ static bool q800_macos_mem(void *opaque, uint32_t addr, void *buf, int len,
         len -= l;
     }
     return true;
+}
+
+/* Is A/UX's Toolbox at address 0 of the process with root pointer @root? */
+static bool q800_is_toolbox(Q800MachineState *m, uint32_t root)
+{
+    CPUState *cs = CPU(&m->cpu);
+    TranslateForDebugResult u, k;
+    uint8_t rom[4], pin[8], task[4];
+    uint32_t rombase;
+    int16_t top, left, bottom, right;
+
+    if (!root || !m68k_cpu_translate_root(cs, 0, root, &u) ||
+        (m68k_cpu_translate_debug(cs, 0, true, &k) &&
+         k.physaddr == u.physaddr) ||
+        !q800_mac_rw(cs, root, MAC_ROMBASE, rom, 4, false) ||
+        !q800_mac_rw(cs, root, MAC_CRSRPIN, pin, 8, false) ||
+        !q800_mac_rw(cs, root, MAC_JCRSRTASK, task, 4, false)) {
+        return false;
+    }
+    rombase = ldl_be_p(rom);
+    top = lduw_be_p(pin);
+    left = lduw_be_p(pin + 2);
+    bottom = lduw_be_p(pin + 4);
+    right = lduw_be_p(pin + 6);
+    return (rombase & 0x00ffffff) == 0x00800000 &&
+           ((rombase >> 24) == 0x00 || (rombase >> 24) == 0x40) &&
+           bottom > top && right > left &&
+           bottom - top <= 8192 && right - left <= 8192 &&
+           !ldl_be_p(task);
+}
+
+static ADBMouseMacKind q800_macos_look(void *opaque)
+{
+    Q800MachineState *m = opaque;
+    uint32_t urp = m->cpu.env.mmu.urp;
+
+    if (m->aux_root && !q800_is_toolbox(m, m->aux_root)) {
+        /* it ended, as at a logout */
+        m->aux_root = 0;
+    }
+    if (!m->aux_root && q800_is_toolbox(m, urp)) {
+        m->aux_root = urp;
+        m->aux_seen = true;
+    }
+    if (m->aux_root) {
+        return ADB_MAC_TOOLBOX;
+    }
+    return m->aux_seen ? ADB_MAC_NONE : ADB_MAC_MACOS;
+}
+
+static bool q800_macos_mem(void *opaque, uint32_t addr, void *buf, int len,
+                           bool is_write)
+{
+    Q800MachineState *m = opaque;
+
+    return q800_mac_rw(CPU(&m->cpu), m->aux_root, addr, buf, len, is_write);
 }
 
 /*
@@ -295,6 +373,8 @@ static void q800_reset_insn(void *opaque, int n, int level)
         return;
     }
     adb_mouse_guest_reset(m->adb_mouse);
+    m->aux_root = 0;
+    m->aux_seen = false;
     QTAILQ_FOREACH(kid, &BUS(nubus)->children, sibling) {
         if (NUBUS_DEVICE(kid->child)->slot != 9) {
             device_cold_reset(kid->child);
@@ -419,7 +499,7 @@ static void q800_machine_init(MachineState *machine)
     dev = qdev_new(TYPE_ADB_MOUSE);
     qdev_prop_set_bit(dev, "macos-abs", m->abs_mouse);
     qdev_realize_and_unref(dev, adb_bus, &error_fatal);
-    adb_mouse_set_macos_mem(dev, q800_macos_mem, &m->cpu);
+    adb_mouse_set_macos_mem(dev, q800_macos_mem, q800_macos_look, m);
     m->adb_mouse = dev;
 
     /* VIA 2 */
@@ -868,8 +948,8 @@ static void q800_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "abs-mouse",
         "Set to on for a seamless mouse in classic Mac OS: the host pointer "
         "moves the Mac pointer to the same place, through Mac OS's low "
-        "memory. For Mac OS, also with MachTen: leave it off for A/UX, "
-        "NetBSD and Linux");
+        "memory. For Mac OS (also with MachTen) and A/UX's Finder: leave "
+        "it off for NetBSD and Linux");
 }
 
 static const TypeInfo q800_machine_typeinfo = {

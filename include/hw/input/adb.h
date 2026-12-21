@@ -118,7 +118,21 @@ void adb_mouse_guest_reset(DeviceState *dev);
  */
 typedef bool (*ADBMouseMacMemFn)(void *opaque, uint32_t addr, void *buf,
                                  int len, bool is_write);
+
+/*
+ * What the board finds now, asked before each look at low memory (and it
+ * may choose the view ADBMouseMacMemFn takes then): Mac OS, whose cursor
+ * task (JCrsrTask) moves the cursor; A/UX's Toolbox, whose kernel moves it
+ * and which has no cursor task; or nothing to write to.
+ */
+typedef enum {
+    ADB_MAC_NONE,
+    ADB_MAC_MACOS,
+    ADB_MAC_TOOLBOX,
+} ADBMouseMacKind;
+typedef ADBMouseMacKind (*ADBMouseMacLookFn)(void *opaque);
+
 void adb_mouse_set_macos_mem(DeviceState *dev, ADBMouseMacMemFn fn,
-                             void *opaque);
+                             ADBMouseMacLookFn look, void *opaque);
 
 #endif /* ADB_H */

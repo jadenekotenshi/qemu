@@ -100,10 +100,16 @@ The disk holds three partitions:
   driver in the guest: as Basilisk II, Mini vMac and Snow do, QEMU writes
   the position into Mac OS's low memory (MTemp and RawMouse, then
   CrsrNew); the buttons still go through ADB.
-- Only for Mac OS: leave it off for A/UX, NetBSD and Linux. It writes
+- For Mac OS and A/UX: leave it off for NetBSD and Linux. It writes
   nothing until the guest has set up ADB after a reset, and only while
   low memory looks like Mac OS's (ROMBase, CrsrPin, JCrsrTask). A system
   that sets up ADB with other things there gets the relative mouse.
+- A/UX runs the Toolbox as a UNIX process (startmac) with Mac OS's low
+  memory at its own address 0, and A/UX's kernel moves the cursor from
+  it. QEMU finds that process by its low memory (JCrsrTask is 0 there)
+  and walks its page tables, also while other processes run. With no
+  Toolbox (after Logout, until the Finder is back; the console) the
+  mouse is relative. 68040 (q800) only.
 - It reads and writes Mac OS's memory as the 68040 sees it in supervisor
   mode, as Mac OS runs. MachTen runs its UNIX processes in user mode,
   with page tables of their own, where address 0 is the process's: the
