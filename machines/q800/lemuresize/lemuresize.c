@@ -43,6 +43,7 @@
 
 /* GDevice attribute bits (Quickdraw.h) */
 #define kScreenDevice 13
+#define kRAMInit      10    /* gdFlags: set up from the 'scrn' resource */
 #define kScreenActive 15
 
 #define JGNEFilter (*(void **)0x29A)
@@ -459,7 +460,7 @@ static void in_place_switch(GDHandle gd, unsigned long regs)
     short mode = (**gd).gdMode;
     Rect *r = &(**gd).gdRect;
     unsigned long size;
-    short w, h;
+    short w, h, ram_init;
 
     LFB_REG(regs, LFB_INPLACE) = 1;
     size = LFB_REG(regs, LFB_SIZE);
@@ -468,12 +469,19 @@ static void in_place_switch(GDHandle gd, unsigned long regs)
     if (r->right - r->left == w && r->bottom - r->top == h) {
         return;
     }
+    /*
+     * A device set up from the 'scrn' resource (Monitors writes one) keeps
+     * its gdRect through SetDepth: SetDepth sees a plain one
+     */
+    ram_init = (**gd).gdFlags & (1 << kRAMInit);
+    (**gd).gdFlags &= ~(1 << kRAMInit);
     SetDepth(gd, mode, 0, 0);
     if (r->right - r->left != w || r->bottom - r->top != h) {
         /* QuickDraw took it for no change: tell it another mode was set */
         (**gd).gdMode = mode == 0x80 ? 0x81 : 0x80;
         SetDepth(gd, mode, 0, 0);
     }
+    (**gd).gdFlags |= ram_init;
     if (gd == LM_MAINDEVICE) {
         PixMapHandle pm = (**gd).gdPMap;
         CGrafPtr cp = LM_WMGRCPORT;
