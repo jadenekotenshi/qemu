@@ -90,3 +90,4 @@ config ATARI_TT
     select ESCC
     select SCSI
     select PCNET_COMMON
+    select ATARI_ETHERNEC

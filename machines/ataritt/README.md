@@ -1,6 +1,7 @@
 # Atari TT030 (ataritt)
 
 `-M ataritt` is an Atari TT030. It runs TOS 3.06 and Atari System V R4.0 (ASV).
+TOS sees an EtherNEC with `-nic model=atari-ethernec` (STinG: ENEC.STX).
 `asv/run.sh` starts ASV. The device logic comes from Hatari; Hatari is not linked in.
 Kit: `release/mkrelease.sh asv VMDIR STAGE/m68k ataritt-asv1106-ultimate-lemu.tar.lz`.
 
@@ -34,6 +35,7 @@ Kit: `release/mkrelease.sh asv VMDIR STAGE/m68k ataritt-asv1106-ultimate-lemu.ta
 | WD1772 and ST DMA (no floppy yet) | `atari-fdc.c` |
 | Z85C30 SCC: `-serial` 1 and 2 | QEMU `escc` |
 | Riebl VME Ethernet card (Am7990 LANCE): `-nic model=atari-riebl` | `atari-riebl.c` |
+| EtherNEC (NE2000 on the cartridge port, polled): `-nic model=atari-ethernec` | `hw/net/atari-ethernec.c` |
 
 ## ASV
 

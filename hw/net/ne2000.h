@@ -48,5 +48,9 @@ ssize_t ne2000_receive(NetClientState *nc, const uint8_t *buf, size_t size_);
 /* The 16 DP8390 registers, for a card that maps them its own way */
 uint32_t ne2000_ioport_read(void *opaque, uint32_t addr);
 void ne2000_ioport_write(void *opaque, uint32_t addr, uint32_t val);
+/* The data port (0x10, byte or word by DCR WTS) and the reset port (0x1f) */
+uint32_t ne2000_asic_ioport_read(void *opaque, uint32_t addr);
+void ne2000_asic_ioport_write(void *opaque, uint32_t addr, uint32_t val);
+uint32_t ne2000_reset_ioport_read(void *opaque, uint32_t addr);
 
 #endif

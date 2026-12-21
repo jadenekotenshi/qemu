@@ -9,7 +9,7 @@
  *
  *   0x00000000  ST-RAM, up to 10 MB; reads of 0-7 come from the ROM
  *   0x00e00000  TOS ROM (512 KB, in a 1 MB window)
- *   0x00fa0000  cartridge port (empty)
+ *   0x00fa0000  cartridge port (empty, or the EtherNEC)
  *   0x00ff8000  I/O, see atari_glue_byte() for what answers
  *   0x01000000  TT-RAM (-m)
  *   0xfe000000  VME A24 (the Riebl card), 0xfeff0000 VME A16
@@ -42,6 +42,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
 #include "hw/char/escc.h"
+#include "hw/net/atari-ethernec.h"
 #include "hw/m68k/atari.h"
 #include "hw/scsi/scsi.h"
 #include "net/net.h"
@@ -97,6 +98,7 @@ struct AtariTTState {
 
     DeviceState *mfp, *ttmfp, *video, *ikbd, *rtc, *fdc, *scsi, *scc;
     DeviceState *riebl;
+    DeviceState *ethernec;
 
     /* properties */
     uint32_t stram_mb;
@@ -747,7 +749,24 @@ static void atari_tt_init(MachineState *machine)
                              0, 4);
     memory_region_add_subregion_overlap(&s->st_space, 0xff8c84, &s->scc_b, 1);
 
-    /* Riebl Ethernet card on the VME bus, with -nic */
+    /* EtherNEC on the cartridge port, with -nic model=atari-ethernec */
+    if (object_class_by_name(TYPE_ATARI_ETHERNEC)) {
+        NICInfo *nd = qemu_find_nic_info(TYPE_ATARI_ETHERNEC, false,
+                                         "ethernec");
+
+        if (nd) {
+            dev = qdev_new(TYPE_ATARI_ETHERNEC);
+            s->ethernec = dev;
+            qdev_set_nic_properties(dev, nd);
+            sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+            memory_region_add_subregion_overlap(&s->st_space, TT_CART_BASE,
+                                                sysbus_mmio_get_region(
+                                                    SYS_BUS_DEVICE(dev), 0),
+                                                1);
+        }
+    }
+
+    /* Riebl Ethernet card on the VME bus, with -nic (the default model) */
     if (object_class_by_name(TYPE_ATARI_RIEBL)) {
         NICInfo *nd = qemu_find_nic_info(TYPE_ATARI_RIEBL, true, "riebl");
 

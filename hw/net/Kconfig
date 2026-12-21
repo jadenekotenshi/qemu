@@ -96,6 +96,10 @@ config NUBUS_AE6
     depends on NUBUS
     select NE2000_COMMON
 
+config ATARI_ETHERNEC
+    bool
+    select NE2000_COMMON
+
 config NE2000_ISA
     bool
     default y
