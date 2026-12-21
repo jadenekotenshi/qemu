@@ -50,6 +50,7 @@
 #define POINTER_SETTLE_MS       150
 #define POINTER_IMAGE_HOLD_MS   60      /* a new cursor image holds this long */
 #define POINTER_IMAGE_SETTLE_MS 600     /* and settles in this time at most */
+#define POINTER_SHOW_WAIT_MS    500     /* a hidden cursor may come back */
 #define POINTER_CAL_DIST        48      /* counts each step test covers */
 #define POINTER_CAL_SLACK       2       /* px two travels may differ */
 #define POINTER_CAL_BAND        0.2     /* ... and a part of the travel, more
@@ -177,6 +178,7 @@ typedef struct QemuPointer {
     uint64_t foreign;
     QemuPointerMethod method;
     bool unknown_told;          /* qemu_pointer_unknown_once() said so */
+    bool cursor_shown;          /* the card's cursor showed at the last look */
     /*
      * Closed loop: the hotspot of each cursor image seen.  A guest
      * may load another image, with its hotspot elsewhere, for each
@@ -6336,6 +6338,36 @@ static bool coroutine_fn pointer_co_closed_loop(QemuPointer *p,
     }
 }
 
+/*
+ * The card's cursor, if it shows.  A guest hides it for a moment while
+ * it draws under it (GEM around each redraw), so if it showed at the
+ * last look, wait a little for it to come back before the caller falls
+ * back to the open loop.  A card whose cursor the guest never shows
+ * costs no wait.
+ */
+static bool coroutine_fn pointer_co_cursor_shown(QemuPointer *p,
+                                                 QemuInputCtx *ctx,
+                                                 QemuCursorState *cs)
+{
+    int waited = 0;
+
+    while (qemu_console_hw_cursor_state(p->con, cs)) {
+        if (cs->visible) {
+            p->cursor_shown = true;
+            return true;
+        }
+        if (!p->cursor_shown || waited >= POINTER_SHOW_WAIT_MS ||
+            ctx->cancelled) {
+            break;
+        }
+        qemu_co_sleep_ns_wakeable(&ctx->sleep, QEMU_CLOCK_REALTIME,
+                                  POINTER_POLL_MS * SCALE_MS);
+        waited += POINTER_POLL_MS;
+    }
+    p->cursor_shown = false;
+    return false;
+}
+
 bool coroutine_fn qemu_pointer_co_move(QemuConsole *con, QemuInputCtx *ctx,
                                        int x, int y,
                                        const QemuPointerOpts *o,
@@ -6370,7 +6402,7 @@ bool coroutine_fn qemu_pointer_co_move(QemuConsole *con, QemuInputCtx *ctx,
     if (m == QEMU_POINTER_AUTO) {
         if (qemu_input_is_absolute(con)) {
             m = QEMU_POINTER_ABSOLUTE;
-        } else if (qemu_console_hw_cursor_state(con, &cs) && cs.visible) {
+        } else if (pointer_co_cursor_shown(p, ctx, &cs)) {
             m = QEMU_POINTER_CLOSED_LOOP;
         } else {
             m = QEMU_POINTER_OPEN_LOOP;
@@ -6386,7 +6418,7 @@ bool coroutine_fn qemu_pointer_co_move(QemuConsole *con, QemuInputCtx *ctx,
         ok = pointer_co_absolute(p, ctx, x, y, w, h, o, res, errp);
         break;
     case QEMU_POINTER_CLOSED_LOOP:
-        if (!qemu_console_hw_cursor_state(con, &cs) || !cs.visible) {
+        if (!pointer_co_cursor_shown(p, ctx, &cs)) {
             error_setg(errp, "the display card shows no hardware cursor");
             return false;
         }
@@ -6553,7 +6585,7 @@ bool coroutine_fn qemu_pointer_co_locate(QemuConsole *con, QemuInputCtx *ctx,
         *how = "absolute device, last position sent";
         goto found_model;
     }
-    if (qemu_console_hw_cursor_state(con, &cs) && cs.visible) {
+    if (pointer_co_cursor_shown(p, ctx, &cs)) {
         PointerHot hot;
 
         if (pointer_hot_get(p, cs.shape, &hot)) {

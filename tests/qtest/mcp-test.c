@@ -591,6 +591,7 @@ typedef struct FakeGuest {
     bool one_image;             /* hw: the arrow everywhere */
     QPCIBar mmio;
     uint32_t img;               /* hw: the cursor image shown */
+    int64_t show_at;            /* hw: us when a hidden cursor shows again */
     double fx, fy;              /* the hotspot */
     int x, y;                   /* the hotspot as drawn */
     uint8_t pkt[3];
@@ -924,6 +925,7 @@ static uint32_t fake_desktop(const FakeGuest *g, int x, int y)
 #define ATI_CUR_HORZ_VERT_POSN  0x0264
 #define ATI_CUR_HORZ_VERT_OFF   0x0268
 #define ATI_CRTC_ON             0x03010600  /* 32 bpp, CRTC and cursor on */
+#define ATI_CRTC_CUR_EN         0x00010000
 #define ATI_IMG_ARROW           0x200000    /* the images in VRAM */
 #define ATI_IMG_TEXT            0x200400
 #define ATI_IMG_RESIZE          0x200800
@@ -1239,6 +1241,10 @@ static QDict *fake_run(FakeGuest *g, const char *cmd)
     t = g_thread_new("mcp-reply", fake_reply, g);
     while (!g_atomic_pointer_get(&g->reply)) {
         fake_anim(g);
+        if (g->show_at && g_get_monotonic_time() >= g->show_at) {
+            qpci_io_writel(g->s.dev, g->mmio, ATI_CRTC_GEN_CNTL, ATI_CRTC_ON);
+            g->show_at = 0;
+        }
         if (!fake_poll(g)) {
             qtest_clock_step(g->s.qts, SCALE_MS);
         }
@@ -2513,6 +2519,25 @@ static void test_pointer_hw_cursor(void)
     fake_move(&g, 636, 100, 0, NULL);
     fake_move(&g, 400, 120, 0, NULL);
     fake_move(&g, 634, 60, 0, NULL);
+    screen_free(&g.s);
+}
+
+/*
+ * A guest that hides its hardware cursor for a moment, as GEM does while
+ * it draws under it: a move waits for it to show again and stays in the
+ * closed loop, instead of falling back to the open loop
+ */
+static void test_pointer_hw_cursor_hidden(void)
+{
+    FakeGuest g;
+
+    fake_init_hw(&g, 1, 4);
+    fake_move(&g, 100, 300, 0, "closed-loop");
+    qpci_io_writel(g.s.dev, g.mmio, ATI_CRTC_GEN_CNTL,
+                   ATI_CRTC_ON & ~ATI_CRTC_CUR_EN);
+    g.show_at = g_get_monotonic_time() + 100 * 1000;
+    fake_move(&g, 200, 120, 0, "closed-loop");
+    g_assert_cmpint(g.show_at, ==, 0);
     screen_free(&g.s);
 }
 
@@ -7808,6 +7833,8 @@ int main(int argc, char **argv)
         qtest_add_func("/mcp/pointer/hw-cursor", test_pointer_hw_cursor);
         qtest_add_func("/mcp/pointer/hw-cursor-clamped",
                        test_pointer_hw_cursor_clamped);
+        qtest_add_func("/mcp/pointer/hw-cursor-hidden",
+                       test_pointer_hw_cursor_hidden);
         qtest_add_func("/mcp/pointer/natural-hw", test_pointer_natural_hw);
     }
     qtest_add_func("/mcp/record", test_record);
