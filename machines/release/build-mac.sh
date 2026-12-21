@@ -1,9 +1,10 @@
 #!/bin/sh
 # One macOS build of every kit binary, for Apple Silicon (arm64, into
 # OUT/macos-arm64) or Intel Macs (amd64, into OUT/macos-x86_64): SDL (the
-# default display) and Cocoa, Core Audio, vmnet. Bundles the libraries
-# into lib/, signs it all with the Developer ID and has Apple notarize it
-# (sign-mac.sh), and lists each binary's features.
+# default display) and Cocoa, Core Audio, vmnet, libssh (ssh in the serial
+# BBS). Bundles the libraries into lib/, signs it all with the Developer
+# ID and has Apple notarize it (sign-mac.sh), and lists each binary's
+# features.
 # arm64 links Homebrew's libraries. amd64 is cross-built on an Apple
 # Silicon Mac with libraries that build-deps-mac.sh builds for macOS 13 and
 # up (kept in $LEMU_DEPS, by default ~/Library/Caches/lemu-release); its
@@ -27,6 +28,7 @@ arm64)
     A=arm64 O=$OUT/macos-arm64 B=$OUT/build-mac-arm64
     export MACOSX_DEPLOYMENT_TARGET=15.0
     L=/opt/homebrew
+    [ -e $L/opt/libssh/lib/libssh.dylib ] || { echo "libssh is needed: brew install libssh" >&2; exit 1; }
     ;;
 amd64)
     A=x86_64 O=$OUT/macos-x86_64 B=$OUT/build-mac-x86_64
@@ -53,7 +55,7 @@ $SRC/configure "$@" --target-list=i386-softmmu,ppc-softmmu,ppc64-softmmu,alpha-s
   --enable-sdl --enable-cocoa --enable-coreaudio --enable-vmnet --enable-slirp --enable-pixman \
   --enable-fdt=internal --enable-vnc --enable-rdp --enable-vvfat --enable-qcow1 --enable-vdi --enable-vmdk \
   --enable-vpc --enable-vhdx --enable-qed --enable-bochs --enable-cloop --enable-dmg --enable-parallels \
-  --enable-aaruformat \
+  --enable-aaruformat --enable-libssh \
   --disable-docs --disable-werror --disable-capstone > configure.log
 ninja $BINS > ninja.log
 rm -rf $O && mkdir -p $O/lib && cp $BINS $O/ && cd $O

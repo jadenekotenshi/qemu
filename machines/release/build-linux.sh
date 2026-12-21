@@ -1,7 +1,8 @@
 #!/bin/sh
 # One Linux build of every kit binary on AlmaLinux 9 (glibc 2.34, Python 3.12)
-# in Docker: bundle the libraries into OUT/linux-x86_64 (OUT/linux-aarch64
-# for arm64) and list each binary's features.
+# in Docker, with libssh (ssh in the serial BBS): bundle the libraries into
+# OUT/linux-x86_64 (OUT/linux-aarch64 for arm64) and list each binary's
+# features.
 # Feature set = everything the 40p, 7006, pseries, jensen and rm200 builds had;
 # qemu-system-hppa (HP B160L), qemu-system-i386 (PC), qemu-system-sparc
 # (SPARCstation 5), qemu-system-sparc64 (Ultra 5), qemu-system-m68k
@@ -24,7 +25,7 @@ dnf -y -q install epel-release dnf-plugins-core
 dnf config-manager --set-enabled crb
 dnf -y -q install gcc-toolset-13-gcc gcc-toolset-13-binutils make ninja-build \
     python3.12 glib2-devel pixman-devel SDL2-devel libslirp-devel zlib-devel \
-    pulseaudio-libs-devel alsa-lib-devel \
+    pulseaudio-libs-devel alsa-lib-devel libssh-devel \
     diffutils findutils patchelf bzip2 tar cmake
 . /opt/rh/gcc-toolset-13/enable
 mkdir -p /b/build
@@ -37,7 +38,7 @@ cd /b/build
     --enable-pixman --enable-slirp --enable-pa --enable-alsa --enable-malloc-trim --enable-membarrier \
     --enable-fdt=internal --enable-vnc --enable-rdp --enable-vvfat --enable-qcow1 --enable-vdi --enable-vmdk \
     --enable-vpc --enable-vhdx --enable-qed --enable-bochs --enable-cloop --enable-dmg --enable-parallels \
-    --enable-aaruformat \
+    --enable-aaruformat --enable-libssh \
     --enable-stack-protector --disable-docs > $out-configure.log
 ninja $BINS > $out-ninja.log
 
