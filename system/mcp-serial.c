@@ -1011,7 +1011,6 @@ static char *mcp_serial_tty_escape(const char *command, McpSerialTty tty)
     return g_string_free(s, false);
 }
 
-static bool mcp_serial_run_found(McpSerialScan *s, void *opaque);
 static void mcp_serial_run_pending(McpSerialPort *port, const char *pattern,
                                    uint64_t from);
 static void coroutine_fn mcp_serial_quiet(McpSerialPort *port,

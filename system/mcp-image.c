@@ -255,9 +255,11 @@ static void img_name(ImgNode *n, GHashTable *used, bool fat)
         if (i) {
             char sfx[12];
             int l = snprintf(sfx, sizeof(sfx), "_%d", i);
+            int keep = MAX(0, MIN((int)strlen(base), 8 - l));
 
-            snprintf(b, sizeof(b), "%.*s%s", (int)MIN(strlen(base), 8 - l),
-                     base, sfx);
+            /* Cut the base, not the number (gcc warns on a cut snprintf) */
+            memcpy(b, base, keep);
+            g_strlcpy(b + keep, sfx, sizeof(b) - keep);
         } else {
             g_strlcpy(b, base, sizeof(b));
         }
