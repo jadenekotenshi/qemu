@@ -31,10 +31,17 @@ endif
 chardev_ss = chardev_ss.apply({})
 
 system_ss.add(files(
+    'bbs-kermit.c',
+    'bbs-net.c',
+    'bbs-shell.c',
+    'bbs-xymodem.c',
+    'bbs-zmodem.c',
+    'char-bbs.c',
     'msmouse.c',
     'sunkbd.c',
     'wctablet.c',
     'testdev.c'))
+system_ss.add(when: libssh, if_true: libssh)
 
 if have_hmp
     system_ss.add(files('char-hmp-cmds.c'))

@@ -4219,6 +4219,7 @@ DEF("chardev", HAS_ARG, QEMU_OPTION_chardev,
     "-chardev vc,id=id[[,width=width][,height=height]][[,cols=cols][,rows=rows]]\n"
     "         [,mux=on|off][,logfile=PATH][,logappend=on|off][,encoding=ENCODING]\n"
     "-chardev ringbuf,id=id[,size=size][,logfile=PATH][,logappend=on|off]\n"
+    "-chardev bbs,id=id[,dir=PATH][,net=on|off][,ssh-keys=on|off]\n"
     "-chardev file,id=id,path=path[,input-path=input-file][,mux=on|off][,logfile=PATH][,logappend=on|off]\n"
     "-chardev pipe,id=id,path=path[,mux=on|off][,logfile=PATH][,logappend=on|off]\n"
 #ifdef _WIN32
@@ -4255,7 +4256,7 @@ The general form of a character device option is:
     Backend is one of: ``null``, ``socket``, ``udp``, ``msmouse``, ``hub``,
     ``vc``, ``ringbuf``, ``file``, ``pipe``, ``console``, ``serial``,
     ``pty``, ``stdio``, ``braille``, ``parallel``,
-    ``spicevmc``, ``spiceport``, ``dbus``. The specific backend will
+    ``spicevmc``, ``spiceport``, ``dbus``, ``bbs``. The specific backend will
     determine the applicable options.
 
     Use ``-chardev help`` to print all available chardev backend types.
@@ -4482,6 +4483,20 @@ The available backends are:
 ``-chardev ringbuf,id=id[,size=size]``
     Create a ring buffer with fixed size ``size``. size must be a power
     of two and defaults to ``64K``.
+
+``-chardev bbs,id=id[,dir=PATH][,net=on|off][,ssh-keys=on|off]``
+    The LEMU BBS: a command line for the guest's terminal program, with
+    a ``lemu>`` prompt. From there the guest moves files to and from the
+    host folder ``dir`` with ZMODEM (``sz``, ``rz``), YMODEM (``sb``,
+    ``rb``), XMODEM (``sx``, ``rx``) and Kermit (``kermit``), and logs
+    in to other computers with ``telnet`` and ``ssh``. ``help`` lists
+    the commands. A terminal program can also dial a telnet host with
+    ``ATDT host:port``, like with a modem. Lowering DTR hangs up.
+
+    Without ``dir`` there are no file transfers. ``net=off`` turns off
+    telnet and ssh. ``ssh-keys=on`` lets ssh log in with the host
+    user's keys and ssh agent, and use their ssh configuration and
+    ``known_hosts``; by default ssh asks for a password.
 
 ``-chardev file,id=id,path=path[,input-path=input-path]``
     Log all traffic received from the guest to a file.
@@ -5086,6 +5101,11 @@ SRST
     ``msmouse``
         Three button serial mouse. Configure the guest to use Microsoft
         protocol.
+
+    ``bbs[:dir]``
+        The LEMU BBS: a ``lemu>`` command line for the guest's terminal
+        program, with file transfers to and from the host folder
+        ``dir``, telnet and ssh. See ``-chardev bbs``.
 ERST
 
 DEF("parallel", HAS_ARG, QEMU_OPTION_parallel, \

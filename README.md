@@ -30,6 +30,10 @@ It emulates **old computers**, and it is made to be used **with AI agents**.
   clients see and use the guest. TLS and a password are optional. The
   protocol code comes from [ntrdps](https://github.com/tenox7/ntrdps);
   see [ui/rdp](ui/rdp/README.md).
+- **BBS on a serial port (experimental).** `-serial bbs:FOLDER` gives
+  the guest's terminal program a `lemu>` prompt: ZMODEM, YMODEM,
+  XMODEM and Kermit to and from the host folder, telnet and ssh. For
+  guests without a network.
 
 ## Machines
 

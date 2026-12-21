@@ -1,0 +1,130 @@
+/*
+ * LEMU BBS: a command line for the guest on a serial port
+ *
+ * The session code reads and writes the line like a program on a
+ * terminal, in a thread of its own. BbsOps moves its bytes: char-bbs.c
+ * to and from the guest's serial port.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+#ifndef CHARDEV_BBS_H
+#define CHARDEV_BBS_H
+
+#define BBS_TIMEOUT     (-1)    /* nothing came in time */
+#define BBS_HANGUP      (-2)    /* the guest dropped DTR */
+#define BBS_QUIT        (-3)    /* the chardev goes away */
+
+#define BBS_INTR        (-4)    /* Ctrl-C at the prompt */
+#define BBS_AUTO_ZMODEM (-5)    /* the guest started a ZMODEM upload */
+#define BBS_AUTO_KERMIT (-6)    /* a Kermit packet came */
+
+#define BBS_LINE_MAX    256
+
+/* The line is gone: the guest hung up, or the chardev goes away */
+static inline bool bbs_gone(int r)
+{
+    return r == BBS_HANGUP || r == BBS_QUIT;
+}
+
+typedef struct BbsOps {
+    /*
+     * Wait up to @ms milliseconds (-1: for ever) for bytes from the
+     * guest. Returns how many it put in @buf, or BBS_TIMEOUT, BBS_HANGUP
+     * or BBS_QUIT.
+     */
+    int (*read)(void *opaque, uint8_t *buf, int len, int ms);
+    /*
+     * Queue bytes for the guest, waiting while the queue is full.
+     * Returns 0, or BBS_HANGUP or BBS_QUIT.
+     */
+    int (*write)(void *opaque, const uint8_t *buf, int len);
+    /* Forget the bytes the guest has not taken yet */
+    void (*drop_output)(void *opaque);
+    /* After a hangup: start a new session */
+    void (*reset)(void *opaque);
+} BbsOps;
+
+typedef struct Bbs {
+    const BbsOps *ops;
+    void *opaque;
+
+    /* Options */
+    char *root;                 /* host folder, NULL: no file commands */
+    char *root_real;            /* the same, symbolic links resolved */
+    bool net;                   /* telnet and ssh allowed */
+    bool ssh_keys;              /* ssh may use the host user's keys */
+
+    /* Input */
+    uint8_t ibuf[4096];
+    int ipos, ilen;
+    uint8_t back[16];           /* bytes given back with bbs_unget */
+    int nback;
+    int dead;                   /* BBS_HANGUP or BBS_QUIT once it happened */
+
+    /* Session */
+    char *cwd;                  /* folder below root: "" or "a/b" */
+    bool greeted;
+    bool prompt;
+    bool last_cr;
+} Bbs;
+
+/* Line I/O, for the session thread */
+int bbs_getc(Bbs *b, int ms);
+int bbs_read(Bbs *b, uint8_t *buf, int len, int ms);
+void bbs_unget(Bbs *b, const uint8_t *buf, int len);
+bool bbs_write(Bbs *b, const void *buf, int len);
+void bbs_puts(Bbs *b, const char *s);
+void G_GNUC_PRINTF(2, 3) bbs_printf(Bbs *b, const char *fmt, ...);
+void bbs_purge(Bbs *b, int quiet_ms);
+void bbs_drop_output(Bbs *b);
+int64_t bbs_now_ms(void);
+
+/* The session: runs until the chardev goes away */
+void bbs_main(Bbs *b);
+int bbs_readline(Bbs *b, char *line, int size, bool echo);
+
+/* Files in the host folder */
+typedef struct BbsFile {
+    char *path;                 /* host path */
+    char *name;                 /* the name the guest sees */
+    int64_t size;
+    int64_t mtime;
+} BbsFile;
+
+GPtrArray *bbs_files(Bbs *b, int argc, char **argv, bool verbose);
+void bbs_file_free(gpointer f);
+
+typedef struct BbsUpload {
+    FILE *f;
+    char *path;                 /* final host path */
+    char *tmp;                  /* written here, renamed at the end */
+    char *name;
+    int64_t len;
+} BbsUpload;
+
+BbsUpload *bbs_upload_open(Bbs *b, const char *name, char **err);
+bool bbs_upload_write(BbsUpload *u, const void *buf, size_t len);
+bool bbs_upload_close(BbsUpload *u, bool keep, int64_t size, int64_t mtime);
+char *bbs_list(Bbs *b, bool crlf);
+bool bbs_chdir(Bbs *b, const char *dir, char **err);
+
+/* Transfers: they print their result once the line is free again */
+void bbs_zmodem_send(Bbs *b, GPtrArray *files);
+void bbs_zmodem_recv(Bbs *b);
+void bbs_xmodem_send(Bbs *b, GPtrArray *files, bool ymodem, bool k1);
+void bbs_xmodem_recv(Bbs *b, const char *name, bool ymodem);
+void bbs_kermit_send(Bbs *b, GPtrArray *files);
+void bbs_kermit_recv(Bbs *b);
+void bbs_kermit_server(Bbs *b);
+
+/* Network */
+bool bbs_telnet(Bbs *b, const char *host, const char *port, bool escape,
+                bool dialed);
+void bbs_ssh(Bbs *b, int argc, char **argv);
+
+/* Checks */
+uint16_t bbs_crc16(uint16_t crc, const uint8_t *buf, size_t len);
+uint32_t bbs_crc32(uint32_t crc, const uint8_t *buf, size_t len);
+
+#endif

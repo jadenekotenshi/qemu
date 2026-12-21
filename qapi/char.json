@@ -442,6 +442,28 @@
   'base': 'ChardevCommon' }
 
 ##
+# @ChardevBbs:
+#     Configuration info for the LEMU BBS: a command line for the
+#     guest on a serial port, with file transfers (ZMODEM, YMODEM,
+#     XMODEM, Kermit), telnet and ssh.
+#
+# @dir: host folder for the file transfers (default: none, no file
+#     transfers)
+#
+# @net: allow telnet and ssh (default: true)
+#
+# @ssh-keys: let ssh use the host user's keys, ssh agent, ssh
+#     configuration and known_hosts (default: false)
+#
+# Since: 11.2
+##
+{ 'struct': 'ChardevBbs',
+  'data': { '*dir': 'str',
+            '*net': 'bool',
+            '*ssh-keys': 'bool' },
+  'base': 'ChardevCommon' }
+
+##
 # @ChardevQemuVDAgent:
 #     Configuration info for QEMU vdagent implementation.
 #
@@ -517,6 +539,8 @@
 #
 # @ringbuf: memory ring buffer (since 1.6)
 #
+# @bbs: LEMU BBS, a command line for the guest (since 11.2)
+#
 # @memory: synonym for @ringbuf (since 1.5)
 #
 # Features:
@@ -548,6 +572,7 @@
             { 'name': 'dbus', 'if': 'CONFIG_DBUS_DISPLAY' },
             'vc',
             'ringbuf',
+            'bbs',
             { 'name': 'memory', 'features': [ 'deprecated' ] } ] }
 
 ##
@@ -695,6 +720,16 @@
   'data': { 'data': 'ChardevRingbuf' } }
 
 ##
+# @ChardevBbsWrapper:
+#
+# @data: Configuration info for the LEMU BBS
+#
+# Since: 11.2
+##
+{ 'struct': 'ChardevBbsWrapper',
+  'data': { 'data': 'ChardevBbs' } }
+
+##
 # @ChardevPtyWrapper:
 #
 # @data: Configuration info for pty chardevs
@@ -745,6 +780,7 @@
                       'if': 'CONFIG_DBUS_DISPLAY' },
             'vc': 'ChardevVCWrapper',
             'ringbuf': 'ChardevRingbufWrapper',
+            'bbs': 'ChardevBbsWrapper',
             'memory': 'ChardevRingbufWrapper' } }
 
 ##
