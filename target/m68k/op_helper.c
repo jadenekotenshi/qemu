@@ -19,6 +19,7 @@
  */
 #include "qemu/osdep.h"
 #include "qemu/log.h"
+#include "qemu/error-report.h"
 #include "qemu/cutils.h"
 #include "cpu.h"
 #include "exec/helper-proto.h"
@@ -378,7 +379,18 @@ static void m68k_interrupt_all(CPUM68KState *env, int is_hw)
     switch (cs->exception_index) {
     case EXCP_ACCESS:
         if (env->mmu.fault) {
-            cpu_abort(cs, "DOUBLE MMU FAULT\n");
+            /*
+             * A bus error while pushing the bus error frame: a real
+             * 68030/68040 halts until a reset.  Do the same, so that a
+             * crashing guest program does not end the whole emulator.
+             */
+            env->mmu.fault = false;
+            warn_report("m68k: double bus fault at 0x%08x, CPU halted "
+                        "until a reset", env->mmu.ar);
+            m68000_halt(cs, env->mmu.ar);
+            /* leave the execution loop now, not at the next fault */
+            cpu_interrupt(cs, CPU_INTERRUPT_HALT);
+            return;
         }
         if (m68k_feature(env, M68K_FEATURE_M68030)) {
             /*
