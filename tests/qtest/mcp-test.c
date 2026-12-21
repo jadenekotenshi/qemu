@@ -7658,6 +7658,53 @@ static void test_bridge_wait_telnet(void)
     }
 }
 
+/*
+ * A script that starts QEMU without exec: "run.sh &" gives the shell's
+ * PID, and the VM is its child. vm-wait must find the VM by that PID.
+ */
+static void test_bridge_wrapper_pid(void)
+{
+    char *argv[] = {
+        (char *)"/bin/sh", (char *)"-c",
+        (char *)"\"$0\" -machine none -display none -nodefaults"
+                " -name mcp-test-wrapper; :",
+        (char *)g_getenv("QTEST_QEMU_BINARY"), NULL
+    };
+    g_autoptr(GError) err = NULL;
+    g_autofree char *call = NULL;
+    g_autoptr(QDict) json = NULL;
+    GPid sh;
+    int64_t vm;
+    int status;
+    Bridge b;
+    QDict *ret;
+
+    g_assert(g_spawn_async(NULL, argv, NULL, G_SPAWN_DO_NOT_REAP_CHILD,
+                           NULL, NULL, &sh, &err));
+    g_assert_no_error(err);
+    bridge_start(&b);
+
+    call = g_strdup_printf("{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\":"
+                           " \"tools/call\", \"params\": {\"name\":"
+                           " \"vm-wait\", \"arguments\": {\"vm\": \"%d\","
+                           " \"timeout-ms\": 20000}}}", (int)sh);
+    ret = bridge_call(&b, call);
+    g_test_message("vm-wait: %s", bridge_text(ret, 0));
+    g_assert(!qdict_get_bool(ret, "isError"));
+    g_assert(strstr(bridge_text(ret, 0), "started by process"));
+    json = qobject_to(QDict, qobject_from_json(bridge_text(ret, 1),
+                                               &error_abort));
+    vm = qdict_get_int(json, "pid");
+    g_assert_cmpint(vm, !=, sh);
+    g_assert_cmpstr(qdict_get_str(json, "name"), ==, "mcp-test-wrapper");
+    qobject_unref(ret);
+
+    kill(vm, SIGTERM);
+    g_assert(waitpid(sh, &status, 0) == sh);
+    g_spawn_close_pid(sh);
+    bridge_stop(&b);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -7677,6 +7724,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/bridge/wait-telnet", test_bridge_wait_telnet);
     qtest_add_func("/mcp/bridge/wait-telnet-greet",
                    test_bridge_wait_telnet_greet);
+    qtest_add_func("/mcp/bridge/wrapper-pid", test_bridge_wrapper_pid);
 
     qtest_add_func("/mcp/keys", test_keys);
     qtest_add_func("/mcp/screen/change", test_screen_change);

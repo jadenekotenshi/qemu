@@ -67,7 +67,9 @@ static const char vm_wait_tool[] =
     "\"description\":\"Wait for a VM to start or end, or for a TCP port to"
     " answer, instead of a sleep or pgrep loop in a shell. until up: the"
     " VM runs and its tools answer (give the name from -name, or the"
-    " PID); then wait for the guest with wait-screen or serial-expect."
+    " PID; the PID that \\\"run.sh &\\\" gives works too when run.sh"
+    " starts QEMU without exec, and the result gives QEMU's own PID);"
+    " then wait for the guest with wait-screen or serial-expect."
     " With restarted, only a new process of that VM counts, so the call"
     " can begin before a restart. A VM started with -S waits before its"
     " first instruction: to catch a boot prompt that shows only for"
@@ -1166,6 +1168,73 @@ static void client_vm_list(QObject *id)
     client_tool_result(id, s->str, QOBJECT(json), false);
 }
 
+/* The parent of process @pid, or -1 */
+static int64_t pid_parent(int64_t pid)
+{
+#ifdef CONFIG_DARWIN
+    struct proc_bsdinfo bi;
+
+    if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bi, sizeof(bi)) ==
+        sizeof(bi)) {
+        return bi.pbi_ppid;
+    }
+#elif defined(CONFIG_LINUX)
+    g_autofree char *path = g_strdup_printf("/proc/%" PRId64 "/stat", pid);
+    g_autofree char *stat = NULL;
+    const char *p = NULL;
+    int64_t ppid;
+
+    /* "pid (name) S ppid ...": the parent follows the state */
+    if (g_file_get_contents(path, &stat, NULL, NULL)) {
+        p = strrchr(stat, ')');
+    }
+    if (p && p[1] == ' ' && p[2] && p[3] == ' ' &&
+        qemu_strtoi64(p + 4, NULL, 10, &ppid) == 0) {
+        return ppid;
+    }
+#endif
+    return -1;
+}
+
+/*
+ * The VMs of @list that @pid names: the one with that PID, or else those
+ * that process @pid started, up to three levels down, as a script does
+ * that runs QEMU without exec (the PID that "cmd &" gives is the shell's).
+ * Sets *@child when they are its children.
+ */
+static GPtrArray *vms_of_pid(GPtrArray *list, int64_t pid, bool *child)
+{
+    GPtrArray *found = g_ptr_array_new();
+    guint i;
+
+    *child = false;
+    for (i = 0; i < list->len; i++) {
+        Vm *vm = g_ptr_array_index(list, i);
+
+        if (vm->pid == pid) {
+            g_ptr_array_add(found, vm);
+        }
+    }
+    if (found->len || pid <= 1) {
+        return found;
+    }
+    for (i = 0; i < list->len; i++) {
+        Vm *vm = g_ptr_array_index(list, i);
+        int64_t p = vm->pid;
+        int up;
+
+        for (up = 0; up < 3 && p > 1; up++) {
+            p = pid_parent(p);
+            if (p == pid) {
+                g_ptr_array_add(found, vm);
+                break;
+            }
+        }
+    }
+    *child = found->len > 0;
+    return found;
+}
+
 static void vm_choice_error(QObject *id, GPtrArray *list, const char *why)
 {
     g_autoptr(GString) s = g_string_new(why);
@@ -1189,6 +1258,7 @@ static Vm *vm_choose(QObject *id, QObject *arg)
     const char *name = qs ? qstring_get_str(qs) : NULL;
     int64_t pid = -1;
     Vm *found = NULL;
+    bool child = false;
     guint i, n = 0;
 
     if (!arg) {
@@ -1221,22 +1291,33 @@ static Vm *vm_choose(QObject *id, QObject *arg)
         return NULL;
     }
 
-    for (i = 0; i < list->len; i++) {
-        Vm *vm = g_ptr_array_index(list, i);
+    if (pid >= 0) {
+        g_autoptr(GPtrArray) of = vms_of_pid(list, pid, &child);
 
-        if (pid >= 0 ? vm->pid == pid : !strcmp(vm->name, name)) {
-            found = vm;
-            n++;
+        n = of->len;
+        found = n ? g_ptr_array_index(of, 0) : NULL;
+    } else {
+        for (i = 0; i < list->len; i++) {
+            Vm *vm = g_ptr_array_index(list, i);
+
+            if (!strcmp(vm->name, name)) {
+                found = vm;
+                n++;
+            }
         }
     }
     if (n == 1) {
         return found;
     }
     {
-        g_autofree char *why = n
-            ? g_strdup_printf("several VMs are named '%s'; use the PID",
-                              name)
-            : pid >= 0 ? g_strdup_printf("no lemu VM has PID %" PRId64, pid)
+        g_autofree char *why = n && child
+            ? g_strdup_printf("process %" PRId64 " started several VMs;"
+                              " use the PID of one", pid)
+            : n ? g_strdup_printf("several VMs are named '%s'; use the PID",
+                                  name)
+            : pid >= 0 ? g_strdup_printf("no lemu VM has PID %" PRId64
+                                         ", and process %" PRId64 " started"
+                                         " none", pid, pid)
                        : g_strdup_printf("no lemu VM is named '%s'", name);
 
         vm_choice_error(id, list, why);
@@ -1453,18 +1534,30 @@ static bool wait_check_up(Wait *w)
     g_autoptr(GPtrArray) list = registry_scan();
     g_autofree char *text = NULL;
     Vm *found = NULL;
+    bool child = false;
     guint i, n = 0;
 
-    for (i = 0; i < list->len; i++) {
+    if (w->pid >= 0) {
+        g_autoptr(GPtrArray) of = vms_of_pid(list, w->pid, &child);
+
+        n = of->len;
+        found = n ? g_ptr_array_index(of, 0) : NULL;
+    }
+    for (i = 0; w->pid < 0 && i < list->len; i++) {
         Vm *vm = g_ptr_array_index(list, i);
 
         if (w->restarted && vm->pid == w->old_pid) {
             continue;           /* the process we wait to be replaced */
         }
-        if (w->pid >= 0 ? vm->pid == w->pid : !strcmp(vm->name, w->name)) {
+        if (!strcmp(vm->name, w->name)) {
             found = vm;
             n++;
         }
+    }
+    if (n > 1 && child) {
+        wait_error(w, "process %" PRId64 " started several VMs; use the PID"
+                   " of one", w->pid);
+        return true;
     }
     if (n > 1) {
         wait_error(w, "several VMs are named '%s'%s", w->name,
@@ -1495,6 +1588,11 @@ static bool wait_check_up(Wait *w)
                                " (it was pid %" PRId64 "): %s in %s",
                                found->name, wait_secs(w), found->pid,
                                w->old_pid, found->machine, found->cwd);
+    } else if (child) {
+        text = g_strdup_printf("VM %s (pid %d, started by process %" PRId64
+                               ": use pid %d) is up after %.1f s: %s in %s",
+                               found->name, found->pid, w->pid, found->pid,
+                               wait_secs(w), found->machine, found->cwd);
     } else {
         text = g_strdup_printf("VM %s (pid %d) is up after %.1f s: %s in %s",
                                found->name, found->pid, wait_secs(w),
@@ -1799,9 +1897,9 @@ static void wait_timeout(Wait *w)
                                    w->label, wait_secs(w));
         } else if (w->pid >= 0) {
             text = g_strdup_printf("process %" PRId64 " runs, but no lemu VM"
-                                   " with that PID came up in %.1f s; was it"
-                                   " started with -mcp off?", w->pid,
-                                   wait_secs(w));
+                                   " with that PID, or started by it, came"
+                                   " up in %.1f s; was QEMU started with"
+                                   " -mcp off?", w->pid, wait_secs(w));
         } else if (w->old_pid >= 0) {
             text = g_strdup_printf("no new process of VM '%s' came up in"
                                    " %.1f s; the old one (pid %" PRId64 ")"
@@ -1972,18 +2070,31 @@ static bool wait_vm_init(Wait *w, QObject *arg)
         g_autoptr(GPtrArray) list = registry_scan();
         g_autofree char *path = NULL;
         Vm *found = NULL;
+        bool child = false;
         guint i, n = 0;
 
-        for (i = 0; i < list->len; i++) {
+        if (pid >= 0) {
+            g_autoptr(GPtrArray) of = vms_of_pid(list, pid, &child);
+
+            n = of->len;
+            found = n ? g_ptr_array_index(of, 0) : NULL;
+        }
+        for (i = 0; pid < 0 && i < list->len; i++) {
             Vm *vm = g_ptr_array_index(list, i);
 
-            if (pid >= 0 ? vm->pid == pid : !strcmp(vm->name, name)) {
+            if (!strcmp(vm->name, name)) {
                 found = vm;
                 n++;
             }
         }
         if (n > 1) {
-            wait_error(w, "several VMs are named '%s'; use the PID", name);
+            if (child) {
+                wait_error(w, "process %" PRId64 " started several VMs; use"
+                           " the PID of one", pid);
+            } else {
+                wait_error(w, "several VMs are named '%s'; use the PID",
+                           name);
+            }
             return false;
         }
         if (!found && pid < 0) {
