@@ -1014,6 +1014,9 @@ QemuOptsList qemu_chardev_opts = {
             .name = "xonxoff",
             .type = QEMU_OPT_BOOL,
         },{
+            .name = "baud",
+            .type = QEMU_OPT_BOOL,
+        },{
             .name = "width",
             .type = QEMU_OPT_NUMBER,
         },{

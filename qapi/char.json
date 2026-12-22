@@ -461,6 +461,9 @@
 # @xonxoff: XON/XOFF flow control, not during XMODEM and YMODEM
 #     (default: false)
 #
+# @baud: send to the guest no faster than the speed it set on its
+#     serial port, like a real line (default: false)
+#
 # Since: 11.2
 ##
 { 'struct': 'ChardevBbs',
@@ -468,7 +471,8 @@
             '*net': 'bool',
             '*ssh-keys': 'bool',
             '*rtscts': 'bool',
-            '*xonxoff': 'bool' },
+            '*xonxoff': 'bool',
+            '*baud': 'bool' },
   'base': 'ChardevCommon' }
 
 ##

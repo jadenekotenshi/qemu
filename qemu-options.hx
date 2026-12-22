@@ -4220,7 +4220,7 @@ DEF("chardev", HAS_ARG, QEMU_OPTION_chardev,
     "         [,mux=on|off][,logfile=PATH][,logappend=on|off][,encoding=ENCODING]\n"
     "-chardev ringbuf,id=id[,size=size][,logfile=PATH][,logappend=on|off]\n"
     "-chardev bbs,id=id[,dir=PATH][,net=on|off][,ssh-keys=on|off]\n"
-    "         [,rtscts=on|off][,xonxoff=on|off]\n"
+    "         [,rtscts=on|off][,xonxoff=on|off][,baud=on|off]\n"
     "-chardev file,id=id,path=path[,input-path=input-file][,mux=on|off][,logfile=PATH][,logappend=on|off]\n"
     "-chardev pipe,id=id,path=path[,mux=on|off][,logfile=PATH][,logappend=on|off]\n"
 #ifdef _WIN32
@@ -4485,7 +4485,7 @@ The available backends are:
     Create a ring buffer with fixed size ``size``. size must be a power
     of two and defaults to ``64K``.
 
-``-chardev bbs,id=id[,dir=PATH][,net=on|off][,ssh-keys=on|off][,rtscts=on|off][,xonxoff=on|off]``
+``-chardev bbs,id=id[,dir=PATH][,net=on|off][,ssh-keys=on|off][,rtscts=on|off][,xonxoff=on|off][,baud=on|off]``
     The LEMU BBS: a command line for the guest's terminal program, with
     a ``lemu>`` prompt. From there the guest moves files to and from the
     host folder ``dir`` with ZMODEM (``sz``, ``rz``), YMODEM (``sb``,
@@ -4512,6 +4512,13 @@ The available backends are:
     ``xonxoff=on`` does the same with XOFF and XON in the data, but not
     during XMODEM and YMODEM; telnet and ssh then do not get Ctrl-S and
     Ctrl-Q. The ``flow`` command and ``AT&K`` change it for the session.
+
+    ``baud=on`` makes the BBS send no faster than the speed the guest
+    set on its serial port, like a real line: at 2400 baud, text comes
+    at 240 characters a second. Before the guest sets a speed, the BBS
+    uses 9600. What the guest sends is not slowed. By default the speed
+    does not matter: any speed works, and the BBS sends as fast as the
+    guest takes the bytes.
 
 ``-chardev file,id=id,path=path[,input-path=input-path]``
     Log all traffic received from the guest to a file.

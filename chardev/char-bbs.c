@@ -27,6 +27,10 @@
  * the prompt. The three characters are held back until it is clear
  * whether they are the escape or data.
  *
+ * With baud=on the BBS sends to the guest at the speed the guest set on
+ * its serial port (9600 until it sets one), so text comes like on a
+ * real line. What the guest sends is not slowed.
+ *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
@@ -44,6 +48,9 @@
 #define BBS_OUT_SIZE    8192
 #define BBS_IN_HIGH     (BBS_IN_SIZE * 3 / 4)   /* stop the guest here */
 #define BBS_IN_LOW      (BBS_IN_SIZE / 4)       /* and let it go here */
+
+/* Host timers fire late: the line may run this far behind the BBS */
+#define BBS_PACE_AHEAD  (2 * SCALE_MS)
 
 #define XON             0x11
 #define XOFF            0x13
@@ -85,6 +92,12 @@ typedef struct BbsChardev {
     int esc_held;               /* escape characters held back */
     bool esc_hit;               /* the escape came, after esc_left bytes */
     uint32_t esc_left;
+
+    /* baud=on: the line to the guest runs at the guest's speed */
+    bool pace;
+    int64_t char_ns;            /* one character on the line */
+    int64_t tx_line;            /* virtual ns: the line has sent all */
+    QEMUTimer *pace_timer;
 } BbsChardev;
 
 #define TYPE_CHARDEV_BBS "chardev-bbs"
@@ -221,6 +234,32 @@ static void bbs_esc_timer(void *opaque)
 
 /* Main loop side */
 
+/* How many of @n bytes the line takes now, with the lock held */
+static int bbs_pace(BbsChardev *d, int n)
+{
+    int64_t now, t;
+
+    if (!d->pace) {
+        return n;
+    }
+    now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    t = MAX(d->tx_line, now);
+    if (t > now + BBS_PACE_AHEAD) {
+        timer_mod(d->pace_timer, t - BBS_PACE_AHEAD);
+        return 0;
+    }
+    return MIN(n, (now + BBS_PACE_AHEAD - t) / d->char_ns + 1);
+}
+
+/* @n bytes went on the line, with the lock held */
+static void bbs_paced(BbsChardev *d, int n)
+{
+    if (d->pace) {
+        d->tx_line = MAX(d->tx_line, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)) +
+                     n * d->char_ns;
+    }
+}
+
 static void bbs_flush(BbsChardev *d)
 {
     Chardev *chr = CHARDEV(d);
@@ -238,11 +277,13 @@ static void bbs_flush(BbsChardev *d)
             buf[0] = d->ctl;
             d->ctl = 0;
             n = 1;
-        } else if (bbs_held(d)) {
+            bbs_paced(d, 1);
+        } else if (bbs_held(d) || !d->out.len) {
             n = 0;
         } else {
-            n = ring_pop(&d->out, buf, MIN(n, sizeof(buf)));
+            n = ring_pop(&d->out, buf, bbs_pace(d, MIN(n, sizeof(buf))));
             if (n) {
+                bbs_paced(d, n);
                 qemu_cond_broadcast(&d->cond);
             }
         }
@@ -343,7 +384,19 @@ static int bbs_chr_ioctl(Chardev *chr, int cmd, void *arg)
             qemu_bh_schedule(d->bh);
         }
         return 0;
-    case CHR_IOCTL_SERIAL_SET_PARAMS:
+    case CHR_IOCTL_SERIAL_SET_PARAMS: {
+        QEMUSerialSetParams *p = arg;
+        /* start bit, data, parity, stop bits */
+        int bits = 1 + p->data_bits + (p->parity != 'N') + p->stop_bits;
+
+        if (p->speed > 0) {
+            qemu_mutex_lock(&d->lock);
+            d->char_ns = NANOSECONDS_PER_SECOND * bits / p->speed;
+            qemu_mutex_unlock(&d->lock);
+            qemu_bh_schedule(d->bh);
+        }
+        return 0;
+    }
     case CHR_IOCTL_SERIAL_SET_BREAK:
         return 0;
     default:
@@ -542,6 +595,8 @@ static bool bbs_chr_open(Chardev *chr, ChardevBackend *backend, Error **errp)
         d->bbs.flow_opt |= BBS_FLOW_XONXOFF;
     }
     d->bbs.flow = d->flow = d->bbs.flow_opt;
+    d->pace = opts->has_baud && opts->baud;
+    d->char_ns = NANOSECONDS_PER_SECOND * 10 / 9600;    /* 9600 8N1 */
     d->bbs.ops = &bbs_chardev_ops;
     d->bbs.opaque = d;
 
@@ -554,6 +609,7 @@ static bool bbs_chr_open(Chardev *chr, ChardevBackend *backend, Error **errp)
     d->bh = qemu_bh_new(bbs_bh, d);
     d->esc_timer = timer_new_ms(QEMU_CLOCK_REALTIME, bbs_esc_timer, d);
     d->esc_char = -1;
+    d->pace_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, bbs_bh, d);
     qemu_thread_create(&d->thread, "bbs", bbs_thread, d,
                        QEMU_THREAD_JOINABLE);
     d->running = true;
@@ -573,6 +629,7 @@ static void bbs_finalize(Object *obj)
         qemu_thread_join(&d->thread);
         qemu_bh_delete(d->bh);
         timer_free(d->esc_timer);
+        timer_free(d->pace_timer);
         qemu_cond_destroy(&d->cond);
         qemu_mutex_destroy(&d->lock);
         g_free(d->in.buf);
@@ -605,6 +662,8 @@ static void bbs_chr_parse(QemuOpts *opts, ChardevBackend *backend,
     bbs->rtscts = qemu_opt_get_bool(opts, "rtscts", true);
     bbs->has_xonxoff = qemu_opt_get(opts, "xonxoff");
     bbs->xonxoff = qemu_opt_get_bool(opts, "xonxoff", false);
+    bbs->has_baud = qemu_opt_get(opts, "baud");
+    bbs->baud = qemu_opt_get_bool(opts, "baud", false);
 }
 
 static void bbs_class_init(ObjectClass *oc, const void *data)
