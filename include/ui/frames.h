@@ -50,7 +50,7 @@ typedef struct QemuFramesResult {
     int64_t elapsed_ms;
     int64_t changed_after_ms;   /* first counted change; -1 if none */
     int64_t stable_after_ms;    /* last counted change; -1 if none */
-    int changed_pixels;
+    int64_t changed_pixels;
     bool has_box;
     QemuFramesRect box;         /* union of the counted changes */
     int changes;                /* how many changes were counted */
