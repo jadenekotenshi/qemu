@@ -475,7 +475,7 @@ static int k_send_wait(Km *k, int type, const uint8_t *data, int len,
             k->msg = g_strndup((char *)k->dec, n);
             return K_ERROR;
         }
-        if (bbs_gone(t)) {
+        if (bbs_stop(t)) {
             return t;
         }
         if (t == 'N' || t == BBS_TIMEOUT || t == K_BAD) {
@@ -611,7 +611,7 @@ static int k_recv_files(Km *k, bool have_s)
         if (t == 'S') {
             break;
         }
-        if (bbs_gone(t)) {
+        if (bbs_stop(t)) {
             return t;
         }
         if (bbs_now_ms() - start > K_START_MS) {
@@ -627,7 +627,7 @@ static int k_recv_files(Km *k, bool have_s)
 
     for (;;) {
         t = k_recv(k, k->time * 1000 + 2000, false);
-        if (bbs_gone(t)) {
+        if (bbs_stop(t)) {
             break;
         }
         if (t == BBS_TIMEOUT || t == K_BAD) {
@@ -765,6 +765,12 @@ static void k_init(Km *k, Bbs *b)
 
 static void k_report(Km *k, const char *what, int r)
 {
+    if (r == BBS_ESCAPE) {
+        /* Tell the other Kermit */
+        k_error(k, "stopped");
+        g_free(k->msg);
+        k->msg = g_strdup("stopped");
+    }
     bbs_purge(k->b, 500);
     if (k->msg) {
         bbs_printf(k->b, "\nkermit: %s\n", k->msg);
@@ -859,7 +865,7 @@ void bbs_kermit_server(Bbs *b)
         k_defaults(&k);
         k.seq = 0;
         t = k_recv(&k, -1, true);
-        if (t == K_INTR || bbs_gone(t)) {
+        if (t == K_INTR || bbs_stop(t)) {
             r = t;
             break;
         }
@@ -953,14 +959,14 @@ void bbs_kermit_server(Bbs *b)
             k_error(&k, "not supported");
             break;
         }
-        if (bbs_gone(r)) {
+        if (bbs_stop(r)) {
             break;
         }
         g_clear_pointer(&k.msg, g_free);
         r = 0;
     }
 done:
-    k_report(&k, "moved", k.files ? 0 : -1000);
+    k_report(&k, "moved", r == BBS_ESCAPE ? r : k.files ? 0 : -1000);
     if (bye) {
         bbs_puts(b, "Bye.\n");
         b->greeted = false;

@@ -4494,6 +4494,13 @@ The available backends are:
     the commands. A terminal program can also dial a telnet host with
     ``ATDT host:port``, like with a modem. Lowering DTR hangs up.
 
+    Like a Hayes modem, ``+++`` with a second of quiet before and after
+    stops the command that runs (a transfer is cancelled) and answers
+    ``OK``. After telnet or ssh the connection stays: ``ATO`` goes back
+    to it, ``ATH`` hangs up. ``ATS2`` and ``ATS12`` set the character
+    and the quiet time. The prompt also takes ``ATE``, ``ATV``, ``ATQ``,
+    ``ATZ`` and the other commands of init strings.
+
     Without ``dir`` there are no file transfers. ``net=off`` turns off
     telnet and ssh. ``ssh-keys=on`` lets ssh log in with the host
     user's keys and ssh agent, and use their ssh configuration and

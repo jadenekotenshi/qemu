@@ -18,6 +18,16 @@ int64_t bbs_now_ms(void)
     return g_get_monotonic_time() / 1000;
 }
 
+/* A read gave @r: a hangup stays, and +++ stays until the prompt */
+static void bbs_note(Bbs *b, int r)
+{
+    if (r == BBS_ESCAPE) {
+        b->escaped = true;
+    } else if (r < 0 && r != BBS_TIMEOUT) {
+        b->dead = r;
+    }
+}
+
 int bbs_getc(Bbs *b, int ms)
 {
     int n;
@@ -31,11 +41,12 @@ int bbs_getc(Bbs *b, int ms)
     if (b->dead) {
         return b->dead;
     }
+    if (b->escaped) {
+        return BBS_ESCAPE;
+    }
     n = b->ops->read(b->opaque, b->ibuf, sizeof(b->ibuf), ms);
     if (n < 0) {
-        if (n != BBS_TIMEOUT) {
-            b->dead = n;
-        }
+        bbs_note(b, n);
         return n;
     }
     b->ipos = 1;
@@ -63,10 +74,11 @@ int bbs_read(Bbs *b, uint8_t *buf, int len, int ms)
     if (b->dead) {
         return b->dead;
     }
-    n = b->ops->read(b->opaque, buf, len, ms);
-    if (n < 0 && n != BBS_TIMEOUT) {
-        b->dead = n;
+    if (b->escaped) {
+        return BBS_ESCAPE;
     }
+    n = b->ops->read(b->opaque, buf, len, ms);
+    bbs_note(b, n);
     return n;
 }
 
@@ -147,6 +159,58 @@ static void bbs_set_flow(Bbs *b, int flow)
 {
     b->flow = flow;
     b->ops->flow(b->opaque, flow);
+}
+
+/* Hayes */
+
+/* OK, CONNECT and so on, as V and Q say */
+void bbs_result(Bbs *b, int code)
+{
+    static const char *const words[] = {
+        [BBS_OK] = "OK",
+        [BBS_CONNECT] = "CONNECT",
+        [2] = "RING",
+        [BBS_NO_CARRIER] = "NO CARRIER",
+        [BBS_ERROR] = "ERROR",
+    };
+
+    if (b->quiet) {
+        return;
+    }
+    if (b->verbose) {
+        bbs_printf(b, "%s\n", words[code]);
+    } else {
+        bbs_printf(b, "%d\r", code);
+    }
+}
+
+/* ATZ, AT&F and a hangup */
+static void bbs_modem_reset(Bbs *b)
+{
+    static const uint8_t sreg[] = {
+        0, 0, 43, 13, 10, 8, 2, 50, 2, 6, 14, 95, 50,
+    };
+
+    b->echo = b->verbose = true;
+    b->quiet = false;
+    memset(b->sreg, 0, sizeof(b->sreg));
+    memcpy(b->sreg, sreg, sizeof(sreg));
+    bbs_set_flow(b, b->flow_opt);
+}
+
+/*
+ * At the prompt the guest is in command mode. While a command runs, +++
+ * stops it: S2 is the character (above 127: none), S12 the quiet before
+ * and after in 1/50 s (0: none).
+ */
+static void bbs_command_mode(Bbs *b, bool cmd)
+{
+    if (cmd || b->sreg[2] > 127 || !b->sreg[12]) {
+        b->ops->escape(b->opaque, -1, 0);
+    } else {
+        b->ops->escape(b->opaque, b->sreg[2], b->sreg[12] * 20);
+    }
+    b->escaped = false;
 }
 
 /* Checks: CRC-16/XMODEM and the CRC-32 of ZMODEM, without the inversions */
@@ -802,11 +866,16 @@ static void bbs_cmd_cat(Bbs *b, int argc, char **argv)
                     c = bbs_getc(b, -1);
                 } while (c >= 0 && c != 0x11 && c != 0x03);
             }
-            if (c == 0x03 || b->dead) {
+            if (c == 0x03 || b->dead || b->escaped) {
                 break;
             }
         }
         fclose(f);
+        if (b->escaped) {
+            /* +++: the rest of the file too */
+            bbs_drop_output(b);
+            break;
+        }
         if (!cr) {
             bbs_write(b, "\r\n", 2);
         }
@@ -986,6 +1055,7 @@ static void bbs_cmd_flow(Bbs *b, int argc, char **argv)
 
 static void bbs_cmd_bye(Bbs *b, int argc, char **argv)
 {
+    bbs_link_close(b);
     bbs_puts(b, "Bye.\n");
     b->greeted = false;
     b->prompt = false;
@@ -1028,27 +1098,34 @@ static void bbs_cmd_help(Bbs *b, int argc, char **argv)
         bbs_printf(b, "  %-32s %s\n", use, c->help);
     }
     bbs_puts(b, "  ATDT HOST[:PORT]                 dial a telnet host, like a modem\n"
-                "Ctrl-] leaves telnet and ssh (not with -E). Dropping DTR hangs up.\n");
+                "Ctrl-] leaves telnet and ssh (not with -E). +++ with a second of\n"
+                "quiet before and after stops any command; after telnet or ssh,\n"
+                "ATO goes back and ATH hangs up. Dropping DTR hangs up.\n");
 }
 
 /*
- * Hayes commands, so that terminal programs can dial: ATZ and the like
- * answer OK, ATD HOST[:PORT] dials a telnet host, ATD alone (or ATD
- * LEMU) gives this command line. Flow control: AT&K0 none, &K3 RTS/CTS,
- * &K4 XON/XOFF, &K6 both; \Q0, \Q1 and \Q3 the same. ATZ and AT&F set
- * it back, AT&V shows it.
+ * Hayes commands, so that terminal programs can dial and hang up. ATD
+ * HOST[:PORT] dials a telnet host, ATD alone (or ATD LEMU) gives this
+ * command line. +++ while a command runs comes back here with OK: ATO
+ * goes back to telnet or ssh, ATH hangs up. E, V, Q, Sn=v and Sn? work
+ * as on a modem; S2 and S12 set the escape. Flow control: AT&K0 none,
+ * &K3 RTS/CTS, &K4 XON/XOFF, &K6 both; \Q0, \Q1 and \Q3 the same; AT&V
+ * shows it. ATZ and AT&F set all back, ATZ hangs up too. The other
+ * commands of init strings answer OK and do nothing.
  */
 static void bbs_at(Bbs *b, const char *cmd)
 {
     const char *p = cmd, *d = NULL;
     g_autofree char *host = NULL;
-    bool info = false, show = false;
     char *port;
 
     while (*p) {
         char pre = 0, c = g_ascii_toupper(*p++);
         int num = 0;
 
+        if (c == ' ') {
+            continue;
+        }
         if (c == '&' || c == '\\' || c == '%') {
             pre = c;
             c = g_ascii_toupper(*p);
@@ -1064,30 +1141,39 @@ static void bbs_at(Bbs *b, const char *cmd)
         } else if (c == 'D') {
             d = p;
             break;
-        } else if (c == 'S') {
-            /* S7=45, S0? */
-            while (g_ascii_isdigit(*p)) {
-                p++;
-            }
-            if (*p == '?') {
-                p++;
-            } else if (*p == '=') {
-                p++;
-                while (g_ascii_isdigit(*p)) {
-                    p++;
-                }
-            }
-            continue;
         }
         while (g_ascii_isdigit(*p)) {
             num = num * 10 + (*p++ - '0');
         }
-        if ((!pre && c == 'Z') || (pre == '&' && c == 'F')) {
-            bbs_set_flow(b, b->flow_opt);
-        } else if (!pre && c == 'I') {
-            info = num == 0;
+        if (!pre && c == 'S') {
+            /* S7=45, S7? */
+            if (*p == '?') {
+                p++;
+                bbs_printf(b, "%03d\n", num < sizeof(b->sreg) ?
+                           b->sreg[num] : 0);
+            } else if (*p == '=') {
+                int v = 0;
+
+                p++;
+                while (g_ascii_isdigit(*p)) {
+                    v = v * 10 + (*p++ - '0');
+                }
+                if (v > 255) {
+                    bbs_result(b, BBS_ERROR);
+                    return;
+                }
+                if (num < sizeof(b->sreg)) {
+                    b->sreg[num] = v;
+                }
+            }
+            continue;
+        }
+        if (pre == '&' && c == 'F') {
+            bbs_modem_reset(b);
         } else if (pre == '&' && c == 'V') {
-            show = true;
+            bbs_printf(b, "E%d Q%d V%d S02:%03d S12:%03d\n", b->echo,
+                       b->quiet, b->verbose, b->sreg[2], b->sreg[12]);
+            bbs_show_flow(b);
         } else if ((pre == '&' && c == 'K') || (pre == '\\' && c == 'Q')) {
             static const int8_t k[] = {
                 0, -1, -1, BBS_FLOW_RTSCTS, BBS_FLOW_XONXOFF,
@@ -1104,20 +1190,36 @@ static void bbs_at(Bbs *b, const char *cmd)
                 f = q[num];
             }
             if (f < 0) {
-                bbs_puts(b, "ERROR\n");
+                bbs_result(b, BBS_ERROR);
                 return;
             }
             bbs_set_flow(b, f);
+        } else if (pre) {
+            /* &C1, &D2, &W, \N3, %C0...: nothing to do */
+        } else if (c == 'Z') {
+            bbs_link_close(b);
+            bbs_modem_reset(b);
+        } else if (c == 'E') {
+            b->echo = num;
+        } else if (c == 'V') {
+            b->verbose = num;
+        } else if (c == 'Q') {
+            b->quiet = num == 1;
+        } else if (c == 'H' && !num) {
+            bbs_link_close(b);
+        } else if (c == 'I') {
+            bbs_puts(b, "LEMU BBS\n");
+        } else if (c == 'O') {
+            bbs_link_resume(b);
+            return;
+        } else if (c == 'A') {
+            /* Nobody calls in */
+            bbs_result(b, BBS_NO_CARRIER);
+            return;
         }
     }
     if (!d) {
-        if (info) {
-            bbs_puts(b, "LEMU BBS\n");
-        }
-        if (show) {
-            bbs_show_flow(b);
-        }
-        bbs_puts(b, "OK\n");
+        bbs_result(b, BBS_OK);
         return;
     }
     while (*d == 'T' || *d == 't' || *d == 'P' || *d == 'p' ||
@@ -1127,12 +1229,13 @@ static void bbs_at(Bbs *b, const char *cmd)
     host = g_strstrip(g_strdup(d));
     if (!host[0] || !g_ascii_strcasecmp(host, "lemu") ||
         !g_ascii_strcasecmp(host, "bbs")) {
-        bbs_puts(b, "CONNECT\n");
+        bbs_link_close(b);
+        bbs_result(b, BBS_CONNECT);
         bbs_greet(b);
         return;
     }
     if (!b->net) {
-        bbs_puts(b, "NO CARRIER\n");
+        bbs_result(b, BBS_NO_CARRIER);
         return;
     }
     port = strrchr(host, ':');
@@ -1194,11 +1297,15 @@ void bbs_main(Bbs *b)
     char line[BBS_LINE_MAX];
 
     b->cwd = g_strdup("");
+    bbs_modem_reset(b);
+    bbs_command_mode(b, true);
     for (;;) {
+        bool escaped;
         int n;
 
         if (b->dead) {
             if (b->dead == BBS_QUIT) {
+                bbs_link_close(b);
                 return;
             }
             /* The guest hung up: the next call starts afresh */
@@ -1208,13 +1315,15 @@ void bbs_main(Bbs *b)
             b->greeted = b->prompt = b->last_cr = false;
             g_free(b->cwd);
             b->cwd = g_strdup("");
-            bbs_set_flow(b, b->flow_opt);
+            bbs_link_close(b);
+            bbs_modem_reset(b);
         }
         if (b->prompt) {
             bbs_puts(b, "lemu> ");
         }
         b->prompt = true;
-        n = bbs_readline(b, line, sizeof(line), true);
+        n = bbs_readline(b, line, sizeof(line), b->echo);
+        bbs_command_mode(b, false);
         switch (n) {
         case BBS_AUTO_ZMODEM:
             bbs_zmodem_recv(b);
@@ -1229,6 +1338,14 @@ void bbs_main(Bbs *b)
                 bbs_execute(b, line);
             }
             break;
+        }
+        escaped = b->escaped;
+        bbs_command_mode(b, true);
+        if (escaped && !b->dead) {
+            /* +++ stopped it: back in command mode, like a modem */
+            bbs_purge(b, 200);
+            bbs_puts(b, "\n");
+            bbs_result(b, BBS_OK);
         }
     }
 }

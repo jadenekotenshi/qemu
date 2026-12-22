@@ -452,6 +452,8 @@ static const char *z_err(int r)
         return "cancelled";
     case BBS_TIMEOUT:
         return "no answer";
+    case BBS_ESCAPE:
+        return "stopped";
     default:
         return "too many errors";
     }
@@ -533,7 +535,7 @@ static int z_recv_file(Zm *z, uint8_t *buf, int len, int64_t *total,
             /* fall through */
         case Z_BAD:
         case BBS_TIMEOUT:
-            if (t == Z_CANCEL || bbs_gone(t)) {
+            if (t == Z_CANCEL || bbs_stop(t)) {
                 goto fail_t;
             }
             if (++errors > Z_RETRIES) {
@@ -609,7 +611,7 @@ void bbs_zmodem_recv(Bbs *b)
         case ZFILE:
             t = z_subpacket(&z, buf, Z_MAXDATA, &n);
             if (t < 0) {
-                if (bbs_gone(t) || t == Z_CANCEL) {
+                if (bbs_stop(t) || t == Z_CANCEL) {
                     r = t;
                     goto out;
                 }
@@ -647,7 +649,7 @@ void bbs_zmodem_recv(Bbs *b)
             r = t;
             goto out;
         default:
-            if (bbs_gone(t)) {
+            if (bbs_stop(t)) {
                 r = t;
                 goto out;
             }
@@ -661,6 +663,9 @@ void bbs_zmodem_recv(Bbs *b)
         }
     }
 out:
+    if (r == BBS_ESCAPE) {
+        z_cancel(&z);
+    }
     bbs_purge(b, 500);
     if (err) {
         bbs_printf(b, "\nrz: %s\n", err);
@@ -696,7 +701,7 @@ static int z_get_rinit(Zm *z, int ms)
         case ZFIN:
             return Z_CANCEL;
         default:
-            if (bbs_gone(t)) {
+            if (bbs_stop(t)) {
                 return t;
             }
             if (bbs_now_ms() > end) {
@@ -835,7 +840,7 @@ data:
                 return 1;
             }
             if (t == Z_CANCEL || t == ZABORT || t == ZFIN ||
-                bbs_gone(t)) {
+                bbs_stop(t)) {
                 fclose(f);
                 return t < 0 ? t : Z_CANCEL;
             }
@@ -861,7 +866,7 @@ data:
                 return 1;
             }
             if (t == Z_CANCEL || t == ZABORT || t == ZFIN ||
-                bbs_gone(t)) {
+                bbs_stop(t)) {
                 fclose(f);
                 return t < 0 ? t : Z_CANCEL;
             }
@@ -905,7 +910,7 @@ void bbs_zmodem_send(Bbs *b, GPtrArray *files)
                 bbs_write(b, "OO", 2);
                 break;
             }
-            if (bbs_gone(t) || t == Z_CANCEL) {
+            if (bbs_stop(t) || t == Z_CANCEL) {
                 break;
             }
             if (t == BBS_TIMEOUT || t == Z_BAD) {

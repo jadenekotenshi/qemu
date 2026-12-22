@@ -22,11 +22,17 @@
  * for its input queue. Not during XMODEM and YMODEM: their data holds
  * these bytes.
  *
+ * The modem escape: while a command runs, +++ with a second of quiet
+ * before and after (S2 and S12) stops it, or leaves telnet and ssh for
+ * the prompt. The three characters are held back until it is clear
+ * whether they are the escape or data.
+ *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
 #include "qemu/osdep.h"
 #include "qemu/main-loop.h"
+#include "qemu/timer.h"
 #include "qemu/thread.h"
 #include "qemu/option.h"
 #include "qapi/error.h"
@@ -70,6 +76,15 @@ typedef struct BbsChardev {
     bool in_full;               /* the input queue is past BBS_IN_HIGH */
     bool xoff_sent;             /* so we sent XOFF to the guest */
     uint8_t ctl;                /* XON or XOFF to send first, or 0 */
+
+    /* The modem escape */
+    QEMUTimer *esc_timer;       /* the quiet after the third character */
+    int esc_char;               /* -1: off */
+    int esc_guard;              /* the quiet it needs, in ms */
+    int64_t esc_last;           /* when the guest's last byte came */
+    int esc_held;               /* escape characters held back */
+    bool esc_hit;               /* the escape came, after esc_left bytes */
+    uint32_t esc_left;
 } BbsChardev;
 
 #define TYPE_CHARDEV_BBS "chardev-bbs"
@@ -149,6 +164,61 @@ static void bbs_flow_reset(BbsChardev *d)
     d->ctl = 0;
 }
 
+/* The modem escape, with the lock held */
+
+/* Not the escape after all: the held characters are data */
+static void bbs_esc_release(BbsChardev *d)
+{
+    for (; d->esc_held; d->esc_held--) {
+        uint8_t c = d->esc_char;
+
+        ring_push(&d->in, &c, 1);
+    }
+}
+
+static void bbs_esc_reset(BbsChardev *d)
+{
+    d->esc_held = 0;
+    d->esc_hit = false;
+    d->esc_left = 0;
+}
+
+/* A byte from the guest, at @now */
+static void bbs_in_put(BbsChardev *d, uint8_t c, int64_t now)
+{
+    int64_t quiet = now - d->esc_last;
+
+    d->esc_last = now;
+    if (d->esc_char >= 0) {
+        if (c == d->esc_char && !d->esc_hit &&
+            (d->esc_held ? d->esc_held < 3 && quiet < d->esc_guard
+                         : quiet >= d->esc_guard)) {
+            d->esc_held++;
+            timer_mod(d->esc_timer, now + d->esc_guard);
+            return;
+        }
+        bbs_esc_release(d);
+    }
+    ring_push(&d->in, &c, 1);
+}
+
+/* The quiet after the last held character */
+static void bbs_esc_timer(void *opaque)
+{
+    BbsChardev *d = opaque;
+
+    qemu_mutex_lock(&d->lock);
+    if (d->esc_held == 3) {
+        d->esc_held = 0;
+        d->esc_hit = true;
+        d->esc_left = d->in.len;
+    } else {
+        bbs_esc_release(d);
+    }
+    qemu_cond_broadcast(&d->cond);
+    qemu_mutex_unlock(&d->lock);
+}
+
 /* Main loop side */
 
 static void bbs_flush(BbsChardev *d)
@@ -206,31 +276,22 @@ static void bbs_chr_accept_input(Chardev *chr)
 static int bbs_chr_write(Chardev *chr, const uint8_t *buf, int len)
 {
     BbsChardev *d = BBS_CHARDEV(chr);
-    bool kick;
+    int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
+    bool was, kick;
 
     qemu_mutex_lock(&d->lock);
-    if (d->flow & BBS_FLOW_XONXOFF) {
-        bool was = d->xoff;
-
-        for (int i = 0; i < len; i++) {
-            /* Not 0x91 and 0x93: they are in UTF-8 text */
-            switch (buf[i]) {
-            case XOFF:
-                d->xoff = true;
-                break;
-            case XON:
-                d->xoff = false;
-                break;
-            default:
-                ring_push(&d->in, buf + i, 1);
-                break;
-            }
+    was = d->xoff;
+    for (int i = 0; i < len; i++) {
+        /* Not 0x91 and 0x93: they are in UTF-8 text */
+        if (buf[i] == XOFF && (d->flow & BBS_FLOW_XONXOFF)) {
+            d->xoff = true;
+        } else if (buf[i] == XON && (d->flow & BBS_FLOW_XONXOFF)) {
+            d->xoff = false;
+        } else {
+            bbs_in_put(d, buf[i], now);
         }
-        kick = was && !d->xoff;
-    } else {
-        ring_push(&d->in, buf, len);
-        kick = false;
     }
+    kick = was && !d->xoff;
     kick |= bbs_in_check(d);
     qemu_cond_broadcast(&d->cond);
     qemu_mutex_unlock(&d->lock);
@@ -268,6 +329,7 @@ static int bbs_chr_ioctl(Chardev *chr, int cmd, void *arg)
             ring_clear(&d->in);
             ring_clear(&d->out);
             bbs_flow_reset(d);
+            bbs_esc_reset(d);
             d->rts_seen = false;
             qemu_cond_broadcast(&d->cond);
         }
@@ -307,8 +369,18 @@ static int bbs_io_read(void *opaque, uint8_t *buf, int len, int ms)
             r = BBS_HANGUP;
             break;
         }
+        if (d->esc_hit && !d->esc_left) {
+            /* After the bytes that came before it */
+            d->esc_hit = false;
+            r = BBS_ESCAPE;
+            break;
+        }
         if (d->in.len) {
-            r = ring_pop(&d->in, buf, len);
+            r = ring_pop(&d->in, buf, d->esc_hit ? MIN(len, d->esc_left)
+                                                 : len);
+            if (d->esc_hit) {
+                d->esc_left -= r;
+            }
             if (bbs_in_check(d)) {
                 qemu_bh_schedule(d->bh);
             }
@@ -380,6 +452,24 @@ static void bbs_io_reset(void *opaque)
     qemu_mutex_lock(&d->lock);
     d->hangup = false;
     ring_clear(&d->in);
+    bbs_esc_reset(d);
+    qemu_mutex_unlock(&d->lock);
+}
+
+static void bbs_io_escape(void *opaque, int c, int guard_ms)
+{
+    BbsChardev *d = opaque;
+
+    qemu_mutex_lock(&d->lock);
+    if (c != d->esc_char || guard_ms != d->esc_guard) {
+        /* What is held back is data, the escape that came is old */
+        bbs_esc_release(d);
+        d->esc_hit = false;
+        d->esc_left = 0;
+        d->esc_char = c;
+        d->esc_guard = guard_ms;
+    }
+    qemu_cond_broadcast(&d->cond);
     qemu_mutex_unlock(&d->lock);
 }
 
@@ -410,6 +500,7 @@ static const BbsOps bbs_chardev_ops = {
     .drop_output = bbs_io_drop_output,
     .reset = bbs_io_reset,
     .flow = bbs_io_flow,
+    .escape = bbs_io_escape,
 };
 
 static void *bbs_thread(void *opaque)
@@ -461,6 +552,8 @@ static bool bbs_chr_open(Chardev *chr, ChardevBackend *backend, Error **errp)
     d->out.size = BBS_OUT_SIZE;
     d->out.buf = g_malloc(BBS_OUT_SIZE);
     d->bh = qemu_bh_new(bbs_bh, d);
+    d->esc_timer = timer_new_ms(QEMU_CLOCK_REALTIME, bbs_esc_timer, d);
+    d->esc_char = -1;
     qemu_thread_create(&d->thread, "bbs", bbs_thread, d,
                        QEMU_THREAD_JOINABLE);
     d->running = true;
@@ -479,6 +572,7 @@ static void bbs_finalize(Object *obj)
         qemu_mutex_unlock(&d->lock);
         qemu_thread_join(&d->thread);
         qemu_bh_delete(d->bh);
+        timer_free(d->esc_timer);
         qemu_cond_destroy(&d->cond);
         qemu_mutex_destroy(&d->lock);
         g_free(d->in.buf);

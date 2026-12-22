@@ -103,7 +103,7 @@ static int bbs_connect(Bbs *b, const char *host, const char *port)
                     break;
                 }
                 c = bbs_getc(b, 0);
-                if (c == 0x03 || bbs_gone(c)) {
+                if (c == 0x03 || bbs_stop(c)) {
                     err = EINTR;
                     break;
                 }
@@ -151,6 +151,20 @@ typedef struct Tn {
     bool him[256];              /* options on at the server */
     bool cr;
 } Tn;
+
+/* A telnet or ssh connection; +++ keeps it open for ATO */
+struct BbsLink {
+    char *host;
+    bool escape;                /* Ctrl-] leaves */
+    bool dialed;                /* from ATD: talks like a modem */
+    Tn tn;                      /* telnet, if tn.fd >= 0 */
+#ifdef CONFIG_LIBSSH
+    ssh_session s;              /* or ssh */
+    ssh_channel ch;
+#endif
+};
+
+static void bbs_link_run(Bbs *b);
 
 static void tn_send(Tn *t, const uint8_t *buf, int len)
 {
@@ -281,19 +295,16 @@ static int tn_input(Tn *t, const uint8_t *in, int n, uint8_t *out)
 
 /*
  * Move bytes both ways until the server or the guest ends it. Returns
- * 0 when the server closed, 1 when the guest left (Ctrl-] or +++), or a
- * hangup.
+ * 0 when the server closed, 1 when the guest left with Ctrl-],
+ * BBS_ESCAPE for +++, or a hangup.
  */
-static int tn_relay(Tn *t, bool escape, bool dialed)
+static int tn_relay(Tn *t, bool escape)
 {
     g_autofree uint8_t *buf = g_malloc(4096);
     g_autofree uint8_t *out = g_malloc(8192 + 8);
-    int64_t last_in = bbs_now_ms(), plus_at = 0;
-    int plus = 0;
 
     for (;;) {
         int r = bbs_sock_wait(t->fd, false, 10);
-        int64_t now;
         int n, o;
 
         if (r > 0) {
@@ -316,11 +327,6 @@ static int tn_relay(Tn *t, bool escape, bool dialed)
             return 0;
         }
 
-        now = bbs_now_ms();
-        if (plus == 3 && now - plus_at >= 1000) {
-            /* +++ and a second of quiet: the modem's escape */
-            return 1;
-        }
         n = bbs_read(t->b, buf, 4096, 0);
         if (n == BBS_TIMEOUT) {
             continue;
@@ -336,17 +342,6 @@ static int tn_relay(Tn *t, bool escape, bool dialed)
                 bbs_sock_send(t->fd, out, o);
                 return 1;
             }
-            if (dialed && c == '+' && plus < 3 &&
-                (plus || now - last_in >= 1000)) {
-                plus++;
-                plus_at = now;
-                continue;
-            }
-            while (plus) {
-                out[o++] = '+';
-                plus--;
-            }
-            last_in = now;
             if (c == IAC) {
                 out[o++] = IAC;
                 out[o++] = IAC;
@@ -372,37 +367,37 @@ static int tn_relay(Tn *t, bool escape, bool dialed)
 bool bbs_telnet(Bbs *b, const char *host, const char *port, bool escape,
                 bool dialed)
 {
-    Tn t = { .b = b };
-    int r;
+    BbsLink *l;
+    int fd;
 
+    /* A new call hangs up the one kept after +++ */
+    bbs_link_close(b);
     if (!dialed) {
         bbs_printf(b, "Trying %s...\n", host);
     }
-    t.fd = bbs_connect(b, host, port);
-    if (t.fd < 0) {
-        if (dialed) {
-            bbs_puts(b, "NO CARRIER\n");
+    fd = bbs_connect(b, host, port);
+    if (fd < 0) {
+        if (dialed && !b->dead) {
+            bbs_result(b, BBS_NO_CARRIER);
         }
         return false;
     }
     if (dialed) {
-        bbs_puts(b, "CONNECT\n");
+        bbs_result(b, BBS_CONNECT);
     } else {
         bbs_printf(b, "Connected to %s.\n", host);
         if (escape) {
             bbs_puts(b, "Escape character is '^]'.\n");
         }
     }
-    r = tn_relay(&t, escape, dialed);
-    close(t.fd);
-    if (r == BBS_HANGUP || r == BBS_QUIT) {
-        return true;
-    }
-    if (dialed) {
-        bbs_puts(b, r == 1 ? "\nOK\n" : "\nNO CARRIER\n");
-    } else {
-        bbs_puts(b, "\nConnection closed.\n");
-    }
+    l = g_new0(BbsLink, 1);
+    l->host = g_strdup(host);
+    l->escape = escape;
+    l->dialed = dialed;
+    l->tn.b = b;
+    l->tn.fd = fd;
+    b->link = l;
+    bbs_link_run(b);
     return true;
 }
 
@@ -496,7 +491,8 @@ static bool ssh_check_host(Bbs *b, ssh_session s, const char *host)
     return true;
 }
 
-static void ssh_relay(Bbs *b, ssh_channel ch, bool escape)
+/* Like tn_relay: 0 closed, 1 Ctrl-], BBS_ESCAPE or a hangup */
+static int ssh_relay(Bbs *b, ssh_channel ch, bool escape)
 {
     g_autofree uint8_t *buf = g_malloc(4096);
 
@@ -504,35 +500,35 @@ static void ssh_relay(Bbs *b, ssh_channel ch, bool escape)
         int n = ssh_channel_read_timeout(ch, buf, 4096, 0, 10);
 
         if (n == SSH_ERROR) {
-            return;
+            return 0;
         }
         if (n > 0 && !bbs_write(b, buf, n)) {
-            return;
+            return b->dead;
         }
         n = ssh_channel_read_nonblocking(ch, buf, 4096, 1);
         if (n > 0 && !bbs_write(b, buf, n)) {
-            return;
+            return b->dead;
         }
         if (ssh_channel_is_eof(ch) || ssh_channel_is_closed(ch)) {
-            return;
+            return 0;
         }
         n = bbs_read(b, buf, 4096, 0);
         if (n == BBS_TIMEOUT) {
             continue;
         }
         if (n < 0) {
-            return;
+            return n;
         }
         if (escape) {
             uint8_t *e = memchr(buf, ESCAPE_CHAR, n);
 
             if (e) {
                 ssh_channel_write(ch, buf, e - buf);
-                return;
+                return 1;
             }
         }
         if (ssh_channel_write(ch, buf, n) == SSH_ERROR) {
-            return;
+            return 0;
         }
     }
 }
@@ -545,11 +541,13 @@ void bbs_ssh(Bbs *b, int argc, char **argv)
     const char *port = "22";
     bool escape = true;
     ssh_session s;
+    BbsLink *l;
     ssh_channel ch = NULL;
     long timeout = 15;
     int iport, rc;
     char line[BBS_LINE_MAX];
 
+    bbs_link_close(b);
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-E")) {
             escape = false;
@@ -634,7 +632,7 @@ void bbs_ssh(Bbs *b, int argc, char **argv)
         } else {
             break;
         }
-        if (rc == SSH_AUTH_ERROR || b->dead) {
+        if (rc == SSH_AUTH_ERROR || b->dead || b->escaped) {
             break;
         }
         if (rc != SSH_AUTH_SUCCESS) {
@@ -642,7 +640,7 @@ void bbs_ssh(Bbs *b, int argc, char **argv)
         }
     }
     if (rc != SSH_AUTH_SUCCESS) {
-        if (!b->dead) {
+        if (!b->dead && !b->escaped) {
             bbs_puts(b, b->ssh_keys ? "ssh: permission denied\n" :
                      "ssh: permission denied (keys need ssh-keys=on)\n");
         }
@@ -659,10 +657,15 @@ void bbs_ssh(Bbs *b, int argc, char **argv)
     if (escape) {
         bbs_puts(b, "Escape character is '^]'.\n");
     }
-    ssh_relay(b, ch, escape);
-    if (!b->dead) {
-        bbs_printf(b, "\nConnection to %s closed.\n", host);
-    }
+    l = g_new0(BbsLink, 1);
+    l->host = g_strdup(host);
+    l->escape = escape;
+    l->tn.fd = -1;
+    l->s = s;
+    l->ch = ch;
+    b->link = l;
+    bbs_link_run(b);
+    return;
 
 out:
     if (ch) {
@@ -681,3 +684,74 @@ void bbs_ssh(Bbs *b, int argc, char **argv)
 }
 
 #endif
+
+/* The connection */
+
+static void bbs_link_free(BbsLink *l)
+{
+#ifdef CONFIG_LIBSSH
+    if (l->ch) {
+        ssh_channel_close(l->ch);
+        ssh_channel_free(l->ch);
+        ssh_disconnect(l->s);
+        ssh_free(l->s);
+    }
+#endif
+    if (l->tn.fd >= 0) {
+        close(l->tn.fd);
+    }
+    g_free(l->host);
+    g_free(l);
+}
+
+/* Relay until it ends; after +++ keep it, for ATO */
+static void bbs_link_run(Bbs *b)
+{
+    BbsLink *l = b->link;
+    int r;
+
+#ifdef CONFIG_LIBSSH
+    if (l->ch) {
+        r = ssh_relay(b, l->ch, l->escape);
+    } else
+#endif
+    {
+        r = tn_relay(&l->tn, l->escape);
+    }
+    if (r == BBS_ESCAPE) {
+        /* The prompt says OK: ATO goes back, ATH hangs up */
+        return;
+    }
+    if (!bbs_gone(r)) {
+        if (l->dialed) {
+            bbs_puts(b, "\n");
+            bbs_result(b, BBS_NO_CARRIER);
+        } else if (l->tn.fd < 0) {
+            bbs_printf(b, "\nConnection to %s closed.\n", l->host);
+        } else {
+            bbs_puts(b, "\nConnection closed.\n");
+        }
+    }
+    b->link = NULL;
+    bbs_link_free(l);
+}
+
+/* ATO: back to the connection that +++ left */
+void bbs_link_resume(Bbs *b)
+{
+    if (!b->link) {
+        bbs_result(b, BBS_NO_CARRIER);
+        return;
+    }
+    bbs_result(b, BBS_CONNECT);
+    bbs_link_run(b);
+}
+
+/* ATH, ATZ, a new call or a hangup */
+void bbs_link_close(Bbs *b)
+{
+    if (b->link) {
+        bbs_link_free(b->link);
+        b->link = NULL;
+    }
+}

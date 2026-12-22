@@ -18,6 +18,7 @@
 #define BBS_INTR        (-4)    /* Ctrl-C at the prompt */
 #define BBS_AUTO_ZMODEM (-5)    /* the guest started a ZMODEM upload */
 #define BBS_AUTO_KERMIT (-6)    /* a Kermit packet came */
+#define BBS_ESCAPE      (-7)    /* the guest sent +++, like to a modem */
 
 #define BBS_LINE_MAX    256
 
@@ -31,11 +32,17 @@ static inline bool bbs_gone(int r)
     return r == BBS_HANGUP || r == BBS_QUIT;
 }
 
+/* Stop what the session does: the line is gone, or the guest sent +++ */
+static inline bool bbs_stop(int r)
+{
+    return bbs_gone(r) || r == BBS_ESCAPE;
+}
+
 typedef struct BbsOps {
     /*
      * Wait up to @ms milliseconds (-1: for ever) for bytes from the
-     * guest. Returns how many it put in @buf, or BBS_TIMEOUT, BBS_HANGUP
-     * or BBS_QUIT.
+     * guest. Returns how many it put in @buf, or BBS_TIMEOUT, BBS_HANGUP,
+     * BBS_QUIT or BBS_ESCAPE.
      */
     int (*read)(void *opaque, uint8_t *buf, int len, int ms);
     /*
@@ -49,7 +56,14 @@ typedef struct BbsOps {
     void (*reset)(void *opaque);
     /* The flow control to use from now on: BBS_FLOW_* */
     void (*flow)(void *opaque, int flow);
+    /*
+     * The modem escape: @c three times, with @guard_ms of quiet before
+     * and after, makes read return BBS_ESCAPE once. @c < 0: off.
+     */
+    void (*escape)(void *opaque, int c, int guard_ms);
 } BbsOps;
+
+typedef struct BbsLink BbsLink;
 
 typedef struct Bbs {
     const BbsOps *ops;
@@ -68,6 +82,7 @@ typedef struct Bbs {
     uint8_t back[16];           /* bytes given back with bbs_unget */
     int nback;
     int dead;                   /* BBS_HANGUP or BBS_QUIT once it happened */
+    bool escaped;               /* +++ came: reads give BBS_ESCAPE */
 
     /* Session */
     char *cwd;                  /* folder below root: "" or "a/b" */
@@ -75,7 +90,20 @@ typedef struct Bbs {
     bool greeted;
     bool prompt;
     bool last_cr;
+
+    /* Hayes modem settings */
+    bool echo;                  /* E1: echo at the prompt */
+    bool verbose;               /* V1: words, V0: numbers */
+    bool quiet;                 /* Q1: no result codes */
+    uint8_t sreg[32];           /* S registers */
+    BbsLink *link;              /* telnet or ssh kept after +++, for ATO */
 } Bbs;
+
+/* Hayes result codes */
+#define BBS_OK          0
+#define BBS_CONNECT     1
+#define BBS_NO_CARRIER  3
+#define BBS_ERROR       4
 
 /* Line I/O, for the session thread */
 int bbs_getc(Bbs *b, int ms);
@@ -87,6 +115,7 @@ void G_GNUC_PRINTF(2, 3) bbs_printf(Bbs *b, const char *fmt, ...);
 void bbs_purge(Bbs *b, int quiet_ms);
 void bbs_drop_output(Bbs *b);
 void bbs_raw(Bbs *b, bool raw);
+void bbs_result(Bbs *b, int code);
 int64_t bbs_now_ms(void);
 
 /* The session: runs until the chardev goes away */
@@ -131,6 +160,8 @@ void bbs_kermit_server(Bbs *b);
 bool bbs_telnet(Bbs *b, const char *host, const char *port, bool escape,
                 bool dialed);
 void bbs_ssh(Bbs *b, int argc, char **argv);
+void bbs_link_resume(Bbs *b);
+void bbs_link_close(Bbs *b);
 
 /* Checks */
 uint16_t bbs_crc16(uint16_t crc, const uint8_t *buf, size_t len);

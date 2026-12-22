@@ -95,7 +95,7 @@ static int x_recv_block(Bbs *b, uint8_t *buf, int *len, bool crc, int ms)
             if (c == CAN) {
                 return X_CAN;
             }
-            return bbs_gone(c) ? c : X_BAD;
+            return bbs_stop(c) ? c : X_BAD;
         }
         /* Anything else is line noise before the block */
     }
@@ -182,7 +182,12 @@ void bbs_xmodem_recv(Bbs *b, const char *name, bool ymodem)
                 result = g_strdup("cancelled");
                 goto out;
             }
-            if (bbs_gone(blk)) {
+            if (blk == BBS_ESCAPE) {
+                x_cancel(b);
+                result = g_strdup("stopped");
+                goto out;
+            }
+            if (bbs_stop(blk)) {
                 goto out;
             }
             if (blk == X_EOT) {
@@ -369,7 +374,7 @@ static int x_send_block(Bbs *b, int blk, const uint8_t *data, int len,
             if (c == BBS_TIMEOUT) {
                 break;
             }
-            if (bbs_gone(c)) {
+            if (bbs_stop(c)) {
                 return c;
             }
             if (c == CAN && bbs_getc(b, X_CHAR_MS) == CAN) {
@@ -391,7 +396,7 @@ static int x_send_eot(Bbs *b)
         if (c == ACK) {
             return 0;
         }
-        if (bbs_gone(c)) {
+        if (bbs_stop(c)) {
             return c;
         }
     }
@@ -473,6 +478,7 @@ void bbs_xmodem_send(Bbs *b, GPtrArray *files, bool ymodem, bool k1)
     if (r < 0) {
         bbs_printf(b, "\n%s: %s, %d file(s) sent\n", cmd,
                    r == X_CAN ? "cancelled" :
+                   r == BBS_ESCAPE ? "stopped" :
                    r == BBS_TIMEOUT ? "no answer" : "failed", sent);
     } else {
         bbs_printf(b, "\n%s: %d file(s), %" PRId64 " bytes sent\n",
