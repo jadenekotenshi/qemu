@@ -84,6 +84,8 @@ Mac IIx have no kit, so their `run.sh` is an example.
 The serial gateway is a BBS inside LEMU, on a serial port of the guest.
 The guest's terminal program gets a `lemu>` prompt. Type `help` there.
 
+![The lemu> prompt and its help in a guest terminal program](docs/lemu/serial-gateway.png)
+
     -serial bbs:/host/folder
 
 | Feature | How |
