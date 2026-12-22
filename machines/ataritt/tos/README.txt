@@ -1,0 +1,142 @@
+TOS 3.06 on an Atari TT030, in LEMU (QEMU): the "ultimate" TT
+=============================================================
+
+An Atari TT030: 68030 with 68882 FPU, 10 MB ST-RAM, 256 MB TT-RAM,
+TOS 3.06, the TT high resolution monitor (1280x960 mono) and a 640 MB
+SCSI disk, with the Geneva multitasking AES, the NeoDesk 4 desktop,
+NVDI 5, STinG networking on an EtherNEC, and many GEM applications:
+desktop publishing, word processing, graphics, a web browser,
+terminals and compilers.
+
+Run ./run.sh (macOS 26+ arm64 or 13+ x86_64, Linux x86_64/aarch64 with
+glibc 2.34+ and X11/XWayland) or run.cmd (Windows 10+ x64 or arm64).
+You need nothing else.
+
+
+Start
+-----
+
+- The NeoDesk desktop comes after about 15 seconds.
+- Do not click while the AUTO programs load: Geneva then does not load.
+- Click in the window to grab the mouse; Ctrl-Alt-G (Ctrl-Option-G on a
+  Mac) lets it go.
+- Geneva's menus open while the mouse button is held down: press on the
+  menu title, move to the item, let go.
+- Keys go to the program that owns the menu bar: click in a window of
+  the program first.
+- TOS has no shut down. Wait until the disk is quiet (a second after the
+  last save), then close the window, or type quit in the terminal (the
+  QEMU monitor).
+- Extra QEMU options are passed through, e.g.
+  ./run.sh -display vnc=127.0.0.1:1
+- macOS: if the binary is blocked, run xattr -cr . in this folder.
+
+
+Disk
+----
+
+tos.qcow2 has AHDI 5 partitions:
+
+- C: (128 MB) the system: NVDI 5, STinG 1.26, Geneva, NeoDesk 4,
+  XCONTROL with CPXs, ST-Guide, TaskMan, NeoDesk CLI, network tools
+  (C:\NET: ping, traceroute, telnet, FTP server).
+- D: (256 MB) applications:
+  - Calamus SLC 2015 R3 (D:\CALAMUS), desktop publishing
+  - Papyrus 5 (D:\PAPYRUS), word processor
+  - Everest (D:\EVEREST) and QED (D:\QED), text editors
+  - Works (D:\WORKS): word processor, spreadsheet, database
+  - Photoline (D:\PHOTLINE) and Arabesque (D:\ARABESQ), graphics
+  - DA's Layout (D:\DALAYOUT), layout
+  - CAB 2.7 (D:\CAB), web browser
+  - Archaic (D:\ARCHAIC), today's web sites through WRP (see Network)
+  - Connect 95 (D:\CONNECT), terminal
+  - KK Commander (D:\KKCMD), file manager
+  - ST-Guide (D:\STGUIDE), hypertext help
+  - D:\TOOLS: arc, lharc, zip, gzip, zoo, unarj, SysInfo
+  - D:\INSTALL: install archives (Kobold 3.5 is there, not installed)
+- E: (256 MB) programming: Pure C, Devpac 3.1, GFA-BASIC 3.6, AHCC.
+
+
+Serial gateway (Modem 1)
+------------------------
+
+Modem 1 is the LEMU serial gateway: a "lemu>" prompt on the TT's serial
+port, like a BBS or a modem. Its folder for file transfers is files
+here (BBS_DIR=/path ./run.sh for another).
+
+- Open D:\CONNECT\CONNECT.PRG. Setup > Port is Modem1, Rts/Cts,
+  19200, 8N1. Push Return: the lemu> prompt. help lists the commands.
+- ls, cd, cat; sz FILE sends a file to the TT (Connect starts ZMODEM by
+  itself); rz, then Terminal > File Transfer in Connect, sends one from
+  the TT. Also YMODEM (sb, rb), XMODEM (sx, rx) and Kermit.
+- telnet HOST [PORT], ssh USER@HOST, or dial ATDT host:port. Ctrl-]
+  leaves telnet and ssh.
+- Modem commands (ATZ, ATE, ATV, ATH, ATI, AT&V, S registers, init
+  strings) answer OK. +++ with a second of quiet before and after stops
+  a command or a transfer; in telnet or ssh it gives OK, then ATO goes
+  back and ATH hangs up.
+- Terminal > Hang Up drops DTR: the session ends.
+- Speed: ZMODEM about 48 KB/s to the TT, 25 KB/s from it.
+  BAUD=on ./run.sh makes the gateway send at the speed set in the
+  terminal program (Setup > Port), as a real line does.
+- Connect 95 is a demo build: Setup > Capture is not there.
+
+
+Network
+-------
+
+- EtherNEC (an NE2000 on the cartridge port) with STinG 1.26
+  (C:\STING, ENEC.STX), on QEMU's user networking (NAT).
+- The TT is 192.168.1.124/24, the gateway 192.168.1.1, DNS 192.168.1.3.
+  run.sh makes QEMU's NAT use this net, whatever your own network is.
+  192.168.1.1 also reaches your computer's own 127.0.0.1.
+- FWD=tcp:127.0.0.1:2121-:21 ./run.sh forwards your computer's port
+  2121 to the TT's FTP server (C:\NET\FTP_SERV). Comma separated.
+- Web: CAB 2.7 opens http sites, such as http://info.cern.ch/ and
+  http://frogfind.com/. Its cache is D:\CAB\CACHE.
+- Archaic (github.com/tenox7/archaic) shows today's web sites, with
+  https: it is a client of WRP, the Web Rendering Proxy
+  (github.com/tenox7/wrp), which runs on your computer and renders each
+  page as a picture. Start WRP on port 8080, for example:
+    docker run -d -p 127.0.0.1:8080:8080 tenox7/wrp
+  then open D:\ARCHAIC\ARCHAIC.PRG. It finds WRP at 192.168.1.1:8080
+  (D:\ARCHAIC\ARCHAIC.INF). Ctrl-Q quits.
+- C:\NET\TELNET.PRG (Telnet 1.00) is patched: the original froze the
+  whole system on some escape codes of full-screen programs (vi). It is
+  a basic VT100 in an 80x24 window. The original is TELNET.ORG.
+
+
+Known problems
+--------------
+
+- C:\GENEVA\GENEVA.CNF holds memory limits for many programs: keep
+  them. Programs that do not multitask show Geneva's "Sleep All" dialog
+  first.
+- Calamus takes all memory but what D:\CALAMUS\CALAMUS.SET leaves to
+  TOS (4 MB ST-RAM, 128 MB TT-RAM).
+- NVDI's WDIALOG and COPS do not work under Geneva: use XCONTROL.ACC.
+- Pure C: the first Make after a start can say "Create error": Make
+  again.
+- 1st Word Plus is not on the disk: version 3.20TT shows garbage in TT
+  high resolution.
+- No floppy drive and no sound yet.
+
+
+LEMU
+----
+
+The Atari TT machine in LEMU (-M ataritt) has ports of Hatari's device
+logic: the MFPs, the keyboard processor (IKBD), TT video, the clock and
+NVRAM, the NCR5380 SCSI; the EtherNEC is LEMU's. Notes: machines/ataritt
+in the QEMU source.
+
+AI agents (macOS, Linux): in this folder,
+  claude mcp add lemu -s user -- "$PWD/bin/macos-arm64/qemu-system-m68k" -mcp-bridge
+(on an Intel Mac bin/macos-x86_64, on Linux bin/linux-x86_64 or
+bin/linux-aarch64) lets an agent such as Claude Code see the screen and
+use the keyboard, mouse and serial ports of the running VM. See MCP.md
+in the QEMU source.
+
+QEMU source: https://github.com/tenox7/lemu branch master (GPLv2, see
+bin/COPYING). qemu-system-m68k --version names the commit.
+TOS and the programs on the disk belong to their owners.
