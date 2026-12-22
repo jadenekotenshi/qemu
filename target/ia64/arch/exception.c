@@ -743,21 +743,8 @@ static bool ia64_external_interrupt_enabled(CPUIA64State *env)
     if (!nmi_pending && env->exception_state.psr_i_deferred) {
         /*
          * Interrupt unmasking need not take effect immediately (SDM 5.8.2.1).
-         * The next native TB consumes this delay when execution begins;
-         * retries in the host execution loop must not consume it early.
-         */
-        return false;
-    }
-
-    if (!nmi_pending && (env->psr & IA64_PSR_IC) &&
-        env->exception_state.psr_ic_inflight) {
-        /*
-         * PSR.ic was just set and is not serialized yet.  An interruption
-         * now would set ISR.ni, and HP-UX 11.31 panics on it ("Nested
-         * interruption"): its kai_itc_d does "ssm psr.i|psr.ic", a branch
-         * and then srlz.d.  Hold external interrupts until the srlz, rfi or
-         * interruption that clears psr_ic_inflight; srlz exits to the main
-         * loop, so the interrupt is taken right after it.
+         * Each native TB consumes one bundle of this delay when execution
+         * begins; retries in the host execution loop must not consume it.
          */
         return false;
     }
