@@ -1152,6 +1152,19 @@ static void bbs_execute(Bbs *b, char *line)
     int argc;
 
     g_strstrip(line);
+    if (line[0] == '+') {
+        /*
+         * A terminal program's escape to command mode, as in "+++ATH":
+         * we are in command mode already.
+         */
+        while (*line == '+') {
+            line++;
+        }
+        g_strstrip(line);
+        if (!line[0]) {
+            return;
+        }
+    }
     if (!line[0]) {
         if (!b->greeted) {
             bbs_greet(b);
