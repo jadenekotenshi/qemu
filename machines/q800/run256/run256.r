@@ -3,10 +3,11 @@
 #include "Finder.r"
 #include "icons.r"
 
-/* The application started on a double-click, in the same folder */
-resource 'STR ' (128) {
-	"Pirates! Gold"
-};
+/*
+ * target.r, made by build.sh: 'STR ' 128, the application started on a
+ * double-click, in the same folder, and 'STR ' 129, the depth in bits
+ */
+#include "target.r"
 
 resource 'SIZE' (-1) {
 	reserved,
@@ -51,7 +52,7 @@ data 'R256' (0) {
 };
 
 resource 'vers' (1) {
-	0x01, 0x00, release, 0x00, verUS,
-	"1.0",
-	"1.0, LEMU (github.com/tenox7/lemu)"
+	0x01, 0x10, release, 0x00, verUS,
+	"1.1",
+	"1.1, LEMU (github.com/tenox7/lemu)"
 };
