@@ -187,6 +187,7 @@ Use these:
 | See how much host CPU a VM uses, and whether the guest idles | `vm-stats` |
 | Crop or zoom a screenshot | `screenshot` with `region` and `scale` |
 | Find the windows, and free room for the next one | `screen-layout`, then move windows by their title bar with `mouse-drag` |
+| Shift-click, Cmd-click, Option-drag (keys held with the mouse) | `mouse-click` or `mouse-drag` with `modifiers`, such as `shift` or `alt` |
 | Find a screen that went by | `frames` |
 | Check that the guest plays sound (a startup sound, a beep), how long and how loud | `sound` `start` (before the guest boots, for a startup sound), then `sound` `wait`; `stop` lists all it heard |
 | Change a CD or floppy | `media` |

@@ -1204,6 +1204,40 @@ static void mcp_add_combo(QemuInputBatch *b, const unsigned int *codes, int n,
     qemu_input_batch_delay(b, delay_ms);
 }
 
+/* Parse keys held during a click or a drag, such as "shift-alt" */
+static int mcp_parse_modifiers(const char *spec, unsigned int *codes,
+                               int max, Error **errp)
+{
+    int repeat, n;
+
+    if (!spec) {
+        return 0;
+    }
+    n = mcp_parse_combo(spec, codes, max, &repeat, errp);
+    if (n > 0 && repeat != 1) {
+        error_setg(errp, "modifiers take no '*' repeat count");
+        return -1;
+    }
+    return n;
+}
+
+/* Press @codes in order, or release them in reverse order */
+static void mcp_batch_modifiers(QemuInputBatch *b, const unsigned int *codes,
+                                int n, bool down)
+{
+    int i;
+
+    if (n && !down) {
+        qemu_input_batch_delay(b, 20);  /* the button goes up first */
+    }
+    for (i = 0; i < n; i++) {
+        qemu_input_batch_key(b, codes[down ? i : n - 1 - i], down);
+        if (down) {
+            qemu_input_batch_delay(b, 20);
+        }
+    }
+}
+
 /* What a key tool's caller should know about where the keys may go */
 static void mcp_key_warning(McpInputResult *res, QemuConsole *con)
 {
@@ -1904,6 +1938,7 @@ McpInputResult *coroutine_fn qmp_mouse_click(bool has_x, int64_t x,
                                              McpPointerMotion motion,
                                              bool has_duration_ms,
                                              int64_t duration_ms,
+                                             const char *modifiers,
                                              QObject *console, McpThen *then,
                                              Error **errp)
 {
@@ -1917,7 +1952,8 @@ McpInputResult *coroutine_fn qmp_mouse_click(bool has_x, int64_t x,
     QemuInputBatch *b;
     McpInputResult *res;
     McpInput in;
-    int i;
+    unsigned int mods[8];
+    int i, nmods;
 
     if (!con) {
         return NULL;
@@ -1931,6 +1967,10 @@ McpInputResult *coroutine_fn qmp_mouse_click(bool has_x, int64_t x,
     }
     if (count < 1 || count > 3) {
         error_setg(errp, "count must be 1, 2 or 3");
+        return NULL;
+    }
+    nmods = mcp_parse_modifiers(modifiers, mods, ARRAY_SIZE(mods), errp);
+    if (nmods < 0) {
         return NULL;
     }
     qemu_pointer_opts_init(&o);
@@ -1960,6 +2000,7 @@ McpInputResult *coroutine_fn qmp_mouse_click(bool has_x, int64_t x,
         qemu_input_batch_delay(b, has_x ? mcp_human_ms(100, 300)
                                         : mcp_human_ms(40, 140));
     }
+    mcp_batch_modifiers(b, mods, nmods, true);
     for (i = 0; i < count; i++) {
         qemu_input_batch_btn(b, btn, true);
         qemu_input_batch_delay(b, has_hold_ms ? hold_ms :
@@ -1970,6 +2011,7 @@ McpInputResult *coroutine_fn qmp_mouse_click(bool has_x, int64_t x,
                                    o.natural ? mcp_human_ms(80, 140) : 100);
         }
     }
+    mcp_batch_modifiers(b, mods, nmods, false);
     if (!qemu_input_co_run(ctx, b, errp)) {
         mcp_input_abort(&in);
         return NULL;
@@ -1977,6 +2019,9 @@ McpInputResult *coroutine_fn qmp_mouse_click(bool has_x, int64_t x,
     res = g_new0(McpInputResult, 1);
     g_string_printf(summary, "%s %s-click", count == 1 ? "single" :
                     count == 2 ? "double" : "triple", InputButton_str(btn));
+    if (nmods) {
+        g_string_append_printf(summary, " with %s", modifiers);
+    }
     if (has_x) {
         g_string_append_printf(summary, " at %" PRId64 ",%" PRId64, x, y);
         mcp_pointer_result(res, con, &pr, summary);
@@ -2003,6 +2048,33 @@ static bool coroutine_fn mcp_co_button(QemuConsole *con, QemuInputCtx *ctx,
     return qemu_input_co_run(ctx, b, errp);
 }
 
+static bool coroutine_fn mcp_co_modifiers(QemuConsole *con,
+                                          QemuInputCtx *ctx,
+                                          const unsigned int *codes, int n,
+                                          bool down, Error **errp)
+{
+    QemuInputBatch *b;
+
+    if (!n) {
+        return true;
+    }
+    b = qemu_input_batch_new(con);
+    mcp_batch_modifiers(b, codes, n, down);
+    return qemu_input_co_run(ctx, b, errp);
+}
+
+/* Never leave keys down after a drag that failed */
+static void coroutine_fn mcp_co_release_modifiers(QemuConsole *con,
+                                                  const unsigned int *codes,
+                                                  int n)
+{
+    Error *local_err = NULL;
+    QemuInputCtx release = { 0 };
+
+    mcp_co_modifiers(con, &release, codes, n, false, &local_err);
+    error_free(local_err);
+}
+
 McpInputResult *coroutine_fn qmp_mouse_drag(McpPoint *from, McpPoint *to,
                                             bool has_button,
                                             InputButton button,
@@ -2017,6 +2089,7 @@ McpInputResult *coroutine_fn qmp_mouse_drag(McpPoint *from, McpPoint *to,
                                             McpPointerMotion motion,
                                             bool has_duration_ms,
                                             int64_t duration_ms,
+                                            const char *modifiers,
                                             QObject *console, McpThen *then,
                                             Error **errp)
 {
@@ -2030,9 +2103,14 @@ McpInputResult *coroutine_fn qmp_mouse_drag(McpPoint *from, McpPoint *to,
     QemuPointerOpts o;
     McpInputResult *res;
     McpInput in;
-    int drag_ms;
+    unsigned int mods[8];
+    int drag_ms, nmods;
 
     if (!con) {
+        return NULL;
+    }
+    nmods = mcp_parse_modifiers(modifiers, mods, ARRAY_SIZE(mods), errp);
+    if (nmods < 0) {
         return NULL;
     }
     qemu_pointer_opts_init(&o);
@@ -2055,7 +2133,9 @@ McpInputResult *coroutine_fn qmp_mouse_drag(McpPoint *from, McpPoint *to,
     o.check = o.method == QEMU_POINTER_AUTO;   /* look before pressing */
     if (!mcp_co_human_react(con, ctx, &o, from->x, from->y, errp) ||
         !qemu_pointer_co_move(con, ctx, from->x, from->y, &o, &pr, errp) ||
+        !mcp_co_modifiers(con, ctx, mods, nmods, true, errp) ||
         !mcp_co_button(con, ctx, btn, true, 0, errp)) {
+        mcp_co_release_modifiers(con, mods, nmods);
         mcp_input_abort(&in);
         return NULL;
     }
@@ -2074,13 +2154,15 @@ McpInputResult *coroutine_fn qmp_mouse_drag(McpPoint *from, McpPoint *to,
     o.look = false;             /* what is dragged moves with the pointer */
     if (!mcp_co_sleep(ctx, wait) ||
         !qemu_pointer_co_move(con, ctx, to->x, to->y, &o, &pr2, errp) ||
-        !mcp_co_button(con, ctx, btn, false, release_wait, errp)) {
+        !mcp_co_button(con, ctx, btn, false, release_wait, errp) ||
+        !mcp_co_modifiers(con, ctx, mods, nmods, false, errp)) {
         /* never leave the button down, even for a QMP caller */
         Error *local_err = NULL;
         QemuInputCtx release = { 0 };
 
         mcp_co_button(con, &release, btn, false, 0, &local_err);
         error_free(local_err);
+        mcp_co_release_modifiers(con, mods, nmods);
         mcp_input_abort(&in);
         if (errp && !*errp) {
             error_setg(errp, "cancelled");
@@ -2088,9 +2170,10 @@ McpInputResult *coroutine_fn qmp_mouse_drag(McpPoint *from, McpPoint *to,
         return NULL;
     }
     res = g_new0(McpInputResult, 1);
-    g_string_printf(summary, "dragged %s button from %" PRId64 ",%" PRId64
-                    " to %" PRId64 ",%" PRId64, InputButton_str(btn),
-                    from->x, from->y, to->x, to->y);
+    g_string_printf(summary, "dragged %s button%s%s from %" PRId64
+                    ",%" PRId64 " to %" PRId64 ",%" PRId64,
+                    InputButton_str(btn), nmods ? " with " : "",
+                    nmods ? modifiers : "", from->x, from->y, to->x, to->y);
     pr.steps += pr2.steps;
     mcp_pointer_result(res, con, &pr, summary);
     qemu_pointer_stir(con);   /* the guest may be busy now */

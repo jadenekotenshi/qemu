@@ -949,6 +949,11 @@
 #     (default: from the distance).  Giving it asks for natural
 #     motion.
 #
+# @modifiers: keys held down during the click, named as in the key
+#     tool and joined with "-": "shift" for a shift-click, "ctrl",
+#     "alt" (Option on a Mac), "meta_l" (Command on a Mac),
+#     "shift-alt" (default: none)
+#
 # @console: console index (a number) or device id (a string) to
 #     send to (default: the default console)
 #
@@ -965,7 +970,7 @@
             '*count': 'int', '*interval-ms': 'int', '*hold-ms': 'int',
             '*method': 'McpPointerMethod', '*home': 'McpPointerHome',
             '*motion': 'McpPointerMotion', '*duration-ms': 'int',
-            '*console': 'any', '*then': 'McpThen' },
+            '*modifiers': 'str', '*console': 'any', '*then': 'McpThen' },
   'returns': 'McpInputResult',
   'features': [ 'mcp' ],
   'coroutine': true,
@@ -1011,6 +1016,11 @@
 #     takes, 1 to 60000 (default: from the distance).  Giving it asks
 #     for natural motion.
 #
+# @modifiers: keys held down from the press to the release, named as
+#     in the key tool and joined with "-": "alt" for an Option-drag
+#     that copies in the Mac Finder, "shift", "ctrl", "meta_l"
+#     (default: none)
+#
 # @console: console index (a number) or device id (a string) to
 #     send to (default: the default console)
 #
@@ -1027,7 +1037,7 @@
             '*press-wait-ms': 'int', '*step-px': 'int',
             '*step-delay-ms': 'int', '*method': 'McpPointerMethod',
             '*motion': 'McpPointerMotion', '*duration-ms': 'int',
-            '*console': 'any', '*then': 'McpThen' },
+            '*modifiers': 'str', '*console': 'any', '*then': 'McpThen' },
   'returns': 'McpInputResult',
   'features': [ 'mcp' ],
   'coroutine': true,

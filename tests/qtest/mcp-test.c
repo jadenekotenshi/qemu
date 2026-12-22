@@ -625,6 +625,8 @@ typedef struct FakeGuest {
     bool anim;                  /* a box that changes by itself, as ico */
     int anim_frame;
     int64_t anim_next;          /* us: when it changes next */
+    GString *log;               /* keys and left button changes, in order */
+    bool left;                  /* ... the left button is down */
 } FakeGuest;
 
 #define ANIM_X          20      /* ... at the bottom left, away from moves */
@@ -1112,11 +1114,21 @@ static bool fake_poll(FakeGuest *g)
         uint8_t b = qtest_inb(g->s.qts, I8042_DATA);
 
         any = true;
-        if (!(st & I8042_AUX_OBF) || (!g->npkt && !(b & 0x08))) {
-            continue;           /* a key, or not the start of a packet */
+        if (!(st & I8042_AUX_OBF)) {
+            if (g->log) {
+                g_string_append_printf(g->log, "k%02x ", b);
+            }
+            continue;
+        }
+        if (!g->npkt && !(b & 0x08)) {
+            continue;           /* not the start of a packet */
         }
         g->pkt[g->npkt++] = b;
         if (g->npkt == 3) {
+            if (g->log && (g->pkt[0] & 1) != g->left) {
+                g->left = g->pkt[0] & 1;
+                g_string_append(g->log, g->left ? "D " : "U ");
+            }
             fake_packet(g, g->pkt);
             g->npkt = 0;
         }
@@ -2140,6 +2152,58 @@ static void test_pointer_stale(void)
     g_usleep(10200 * 1000);
     fake_move(&g, 500, 400, 1, "the guest had moved it");
     fake_move(&g, 120, 300, 1, NULL);
+    screen_free(&g.s);
+}
+
+/*
+ * Keys held for a shift-click or an Option-drag go down before the
+ * button and come up after it, in reverse order
+ */
+static void test_pointer_modifiers(void)
+{
+    FakeGuest g;
+    QDict *rsp;
+    uint8_t st;
+
+    fake_init(&g, 1, 0);
+    /* scancode translation on, so the keys come as set 1 */
+    qtest_outb(g.s.qts, I8042_CMD, 0x60);
+    qtest_outb(g.s.qts, I8042_DATA, 0x47);
+    g.log = g_string_new(NULL);
+
+    fake_click_at(&g, 200, 150, ", 'modifiers': 'shift'", "with shift");
+    g_assert_cmpstr(g.log->str, ==, "k2a D U kaa ");
+
+    g_string_truncate(g.log, 0);
+    fake_click_at(&g, 300, 200, ", 'modifiers': 'ctrl-alt', 'count': 2",
+                  "double left-click with ctrl-alt");
+    g_assert_cmpstr(g.log->str, ==, "k1d k38 D U D U kb8 k9d ");
+
+    g_string_truncate(g.log, 0);
+    rsp = fake_run(&g, "{'execute': 'mouse-drag', 'arguments':"
+                   " {'from': {'x': 100, 'y': 100}, 'to': {'x': 400,"
+                   " 'y': 300}, 'modifiers': 'alt'}}");
+    g_assert(strstr(qdict_get_str(qdict_get_qdict(rsp, "return"),
+                                  "summary"), "with alt"));
+    qobject_unref(rsp);
+    g_assert_cmpstr(g.log->str, ==, "k38 D U kb8 ");
+
+    /* bad modifiers fail before anything is sent */
+    rsp = qtest_qmp(g.s.qts, "{'execute': 'mouse-click', 'arguments':"
+                    " {'modifiers': 'shift*2'}}");
+    g_assert(strstr(qdict_get_str(qdict_get_qdict(rsp, "error"), "desc"),
+                    "repeat"));
+    qobject_unref(rsp);
+    rsp = qtest_qmp(g.s.qts, "{'execute': 'mouse-drag', 'arguments':"
+                    " {'from': {'x': 1, 'y': 1}, 'to': {'x': 2, 'y': 2},"
+                    " 'modifiers': 'shift-nokey'}}");
+    g_assert(strstr(qdict_get_str(qdict_get_qdict(rsp, "error"), "desc"),
+                    "unknown key 'nokey'"));
+    qobject_unref(rsp);
+    st = qtest_inb(g.s.qts, I8042_STATUS);
+    g_assert(!(st & I8042_OBF));
+
+    g_string_free(g.log, true);
     screen_free(&g.s);
 }
 
@@ -7837,6 +7901,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/keep-gain", test_pointer_keep_gain);
     qtest_add_func("/mcp/pointer/held-fast", test_pointer_held_fast);
     qtest_add_func("/mcp/pointer/stale", test_pointer_stale);
+    qtest_add_func("/mcp/pointer/modifiers", test_pointer_modifiers);
     qtest_add_func("/mcp/pointer/natural", test_pointer_natural);
     qtest_add_func("/mcp/pointer/natural-fast", test_pointer_natural_fast);
     qtest_add_func("/mcp/pointer/busy", test_pointer_busy);
