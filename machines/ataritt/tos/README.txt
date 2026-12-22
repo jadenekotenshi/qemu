@@ -39,7 +39,8 @@ tos.qcow2 has AHDI 5 partitions:
 
 - C: (128 MB) the system: NVDI 5, STinG 1.26, Geneva, NeoDesk 4,
   XCONTROL with CPXs, ST-Guide, TaskMan, NeoDesk CLI, network tools
-  (C:\NET: ping, traceroute, telnet, FTP server).
+  (C:\NET: ping, traceroute, telnet, FTP server), SoftPC 1.4a with
+  MS-DOS 5 (C:\SOFTPC, needs a color mode, see Known problems).
 - D: (256 MB) applications (some are German only):
   - Calamus SLC 2015 R3 (D:\CALAMUS) and PageStream 2.2 (D:\PGS),
     desktop publishing
@@ -61,6 +62,18 @@ tos.qcow2 has AHDI 5 partitions:
   - DynaCADD 2.0 TT (D:\DCADD), Technobox Drafter/2 (D:\TBDRAFT) and
     ST-CAD 1.63 (D:\STCAD, German), CAD
   - DA's Layout (D:\DALAYOUT), layout
+  - Didot Professional 4.2 (D:\DIDOT), desktop publishing; Type Art
+    1.04 (D:\TYPEART, German), font editor
+  - Cranach Studio 1.10 (D:\CRANACH, German), image editing; DA's
+    Picture 1.04 (D:\DAPICT), DA's Repro CD 1.40 (D:\DAREPRO),
+    Retouche Pro CD (D:\RETOUCHE, German), True Image 1.70
+    (D:\TRUIMAGE), Megapaint Pro 6 (D:\MEGPAINT, German), Crack Art
+    1.25 TT (D:\CRACKART), Becker Design 1.0 (D:\BDESIGN, German),
+    Artis 4 (D:\ARTIS4, German), graphics
+  - 1st Word Plus 3.20TT (D:\1STWORD) and Protext 5.5 (D:\PROTEXT),
+    word processors; Timeworks Publisher 1.1 (D:\PUBLISH)
+  - Technobox CAD/1 1.53 (D:\TBCAD1, German) and Platon 2.01
+    (D:\PLATON, German), CAD
   - CAB 2.7 (D:\CAB), web browser
   - Archaic (D:\ARCHAIC), today's web sites through WRP (see Network)
   - Connect 95 (D:\CONNECT), terminal
@@ -69,7 +82,9 @@ tos.qcow2 has AHDI 5 partitions:
   - D:\TOOLS: arc, lharc, zip, gzip, zoo, unarj, SysInfo
   - D:\INSTALL: install archives (Kobold 3.5 is there, not installed)
 - E: (256 MB) programming: Pure C, Devpac 3.1, GFA-BASIC 3.6, AHCC;
-  Euler 3.04 (E:\EULER), numerical math.
+  Euler 3.04 (E:\EULER), numerical math; 3D: POV-Ray 3.0 with the
+  POVBOARD front end and the demo scenes (E:\POVRAY), Phoenix
+  Renderer (E:\PHOENIXR), InShape (E:\INSHAPE, needs a color mode).
 
 
 Serial gateway (Modem 1)
@@ -135,8 +150,20 @@ Known problems
 - DynaCADD asks at its first start to go on with an old session:
   answer No.
 - ST-CAD says that font 5003 is not installed: OK, it works without.
-- 1st Word Plus is not on the disk: version 3.20TT shows garbage in TT
-  high resolution.
+- Geneva gives every program at most 48 MB: with 256 MB TT-RAM and no
+  limit, many old programs stop with "not enough memory" (-39).
+- C:\AUTO\FOLDR200.PRG gives GEMDOS more memory blocks: POV-Ray needs
+  it.
+- Didot: its tool icons need a long click (hold the button down).
+- POV-Ray: POVBOARD (E:\POVRAY\POVBOARD) runs the text-only renderer
+  POV3_FR\POV3_FPU.TTP; the picture is a TGA file. The GEM build
+  (POV3G821) needs TOS2GEM in AUTO, which makes DA's Picture hang, and
+  it stops at "Parsing..." in TT high anyway.
+- These need a color mode, which this kit does not have yet: Crack Art,
+  InShape, SoftPC. These do not work in TT high: Artis 4 (crashes after
+  its setup box), Technobox CAD/1, Platon (empty menu bar), Timeworks
+  Publisher (no font widths without an old GDOS printer driver).
+- 1st Word Plus 3.20TT was made for TT medium resolution.
 - No floppy drive and no sound yet.
 
 
