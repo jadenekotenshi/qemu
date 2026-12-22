@@ -331,6 +331,23 @@ static uint8_t atari_glue_read_byte(AtariTTState *s, hwaddr a)
     return 0xff;
 }
 
+/*
+ * The sound chip's port A drives RTS (bit 3) and DTR (bit 4) of Modem 1,
+ * active low, while the port is an output (mixer bit 6)
+ */
+static void atari_psg_modem(AtariTTState *s)
+{
+    bool out = s->psg[7] & 0x40;
+
+    if (!s->mfp) {
+        return;
+    }
+    qemu_set_irq(qdev_get_gpio_in_named(s->mfp, "modem-out", 0),
+                 out && !(s->psg[14] & 0x08));
+    qemu_set_irq(qdev_get_gpio_in_named(s->mfp, "modem-out", 1),
+                 out && !(s->psg[14] & 0x10));
+}
+
 static void atari_glue_write_byte(AtariTTState *s, hwaddr a, uint8_t v)
 {
     if (a >= 0x0900 && a < 0x0940) {
@@ -351,6 +368,9 @@ static void atari_glue_write_byte(AtariTTState *s, hwaddr a, uint8_t v)
     case 0x0802:
         if (s->psg_sel < 16) {
             s->psg[s->psg_sel] = v;
+            if (s->psg_sel == 7 || s->psg_sel == 14) {
+                atari_psg_modem(s);
+            }
         }
         break;
     case 0x0e01:
@@ -505,6 +525,7 @@ static void atari_glue_reset(AtariTTState *s, bool cold)
 {
     s->psg_sel = 0;
     memset(s->psg, 0, sizeof(s->psg));
+    atari_psg_modem(s);
     memset(s->snd, 0, sizeof(s->snd));
     memset(s->sccdma, 0, sizeof(s->sccdma));
     s->sys_mask = s->sys_state = s->sys_intr = 0;
@@ -578,13 +599,20 @@ static void atari_map(AtariTTState *s, DeviceState *dev, int n, hwaddr addr)
 }
 
 static DeviceState *atari_mfp_new(AtariTTState *s, uint8_t gpip_init,
-                                  Chardev *chr, int irq, hwaddr addr)
+                                  Chardev *chr, int irq, hwaddr addr,
+                                  bool modem)
 {
     DeviceState *dev = qdev_new(TYPE_ATARI_MFP);
 
     qdev_prop_set_uint8(dev, "gpip-init", gpip_init);
     if (chr) {
         qdev_prop_set_chr(dev, "chardev", chr);
+    }
+    if (modem) {
+        /* Modem 1: DCD on GPIP1, CTS on GPIP2, RI on GPIP6 */
+        qdev_prop_set_int32(dev, "dcd-pin", 1);
+        qdev_prop_set_int32(dev, "cts-pin", 2);
+        qdev_prop_set_int32(dev, "ri-pin", 6);
     }
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     qdev_connect_gpio_out_named(dev, "irq", 0, s->irqs[irq]);
@@ -668,9 +696,9 @@ static void atari_tt_init(MachineState *machine)
     /* ST MFP: Modem 1 on its USART. GPIP: DCD and CTS on, RI off,
      * no blitter, the ACIAs and the FDC quiet, bit 7 the monitor */
     s->mfp = atari_mfp_new(s, 0x78 | (mono ? 0 : 0x80), serial_hd(0),
-                           IRQ_MFP, 0xfffa00);
+                           IRQ_MFP, 0xfffa00, true);
     /* TT MFP: no disk in drive A (GPIP4), SCSI DMA, RTC and 5380 quiet */
-    s->ttmfp = atari_mfp_new(s, 0x7f, NULL, IRQ_TTMFP, 0xfffa80);
+    s->ttmfp = atari_mfp_new(s, 0x7f, NULL, IRQ_TTMFP, 0xfffa80, false);
 
     /* video */
     dev = qdev_new(TYPE_ATARI_TTVIDEO);
