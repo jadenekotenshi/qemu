@@ -107,6 +107,7 @@ struct AtariMFPState {
     int modem_out;          /* CHR_TIOCM_RTS | CHR_TIOCM_DTR */
     int modem_in;           /* the last CHR_TIOCM_* read, or -1 */
     QEMUTimer *modem_timer;
+    QEMUSerialSetParams line_params;    /* the last sent to the chardev */
 };
 
 /* ---- interrupts ---- */
@@ -346,6 +347,33 @@ static int64_t usart_char_ns(AtariMFPState *s)
     }
     /* at most 40 us (25 KB/s): a real 19200 line would make transfers slow */
     return MIN(MAX(ns, 20000), 40000);
+}
+
+/*
+ * Tell the chardev the line speed and format that Timer D and the UCR
+ * give, as a UART does (serial.c), when they change. A stopped Timer D
+ * (such as while Rsconf sets it) gives no speed: nothing is sent.
+ */
+static void usart_update_params(AtariMFPState *s)
+{
+    MFPTimer *t = &s->t[3];
+    QEMUSerialSetParams p;
+    uint64_t div;
+
+    if (!timer_delay_mode(t) || !(s->ucr & 0x18)) {
+        return;
+    }
+    div = (uint64_t)timer_prescale(t) * timer_reload(t) * 2 *
+          ((s->ucr & 0x80) ? 16 : 1);
+    p.speed = MFP_XTAL / div;
+    p.parity = !(s->ucr & 0x04) ? 'N' : (s->ucr & 0x02) ? 'E' : 'O';
+    p.data_bits = 8 - ((s->ucr >> 5) & 3);
+    p.stop_bits = (s->ucr & 0x18) == 0x08 ? 1 : 2;
+    if (!memcmp(&p, &s->line_params, sizeof(p))) {
+        return;
+    }
+    s->line_params = p;
+    qemu_chr_fe_ioctl(&s->chr, CHR_IOCTL_SERIAL_SET_PARAMS, &p);
 }
 
 static int usart_can_receive(void *opaque)
@@ -611,18 +639,23 @@ static void mfp_reg_write(AtariMFPState *s, int r, uint8_t val)
     case R_TCDCR:
         timer_set_mode(s, 2, (val >> 4) & 7);
         timer_set_mode(s, 3, val & 7);
+        usart_update_params(s);
         break;
     case R_TADR:
     case R_TBDR:
     case R_TCDR:
     case R_TDDR:
         timer_write(s, r - R_TADR, val);
+        if (r == R_TDDR) {
+            usart_update_params(s);
+        }
         break;
     case R_SCR:
         s->scr = val;
         break;
     case R_UCR:
         s->ucr = val;
+        usart_update_params(s);
         break;
     case R_RSR:
         s->rsr = (s->rsr & (RSR_BF | RSR_OE)) | (val & 0x3f);
@@ -715,6 +748,7 @@ static void mfp_reset(DeviceState *dev)
     s->tx_line = 0;
     s->rx_shift_full = false;
     timer_del(s->tx_timer);
+    memset(&s->line_params, 0, sizeof(s->line_params));
     mfp_modem_start(s);
     mfp_update(s);
 }
@@ -756,6 +790,8 @@ static int mfp_post_load(void *opaque, int version_id)
     for (int n = 0; n < 4; n++) {
         timer_schedule(s, n);
     }
+    memset(&s->line_params, 0, sizeof(s->line_params));
+    usart_update_params(s);
     mfp_modem_start(s);
     return 0;
 }
