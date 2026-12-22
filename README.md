@@ -30,10 +30,9 @@ It emulates **old computers**, and it is made to be used **with AI agents**.
   clients see and use the guest. TLS and a password are optional. The
   protocol code comes from [ntrdps](https://github.com/tenox7/ntrdps);
   see [ui/rdp](ui/rdp/README.md).
-- **BBS on a serial port (experimental).** `-serial bbs:FOLDER` gives
-  the guest's terminal program a `lemu>` prompt: ZMODEM, YMODEM,
-  XMODEM and Kermit to and from the host folder, telnet and ssh. For
-  guests without a network.
+- **Serial gateway (experimental).** A `lemu>` prompt on a serial port
+  gives guests without a network file transfers, telnet and ssh. See
+  [Serial gateway](#serial-gateway).
 
 ## Machines
 
@@ -79,6 +78,24 @@ Mac IIx have no kit, so their `run.sh` is an example.
 
 - You need the same tools as for QEMU, and Python 3.12 or newer.
 - Leave out `--target-list` to build every target.
+
+## Serial gateway
+
+The serial gateway is a BBS inside LEMU, on a serial port of the guest.
+The guest's terminal program gets a `lemu>` prompt. Type `help` there.
+
+    -serial bbs:/host/folder
+
+| Feature | How |
+|---|---|
+| Files to and from the host folder | ZMODEM `sz` `rz`, YMODEM `sb` `rb`, XMODEM `sx` `rx`, Kermit `kermit` |
+| Log in to other computers | `telnet HOST [PORT]`, `ssh [USER@]HOST` |
+| Hayes modem commands | `ATDT HOST:PORT` dials telnet. `+++` stops a command, `ATO` goes back, `ATH` hangs up |
+| Flow control | RTS/CTS (on by default), XON/XOFF, `flow` |
+| Line speed | Any speed works. With `baud=on`, text comes at the speed the guest set |
+
+More options need `-chardev bbs,id=b,dir=/host/folder,baud=on -serial chardev:b`.
+All of them are under `-chardev bbs` in [qemu-options.hx](qemu-options.hx).
 
 ## Use it with an agent
 
