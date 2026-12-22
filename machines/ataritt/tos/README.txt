@@ -40,12 +40,26 @@ tos.qcow2 has AHDI 5 partitions:
 - C: (128 MB) the system: NVDI 5, STinG 1.26, Geneva, NeoDesk 4,
   XCONTROL with CPXs, ST-Guide, TaskMan, NeoDesk CLI, network tools
   (C:\NET: ping, traceroute, telnet, FTP server).
-- D: (256 MB) applications:
-  - Calamus SLC 2015 R3 (D:\CALAMUS), desktop publishing
-  - Papyrus 5 (D:\PAPYRUS), word processor
+- D: (256 MB) applications (some are German only):
+  - Calamus SLC 2015 R3 (D:\CALAMUS) and PageStream 2.2 (D:\PGS),
+    desktop publishing
+  - Papyrus 5 (D:\PAPYRUS), Signum!4 4.1 (D:\SIGNUM, German) and
+    Tempus Word 1.0 (D:\TEMPUS, German), word processors
   - Everest (D:\EVEREST) and QED (D:\QED), text editors
   - Works (D:\WORKS): word processor, spreadsheet, database
+  - LDW Power 2.0 (D:\LDW), spreadsheet; X-Act 3.03 (D:\XACT,
+    German), charts
+  - dBMAN 5.20 (D:\DBMAN) and Phoenix 5.4 (D:\PHOENIX), databases
   - Photoline (D:\PHOTLINE) and Arabesque (D:\ARABESQ), graphics
+  - Avant Vektor Pro 2.0 (D:\AVANT, German) and Kandinsky 2.51
+    (D:\KANDINSK), drawing; Convector TT (D:\CONVECT, German),
+    bitmaps to vectors
+  - GEM-View 3.18 (D:\GEMVIEW), picture viewer and converter
+    (shareware, not registered)
+  - Chronos TT 1.0 (D:\CHRONOS), 3D key frame animation
+  - Migraph OCR (D:\MIGOCR), text recognition
+  - DynaCADD 2.0 TT (D:\DCADD), Technobox Drafter/2 (D:\TBDRAFT) and
+    ST-CAD 1.63 (D:\STCAD, German), CAD
   - DA's Layout (D:\DALAYOUT), layout
   - CAB 2.7 (D:\CAB), web browser
   - Archaic (D:\ARCHAIC), today's web sites through WRP (see Network)
@@ -54,7 +68,8 @@ tos.qcow2 has AHDI 5 partitions:
   - ST-Guide (D:\STGUIDE), hypertext help
   - D:\TOOLS: arc, lharc, zip, gzip, zoo, unarj, SysInfo
   - D:\INSTALL: install archives (Kobold 3.5 is there, not installed)
-- E: (256 MB) programming: Pure C, Devpac 3.1, GFA-BASIC 3.6, AHCC.
+- E: (256 MB) programming: Pure C, Devpac 3.1, GFA-BASIC 3.6, AHCC;
+  Euler 3.04 (E:\EULER), numerical math.
 
 
 Serial gateway (Modem 1)
@@ -117,6 +132,9 @@ Known problems
 - NVDI's WDIALOG and COPS do not work under Geneva: use XCONTROL.ACC.
 - Pure C: the first Make after a start can say "Create error": Make
   again.
+- DynaCADD asks at its first start to go on with an old session:
+  answer No.
+- ST-CAD says that font 5003 is not installed: OK, it works without.
 - 1st Word Plus is not on the disk: version 3.20TT shows garbage in TT
   high resolution.
 - No floppy drive and no sound yet.
