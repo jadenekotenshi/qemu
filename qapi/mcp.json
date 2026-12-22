@@ -1078,7 +1078,9 @@
 # @McpMediaAction:
 #     What to do with removable media.
 #
-# @list: list removable drives and what is in them
+# @list: list removable drives and what is in them; a drive no
+#     device uses (the default floppy0 of a machine with no floppy
+#     controller) is left out, and insert refuses it
 #
 # @insert: insert @file, or a new medium made from @files (closes the
 #     tray)

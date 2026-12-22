@@ -93,6 +93,15 @@ static McpDiskInfo *mcp_disk_info(BlockInfo *bi)
     return di;
 }
 
+/*
+ * A drive no device uses, such as the default floppy0 of a machine with
+ * no floppy controller: the guest cannot see what is in it
+ */
+static bool mcp_drive_unused(BlockInfo *bi)
+{
+    return !bi->qdev;
+}
+
 static McpDiskInfoList *mcp_disks(bool removable_only, int *count)
 {
     g_autoptr(BlockInfoList) blocks = qmp_query_block(false, false, NULL);
@@ -102,6 +111,9 @@ static McpDiskInfoList *mcp_disks(bool removable_only, int *count)
     *count = 0;
     for (b = blocks; b; b = b->next) {
         if (removable_only && !b->value->removable) {
+            continue;
+        }
+        if (mcp_drive_unused(b->value)) {
             continue;
         }
         if (!b->value->removable && !b->value->inserted) {
@@ -372,6 +384,7 @@ static bool mcp_find_drive(const char *device, BlockInfo **out,
 {
     g_autoptr(GString) names = g_string_new(NULL);
     BlockInfoList *b;
+    bool unused = false;
 
     for (b = blocks; b; b = b->next) {
         BlockInfo *bi = b->value;
@@ -382,13 +395,25 @@ static bool mcp_find_drive(const char *device, BlockInfo **out,
         if (!strcmp(bi->device, device) ||
             (bi->qdev && !strcmp(bi->qdev, device))) {
             *out = bi;
-            return true;
+            unused = mcp_drive_unused(bi);
+            if (!unused) {
+                return true;
+            }
         }
-        g_string_append_printf(names, "%s%s", names->len ? ", " : "",
-                               *bi->device ? bi->device : bi->qdev);
+        if (!mcp_drive_unused(bi)) {
+            g_string_append_printf(names, "%s%s", names->len ? ", " : "",
+                                   *bi->device ? bi->device : bi->qdev);
+        }
     }
-    error_setg(errp, "no removable drive '%s'; drives: %s", device,
-               names->len ? names->str : "none");
+    if (unused) {
+        error_setg(errp, "no device of this machine uses drive '%s' (it has"
+                   " no controller for it), so the guest cannot see a"
+                   " medium there; drives: %s", device,
+                   names->len ? names->str : "none");
+    } else {
+        error_setg(errp, "no removable drive '%s'; drives: %s", device,
+                   names->len ? names->str : "none");
+    }
     return false;
 }
 

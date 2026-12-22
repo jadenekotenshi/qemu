@@ -7336,6 +7336,22 @@ static void test_media_hfs_disc(void)
  * A floppy from host files, its files back from copy-out, also a file
  * the "guest" (this test) wrote with a long name, and a damaged FAT
  */
+/* A drive no device uses is not listed, and insert says why it fails */
+static void test_media_unused_drive(void)
+{
+    QTestState *qts = qtest_init(MEDIA_ARGS " -drive if=none,id=lone");
+    QDict *ret = media(qts, media_args("list", NULL), NULL);
+    QDict *args;
+
+    media_summary(ret, "2 removable drives");
+    g_assert(!strstr(qdict_get_str(ret, "summary"), "lone"));
+    qobject_unref(ret);
+    args = media_args("insert", "lone");
+    qdict_put(args, "files", qlist_new());
+    media_error(qts, args, "no device of this machine uses drive 'lone'");
+    qtest_quit(qts);
+}
+
 static void test_media_floppy(void)
 {
     static const char sname[] = "LONGNA~1TXT";
@@ -7849,6 +7865,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/steps", test_steps);
     qtest_add_func("/mcp/media/disc", test_media_disc);
     qtest_add_func("/mcp/media/floppy", test_media_floppy);
+    qtest_add_func("/mcp/media/unused-drive", test_media_unused_drive);
     qtest_add_func("/mcp/media/hfs-disc", test_media_hfs_disc);
     if (qtest_has_accel("tcg")) {
         qtest_add_func("/mcp/screen/text", test_screen_text);
