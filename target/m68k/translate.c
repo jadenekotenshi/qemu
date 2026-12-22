@@ -307,9 +307,14 @@ static void gen_exception(DisasContext *s, uint32_t dest, int nr)
     s->base.is_jmp = DISAS_NORETURN;
 }
 
+/*
+ * An addressing mode the instruction does not allow: the CPU takes the
+ * opcode as illegal (vector 4), not as an address error.  Copy
+ * protections use such opcodes on purpose and catch the trap.
+ */
 static inline void gen_addr_fault(DisasContext *s)
 {
-    gen_exception(s, s->base.pc_next, EXCP_ADDRESS);
+    gen_exception(s, s->base.pc_next, EXCP_ILLEGAL);
 }
 
 /*
