@@ -1,0 +1,166 @@
+/* The GLX types and names that this library uses and IRIX 5.3's glx.h lacks */
+#ifndef HGL_COMPAT_GLX_H
+#define HGL_COMPAT_GLX_H
+#include <GL/gl.h>
+#include "/usr/include/GL/glx.h"
+#undef GLX_SAMPLES_SGIS
+typedef struct __GLXFBConfigSGIXRec *GLXFBConfigSGIX;
+typedef XID GLXPbufferSGIX;
+typedef XID GLXVideoSourceSGIX;
+typedef struct { char pipeName[80]; int networkId; } GLXHyperpipeNetworkSGIX;
+typedef struct { char pipeName[80]; int channel; unsigned int participationType;
+	int timeSlice; } GLXHyperpipeConfigSGIX;
+#ifndef GLX_X_VISUAL_TYPE_EXT
+#define GLX_X_VISUAL_TYPE_EXT 0x22
+#endif
+#ifndef GLX_TRANSPARENT_TYPE_EXT
+#define GLX_TRANSPARENT_TYPE_EXT 0x23
+#endif
+#ifndef GLX_TRANSPARENT_INDEX_VALUE_EXT
+#define GLX_TRANSPARENT_INDEX_VALUE_EXT 0x24
+#endif
+#ifndef GLX_VISUAL_CAVEAT_EXT
+#define GLX_VISUAL_CAVEAT_EXT 0x20
+#endif
+#ifndef GLX_CONFIG_CAVEAT
+#define GLX_CONFIG_CAVEAT 0x20
+#endif
+#ifndef GLX_X_VISUAL_TYPE
+#define GLX_X_VISUAL_TYPE 0x22
+#endif
+#ifndef GLX_TRANSPARENT_TYPE
+#define GLX_TRANSPARENT_TYPE 0x23
+#endif
+#ifndef GLX_NONE_EXT
+#define GLX_NONE_EXT 0x8000
+#endif
+#ifndef GLX_TRUE_COLOR_EXT
+#define GLX_TRUE_COLOR_EXT 0x8002
+#endif
+#ifndef GLX_DIRECT_COLOR_EXT
+#define GLX_DIRECT_COLOR_EXT 0x8003
+#endif
+#ifndef GLX_PSEUDO_COLOR_EXT
+#define GLX_PSEUDO_COLOR_EXT 0x8004
+#endif
+#ifndef GLX_STATIC_COLOR_EXT
+#define GLX_STATIC_COLOR_EXT 0x8005
+#endif
+#ifndef GLX_GRAY_SCALE_EXT
+#define GLX_GRAY_SCALE_EXT 0x8006
+#endif
+#ifndef GLX_STATIC_GRAY_EXT
+#define GLX_STATIC_GRAY_EXT 0x8007
+#endif
+#ifndef GLX_TRANSPARENT_RGB_EXT
+#define GLX_TRANSPARENT_RGB_EXT 0x8008
+#endif
+#ifndef GLX_TRANSPARENT_INDEX_EXT
+#define GLX_TRANSPARENT_INDEX_EXT 0x8009
+#endif
+#ifndef GLX_SHARE_CONTEXT_EXT
+#define GLX_SHARE_CONTEXT_EXT 0x800A
+#endif
+#ifndef GLX_VISUAL_ID_EXT
+#define GLX_VISUAL_ID_EXT 0x800B
+#endif
+#ifndef GLX_VISUAL_ID
+#define GLX_VISUAL_ID 0x800B
+#endif
+#ifndef GLX_SCREEN_EXT
+#define GLX_SCREEN_EXT 0x800C
+#endif
+#ifndef GLX_WINDOW_BIT
+#define GLX_WINDOW_BIT 0x1
+#endif
+#ifndef GLX_RGBA_BIT
+#define GLX_RGBA_BIT 0x1
+#endif
+#ifndef GLX_WINDOW_BIT_SGIX
+#define GLX_WINDOW_BIT_SGIX 0x1
+#endif
+#ifndef GLX_RGBA_BIT_SGIX
+#define GLX_RGBA_BIT_SGIX 0x1
+#endif
+#ifndef GLX_PIXMAP_BIT_SGIX
+#define GLX_PIXMAP_BIT_SGIX 0x2
+#endif
+#ifndef GLX_COLOR_INDEX_BIT_SGIX
+#define GLX_COLOR_INDEX_BIT_SGIX 0x2
+#endif
+#ifndef GLX_PBUFFER_BIT_SGIX
+#define GLX_PBUFFER_BIT_SGIX 0x4
+#endif
+#ifndef GLX_DRAWABLE_TYPE
+#define GLX_DRAWABLE_TYPE 0x8010
+#endif
+#ifndef GLX_DRAWABLE_TYPE_SGIX
+#define GLX_DRAWABLE_TYPE_SGIX 0x8010
+#endif
+#ifndef GLX_RENDER_TYPE_SGIX
+#define GLX_RENDER_TYPE_SGIX 0x8011
+#endif
+#ifndef GLX_X_RENDERABLE
+#define GLX_X_RENDERABLE 0x8012
+#endif
+#ifndef GLX_X_RENDERABLE_SGIX
+#define GLX_X_RENDERABLE_SGIX 0x8012
+#endif
+#ifndef GLX_FBCONFIG_ID_SGIX
+#define GLX_FBCONFIG_ID_SGIX 0x8013
+#endif
+#ifndef GLX_RGBA_TYPE_SGIX
+#define GLX_RGBA_TYPE_SGIX 0x8014
+#endif
+#ifndef GLX_COLOR_INDEX_TYPE_SGIX
+#define GLX_COLOR_INDEX_TYPE_SGIX 0x8015
+#endif
+#ifndef GLX_MAX_PBUFFER_WIDTH_SGIX
+#define GLX_MAX_PBUFFER_WIDTH_SGIX 0x8016
+#endif
+#ifndef GLX_MAX_PBUFFER_HEIGHT_SGIX
+#define GLX_MAX_PBUFFER_HEIGHT_SGIX 0x8017
+#endif
+#ifndef GLX_MAX_PBUFFER_PIXELS_SGIX
+#define GLX_MAX_PBUFFER_PIXELS_SGIX 0x8018
+#endif
+#ifndef GLX_OPTIMAL_PBUFFER_WIDTH_SGIX
+#define GLX_OPTIMAL_PBUFFER_WIDTH_SGIX 0x8019
+#endif
+#ifndef GLX_OPTIMAL_PBUFFER_HEIGHT_SGIX
+#define GLX_OPTIMAL_PBUFFER_HEIGHT_SGIX 0x801A
+#endif
+#ifndef GLX_PRESERVED_CONTENTS_SGIX
+#define GLX_PRESERVED_CONTENTS_SGIX 0x801B
+#endif
+#ifndef GLX_LARGEST_PBUFFER_SGIX
+#define GLX_LARGEST_PBUFFER_SGIX 0x801C
+#endif
+#ifndef GLX_WIDTH_SGIX
+#define GLX_WIDTH_SGIX 0x801D
+#endif
+#ifndef GLX_HEIGHT_SGIX
+#define GLX_HEIGHT_SGIX 0x801E
+#endif
+#ifndef GLX_EVENT_MASK_SGIX
+#define GLX_EVENT_MASK_SGIX 0x801F
+#endif
+#ifndef GLX_DONT_CARE
+#define GLX_DONT_CARE 0xFFFFFFFF
+#endif
+#ifndef GLX_WINDOW
+#define GLX_WINDOW 0x8022
+#endif
+#ifndef GLX_SAMPLE_BUFFERS_SGIS
+#define GLX_SAMPLE_BUFFERS_SGIS 100000
+#endif
+#ifndef GLX_SAMPLES_SGIS
+#define GLX_SAMPLES_SGIS 100001
+#endif
+#ifndef GLX_BAD_HYPERPIPE_CONFIG_SGIX
+#define GLX_BAD_HYPERPIPE_CONFIG_SGIX 91
+#endif
+#ifndef GLX_BAD_HYPERPIPE_SGIX
+#define GLX_BAD_HYPERPIPE_SGIX 92
+#endif
+#endif

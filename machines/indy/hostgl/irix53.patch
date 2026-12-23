@@ -1,0 +1,1272 @@
+--- a/glshim_glx.c
++++ b/glshim_glx.c
+@@ -517,6 +517,93 @@
+ }
+ 
+ /*
++ * The overlay windows of the IRIS GL library, and what each of them shows:
++ * the last frame as the host gave it. A frame there is a menu or a cursor in
++ * a picture of zeros as big as the program's window, and only what changed
++ * goes to the X server. hgl_index_keep: from now on, or again because the
++ * server lost what it had.
++ */
++#define HGL_KEPT 8
++static struct {
++	GLXDrawable d;
++	int w, h, valid;
++	unsigned char *f;
++} kept[HGL_KEPT];
++
++void
++hgl_index_keep(GLXDrawable d)
++{
++	static int next;
++	int i;
++
++	for (i = 0; i < HGL_KEPT && kept[i].d != d; i++)
++		;
++	if (i == HGL_KEPT) {
++		i = next;
++		next = (next + 1) % HGL_KEPT;
++		free(kept[i].f);
++		kept[i].f = NULL;
++		kept[i].w = kept[i].h = 0;
++		kept[i].d = d;
++	}
++	kept[i].valid = 0;
++}
++
++/* The part of a frame that differs from what the window shows: 0 if none. */
++static int
++index_changed(GLXDrawable d, unsigned char *f, int w, int h, int *x0, int *y0, int *x1, int *y1)
++{
++	size_t row = (size_t)w * 4;
++	int i, x, y, l, r;
++
++	*x0 = *y0 = 0;
++	*x1 = w;
++	*y1 = h;
++	for (i = 0; i < HGL_KEPT && kept[i].d != d; i++)
++		;
++	if (d == None || i == HGL_KEPT)
++		return 1;
++	if (kept[i].f == NULL || kept[i].w != w || kept[i].h != h) {
++		free(kept[i].f);
++		kept[i].f = malloc(row * h);
++		kept[i].w = w;
++		kept[i].h = h;
++		kept[i].valid = 0;
++		if (kept[i].f == NULL)
++			return 1;
++	}
++	if (!kept[i].valid) {
++		memcpy(kept[i].f, f, row * h);
++		kept[i].valid = 1;
++		return 1;
++	}
++	*x0 = w;
++	*y0 = h;
++	*x1 = *y1 = 0;
++	for (y = 0; y < h; y++) {
++		unsigned int *a = (unsigned int *)(void *)(f + row * y);
++		unsigned int *b = (unsigned int *)(void *)(kept[i].f + row * y);
++
++		if (memcmp(a, b, row) == 0)
++			continue;
++		for (l = 0; a[l] == b[l]; l++)
++			;
++		for (r = w; a[r - 1] == b[r - 1]; r--)
++			;
++		for (x = l; x < r; x++)
++			b[x] = a[x];
++		if (l < *x0)
++			*x0 = l;
++		if (r > *x1)
++			*x1 = r;
++		if (y < *y0)
++			*y0 = y;
++		*y1 = y + 1;
++	}
++	return *y1 > *y0;
++}
++
++/*
+  * A colour-index window to the screen. flush: shown because the program
+  * flushed or switched contexts, not by a swap -- bit 4, so a swap interval
+  * does not pace it.
+@@ -534,7 +621,7 @@
+ 	GC gc;
+ 	unsigned long mask;
+ 	unsigned char *f;
+-	int x, y, w, h, bpp;
++	int x, y, w, h, bpp, x0, y0, x1, y1;
+ 
+ 	if (!window_where(dpy, d, flush, &wa) || wa.depth > 16 || wa.width <= 0 || wa.height <= 0)
+ 		return;
+@@ -601,10 +688,14 @@
+ 	/* In place: row y's pixels land no later than where they were read. */
+ 	f = (unsigned char *)index_frame;
+ 	mask = (1UL << wa.depth) - 1;
+-	for (y = 0; y < h; y++) {
++	if (!index_changed(d, f, w, h, &x0, &y0, &x1, &y1)) {
++		XDestroyImage(im);
++		return;
++	}
++	for (y = y0; y < y1; y++) {
+ 		unsigned char *src = f + (size_t)y * w * 4, *dst = f + (size_t)y * im->bytes_per_line;
+ 
+-		for (x = 0; x < w; x++) {
++		for (x = x0; x < x1; x++) {
+ 			unsigned long p = (src[x * 4 + 1] | (unsigned long)src[x * 4 + 2] << 8) & mask;
+ 
+ 			if (bpp == 8) {
+@@ -630,8 +721,8 @@
+ 		if (debug && said < 40) {
+ 			long lit = 0;
+ 
+-			for (y = 0; y < h; y++)
+-				for (x = 0; x < w; x++)
++			for (y = y0; y < y1; y++)
++				for (x = x0; x < x1; x++)
+ 					if (bpp == 8 ? f[(size_t)y * im->bytes_per_line + x] != 0
+ 					    : (f[(size_t)y * im->bytes_per_line + 2 * x] | f[(size_t)y * im->bytes_per_line + 2 * x + 1]) != 0)
+ 						lit++;
+@@ -642,7 +733,7 @@
+ 	}
+ 	im->data = index_frame;
+ 	gc = XCreateGC(dpy, d, 0, NULL);
+-	XPutImage(dpy, d, gc, im, 0, 0, 0, 0, w, h);
++	XPutImage(dpy, d, gc, im, x0, y0, x0, y0, x1 - x0, y1 - y0);
+ 	XFreeGC(dpy, gc);
+ 	XFlush(dpy);
+ 	im->data = NULL;
+@@ -980,6 +1071,7 @@
+ 			best = &c[i];
+ 	if (best == NULL)
+ 		return NULL;
++	hgl_glx_chosen(best);
+ 	tmpl.screen = screen;
+ 	tmpl.visualid = best->id;
+ 	return XGetVisualInfo(dpy, VisualScreenMask | VisualIDMask, &tmpl, &n);
+--- a/glshim_glxcfg.c
++++ b/glshim_glxcfg.c
+@@ -18,6 +18,7 @@
+  */
+ #include <stdio.h>
+ #include <stdlib.h>
++#include <string.h>
+ #include <X11/Xlibint.h>
+ #include "glshim_glxcfg.h"
+ 
+@@ -63,6 +64,39 @@
+ static int cfg_n = -1;
+ static struct hgl_glxcfg cfg[HGL_CFG_MAX];
+ 
++/*
++ * The Indy's board has no memory for a 24-bit window with two buffers, so its
++ * X server has one 24-bit RGBA visual, a single-buffered one, and the RGBA
++ * visuals with two buffers have 12 bits. Here the buffers are the host's, so
++ * the 24-bit visual can have two as well: it gets a second row that says so.
++ * Which row counts for the visual's ID is what the program last chose with
++ * glXChooseVisual; one that looks through the visuals itself sees the second.
++ */
++static int single_chosen;
++
++void
++hgl_glx_chosen(const struct hgl_glxcfg *c)
++{
++	if (c->rgba && c->buffer == 24)
++		single_chosen = !c->dbl;
++}
++
++static int
++add_double(int n)
++{
++	int i, have = n;
++
++	for (i = 0; i < have; i++)
++		if (cfg[i].rgba && cfg[i].buffer == 24 && cfg[i].dbl)
++			return n;
++	for (i = 0; i < have && n < HGL_CFG_MAX; i++)
++		if (cfg[i].rgba && cfg[i].buffer == 24) {
++			cfg[n] = cfg[i];
++			cfg[n++].dbl = 1;
++		}
++	return n;
++}
++
+ /* The table from the server, into cfg; the number of rows, 0 on failure. */
+ static int
+ read_configs(Display *dpy, int screen)
+@@ -136,7 +170,7 @@
+ 		}
+ 	}
+ 	free(props);
+-	return n;
++	return add_double(n);
+ }
+ 
+ const struct hgl_glxcfg *
+@@ -160,14 +194,14 @@
+ const struct hgl_glxcfg *
+ hgl_glx_config(Display *dpy, int screen, VisualID id)
+ {
+-	const struct hgl_glxcfg *c;
++	const struct hgl_glxcfg *c, *found = NULL;
+ 	int i, n;
+ 
+ 	c = hgl_glx_configs(dpy, screen, &n);
+ 	for (i = 0; c != NULL && i < n; i++)
+-		if (c[i].id == id)
+-			return &c[i];
+-	return NULL;
++		if (c[i].id == id && (found == NULL || !single_chosen))
++			found = &c[i];
++	return found;
+ }
+ 
+ /*
+@@ -278,11 +312,14 @@
+ 		return;
+ 	fb_dpy = dpy;
+ 	fb_screen = screen;
+-	fb_n = read_fbconfigs(dpy, screen);
+ 	for (i = 1; i <= 3; i++) {
+ 		free(srv_str[i]);
+ 		srv_str[i] = read_string(dpy, screen, i);
+ 	}
++	/* The request is GLX 1.3's: an error from an older server, such as
++	 * IRIX 5.3's (string 2 is the version). */
++	fb_n = srv_str[2] != NULL && strncmp(srv_str[2], "1.", 2) == 0 && atoi(srv_str[2] + 2) >= 3 ?
++	    read_fbconfigs(dpy, screen) : 0;
+ 	if (getenv("IRIS_GL_DEBUG") != NULL)
+ 		fprintf(stderr, "libGL: the X server describes %d GLX FBConfigs, GLX %s\n", fb_n,
+ 		    srv_str[2] != NULL ? srv_str[2] : "(no version)");
+--- a/glshim_glxcfg.h
++++ b/glshim_glxcfg.h
+@@ -50,4 +50,7 @@
+ /* The server's GLX strings (1 vendor, 2 version, 3 extensions), or NULL. */
+ extern const char *hgl_glx_server_string(Display *dpy, int screen, int name);
+ 
++/* The row that glXChooseVisual picked. */
++void hgl_glx_chosen(const struct hgl_glxcfg *c);
++
+ #endif
+--- a/glshim_rt.c
++++ b/glshim_rt.c
+@@ -82,6 +82,52 @@
+ static unsigned long st_waits_by_hgl[32];
+ 
+ /*
++ * Programs that need SGI's own library: HGL_SGI_LIST has their names, one a
++ * line, # for a comment. Such a program starts again, before its main, with
++ * SGI's library first in LD_LIBRARY_PATH. They are programs that draw in
++ * single planes of a colour map window (writemask(3G) with some bits set, as
++ * Alias does for its grid, its curves and its picks): OpenGL on the host
++ * writes a whole colour or none of it. HGL_SGI=1 in the environment says the
++ * program did start again (or, set by a person, not to), so that a set-uid
++ * program, for which rld ignores LD_LIBRARY_PATH, runs with this library
++ * instead of starting for ever.
++ */
++#define HGL_SGI_LIST "/usr/gfx/lemu/sgi.list"
++#define HGL_SGI_LIBS "/usr/gfx/arch/IP22NG1"
++
++extern char **__Argv;
++
++static void
++sgi_library(void)
++{
++	static char set[2048], done[] = "HGL_SGI=1";
++	char line[128], *name, *path, *e;
++	FILE *f;
++	int found = 0;
++
++	if (__Argv == NULL || __Argv[0] == NULL || getenv("HGL_SGI") != NULL ||
++	    (f = fopen(HGL_SGI_LIST, "r")) == NULL)
++		return;
++	name = strrchr(__Argv[0], '/');
++	name = name != NULL ? name + 1 : __Argv[0];
++	while (!found && fgets(line, sizeof line, f) != NULL) {
++		if ((e = strpbrk(line, " \t\n")) != NULL)
++			*e = '\0';
++		found = line[0] != '#' && line[0] != '\0' && strcmp(line, name) == 0;
++	}
++	fclose(f);
++	if (!found)
++		return;
++	path = getenv("LD_LIBRARY_PATH");
++	if (path != NULL && strlen(path) + sizeof HGL_SGI_LIBS + 20 > sizeof set)
++		return;
++	sprintf(set, "LD_LIBRARY_PATH=%s%s%s", HGL_SGI_LIBS, path != NULL ? ":" : "", path != NULL ? path : "");
++	putenv(set);
++	putenv(done);
++	execvp(__Argv[0], __Argv);
++}
++
++/*
+  * SGI's per-thread GL page. SGI's libGL maps a page of zeroes at 0x1000 --
+  * rounded down to a page, so at 0 with a 64-bit kernel's 16 KB pages --
+  * private to each thread (MAP_LOCAL), as it loads (__glXInit), and its GL
+@@ -96,7 +142,10 @@
+ hgl_lib_init(void)
+ {
+ 	long at = 0x1000 & ~((long)getpagesize() - 1);
+-	int fd = open("/dev/zero", O_RDWR);
++	int fd;
++
++	sgi_library();
++	fd = open("/dev/zero", O_RDWR);
+ 
+ 	if (fd < 0)
+ 		return;
+--- a/gltest.c
++++ b/gltest.c
+@@ -25,6 +25,16 @@
+ #include <GL/gl.h>
+ #include <GL/glx.h>
+ 
++/* IRIX 5.3 has no usleep (hgl_test_usleep) */
++#include <sys/time.h>
++static void my_usleep(long us)
++{
++    struct timeval t;
++    t.tv_sec = us / 1000000; t.tv_usec = us % 1000000;
++    select(0, 0, 0, 0, &t);
++}
++#define usleep my_usleep
++
+ #define W 64
+ #define H 64
+ 
+--- a/irisgl_draw.c
++++ b/irisgl_draw.c
+@@ -1986,9 +1986,14 @@
+ 	}
+ }
+ 
++struct part {
++	long tag;		/* 0: none */
++	GLuint list;
++};
+ struct object {
+ 	long id;		/* 0: free */
+-	GLuint list;
++	struct part *parts;
++	int nparts;
+ 	unsigned changes;	/* what calling it changes, ... */
+ 	struct cstate after;	/* ... to this */
+ };
+@@ -2045,10 +2050,75 @@
+ 	o = &objs[i];
+ 	memset(o, 0, sizeof *o);
+ 	o->id = id;
+-	o->list = glGenLists(1);
+ 	return o;
+ }
+ 
++/*
++ * An object is one list per tag (maketag(3G)), so that editobj can write one
++ * of them again. objreplace(3G) overwrites calls one by one and leaves those
++ * after the last new one; a GL list can only be written as a whole, so here
++ * everything up to the next tag goes. Programs give a tag to each call, or
++ * group of calls, they mean to change, and replace all of it.
++ */
++static struct part *
++part_new(struct object *o, int at, long tag)
++{
++	struct part *p = realloc(o->parts, (o->nparts + 1) * sizeof *p);
++
++	if (p == NULL)
++		return NULL;
++	o->parts = p;
++	memmove(p + at + 1, p + at, (o->nparts - at) * sizeof *p);
++	o->nparts++;
++	p[at].tag = tag;
++	p[at].list = glGenLists(1);
++	return p + at;
++}
++
++static int
++part_find(struct object *o, long tag)
++{
++	int i;
++
++	if (tag == STARTTAG)
++		return 0;
++	for (i = 0; i < o->nparts; i++)
++		if (o->parts[i].tag == tag)
++			return i;
++	return -1;
++}
++
++static void
++parts_delete(struct object *o, int from, int to)
++{
++	int i;
++
++	for (i = from; i < to; i++)
++		glDeleteLists(o->parts[i].list, 1);
++	memmove(o->parts + from, o->parts + to, (o->nparts - to) * sizeof *o->parts);
++	o->nparts -= to - from;
++}
++
++static void
++obj_call(struct object *o)
++{
++	int i;
++
++	for (i = 0; i < o->nparts; i++)
++		glCallList(o->parts[i].list);
++}
++
++/* The part now written. */
++static int open_part;
++
++static void
++part_open(int i)
++{
++	open_part = i;
++	hgl_compiling = 1;
++	glNewList(open_obj->parts[i].list, GL_COMPILE);
++}
++
+ /* genobj(3G): a number no object has. */
+ Object
+ genobj(void)
+@@ -2071,9 +2141,137 @@
+ 	hgl_fonts_prepare();
+ 	if ((open_obj = obj_make((long)id)) == NULL)
+ 		return;
++	parts_delete(open_obj, 0, open_obj->nparts);
++	open_obj->changes = 0;
++	if (part_new(open_obj, 0, 0) == NULL) {
++		open_obj = NULL;
++		return;
++	}
+ 	cstate_get(&before_obj);
+-	hgl_compiling = 1;
+-	glNewList(open_obj->list, GL_COMPILE);
++	part_open(0);
++}
++
++/* editobj(3G): what follows goes to the object's end, or where objreplace and
++ * objinsert say; an object that does not exist is made. */
++void
++editobj(Object id)
++{
++	hgl_irisgl_tracef("editobj %ld", (long)id);
++	hgl_iris_ensure();
++	if (hgl_compiling)
++		closeobj();
++	if (obj_find((long)id) == NULL) {
++		makeobj(id);
++		return;
++	}
++	hgl_fonts_prepare();
++	open_obj = obj_find((long)id);
++	if (part_new(open_obj, open_obj->nparts, 0) == NULL) {
++		open_obj = NULL;
++		return;
++	}
++	cstate_get(&before_obj);
++	part_open(open_obj->nparts - 1);
++}
++
++/* A new part of the open object at `at`, and what follows goes into it. */
++static void
++part_begin(int at, long tag)
++{
++	glEndList();
++	part_open(part_new(open_obj, at, tag) != NULL ? at : open_part);
++}
++
++void
++maketag(Tag t)
++{
++	hgl_irisgl_tracef("maketag %ld", (long)t);
++	if (hgl_compiling && open_obj != NULL)
++		part_begin(open_part + 1, (long)t);
++}
++
++void
++objreplace(Tag t)
++{
++	int i;
++
++	hgl_irisgl_tracef("objreplace %ld", (long)t);
++	if (!hgl_compiling || open_obj == NULL || (i = part_find(open_obj, (long)t)) < 0)
++		return;
++	glEndList();
++	part_open(i);
++}
++
++void
++objinsert(Tag t)
++{
++	int i;
++
++	hgl_irisgl_tracef("objinsert %ld", (long)t);
++	if (!hgl_compiling || open_obj == NULL)
++		return;
++	if (t == STARTTAG || t == ENDTAG)
++		part_begin(t == STARTTAG ? 0 : open_obj->nparts, 0);
++	else if ((i = part_find(open_obj, (long)t)) >= 0) {
++		/* Right after the tag: before the calls that follow it. */
++		part_begin(i + 1, 0);
++		if (i + 1 < open_obj->nparts) {
++			GLuint l = open_obj->parts[i].list;
++
++			glEndList();
++			open_obj->parts[i].list = open_obj->parts[i + 1].list;
++			open_obj->parts[i + 1].list = l;
++			part_open(i);
++		}
++	}
++}
++
++/* From the first tag up to the second, which stays. */
++void
++objdelete(Tag from, Tag to)
++{
++	int a, b;
++
++	hgl_irisgl_tracef("objdelete %ld %ld", (long)from, (long)to);
++	if (!hgl_compiling || open_obj == NULL)
++		return;
++	a = part_find(open_obj, (long)from);
++	b = to == ENDTAG ? open_obj->nparts : part_find(open_obj, (long)to);
++	if (a < 0 || b <= a)
++		return;
++	glEndList();
++	glNewList(open_obj->parts[a].list, GL_COMPILE);	/* the tag stays, empty */
++	glEndList();
++	parts_delete(open_obj, a + 1, b);
++	if (part_new(open_obj, a + 1, 0) == NULL)
++		part_open(a);
++	else
++		part_open(a + 1);
++}
++
++void
++deltag(Tag t)
++{
++	int i;
++
++	if (hgl_compiling && open_obj != NULL && t != STARTTAG && (i = part_find(open_obj, (long)t)) >= 0)
++		open_obj->parts[i].tag = 0;
++}
++
++Boolean
++istag(Tag t)
++{
++	return hgl_compiling && open_obj != NULL && (t == STARTTAG || t == ENDTAG || part_find(open_obj, (long)t) >= 0);
++}
++
++Tag
++gentag(void)
++{
++	static long next = 0x10000;
++
++	while (hgl_compiling && open_obj != NULL && part_find(open_obj, next) >= 0)
++		next++;
++	return (Tag)next++;
+ }
+ 
+ void
+@@ -2085,7 +2283,7 @@
+ 	hgl_compiling = 0;
+ 	if (open_obj != NULL) {
+ 		cstate_get(&open_obj->after);
+-		open_obj->changes = cstate_diff(&before_obj, &open_obj->after);
++		open_obj->changes |= cstate_diff(&before_obj, &open_obj->after);
+ 		cstate_put(&before_obj, ~0u);
+ 		open_obj = NULL;
+ 	}
+@@ -2100,7 +2298,7 @@
+ 	hgl_iris_ensure();
+ 	if ((o = obj_find((long)id)) == NULL)
+ 		return;
+-	glCallList(o->list);
++	obj_call(o);
+ 	cstate_put(&o->after, o->changes);
+ }
+ 
+@@ -2112,7 +2310,9 @@
+ 	hgl_iris_ensure();
+ 	if ((o = obj_find((long)id)) == NULL)
+ 		return;
+-	glDeleteLists(o->list, 1);
++	parts_delete(o, 0, o->nparts);
++	free(o->parts);
++	o->parts = NULL;
+ 	o->id = 0;
+ }
+ 
+@@ -2141,7 +2341,7 @@
+ 	glMatrixMode(GL_MODELVIEW);
+ 	glPushMatrix();
+ 	glLoadIdentity();
+-	glCallList(o->list);
++	obj_call(o);
+ 	glGetDoublev(GL_MODELVIEW_MATRIX, mv);
+ 	glGetDoublev(GL_PROJECTION_MATRIX, pr);
+ 	glGetIntegerv(GL_VIEWPORT, vp);
+@@ -2575,7 +2775,10 @@
+ {
+ 	int was = hgl_iris.front;
+ 
++	hgl_irisgl_tracef("frontbuffer %d", (int)b);
+ 	hgl_iris.front = b != 0;
++	if (b)
++		hgl_wake();
+ 	if (hgl_iris.want_double && hgl_iris_fronts()) {
+ 		hgl_iris_draw_buffer();
+ 		/* What it drew there is on the screen at once on the board (SGI's
+--- a/irisgl_extra.c
++++ b/irisgl_extra.c
+@@ -148,6 +148,46 @@
+ 	XStoreColor(hgl_iris.gldpy, L->cmap[l], &c);
+ }
+ 
++/* An Expose event for a window that is not one of the program's: a layer's?
++ * Then its next present has to be a whole one. */
++void
++hgl_layer_exposed(Window w)
++{
++	struct hgl_layers *L = hgl_iris.layers;
++	int l;
++
++	hgl_index_keep(w);
++	for (l = 0; L != NULL && l < NREAL; l++)
++		if (L->win[l] == w)
++			L->drawn[l] = 1;
++}
++
++/* Puts these windows first in the list of the top window (which is not g->win
++ * when that is a subwindow, as drive's dashboard), and keeps the others. */
++static void
++colormap_windows(Display *d, Window top, Window *add, int n)
++{
++	Window *had = NULL, *list;
++	int i, j, k, nhad = 0;
++
++	if (!XGetWMColormapWindows(d, top, &had, &nhad))
++		nhad = 0;
++	if ((list = malloc((n + nhad) * sizeof *list)) != NULL) {
++		for (k = 0; k < n; k++)
++			list[k] = add[k];
++		for (i = 0; i < nhad; i++) {
++			for (j = 0; j < n && add[j] != had[i]; j++)
++				;
++			if (j == n)
++				list[k++] = had[i];
++		}
++		XSetWMColormapWindows(d, top, list, k);
++		free(list);
++	}
++	if (had != NULL)
++		XFree(had);
++}
++
+ /* Layer l's window of the current window, made on first use: a child
+  * covering it, in the overlay visual, with a colormap of its own. */
+ static Window
+@@ -182,8 +222,10 @@
+ 	swa.colormap = L->cmap[l];
+ 	swa.border_pixel = 0;
+ 	swa.background_pixel = 0;
++	swa.event_mask = ExposureMask;
+ 	L->win[l] = XCreateWindow(g->gldpy, g->win, 0, 0, (unsigned)g->w, (unsigned)g->h, 0,
+-	    vi->depth, InputOutput, vi->visual, CWColormap | CWBorderPixel | CWBackPixel, &swa);
++	    vi->depth, InputOutput, vi->visual, CWColormap | CWBorderPixel | CWBackPixel | CWEventMask, &swa);
++	hgl_index_keep(L->win[l]);
+ 	XMapWindow(g->gldpy, L->win[l]);
+ 	/* The popup planes are over the overlay. */
+ 	if (L->win[0] != None && l != 0)
+@@ -193,7 +235,7 @@
+ 		if (L->win[i] != None)
+ 			list[k++] = L->win[i];
+ 	list[k++] = g->win;
+-	XSetWMColormapWindows(g->gldpy, g->win, list, k);
++	colormap_windows(g->gldpy, hgl_top_window(), list, k);
+ 	XSync(g->gldpy, False);
+ 	hgl_irisgl_tracef("layer %d: window %lx, %d colormap cells", l, (unsigned long)L->win[l], n);
+ 	return L->win[l];
+@@ -1434,7 +1476,7 @@
+ 	hgl_iris_ensure();
+ 	hgl_origin_known();
+ 	/* IRIS GL's screen origin is the bottom left. */
+-	XMoveWindow(d, hgl_iris.win, (int)x, HeightOfScreen(DefaultScreenOfDisplay(d)) - (int)y - hgl_iris.h);
++	XMoveWindow(d, hgl_iris.win, (int)x, hgl_outer_height() - (int)y - hgl_iris.h);
+ 	XFlush(d);
+ }
+ 
+@@ -1446,6 +1488,44 @@
+ 	XFlush(hgl_display());
+ }
+ 
++/*
++ * windepth(3G): higher for a window that is above another one of the
++ * program's. The window manager's frame is what is stacked: it is the root's
++ * child that the window is in, and XQueryTree lists those from the bottom up.
++ */
++long
++windepth(long gid)
++{
++	Display *d = hgl_display();
++	Window win, root, parent, *kids;
++	unsigned int n, i;
++	long depth = 0;
++
++	TRACE("windepth");
++	if ((win = hgl_iris_window(gid)) == None)
++		return -1;
++	for (;;) {
++		if (!XQueryTree(d, win, &root, &parent, &kids, &n))
++			return -1;
++		if (kids != NULL)
++			XFree(kids);
++		if (parent == root || parent == None)
++			break;
++		win = parent;
++	}
++	if (!XQueryTree(d, root, &root, &parent, &kids, &n))
++		return -1;
++	for (i = 0; i < n; i++)
++		if (kids[i] == win)
++			depth = (long)i + 1;
++	if (kids != NULL)
++		XFree(kids);
++	return depth;
++}
++
++/* getsm(3G): the shading model */
++long getsm(void) { return hgl_shade_model; }
++
+ /* getport(3G): winopen's old name. */
+ void getport(String name) { (void)winopen(name); }
+ 
+@@ -1504,7 +1584,7 @@
+ 	long i;
+ 
+ 	for (i = 0; i < n; i++) {
+-		if (devs[i] == MOUSEX || devs[i] == MOUSEY)
++		if (devs[i] == MOUSEX || devs[i] == MOUSEY || devs[i] == CURSORX || devs[i] == CURSORY)
+ 			vals[i] = (short)getvaluator(devs[i]);
+ 		else
+ 			vals[i] = (short)getbutton(devs[i]);
+--- a/irisgl_pixels.c
++++ b/irisgl_pixels.c
+@@ -759,15 +759,18 @@
+ 	int x = (int)(x1 < x2 ? x1 : x2), w = (int)(x1 < x2 ? x2 - x1 : x1 - x2) + 1;
+ 	int y = (int)(y1 < y2 ? y1 : y2), h = (int)(y1 < y2 ? y2 - y1 : y1 - y2) + 1;
+ 
+-	TRACE("winposition");
++	hgl_irisgl_tracef("winposition %ld %ld %ld %ld", x1, x2, y1, y2);
+ 	if (!hgl_iris.opened) {
+ 		prefposition(x, x + w - 1, y, y + h - 1);
+ 		return;
+ 	}
+ 	/* IRIS GL's screen y grows upwards from the bottom. */
+ 	hgl_origin_known();
++	if (w >= DisplayWidth(hgl_display(), DefaultScreen(hgl_display())) &&
++	    h >= DisplayHeight(hgl_display(), DefaultScreen(hgl_display())))
++		hgl_frame_off(hgl_iris.win);
+ 	XMoveResizeWindow(hgl_display(), hgl_iris.win, x,
+-	    HeightOfScreen(DefaultScreenOfDisplay(hgl_display())) - y - h, (unsigned)w, (unsigned)h);
++	    hgl_outer_height() - y - h, (unsigned)w, (unsigned)h);
+ 	XFlush(hgl_display());
+ }
+ 
+--- a/irisgl_rt.c
++++ b/irisgl_rt.c
+@@ -1,7 +1,9 @@
+ /* The windows, the configuration and the event queue. See irisgl_shim.h. */
+ #include "irisgl_shim.h"
++#include <ctype.h>
+ #include <gl/glws.h>
+ #include <X11/extensions/shape.h>
++#include <X11/Xresource.h>
+ 
+ #include <stdarg.h>
+ #include <stdio.h>
+@@ -29,19 +31,26 @@
+ 			return;
+ 	if (n < 256)
+ 		said[n++] = name;
+-	fprintf(stderr, "IRIS GL: %s is not implemented\n", name);
++	hgl_irisgl_tracef("%s is not implemented", name);
+ }
+ 
+ void
+ hgl_irisgl_trace(const char *name)
+ {
+ 	static int on = -1;
++	static FILE *out;	/* IRIS_IRISGL_TRACE_FILE: one per process, NAME.PID */
+ 	static long left = 400;
+ 
+ 	/* IRIS_IRISGL_TRACE=1 traces the first 400 calls; a larger number,
+ 	 * that many. */
+ 	if (on < 0) {
+-		char *v = getenv("IRIS_IRISGL_TRACE");
++		char *f = getenv("IRIS_IRISGL_TRACE_FILE"), *v = getenv("IRIS_IRISGL_TRACE"), path[256];
++
++		if (f != NULL && strlen(f) < 200) {
++			sprintf(path, "%s.%ld", f, (long)getpid());
++			if ((out = fopen(path, "w")) != NULL)
++				setbuf(out, NULL);
++		}
+ 		on = v && *v >= '1' && *v <= '9';
+ 		if (on && atol(v) > 1)
+ 			left = atol(v);
+@@ -50,7 +59,7 @@
+ 	 * draw loop would otherwise write millions of lines a second. */
+ 	if (on && left > 0) {
+ 		left--;
+-		fprintf(stderr, "[irisgl] %s%s\n", name, left ? "" : "  (trace full)");
++		fprintf(out != NULL ? out : stderr, "[irisgl] %s%s\n", name, left ? "" : "  (trace full)");
+ 		fflush(stderr);
+ 	}
+ }
+@@ -124,6 +133,7 @@
+ 	int w, h;
+ 	int opened, glx, layer, noport;
+ 	int origin_unknown;      /* see getorigin */
++	Window outer;            /* the window a subwindow is in (swinopen) */
+ 	int want_rgb, want_double, want_zbuf, want_ms;
+ 	int front, blend, mmode;
+ 	int mask_l, mask_r, mask_b, mask_t;
+@@ -312,6 +322,15 @@
+ 		wins[g->gid].defaults_done = 1;
+ }
+ 
++/* The X window of a graphics window */
++Window
++hgl_iris_window(long gid)
++{
++	if (gid <= 0 || gid >= HGL_MAXWIN || !wins[gid].used)
++		return None;
++	return gid == hgl_iris.gid ? hgl_iris.win : wins[gid].win;
++}
++
+ /* ---- window constraints ----
+  *
+  * Set before winopen (or before winconstraints on an open window), consumed by
+@@ -346,7 +365,7 @@
+ void
+ prefposition(long x1, long x2, long y1, long y2)
+ {
+-	TRACE("prefposition");
++	hgl_irisgl_tracef("prefposition %ld %ld %ld %ld", x1, x2, y1, y2);
+ 	cons.pos = 1;
+ 	cons.x1 = (int)(x1 < x2 ? x1 : x2);
+ 	cons.x2 = (int)(x1 < x2 ? x2 : x1);
+@@ -379,6 +398,145 @@
+ void imakebackground(void) { }
+ void foreground(void) { /* do not fork into the background: we never do */ }
+ 
++/*
++ * A name for the resource manager from a winopen name, as SGI's library makes
++ * it: letters, digits, '_' and '-' stay, a blank goes and the letter after it
++ * becomes a capital, and the first letter is lower case for the instance and
++ * upper case for the class; "noName" if nothing is left.
++ */
++static void
++res_name(const char *name, char *inst, char *cls, int size)
++{
++	int n = 0, up = 0;
++	const char *p;
++
++	for (p = name; *p && n < size - 1; p++) {
++		if (*p == ' ') {
++			up = 1;
++			continue;
++		}
++		if (isalnum((unsigned char)*p) || *p == '_' || *p == '-')
++			inst[n++] = up ? toupper((unsigned char)*p) : *p;
++		up = 0;
++	}
++	inst[n] = '\0';
++	if (n == 0)
++		strcpy(inst, "noName");
++	strcpy(cls, inst);
++	inst[0] = tolower((unsigned char)inst[0]);
++	cls[0] = toupper((unsigned char)cls[0]);
++}
++
++/* The user's resources: the X server's, or else ~/.Xdefaults, and then the
++ * file XENVIRONMENT names. */
++static XrmDatabase
++res_database(Display *d)
++{
++	static XrmDatabase db;
++	static int done;
++	XrmDatabase more = NULL;
++	char *s, path[512];
++
++	if (done)
++		return db;
++	done = 1;
++	XrmInitialize();
++	if ((s = XResourceManagerString(d)) != NULL) {
++		db = XrmGetStringDatabase(s);
++	} else if ((s = getenv("HOME")) != NULL && strlen(s) < sizeof path - 16) {
++		sprintf(path, "%s/.Xdefaults", s);
++		db = XrmGetFileDatabase(path);
++	}
++	if ((s = getenv("XENVIRONMENT")) != NULL && (more = XrmGetFileDatabase(s)) != NULL)
++		XrmMergeDatabases(more, &db);
++	return db;
++}
++
++/* A window's resource PROGRAM.gl.WINDOW.name, class Program.GL.GLWindow.Name:
++ * the program is called after its first window. */
++static const char *
++res_get(Display *d, const char *title, const char *name, const char *cls)
++{
++	static char app[128], appcls[128];
++	char win[128], wincls[128], full[400], fullcls[400], *type;
++	XrmDatabase db = res_database(d);
++	static char buf[128];
++	XrmValue v;
++
++	res_name(title, win, wincls, sizeof win);
++	if (app[0] == '\0') {
++		strcpy(app, win);
++		strcpy(appcls, wincls);
++	}
++	if (db == NULL)
++		return NULL;
++	sprintf(full, "%s.gl.%s.%s", app, win, name);
++	sprintf(fullcls, "%s.GL.GLWindow.%s", appcls, cls);
++	if (!XrmGetResource(db, full, fullcls, &type, &v) || v.addr == NULL)
++		return NULL;
++	strncpy(buf, (char *)v.addr, sizeof buf - 1);
++	return buf;
++}
++
++/* "X Y [pixels|inches|mm]" */
++static int
++res_pair(Display *d, const char *v, int *x, int *y)
++{
++	double a, b, mm = 0;
++	char unit[32];
++	int n;
++
++	unit[0] = '\0';
++	if (v == NULL || (n = sscanf(v, "%lf %lf %31s", &a, &b, unit)) < 2)
++		return 0;
++	if (strcmp(unit, "inches") == 0)
++		mm = 25.4;
++	else if (strcmp(unit, "mm") == 0)
++		mm = 1;
++	if (mm != 0) {
++		a *= mm * DisplayWidth(d, DefaultScreen(d)) / DisplayWidthMM(d, DefaultScreen(d));
++		b *= mm * DisplayHeight(d, DefaultScreen(d)) / DisplayHeightMM(d, DefaultScreen(d));
++	}
++	*x = (int)(a + 0.5);
++	*y = (int)(b + 0.5);
++	return 1;
++}
++
++/*
++ * The user's word on where a window goes, which SGI's demos rely on: their
++ * account's .Xdefaults has a size and a place for each of them. A program
++ * that fixes its size keeps it; the place is the window's lower left corner.
++ */
++static void
++cons_resources(const char *title)
++{
++	Display *d = hgl_display();
++	int x, y, w = 100, h = 100, m = 0, fixed = cons.pos || cons.size;
++	unsigned int uw, uh;
++	const char *v;
++
++	v = res_get(d, title, "geometry", "Geometry");
++	if (v != NULL)
++		m = XParseGeometry((char *)v, &x, &y, &uw, &uh);
++	if (!fixed && (m & WidthValue) && (m & HeightValue)) {
++		prefsize((long)uw, (long)uh);
++	} else if (!fixed && res_pair(d, res_get(d, title, "size", "Size"), &w, &h)) {
++		prefsize((long)w, (long)h);
++	}
++	if (!cons.pos && !cons.size)
++		return;
++	w = cons.pos ? cons.x2 - cons.x1 + 1 : cons.sw;
++	h = cons.pos ? cons.y2 - cons.y1 + 1 : cons.sh;
++	if ((m & XValue) && (m & YValue)) {
++		if (m & XNegative)
++			x += DisplayWidth(d, DefaultScreen(d)) - w;
++		y = m & YNegative ? -y : screen_height() - h - y;
++		prefposition((long)x, (long)x + w - 1, (long)y, (long)y + h - 1);
++	}
++	if (res_pair(d, res_get(d, title, "origin", "Origin"), &x, &y))
++		prefposition((long)x, (long)x + w - 1, (long)y, (long)y + h - 1);
++}
++
+ /* The rectangle the constraints ask for, in X coordinates. */
+ static int
+ cons_geometry(int *x, int *y, int *w, int *h)
+@@ -399,6 +557,29 @@
+ 	return 0;
+ }
+ 
++/* A window that is to fill the screen loses its frame, or the window manager
++ * would make room for it (ep: winposition of the whole screen). */
++void
++hgl_frame_off(Window win)
++{
++	Display *d = hgl_display();
++	Atom motif = XInternAtom(d, "_MOTIF_WM_HINTS", False), type;
++	int fmt;
++	unsigned long n, left;
++	unsigned char *p = NULL;
++	long mh[4];
++
++	if (XGetWindowProperty(d, win, motif, 0, 4, False, AnyPropertyType, &type, &fmt, &n, &left, &p) != Success)
++		return;
++	if (p != NULL && fmt == 32 && n == 4) {
++		memcpy(mh, p, sizeof mh);
++		mh[2] = 0;
++		XChangeProperty(d, win, motif, motif, 32, PropModeReplace, (unsigned char *)mh, 4);
++	}
++	if (p != NULL)
++		XFree(p);
++}
++
+ static void
+ set_hints(Window win, int x, int y, int w, int h)
+ {
+@@ -447,43 +628,23 @@
+ 	 * them: every function, less resize and maximize for a fixed size. */
+ 	mh[0] = 3;
+ 	mh[1] = fixed ? 0x80002cL : 0x80003eL;
+-	mh[2] = cons.noborder ? 0 : 1;
++	/* A window as big as the screen has no frame either: ep. */
++	mh[2] = cons.noborder || (w >= DisplayWidth(d, DefaultScreen(d)) &&
++	    h >= DisplayHeight(d, DefaultScreen(d))) ? 0 : 1;
+ 	mh[3] = 0;
+ 	XChangeProperty(d, win, motif, motif, 32, PropModeReplace, (unsigned char *)mh, 4);
+ }
+ 
+ /*
+- * WM_CLASS from the winopen name, as SGI's library makes it: blanks, dots and
+- * colons dropped with the letter after a blank capitalised, the first letter
+- * lower case for the instance and upper case for the class; "noName" if
+- * nothing is left.
++ * WM_CLASS from the winopen name, as SGI's library makes it (res_name).
+  */
+ static void
+ set_class(Window win, const char *name)
+ {
+ 	char inst[128], cls[128];
+ 	XClassHint ch;
+-	int n = 0, up = 0;
+-	const char *p;
+ 
+-	for (p = name; *p && n < (int)sizeof inst - 1; p++) {
+-		if (*p == ' ' || *p == '\t') {
+-			up = 1;
+-			continue;
+-		}
+-		if (*p == '.' || *p == ':' || *p == '*' || *p == '?')
+-			continue;
+-		inst[n++] = up && *p >= 'a' && *p <= 'z' ? *p - 'a' + 'A' : *p;
+-		up = 0;
+-	}
+-	inst[n] = '\0';
+-	if (n == 0)
+-		strcpy(inst, "noName");
+-	strcpy(cls, inst);
+-	if (inst[0] >= 'A' && inst[0] <= 'Z')
+-		inst[0] = inst[0] - 'A' + 'a';
+-	if (cls[0] >= 'a' && cls[0] <= 'z')
+-		cls[0] = cls[0] - 'a' + 'A';
++	res_name(name, inst, cls, sizeof inst);
+ 	ch.res_name = inst;
+ 	ch.res_class = cls;
+ 	XSetClassHint(hgl_display(), win, &ch);
+@@ -743,6 +904,8 @@
+ 
+ 	switch (e->type) {
+ 	case Expose:
++		if (!gid && e->xexpose.count == 0)
++			hgl_layer_exposed(e->xany.window);
+ 		if (gid && e->xexpose.count == 0 && g->queued[REDRAW & 1023])
+ 			push(REDRAW, (short)gid);
+ 		return;
+@@ -782,6 +945,11 @@
+ 			push(MOUSEX, (short)g->mousex);
+ 		if (g->queued[MOUSEY & 1023])
+ 			push(MOUSEY, (short)g->mousey);
++		/* the pointer's other names, which Alias uses */
++		if (g->queued[CURSORX & 1023])
++			push(CURSORX, (short)g->mousex);
++		if (g->queued[CURSORY & 1023])
++			push(CURSORY, (short)g->mousey);
+ 		return;
+ 	case ButtonPress:
+ 	case ButtonRelease:
+@@ -1015,6 +1183,7 @@
+ 	strncpy(hgl_iris.title, name ? name : "", sizeof hgl_iris.title - 1);
+ 	hgl_iris.title[sizeof hgl_iris.title - 1] = '\0';
+ 	wins[gid].noport = cons.noport;
++	cons_resources(hgl_iris.title);
+ 	open_window();
+ 	save_current();
+ 	return gid;
+@@ -1045,6 +1214,7 @@
+ 	swa.border_pixel = 0;
+ 	swa.event_mask = ExposureMask | ButtonPressMask | ButtonReleaseMask |
+ 	    PointerMotionMask | StructureNotifyMask | EnterWindowMask | LeaveWindowMask;
++	wins[gid].outer = pw;
+ 	hgl_iris.gid = gid;
+ 	hgl_iris.gldpy = d;
+ 	hgl_iris.vi = vi;
+@@ -1101,6 +1271,38 @@
+ 
+ long winget(void) { return hgl_iris.gid; }
+ 
++/* The height of what the current window's place is measured in, from the
++ * bottom left: the screen, or the window that a subwindow is in. */
++int
++hgl_outer_height(void)
++{
++	XWindowAttributes wa;
++
++	if (hgl_iris.gid > 0 && hgl_iris.gid < HGL_MAXWIN && wins[hgl_iris.gid].outer != None &&
++	    XGetWindowAttributes(hgl_display(), wins[hgl_iris.gid].outer, &wa))
++		return wa.height;
++	return screen_height();
++}
++
++/* The program's window that the window manager knows: the current one, or
++ * the one that a subwindow is in, however deep. */
++Window
++hgl_top_window(void)
++{
++	Window w = hgl_iris.win;
++	int i, again = 1;
++
++	while (again)
++		for (again = 0, i = 1; i < HGL_MAXWIN; i++)
++			if (wins[i].used && wins[i].outer != None &&
++			    (i == hgl_iris.gid ? hgl_iris.win : wins[i].win) == w) {
++				w = wins[i].outer;
++				again = 1;
++				break;
++			}
++	return w;
++}
++
+ void
+ hgl_origin_known(void)
+ {
+@@ -1301,10 +1503,9 @@
+ 		    : HeightOfScreen(DefaultScreenOfDisplay(d));
+ 	case GD_XMMAX:
+ 	case GD_YMMAX:
+-		d = hgl_display();
+-		return inquiry == GD_XMMAX
+-		    ? WidthMMOfScreen(DefaultScreenOfDisplay(d))
+-		    : HeightMMOfScreen(DefaultScreenOfDisplay(d));
++		/* What SGI's library says for 1280x1024, whatever the X server
++		 * thinks: the font manager makes its sizes from it. */
++		return inquiry == GD_XMMAX ? 360 : 270;
+ 	case GD_BITS_NORM_SNG_RED:
+ 	case GD_BITS_NORM_SNG_GREEN:
+ 	case GD_BITS_NORM_SNG_BLUE:
+@@ -1336,8 +1537,28 @@
+ 	case GD_SCRBOX:
+ 	case GD_FOGVERTEX:
+ 	case GD_FOGPIXEL:
+-	case GD_NURBS_ORDER:
++	case GD_DITHER:
++	case GD_PNTSMOOTH_RGB:
++	case GD_READSOURCE:
++	case GD_READSOURCE_ZBUFFER:
++	case GD_SUBPIXEL_LINE:
++	case GD_SUBPIXEL_PNT:
++	case GD_SUBPIXEL_POLY:
++	case GD_AFUNCTION:
++	case GD_AFUNCTION_MODES:
++	case GD_TEXTURE_PERSP:
++	case GD_LIGHTING_SPOTLIGHT:
++	case GD_LIGHTING_ATT2:
+ 		return 1;
++	case GD_NURBS_ORDER:
++	case GD_TRIMCURVE_ORDER:
++		return 8;
++	case GD_CLIPPLANES:
++		return 6;
++	case GD_BITS_ACBUF:
++		return 16;
++	case GD_TIMERHZ:
++		return (long)(1.0 / TICK + 0.5);
+ 	case GD_WSYS:
+ 		return GD_WSYS_4S;
+ 	case GD_SCRNTYPE:
+@@ -1356,10 +1577,11 @@
+ long
+ gversion(char v[12])
+ {
+-	/* Programs switch on the first letters of this. "GL4DLG" is what a
+-	 * high-end machine answers, and what a demo expects to see. */
+-	strncpy(v, "GL4DLG-iris", 12);
+-	return 1;
++	/* What SGI's library says on an Indy with IRIX 5.3. Programs switch on
++	 * the first letters: they pick their window size and their level of
++	 * detail with them. */
++	strncpy(v, "GL4DNP-5.3", 12);
++	return 0;
+ }
+ 
+ /* ---- the event queue ---- */
+@@ -1441,9 +1663,9 @@
+ static short
+ tied_value(short v)
+ {
+-	if (v == MOUSEX)
++	if (v == MOUSEX || v == CURSORX)
+ 		return (short)hgl_iris.mousex;
+-	if (v == MOUSEY)
++	if (v == MOUSEY || v == CURSORY)
+ 		return (short)hgl_iris.mousey;
+ 	return 0;
+ }
+@@ -1456,9 +1678,9 @@
+ 		hgl_layers_present();
+ 	hgl_iris_pump(0);
+ 	hgl_irisgl_tracef("getvaluator %d (mouse %d %d)", (int)dev, (int)hgl_iris.mousex, (int)hgl_iris.mousey);
+-	if (dev == MOUSEX)
++	if (dev == MOUSEX || dev == CURSORX)
+ 		return hgl_iris.mousex;
+-	if (dev == MOUSEY)
++	if (dev == MOUSEY || dev == CURSORY)
+ 		return hgl_iris.mousey;
+ 	return 0;
+ }
+@@ -1977,6 +2199,7 @@
+ 		load_current(gid);
+ 	}
+ 	make_current_window();
++	hgl_wake();
+ 	return GLWS_NOERROR;
+ }
+ 
+--- a/irisgl_shim.h
++++ b/irisgl_shim.h
+@@ -125,6 +125,13 @@
+ void hgl_set_colour(float r, float g, float b, float a);
+ Cursor hgl_blank_cursor(void);
+ void hgl_iris_swapinterval(int n);
++void hgl_frame_off(Window w);
++int hgl_outer_height(void);
++Window hgl_top_window(void);
++void hgl_wake(void);	/* see irisgl_wake.c */
++void hgl_index_keep(GLXDrawable d);	/* libGL: only send what changed */
++void hgl_layer_exposed(Window w);	/* the X server lost what a layer showed */
++Window hgl_iris_window(long gid);	/* None if there is no such window */
+ void hgl_iris_present_if_single(void);
+ /* Something was drawn into the normal planes for a layer that has no window
+  * of its own (see drawmode) since the last present. Those planes are

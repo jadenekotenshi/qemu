@@ -1,0 +1,18 @@
+# Programs that run with SGI's own GL library, not the host's OpenGL.
+# One name a line. The library reads this file when a program starts.
+Alias
+fastrender
+fblast
+flipbook
+froam
+kodaksetup
+preview
+pst
+recon.i5
+rndctl
+selectprinter
+showstereo
+soft_52
+vy5000setup
+wrl
+.ame

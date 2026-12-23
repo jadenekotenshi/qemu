@@ -25,6 +25,7 @@ The device models are C ports of those in
 | `-m` | 128 | 16 to 512 MB, made of at most four banks of 8, 16, 32, 64 or 128 MB |
 | `nvram=` | none | file for the 8 KB of NVRAM: PROM settings and Ethernet address |
 | `graphics=` | `on` | `off`: no Newport; the console is serial port 1 |
+| `host-gl=` | `off` | `on`: programs in IRIX draw with the host's OpenGL. Needs the library in [`hostgl/`](hostgl/README.md); macOS and Linux |
 | `irix-idle=` | `on` | halt the CPU in the idle loop of IRIX 5.3 |
 | `audiodev=` | default | the audio backend |
 
@@ -38,6 +39,7 @@ The device models are C ports of those in
 | IOC2: INT3, 8254, serial ports (`-serial` 0 and 1), keyboard, mouse, power button | `hw/mips/sgi_ioc.c` |
 | WD33C93A SCSI | `hw/scsi/wd33c93.c` |
 | Newport: REX3, VC2, XMAP9, CMAP, RAMDAC | `hw/display/sgi_newport*.c` |
+| OpenGL on the host: the guest's calls, the drawing | `hw/mips/sgi_hostcall.c`, `hw/display/hostgl/` |
 | HAL2 sound | `hw/audio/sgi_hal2.c` |
 
 ## Installing IRIX 5.3
@@ -79,5 +81,7 @@ The device models are C ports of those in
   GIO option boards, and the R4600 and R5000 CPU boards.
 - `-global sgi-newport.x-check=on` runs each drawing command a second time
   with the generic code and reports a difference.
+- `host-gl=on` lets programs in IRIX call the host's OpenGL driver. Use it
+  with guests you trust.
 - Tests: `indy-test.c`, `wd33c93-test.c` and `slirp-dhcp-test.c` in
   `tests/qtest`.
