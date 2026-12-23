@@ -2,7 +2,12 @@
 
 `-M ataritt` is an Atari TT030. It runs TOS 3.06 and Atari System V R4.0 (ASV).
 TOS sees an EtherNEC with `-nic model=atari-ethernec` (STinG: ENEC.STX).
-The MCP mouse tools read TOS's pointer position (Line-A GCURX/GCURY), so clicks land exactly (closed loop).
+Seamless mouse (`seamless=on`, the default): while GEM runs, the mouse is absolute, so the host pointer moves in and out of
+the window with no grab, and the IKBD sends relative packets until TOS's pointer (Line-A GCURX/GCURY) is there, also with
+an accelerator CPX. A click waits until the pointer is there. Before the desktop, and in programs with a mouse handler of
+their own (games, ASV), the mouse is relative again. `seamless=off`: always relative. Trace: `-trace 'atari_ikbd_seamless*'`.
+The MCP mouse tools then send absolute positions; with the relative mouse they read GCURX/GCURY, on the TT's screen and
+on the Crazy Dots II, so clicks land exactly (closed loop).
 `asv/run.sh` starts ASV. The device logic comes from Hatari; Hatari is not linked in.
 Kits: `release/mkrelease.sh asv VMDIR STAGE/m68k ataritt-asv1106-ultimate-lemu.tar.lz`;
 `release/mkrelease.sh tos VMDIR STAGE/m68k ataritt-tos306-ultimate-lemu.tar.lz` (TOS 3.06, Geneva, NeoDesk,
@@ -21,10 +26,12 @@ Kits: `release/mkrelease.sh asv VMDIR STAGE/m68k ataritt-asv1106-ultimate-lemu.t
 | `-m` | 32 | TT-RAM in MB |
 | `stram=` | 10 | ST-RAM in MB, 1 to 14 |
 | `monitor=` | `mono` | `mono` (TT high, 1280 x 960) or `color` |
+| `rez=` | none | `low`, `mid` or `high`: the TT mode a boot program should set (see below); `low` and `mid` imply `monitor=color` |
 | `nvram=` | none | file for the 50 NVRAM bytes (Hatari's `hatari.nvram` works) |
 | `riebl-addr=` | `0x10000` | VME address of the Riebl card RAM. ASV 1.1-06 wants `0xc10000` |
 | `fastboot=` | `on` | TOS skips its memory test and its 80 s wait, as Hatari's `--fast-boot` |
 | `vme-video=` | `none` | `crazydots2`: the Crazy Dots II VME graphics card (below) |
+| `seamless=` | `on` | the mouse is absolute while GEM runs (no grab); `off`: always relative |
 
 ## Devices
 
@@ -56,6 +63,15 @@ one window each; with cocoa, View picks one. The MCP tools take `console`.
   SLCT_DEV then fills in its choices. Words 0x26-0x32 of the file set to 0 do the same.
 - `tos/cd2check.S` (`m68k-atari-mint-gcc -nostdlib -s -o CD2CHECK.PRG cd2check.S`), first in `AUTO`, turns
   REDIRECT and SLCT_DEV on or off by whether the card answers, so one disk boots with and without it.
+  It also sets Geneva's start resolution (`GENEVA.CNF` line 3) from the monitor and `rez=`.
+
+## Start resolution
+
+TOS 3.06 starts in TT medium on a colour monitor and TT high on a mono one; it reads nothing else. The desktop
+then sets its own resolution. `rez=` puts `'T'` and the TT mode (7 low, 4 medium, 6 high) in NVRAM bytes 14
+and 15, which TOS 3.06 does not use on the TT (the Falcon keeps its video mode there), for a boot program to
+read. `cd2check.S` does: it writes `09`, `06` or `08` into `\GENEVA\GENEVA.CNF`. `08` (TT high) on a colour
+monitor makes Geneva pick ST medium, where NVDI 5 crashes (4 bombs).
 - NetBSD/atari has a driver for it (`et* at vme`). Not tried here.
 
 ## ASV

@@ -12,6 +12,11 @@
  * TOS settings, with a checksum in 62-63. The RAM can live in a file
  * (property "nvram", 50 bytes, Hatari's hatari.nvram format).
  *
+ * Property "boot-rez" (4, 6 or 7: TT medium, high, low) puts 'T' and that
+ * mode in NVRAM bytes 14 and 15 at power on. The Falcon keeps its video
+ * mode there; TOS 3.06 on the TT does not use these bytes, so a boot
+ * program can read them to pick the resolution (-M ataritt,rez=).
+ *
  * The year register counts from 1968, as TOS and Hatari do. The clock
  * is the host's clock plus an offset the guest sets.
  *
@@ -65,6 +70,7 @@ struct AtariRTCState {
     QEMUTimer *periodic;
     QEMUTimer *update;
     char *nvram_file;
+    uint8_t boot_rez;
 
     uint8_t index;
     uint8_t regs[64];
@@ -462,6 +468,11 @@ static void rtc_realize(DeviceState *dev, Error **errp)
     s->regs[REG_B] = B_DM | B_24H;
     rtc_checksum(s);
     rtc_load(s);
+    if (s->boot_rez) {
+        s->regs[RTC_RAM_START + 14] = 'T';
+        s->regs[RTC_RAM_START + 15] = s->boot_rez;
+        rtc_checksum(s);
+    }
     /* the clock starts at the host's local time */
     localtime_r(&t, &tm);
     s->offset = (int64_t)mktimegm(&tm) - t;
@@ -501,6 +512,7 @@ static const VMStateDescription vmstate_rtc = {
 
 static const Property rtc_properties[] = {
     DEFINE_PROP_STRING("nvram", AtariRTCState, nvram_file),
+    DEFINE_PROP_UINT8("boot-rez", AtariRTCState, boot_rez, 0),
 };
 
 static void rtc_class_init(ObjectClass *oc, const void *data)

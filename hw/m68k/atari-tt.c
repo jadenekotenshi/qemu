@@ -113,14 +113,18 @@ struct AtariTTState {
     DeviceState *riebl;
     DeviceState *ethernec;
     DeviceState *vme_video;
+    AtariLineA cd_linea;        /* TOS's pointer on the Crazy Dots */
+    QemuConsole *cd_con, *tt_con;
 
     /* properties */
     uint32_t stram_mb;
     char *nvram;
     char *monitor;
+    char *rez;
     char *vme_video_type;
     uint32_t riebl_addr;
     bool fastboot;
+    bool seamless;
 
     /* glue state */
     uint8_t mmu_cfg;
@@ -600,6 +604,7 @@ static void atari_machine_reset(MachineState *machine, ResetType type)
 
     qemu_devices_reset(type);
     atari_glue_reset(s, true);
+    atari_linea_reset(&s->cd_linea);
     if (s->fastboot) {
         atari_fast_boot(s);
     }
@@ -624,6 +629,37 @@ static void atari_reset_insn(void *opaque, int n, int level)
 }
 
 /* ---- init ---- */
+
+/*
+ * The ET4000 has no hardware cursor: GEM on the card (NVDI) draws the
+ * pointer itself, and keeps TOS's Line-A variables, so lemu's mouse tools
+ * take the pointer from them, as on the TT's own screen.
+ */
+static bool atari_crazydots_cursor(void *opaque, QemuConsole *con,
+                                   QemuCursorState *cs)
+{
+    AtariTTState *s = opaque;
+
+    return atari_linea_cursor(&s->cd_linea, qemu_console_get_width(con, 0),
+                              qemu_console_get_height(con, 0), 0, 1, 1, cs);
+}
+
+/* the seamless mouse: GEM on the card, else on the TT's screen */
+static bool atari_gem_pointer(void *opaque, QemuConsole **con,
+                              QemuCursorState *cs)
+{
+    AtariTTState *s = opaque;
+    QemuConsole *cons[] = { s->cd_con, s->tt_con };
+
+    for (int i = 0; i < ARRAY_SIZE(cons); i++) {
+        if (cons[i] && qemu_console_hw_cursor_state(cons[i], cs) &&
+            cs->exact) {
+            *con = cons[i];
+            return true;
+        }
+    }
+    return false;
+}
 
 /*
  * Crazy Dots II on the VME bus: an ISA bus of its own, whose I/O and memory
@@ -654,6 +690,8 @@ static void atari_crazydots_init(AtariTTState *s)
     qdev_prop_set_bit(DEVICE(isa), "dac-8bit", true);
     qdev_prop_set_string(DEVICE(isa), "romfile", "");
     isa_realize_and_unref(isa, bus, &error_fatal);
+    s->cd_con = qemu_console_lookup_by_device(s->vme_video, 0);
+    qemu_console_set_cursor_source(s->cd_con, atari_crazydots_cursor, s);
 
     memory_region_add_subregion(sysmem, TT_VME_BASE + TT_CD_IO, &s->cd_io);
     memory_region_add_subregion(sysmem, TT_VME_BASE + TT_CD_MEM, &s->cd_mem);
@@ -695,9 +733,19 @@ static void atari_tt_init(MachineState *machine)
     const char *bios = machine->firmware ?: "tos306us.img";
     g_autofree char *path = NULL;
     uint64_t stram_size = (uint64_t)s->stram_mb * MiB;
-    bool mono = !s->monitor || strcmp(s->monitor, "color");
+    /* rez=: TT low 7, medium 4, high 6, as the shifter mode register */
+    uint8_t rez = !s->rez ? 0 : !strcmp(s->rez, "low") ? 7 :
+                  !strcmp(s->rez, "mid") ? 4 : 6;
+    bool mono = s->monitor ? strcmp(s->monitor, "color") != 0 :
+                rez != 7 && rez != 4;
     DeviceState *dev;
     int size;
+
+    if (rez && mono != (rez == 6)) {
+        error_report("ataritt: rez=%s needs monitor=%s", s->rez,
+                     rez == 6 ? "mono" : "color");
+        exit(1);
+    }
 
     if (s->stram_mb < 1 || s->stram_mb > 14) {
         error_report("ataritt: stram must be 1 to 14 (MB)");
@@ -779,6 +827,7 @@ static void atari_tt_init(MachineState *machine)
     atari_map(s, dev, 0, 0xff8200);
     atari_map(s, dev, 1, 0xff8400);
     qdev_connect_gpio_out_named(dev, "vbl", 0, s->irqs[IRQ_VBL]);
+    s->tt_con = qemu_console_lookup_by_device(dev, 0);
 
     /* keyboard and MIDI ACIAs: MFP GPIP4, active low */
     dev = qdev_new(TYPE_ATARI_IKBD);
@@ -787,6 +836,9 @@ static void atari_tt_init(MachineState *machine)
     atari_map(s, dev, 0, 0xfffc00);
     qdev_connect_gpio_out_named(dev, "irq", 0,
                                 qemu_irq_invert(qdev_get_gpio_in(s->mfp, 4)));
+    if (s->seamless) {
+        atari_ikbd_set_seamless(dev, atari_gem_pointer, s);
+    }
 
     /* RTC and NVRAM: TT MFP GPIP6, active low */
     dev = qdev_new(TYPE_ATARI_RTC);
@@ -794,6 +846,7 @@ static void atari_tt_init(MachineState *machine)
     if (s->nvram) {
         qdev_prop_set_string(dev, "nvram", s->nvram);
     }
+    qdev_prop_set_uint8(dev, "boot-rez", rez);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     atari_map(s, dev, 0, 0xff8960);
     qdev_connect_gpio_out_named(dev, "irq", 0,
@@ -932,7 +985,12 @@ static void atari_set_nvram(Object *obj, const char *value, Error **errp)
 
 static char *atari_get_monitor(Object *obj, Error **errp)
 {
-    return g_strdup(ATARI_TT_MACHINE(obj)->monitor ?: "mono");
+    AtariTTState *s = ATARI_TT_MACHINE(obj);
+
+    if (!s->monitor && s->rez && strcmp(s->rez, "high")) {
+        return g_strdup("color");
+    }
+    return g_strdup(s->monitor ?: "mono");
 }
 
 static void atari_set_monitor(Object *obj, const char *value, Error **errp)
@@ -945,6 +1003,23 @@ static void atari_set_monitor(Object *obj, const char *value, Error **errp)
     }
     g_free(s->monitor);
     s->monitor = g_strdup(value);
+}
+
+static char *atari_get_rez(Object *obj, Error **errp)
+{
+    return g_strdup(ATARI_TT_MACHINE(obj)->rez ?: "");
+}
+
+static void atari_set_rez(Object *obj, const char *value, Error **errp)
+{
+    AtariTTState *s = ATARI_TT_MACHINE(obj);
+
+    if (strcmp(value, "low") && strcmp(value, "mid") && strcmp(value, "high")) {
+        error_setg(errp, "rez must be low, mid or high");
+        return;
+    }
+    g_free(s->rez);
+    s->rez = g_strdup(value);
 }
 
 static char *atari_get_vme_video(Object *obj, Error **errp)
@@ -971,6 +1046,7 @@ static void atari_tt_instance_init(Object *obj)
     s->stram_mb = 10;
     s->riebl_addr = 0x010000;
     s->fastboot = true;
+    s->seamless = true;
 }
 
 static bool atari_get_fastboot(Object *obj, Error **errp)
@@ -981,6 +1057,16 @@ static bool atari_get_fastboot(Object *obj, Error **errp)
 static void atari_set_fastboot(Object *obj, bool value, Error **errp)
 {
     ATARI_TT_MACHINE(obj)->fastboot = value;
+}
+
+static bool atari_get_seamless(Object *obj, Error **errp)
+{
+    return ATARI_TT_MACHINE(obj)->seamless;
+}
+
+static void atari_set_seamless(Object *obj, bool value, Error **errp)
+{
+    ATARI_TT_MACHINE(obj)->seamless = value;
 }
 
 static void atari_tt_class_init(ObjectClass *oc, const void *data)
@@ -1008,6 +1094,12 @@ static void atari_tt_class_init(ObjectClass *oc, const void *data)
                                   atari_set_monitor);
     object_class_property_set_description(oc, "monitor",
         "mono (the default) or color");
+    object_class_property_add_str(oc, "rez", atari_get_rez, atari_set_rez);
+    object_class_property_set_description(oc, "rez",
+        "low, mid or high: the TT resolution to start in (TT low and medium "
+        "imply monitor=color). TOS starts in TT medium or high by the "
+        "monitor; this puts the choice in NVRAM bytes 14-15 for a boot "
+        "program (machines/ataritt/tos/cd2check.S)");
     object_class_property_add_str(oc, "vme-video", atari_get_vme_video,
                                   atari_set_vme_video);
     object_class_property_set_description(oc, "vme-video",
@@ -1025,6 +1117,13 @@ static void atari_tt_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "fastboot",
         "start TOS as after a warm reset: no memory test and no 80 s wait "
         "(on by default, as Hatari's --fast-boot)");
+    object_class_property_add_bool(oc, "seamless", atari_get_seamless,
+                                   atari_set_seamless);
+    object_class_property_set_description(oc, "seamless",
+        "on (the default): while TOS runs GEM the mouse is absolute, so the "
+        "host pointer goes in and out of the window with no grab and GEM's "
+        "pointer follows it; off: the mouse is always relative (click in "
+        "the window to grab it)");
 }
 
 static const TypeInfo atari_tt_info = {

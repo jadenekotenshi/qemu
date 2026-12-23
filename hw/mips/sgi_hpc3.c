@@ -162,12 +162,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIHPC3State, SGI_HPC3)
 #define SEEQ_TX_SUCCESS     0x08
 #define SEEQ_NO_SQE         0x01
 
-/*
- * On the wire a frame takes 51 us at least.  IRIX 5.3 depends on that: it
- * queues a packet, moves the end of the chain on and then looks if the
- * channel still runs.  If the packet is out by then, it walks the ring for
- * an unsent descriptor for ever.
- */
+/* On the wire a frame takes 51 us at least */
 #define TX_GAP_NS           60000
 #define TX_MAX_FRAME        (16 * 1024)
 
@@ -224,6 +219,8 @@ struct SGIHPC3State {
     uint32_t crbdp, cpfxbdp, ppfxbdp;
     uint32_t rx_reset;
     bool tx_new_packet;
+    bool tx_end_new;                /* the guest can't know of the end yet */
+    uint32_t tx_desc;
     bool enet_int;
     uint8_t seeq_rx_cmd, seeq_rx_stat, seeq_tx_cmd, seeq_tx_stat;
     uint8_t station[6];
@@ -317,6 +314,9 @@ static void ch_fetch(SGIHPC3State *s, int n)
             s->ppfxbdp = s->cpfxbdp;
             s->cpfxbdp = desc;
             s->tx_new_packet = false;
+        }
+        if (n == CH_ENET_TX) {
+            s->tx_desc = desc;
         }
         c->cbp = mem_ldl(desc);
         c->bc = mem_ldl(desc + 4);
@@ -571,6 +571,7 @@ static void enet_clear_int(SGIHPC3State *s)
 {
     s->seeq_rx_stat |= SEEQ_OLD;
     s->seeq_tx_stat |= SEEQ_OLD;
+    s->tx_end_new = false;
     s->enet_int = false;
     hpc3_update_irq(s);
 }
@@ -583,6 +584,7 @@ static void seeq_reset(SGIHPC3State *s)
     s->seeq_tx_stat = SEEQ_OLD | SEEQ_TX_SUCCESS;
     memset(s->station, 0, sizeof(s->station));
     s->tx_len = 0;
+    s->tx_end_new = false;
 }
 
 static uint8_t seeq_read(SGIHPC3State *s, int reg)
@@ -680,10 +682,28 @@ static void enet_tx(void *opaque)
     }
     s->tx_len = 0;
     s->seeq_tx_stat = SEEQ_TX_SUCCESS;
+    s->tx_end_new = !c->active;
     enet_update(s, irq);
     if (c->active) {
         enet_tx_schedule(s);
     }
+}
+
+/*
+ * IRIX 5.3 queues a packet, moves the end of the chain on and then looks if
+ * the channel runs.  If not, it walks the ring for an unsent descriptor, for
+ * ever if there is none.  On the wire the packet can't be out by then.  Here
+ * it can, when the host holds the CPU's thread up.  So the first look after
+ * the last packet still finds the channel running, unless the guest took the
+ * interrupt before, or has queued more, which it must start.
+ */
+static bool enet_tx_active(SGIHPC3State *s)
+{
+    bool end_new = s->tx_end_new;
+
+    s->tx_end_new = false;
+    return s->ch[CH_ENET_TX].active ||
+           (end_new && (mem_ldl(s->tx_desc + 4) & DESC_EOX));
 }
 
 static bool enet_rx_wanted(SGIHPC3State *s, const uint8_t *buf)
@@ -815,6 +835,7 @@ static uint32_t enet_ch_read(SGIHPC3State *s, int n, uint32_t reg)
 {
     HPC3Channel *c = &s->ch[n];
     bool rx = n == CH_ENET_RX;
+    bool active;
     uint32_t val;
 
     switch (reg) {
@@ -826,6 +847,7 @@ static uint32_t enet_ch_read(SGIHPC3State *s, int n, uint32_t reg)
         return c->bc | (!rx && c->eox ? ENET_BC_EOX_SAMPLED : 0);
     case PDMA_CTRL:
         val = c->ctrl & ~ENET_ACTIVE;
+        active = c->active;
         if (rx) {
             val = (val & ~ENET_RX_SEEQ_MASK) |
                   (s->seeq_rx_stat & ENET_RX_SEEQ_MASK);
@@ -835,8 +857,9 @@ static uint32_t enet_ch_read(SGIHPC3State *s, int n, uint32_t reg)
             }
         } else {
             val = (val & ~ENET_TX_SEEQ_MASK) | s->seeq_tx_stat;
+            active = enet_tx_active(s);
         }
-        return val | (c->active ? ENET_ACTIVE : 0);
+        return val | (active ? ENET_ACTIVE : 0);
     case PDMA_GIO:
         return c->gio;
     case PDMA_DEV:
@@ -911,6 +934,7 @@ static void enet_ch_write(SGIHPC3State *s, int n, uint32_t reg, uint32_t val)
             timer_mod(s->rx_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
         } else {
             s->tx_new_packet = true;
+            s->tx_end_new = false;
             ch_fetch(s, n);
             enet_tx_schedule(s);
         }
@@ -1378,6 +1402,7 @@ static void hpc3_reset_hold(Object *obj, ResetType type)
     s->ppfxbdp = 0;
     s->rx_reset = 0;
     s->tx_new_packet = false;
+    s->tx_desc = 0;
     s->enet_int = false;
     s->hold_since = 0;
     s->rx_filled_n = 0;
@@ -1471,7 +1496,7 @@ static const VMStateDescription vmstate_hpc3_channel = {
 
 static const VMStateDescription vmstate_hpc3 = {
     .name = "sgi-hpc3",
-    .version_id = 1,
+    .version_id = 2,
     .minimum_version_id = 1,
     .post_load = hpc3_post_load,
     .fields = (const VMStateField[]) {
@@ -1504,6 +1529,8 @@ static const VMStateDescription vmstate_hpc3 = {
         VMSTATE_UINT32(rx_filled_n, SGIHPC3State),
         VMSTATE_UINT8_ARRAY(nvram, SGIHPC3State, NVRAM_SIZE),
         VMSTATE_INT64(rtc_offset, SGIHPC3State),
+        VMSTATE_BOOL_V(tx_end_new, SGIHPC3State, 2),
+        VMSTATE_UINT32_V(tx_desc, SGIHPC3State, 2),
         VMSTATE_END_OF_LIST()
     }
 };
