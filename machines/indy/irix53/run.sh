@@ -17,7 +17,8 @@ esac
 #   IRIX mounts it on /CDROM.
 # NOGRAPHIC=1 ./run.sh   no screen: the console is serial port 1, in this terminal.
 # Network: QEMU user networking (NAT). IRIX has the fixed address 10.0.2.15, gateway 10.0.2.2,
-#   DNS 10.0.2.3. telnet port 5453 on this host reaches the guest.
+#   DNS 10.0.2.3. telnet port 5453 on this host reaches the guest. IRIX's DHCP client needs the
+#   hostname= option.
 # Shut down with "shutdown -y -g0 -i0 -p", or "system_powerdown" in the monitor (the power
 #   button); QEMU ends when IRIX is down. "init 0" only halts IRIX.
 # The terminal holds the QEMU monitor (NOGRAPHIC: Ctrl-A c switches to it).
@@ -31,5 +32,5 @@ exec "$q" \
 	-M indy,nvram=nvram.bin -bios ip24prom.bin -m 128 \
 	-drive file=irix53.qcow2,format=qcow2,if=scsi,unit=1 \
 	-drive "if=scsi,unit=4,media=cdrom,readonly=on${CD:+,format=raw,file=$CD}" \
-	-nic user,hostfwd=tcp:127.0.0.1:5453-:23 \
+	-nic user,hostname=IRIS,hostfwd=tcp:127.0.0.1:5453-:23 \
 	"$@"

@@ -57,10 +57,20 @@ The device models are C ports of those in
   `console` is `d` (`setenv console d` in the Command Monitor).
 - The Ethernet address is `mac=` of `-nic`, else the one in the NVRAM. IRIX
   calls addresses that do not start with 08:00:69 bad.
-- IRIX 5.3's DHCP client (`autoconfig_ipaddress`) wants SGI's own server.
-  Use a fixed address: in `/etc/hosts` after the host name, the default route
-  in a script in `/etc/rc2.d`, and DNS in `/etc/resolv.conf`, with
+- Network: put the address in `/etc/hosts` before the host name, the default
+  route in a script in `/etc/rc2.d`, and DNS in `/etc/resolv.conf`, with
   `hostresorder local bind` so that IRIX finds its own name.
+- DHCP: IRIX 5.3's client, `proclaim`, sets the address only, not the route or
+  DNS. It crashes if the server gives no host name: use
+  `-nic user,hostname=IRIS`. In IRIX, once:
+
+      touch /etc/ethers
+      ln -s ../init.d/auto_ipaddress /etc/rc2.d/S31auto_ipaddress
+      echo netmask 255.255.255.0 > /etc/config/ifconfig-1.options
+      chkconfig autoconfig_ipaddress on
+
+  The next boot asks for an address, saves it in `/etc/hosts` and turns
+  `autoconfig_ipaddress` off again.
 - The screen is 1282 pixels wide, as IRIX programs the chip; the first two
   columns are black.
 - The PROM finds a 128 KB secondary cache, as QEMU has no cache tags.
@@ -68,4 +78,5 @@ The device models are C ports of those in
   GIO option boards, and the R4600 and R5000 CPU boards.
 - `-global sgi-newport.x-check=on` runs each drawing command a second time
   with the generic code and reports a difference.
-- Tests: `tests/qtest/indy-test.c` and `wd33c93-test.c`.
+- Tests: `indy-test.c`, `wd33c93-test.c` and `slirp-dhcp-test.c` in
+  `tests/qtest`.
