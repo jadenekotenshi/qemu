@@ -67,11 +67,13 @@ Screen
 Disk
 ----
 
-tos.qcow2 has 3 partitions. The hard disk driver is HDDRIVER 11.09
+tos.qcow2 has 3 partitions. The hard disk driver is HDDRIVER 13.02
 (C:\HDDRIVER, with HDDRUTIL), with XHDI 1.30 and the SCSI Driver
 interface; the old AHDI 5 driver (C:\SHDRIVER.SYS) is no longer used.
+HDDRIVER looks only at SCSI ID 0 at boot. To add a disk, turn its ID
+on in HDDRUTIL, Settings > Devices and Partitions.
 
-- C: (128 MB) the system: HDDRIVER 11.09, NVDI 5, STinG 1.26, Geneva,
+- C: (128 MB) the system: HDDRIVER 13.02, NVDI 5, STinG 1.26, Geneva,
   NeoDesk 4, XCONTROL with CPXs, ST-Guide, TaskMan, NeoDesk CLI,
   network tools (C:\NET: ping, traceroute, telnet, FTP server),
   SoftPC 1.4a with MS-DOS 5 (C:\SOFTPC, needs a color mode, see
