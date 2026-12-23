@@ -691,6 +691,17 @@ static inline uint16_t altmode_tlbmask(void)
 }
 
 /**
+ * curmode_tlbmask:
+ * Return a mask of the data-only AlphaMMUIdxBit values whose access checks
+ * use the current processor mode, see alpha_cpu_tlb_fill().
+ */
+static inline uint16_t curmode_tlbmask(void)
+{
+    return AlphaMMUIdxBit_Privileged |
+           AlphaMMUIdxBit_PrivilegedWChk;
+}
+
+/**
  * kesu_tlbmask:
  * Return a mask of AlphaMMUIdxBit values corresponding to all regular
  * processor mode types.
