@@ -88,7 +88,8 @@ static MemTxResult lasi_chip_read_with_attrs(void *opaque, hwaddr addr,
 
     case LASI_AUDIO ... LASI_AUDIO + 0xFF:
         /*
-         * Harmony audio not yet emulated.  DIAG (0x3c) reports a running
+         * Machines with audio map a harmony device over this.  For the
+         * others there is nothing here, but DIAG (0x3c) reports a running
          * sample clock, which HP-UX 9 checks before using the beeper.
          */
         val = (addr == LASI_AUDIO + 0x3c);
@@ -165,7 +166,7 @@ static MemTxResult lasi_chip_write_with_attrs(void *opaque, hwaddr addr,
         /* XXX: reset parallel port */
         break;
     case LASI_AUDIO ... LASI_AUDIO + 0xFF:
-        /* XXX: Harmony audio is not emulated */
+        /* No audio on this machine */
         break;
     case LASI_UART:
         /* XXX: reset serial port */

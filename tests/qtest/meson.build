@@ -217,6 +217,7 @@ qtests_ia64 = ['ia64-vpc-test'] + \
 qtests_hppa = \
   (config_all_accel.has_key('CONFIG_TCG') and \
    config_all_devices.has_key('CONFIG_GENERIC_LOADER') ? ['hppa-fpu-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_HARMONY') ? ['hppa-harmony-test'] : []) + \
   qtests_filter + \
   (config_all_devices.has_key('CONFIG_VGA') ? ['display-vga-test'] : [])
 

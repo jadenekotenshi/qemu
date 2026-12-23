@@ -102,3 +102,8 @@ sgi_hal2_late(int engine, uint64_t frames) "engine %d drops %"PRIu64" frames aft
 sgi_hal2_voice(uint32_t rate) "host voice at %u Hz"
 sgi_hal2_underrun(uint32_t frames) "the host ran dry with %u frames left"
 sgi_hal2_overrun(uint32_t frames) "%u frames the host did not take"
+
+# harmony.c
+harmony_read(uint64_t addr, uint32_t val) "read 0x%02"PRIx64": 0x%08x"
+harmony_write(uint64_t addr, uint64_t val) "write 0x%02"PRIx64": 0x%08"PRIx64
+harmony_page(const char *dir, uint32_t addr) "%s page 0x%08x"

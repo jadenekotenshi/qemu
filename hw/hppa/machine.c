@@ -21,6 +21,7 @@
 #include "hw/char/serial-mm.h"
 #include "hw/char/parallel.h"
 #include "hw/intc/i8259.h"
+#include "hw/audio/harmony.h"
 #include "hw/input/lasips2.h"
 #include "hw/net/lasi_82596.h"
 #include "hw/core/nmi.h"
@@ -717,6 +718,20 @@ static void machine_HP_715_init(MachineState *machine)
                                 translate(NULL, LASI_HPA_715 + LASI_PS2 + 0x100),
                                 sysbus_mmio_get_region(SYS_BUS_DEVICE(dev),
                                                        1));
+
+    /* Harmony audio */
+    dev = qdev_new(TYPE_HARMONY);
+    if (machine->audiodev) {
+        qdev_prop_set_string(dev, "audiodev", machine->audiodev);
+    }
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
+                       qdev_get_gpio_in(lasi_dev, LASI_IRQ_AUDIO_HPA));
+    memory_region_add_subregion(addr_space,
+                                translate(NULL, LASI_HPA_715 + LASI_AUDIO),
+                                sysbus_mmio_get_region(SYS_BUS_DEVICE(dev),
+                                                       0));
+
     /* SCSI disk setup. */
     if (drive_get_max_bus(IF_SCSI) >= 0) {
         dev = lasi_ncr710_init(addr_space,
@@ -1174,6 +1189,7 @@ static void HP_715_machine_init_class_init(ObjectClass *oc, const void *data)
     mc->max_cpus = MIN_CONST(HPPA_MAX_CPUS, 8);
     mc->default_ram_size = 256 * MiB;
     mc->default_nic = TYPE_LASI_82596;
+    machine_add_audiodev_property(mc);
     compat_props_add(mc->compat_props, hp_715_scsi_quirks,
                      G_N_ELEMENTS(hp_715_scsi_quirks));
 }

@@ -265,6 +265,7 @@ config VIRT_CTRL
 
 config LASI
     bool
+    select HARMONY
     select LASI_82596
     select LASIPS2
     select NCR710_SCSI
