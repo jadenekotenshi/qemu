@@ -168,6 +168,7 @@ if config_all_devices.has_key('CONFIG_VIRTIO_VGA')
   endif
 endif
 
+system_ss.add(when: 'CONFIG_SGI_NEWPORT', if_true: files('sgi_newport.c', 'sgi_newport_disp.c', 'sgi_newport_rex3.c'))
 system_ss.add(when: 'CONFIG_OMAP', if_true: files('omap_lcdc.c'))
 
 modules += { 'hw-display': hw_display_modules }
