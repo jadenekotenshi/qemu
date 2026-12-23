@@ -1002,8 +1002,10 @@
 #
 # @button: which button (default: left)
 #
-# @press-wait-ms: pause after pressing and before releasing
-#     (default: 150)
+# @press-wait-ms: pause after pressing, and before releasing
+#     (default: 500 after pressing, as GEM on the Atari waits out the
+#     double-click time and then takes the pointer's position for the
+#     press; 150 before releasing)
 #
 # @step-px: largest step while dragging (default: as for mouse-move)
 #

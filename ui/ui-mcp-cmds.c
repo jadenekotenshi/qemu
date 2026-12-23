@@ -2119,7 +2119,7 @@ McpInputResult *coroutine_fn qmp_mouse_drag(McpPoint *from, McpPoint *to,
     QemuInputCtx *ctx = mcp_ctx(&local);
     g_autoptr(GString) summary = g_string_new(NULL);
     InputButton btn = has_button ? button : INPUT_BUTTON_LEFT;
-    int wait = has_press_wait_ms ? press_wait_ms : 150, release_wait;
+    int wait = has_press_wait_ms ? press_wait_ms : 500, release_wait;
     QemuPointerResult pr, pr2;
     QemuPointerOpts o;
     McpInputResult *res;
@@ -2144,9 +2144,14 @@ McpInputResult *coroutine_fn qmp_mouse_drag(McpPoint *from, McpPoint *to,
     /* duration-ms is for the drag; the move to its start takes its own */
     drag_ms = o.duration_ms;
     o.duration_ms = 0;
-    release_wait = wait;
+    /*
+     * GEM waits out the double-click time after a press (up to 450 ms),
+     * then takes the pointer's position for it: a drag that moved
+     * sooner would start where the pointer has gone
+     */
+    release_wait = has_press_wait_ms ? press_wait_ms : 150;
     if (o.natural && !has_press_wait_ms) {
-        wait = mcp_human_ms(110, 260);
+        wait = mcp_human_ms(500, 650);
         release_wait = mcp_human_ms(90, 220);
     }
     if (!mcp_input_begin(&in, con, then, ctx, errp)) {

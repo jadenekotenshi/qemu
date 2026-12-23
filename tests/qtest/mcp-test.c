@@ -627,6 +627,16 @@ typedef struct FakeGuest {
     int64_t anim_next;          /* us: when it changes next */
     GString *log;               /* keys and left button changes, in order */
     bool left;                  /* ... the left button is down */
+    /*
+     * GEM: a press counts where the pointer is once the double-click
+     * time after it has passed
+     */
+    int64_t dclick_us;
+    bool gem_left;
+    int64_t press_us;           /* ... the host's clock at the press, as
+                                   lemu waits on that after it */
+    bool press_taken;
+    int press_x, press_y;       /* ... where it counts */
 } FakeGuest;
 
 #define ANIM_X          20      /* ... at the bottom left, away from moves */
@@ -1125,6 +1135,11 @@ static bool fake_poll(FakeGuest *g)
         }
         g->pkt[g->npkt++] = b;
         if (g->npkt == 3) {
+            if (g->dclick_us && (g->pkt[0] & 1) && !g->gem_left) {
+                g->press_us = g_get_monotonic_time();
+                g->press_taken = false;
+            }
+            g->gem_left = g->pkt[0] & 1;
             if (g->log && (g->pkt[0] & 1) != g->left) {
                 g->left = g->pkt[0] & 1;
                 g_string_append(g->log, g->left ? "D " : "U ");
@@ -1259,6 +1274,12 @@ static QDict *fake_run(FakeGuest *g, const char *cmd)
         }
         if (!fake_poll(g)) {
             qtest_clock_step(g->s.qts, SCALE_MS);
+        }
+        if (g->press_us && !g->press_taken &&
+            g_get_monotonic_time() - g->press_us >= g->dclick_us) {
+            g->press_taken = true;
+            g->press_x = g->x;
+            g->press_y = g->y;
         }
     }
     g_thread_join(t);
@@ -2204,6 +2225,33 @@ static void test_pointer_modifiers(void)
     g_assert(!(st & I8042_OBF));
 
     g_string_free(g.log, true);
+    screen_free(&g.s);
+}
+
+/*
+ * GEM waits out the double-click time after a press (up to 450 ms),
+ * then takes the pointer's position for it: a drag on a window's size
+ * box that moves sooner starts inside the window, and sizes nothing
+ */
+static void test_pointer_drag_gem(void)
+{
+    FakeGuest g;
+    QDict *rsp;
+
+    fake_init(&g, 1, 0);
+    g.dclick_us = 400 * 1000;
+    rsp = fake_run(&g, "{'execute': 'mouse-drag', 'arguments':"
+                   " {'from': {'x': 100, 'y': 100}, 'to': {'x': 400,"
+                   " 'y': 300}}}");
+    g_assert(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
+    g_test_message("the press counts at %d,%d; the drag ends at %d,%d",
+                   g.press_x, g.press_y, g.x, g.y);
+    g_assert(g.press_taken);
+    g_assert_cmpint(abs(g.press_x - 100), <=, 1);
+    g_assert_cmpint(abs(g.press_y - 100), <=, 1);
+    g_assert_cmpint(abs(g.x - 400), <=, 2);
+    g_assert_cmpint(abs(g.y - 300), <=, 2);
     screen_free(&g.s);
 }
 
@@ -7940,6 +7988,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/held-fast", test_pointer_held_fast);
     qtest_add_func("/mcp/pointer/stale", test_pointer_stale);
     qtest_add_func("/mcp/pointer/modifiers", test_pointer_modifiers);
+    qtest_add_func("/mcp/pointer/drag-gem", test_pointer_drag_gem);
     qtest_add_func("/mcp/pointer/natural", test_pointer_natural);
     qtest_add_func("/mcp/pointer/natural-fast", test_pointer_natural_fast);
     qtest_add_func("/mcp/pointer/busy", test_pointer_busy);
