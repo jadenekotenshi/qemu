@@ -2,8 +2,9 @@ TOS 3.06 on an Atari TT030, in LEMU (QEMU): the "ultimate" TT
 =============================================================
 
 An Atari TT030: 68030 with 68882 FPU, 10 MB ST-RAM, 256 MB TT-RAM,
-TOS 3.06, the TT high resolution monitor (1280x960 mono) and a 640 MB
-SCSI disk, with the Geneva multitasking AES, the NeoDesk 4 desktop,
+TOS 3.06, a Crazy Dots II colour graphics card (Tseng ET4000) next to
+the TT's own screen, and a 640 MB SCSI disk, with the Geneva
+multitasking AES, the NeoDesk 4 desktop,
 NVDI 5, STinG networking on an EtherNEC, and many GEM applications:
 desktop publishing, word processing, graphics, a web browser,
 terminals and compilers.
@@ -16,7 +17,7 @@ You need nothing else.
 Start
 -----
 
-- The NeoDesk desktop comes after about 15 seconds.
+- The NeoDesk desktop comes after about 20 seconds.
 - Do not click while the AUTO programs load: Geneva then does not load.
 - Click in the window to grab the mouse; Ctrl-Alt-G (Ctrl-Option-G on a
   Mac) lets it go.
@@ -30,6 +31,33 @@ Start
 - Extra QEMU options are passed through, e.g.
   ./run.sh -display vnc=127.0.0.1:1
 - macOS: if the binary is blocked, run xattr -cr . in this folder.
+
+
+Screen
+------
+
+  ./run.sh        run.cmd        the Crazy Dots II colour card, 2 windows
+  ./run.sh high   run.cmd high   TT high, 1280x960 mono
+  ./run.sh mid    run.cmd mid    TT medium, 640x480, 16 colours
+  ./run.sh low    run.cmd low    TT low, 320x480, 256 colours
+
+- The Crazy Dots II is a TKR VME card: a Tseng ET4000 with 1 MB and an
+  AT&T 20C491 DAC, driven by NVDI 5. GEM runs on the card (the first
+  window). The second window is the TT's own screen, with the boot
+  text.
+- With the card, the NVDI resolution menu shows for 5 seconds at each
+  boot: pick colours and size, or wait for the last choice. Left Shift
+  skips it. Modes: 1024x768, 1152x864, 1280x768 and 1280x800 in 256
+  colours, 1024x768 and 1280x1024 in 16, 800x600 in 32K and 65K,
+  640x480 in 16M, 640x400 mono. It starts in 1024x768, 256 colours.
+  C:\NVDITOOL.S\VMG4000\VMG-4000.PRG makes more (1 MB is the limit).
+- C:\AUTO\CD2CHECK.PRG turns the card's programs on or off and sets
+  Geneva's start resolution to the mode run.sh asks for (-M
+  ataritt,rez=). Its source: machines/ataritt/tos/cd2check.S in LEMU.
+- NeoDesk keeps a desktop for each screen size: TTLOW.INF, TTMED.INF,
+  else DEFAULT.INF (C:\NEODESK4; Settings > INF Files).
+- Control Panel > Color Setup (C:\CPX\COLOR.CPX) is patched: on the
+  card the original crashed when it closed.
 
 
 Disk
@@ -159,11 +187,15 @@ Known problems
   POV3_FR\POV3_FPU.TTP; the picture is a TGA file. The GEM build
   (POV3G821) needs TOS2GEM in AUTO, which makes DA's Picture hang, and
   it stops at "Parsing..." in TT high anyway.
-- These need a color mode, which this kit does not have yet: Crack Art,
-  InShape, SoftPC. These do not work in TT high: Artis 4 (crashes after
-  its setup box), Technobox CAD/1, Platon (empty menu bar), Timeworks
-  Publisher (no font widths without an old GDOS printer driver).
-- 1st Word Plus 3.20TT was made for TT medium resolution.
+- InShape runs in TT medium (./run.sh mid). Crack Art wants ST low
+  resolution (320x200), which this TT does not start in. SoftPC starts
+  in TT medium, but has no PC hard disk file yet: the MS-DOS 5 files
+  are in C:\SOFTPC\DOS5, not installed.
+- These do not work in TT high (not tried in colour): Artis 4 (crashes
+  after its setup box), Technobox CAD/1, Platon (empty menu bar),
+  Timeworks Publisher (no font widths without an old GDOS printer
+  driver).
+- 1st Word Plus 3.20TT was made for TT medium (./run.sh mid).
 - No floppy drive and no sound yet.
 
 
@@ -172,8 +204,8 @@ LEMU
 
 The Atari TT machine in LEMU (-M ataritt) has ports of Hatari's device
 logic: the MFPs, the keyboard processor (IKBD), TT video, the clock and
-NVRAM, the NCR5380 SCSI; the EtherNEC is LEMU's. Notes: machines/ataritt
-in the QEMU source.
+NVRAM, the NCR5380 SCSI; the EtherNEC and the Crazy Dots II are LEMU's.
+Notes: machines/ataritt in the QEMU source.
 
 AI agents (macOS, Linux): in this folder,
   claude mcp add lemu -s user -- "$PWD/bin/macos-arm64/qemu-system-m68k" -mcp-bridge
