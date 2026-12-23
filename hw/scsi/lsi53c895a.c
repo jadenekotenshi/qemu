@@ -58,6 +58,7 @@ static const char *names[] = {
 #define LSI_SCNTL2_CHM    0x40
 #define LSI_SCNTL2_SDU    0x80
 
+#define LSI_ISTAT0_CON  0x08
 #define LSI_ISTAT0_INTF   0x04
 #define LSI_ISTAT0_SEM    0x10
 
@@ -167,6 +168,9 @@ struct LSIState {
     bool task_attributes;
     bool answer_negotiation;
     bool lsi_subsystem_vendor;
+    uint8_t pci_revision;
+    bool std_resumes;
+    bool istat_con;
     /* An absent target was selected; report STO when the SCRIPTS resume. */
     bool sto_pending;
     /* Connected because our own SELECT won, not because a target reselected. */
@@ -2125,6 +2129,9 @@ static uint8_t lsi_reg_readb(LSIState *s, int offset)
     CASE_GET_REG32(dsa, 0x10)
     case 0x14: /* ISTAT0 */
         ret = s->istat0;
+        if (s->istat_con && (s->scntl1 & LSI_SCNTL1_CON)) {
+            ret |= LSI_ISTAT0_CON;
+        }
         break;
     case 0x15: /* ISTAT1 */
         ret = s->istat1;
@@ -2149,7 +2156,7 @@ static uint8_t lsi_reg_readb(LSIState *s, int offset)
         }
         break;
     case 0x1b: /* CTEST3 */
-        ret = s->ctest3;
+        ret = s->ctest3 | s->pci_revision << 4;
         break;
     CASE_GET_REG32(temp, 0x1c)
     case 0x20: /* DFIFO */
@@ -2497,9 +2504,13 @@ static void lsi_reg_writeb(LSIState *s, int offset, uint8_t val)
          * FIXME: if s->waiting != LSI_NOWAIT, this will only execute one
          * instruction.  Is this correct?
          */
-        /* STD only starts SCRIPTS in manual start or single step mode */
+        /*
+         * STD only starts SCRIPTS in manual start or single step mode,
+         * unless std-resumes is on
+         */
         if ((val & LSI_DCNTL_STD) && (s->istat1 & LSI_ISTAT1_SRUN) == 0 &&
-            ((s->dmode & LSI_DMODE_MAN) || (val & LSI_DCNTL_SSM))) {
+            (s->std_resumes ||
+             (s->dmode & LSI_DMODE_MAN) || (val & LSI_DCNTL_SSM))) {
             lsi_execute_script(s);
         }
         break;
@@ -2867,6 +2878,7 @@ static void lsi_scsi_realize_8xx(PCIDevice *dev, Error **errp, uint16_t type)
     pci_conf[PCI_LATENCY_TIMER] = 0xff;
     /* Interrupt pin A */
     pci_conf[PCI_INTERRUPT_PIN] = 0x01;
+    pci_set_byte(pci_conf + PCI_REVISION_ID, s->pci_revision);
     if (s->lsi_subsystem_vendor) {
         pci_set_word(pci_conf + PCI_SUBSYSTEM_VENDOR_ID,
                      PCI_VENDOR_ID_LSI_LOGIC);
@@ -2986,6 +2998,21 @@ static const Property lsi_properties[] = {
     /* Subsystem vendor ID 0x1000 (LSI) instead of 0. */
     DEFINE_PROP_BOOL("lsi-subsystem-vendor", LSIState,
                      lsi_subsystem_vendor, false),
+    /*
+     * The chip revision, in PCI and in CTEST3. Tru64 UNIX's psiop reads
+     * the latter and turns down revision 0.
+     */
+    DEFINE_PROP_UINT8("pci-revision", LSIState, pci_revision, 0),
+    /*
+     * After an INT, a write of DCNTL.STD goes on at DSP in every mode.
+     * Tru64 UNIX's psiop goes on so; SINIX-N writes STD and wants no start.
+     */
+    DEFINE_PROP_BOOL("std-resumes", LSIState, std_resumes, false),
+    /*
+     * ISTAT.CON says that the chip is connected, as SCNTL1.CON does. After
+     * a WAIT RESELECT, Tru64 UNIX's SCRIPTS look there.
+     */
+    DEFINE_PROP_BOOL("istat-con", LSIState, istat_con, false),
 };
 
 static void lsi_class_init(ObjectClass *klass, const void *data)
