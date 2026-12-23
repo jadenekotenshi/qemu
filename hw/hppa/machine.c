@@ -921,6 +921,7 @@ static void machine_HP_A400_init(MachineState *machine)
 static void hppa_machine_reset(MachineState *ms, ResetType type)
 {
     unsigned int smp_cpus = ms->smp.cpus;
+    char order;
     int i;
 
     qemu_devices_reset(type);
@@ -986,7 +987,13 @@ static void hppa_machine_reset(MachineState *ms, ResetType type)
     cpu[0]->env.kernel_entry = 0;
     cpu[0]->env.initrd_base = 0;
     cpu[0]->env.initrd_end = 0;
-    cpu[0]->env.cmdline_or_bootorder = 'c';
+    /*
+     * After an installation from CD the guest restarts from the hard disk,
+     * but a disk chosen by its SCSI ID (-boot g is ID 0) stays chosen.
+     */
+    order = ms->boot_config.order ? ms->boot_config.order[0] : 'c';
+    cpu[0]->env.cmdline_or_bootorder = order >= 'g' && order <= 'm' ? order
+                                                                    : 'c';
 }
 
 static void hppa_nmi(NMIState *ns)
