@@ -363,6 +363,8 @@ typedef struct NewportDisplay {
 
 /* @d->did must point to NEWPORT_FB_WORDS bytes */
 void newport_display_reset(NewportDisplay *d);
+/* The XMAP9's mode for a pixel of the screen */
+uint32_t newport_display_mode(const NewportDisplay *d, int x, int y);
 /* the next picture is made from scratch (after a reset or a migration) */
 void newport_display_invalidate(NewportDisplay *d);
 

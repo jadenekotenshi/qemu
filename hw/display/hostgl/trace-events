@@ -1,0 +1,8 @@
+# See docs/devel/tracing.rst for syntax documentation.
+
+# service.c
+hostgl_host(const char *backend, const char *vendor, const char *renderer, const char *version) "%s: %s, %s, %s"
+hostgl_hello(uint32_t client) "client %u"
+hostgl_goodbye(uint32_t client) "client %u"
+hostgl_make_current(uint32_t client, uint32_t ctx, uint32_t draw, uint32_t read, int w, int h) "client %u context %u draws 0x%x reads 0x%x %dx%d"
+hostgl_swap(uint32_t client, uint32_t draw, int w, int h, int x, int y, uint64_t place, bool shown, int64_t us) "client %u drawable 0x%x %dx%d at %d,%d place 0x%"PRIx64" shown %d in %"PRId64" us"

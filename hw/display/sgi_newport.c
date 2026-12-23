@@ -50,6 +50,7 @@
 
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
+#include "qemu/bswap.h"
 #include "qemu/error-report.h"
 #include "qemu/host-utils.h"
 #include "qemu/log.h"
@@ -520,6 +521,62 @@ static void newport_reset(DeviceState *dev)
     s->retrace_next = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
                       s->retrace_period;
     timer_mod(s->retrace_timer, s->retrace_next);
+}
+
+/* Does a pixel of the screen show the 24 bits as they are? */
+static bool newport_is_rgb24(SGINewportState *s, int x, int y)
+{
+    uint32_t mode = newport_display_mode(&s->disp, x, y);
+
+    if (extract32(mode, 8, 2) != 0 && extract32(mode, 10, 2) == 3) {
+        return true;
+    }
+    trace_sgi_newport_not_rgb24(x, y, mode);
+    return false;
+}
+
+/*
+ * The guest's X server leaves the window alone, so nobody else draws these
+ * pixels now, and this needs no lock.
+ *
+ * SGI's timing tables show two more columns than the screen has, 1282 for
+ * 1280, and the X server's column 0 is the third one.
+ */
+bool sgi_newport_present(void *opaque, int x, int y, const uint8_t *bgra,
+                         size_t stride, int width, int height)
+{
+    SGINewportState *s = opaque;
+    int columns = qatomic_read(&s->disp.width);
+    int lines = qatomic_read(&s->disp.height);
+    unsigned topscan = qatomic_read(&s->rex3.topscan);
+    int x0, x1, y0, y1, line, i;
+
+    x += columns % 8;
+    x0 = MAX(x, columns % 8);
+    x1 = MIN(x + width, columns);
+    y0 = MAX(y, 0);
+    y1 = MIN(y + height, lines);
+    if (x0 >= x1 || y0 >= y1) {
+        return true;
+    }
+    if (!newport_is_rgb24(s, x0, y0) || !newport_is_rgb24(s, x1 - 1, y0) ||
+        !newport_is_rgb24(s, x0, y1 - 1) ||
+        !newport_is_rgb24(s, x1 - 1, y1 - 1) ||
+        !newport_is_rgb24(s, (x0 + x1) / 2, (y0 + y1) / 2)) {
+        return false;
+    }
+    for (line = y0; line < y1; line++) {
+        const uint8_t *src = bgra + (line - y) * stride + (x0 - x) * 4;
+        unsigned row = (topscan + 1 + line) % NEWPORT_FB_HEIGHT;
+        uint32_t *dst = s->rgb + row * NEWPORT_FB_STRIDE + x0;
+
+        for (i = 0; i < x1 - x0; i++) {
+            /* 0xAARRGGBB to 0x00BBGGRR */
+            dst[i] = bswap32(ldl_le_p(src + i * 4)) >> 8;
+        }
+        qatomic_store_release(&s->dirty[row], 1);
+    }
+    return true;
 }
 
 static void newport_realize(DeviceState *dev, Error **errp)

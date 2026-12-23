@@ -44,4 +44,12 @@
  */
 void sgi_newport_cursor_pos(DeviceState *dev, int *x, int *y, bool *visible);
 
+/*
+ * Put a picture (rows of B, G, R, A bytes) on the screen at x, y, clipped to
+ * its edges.  False if the board shows anything but 24-bit colour there.
+ * @opaque is the device.  Any thread may do this, without the BQL.
+ */
+bool sgi_newport_present(void *opaque, int x, int y, const uint8_t *bgra,
+                         size_t stride, int width, int height);
+
 #endif

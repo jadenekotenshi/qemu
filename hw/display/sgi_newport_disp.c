@@ -858,6 +858,34 @@ static void decode_did(NewportDisplay *d, uint8_t *lines)
     }
 }
 
+/*
+ * From the tables as they are now: d->did has what the last picture showed.
+ * Another thread may be changing them, which at worst gives another mode.
+ */
+uint32_t newport_display_mode(const NewportDisplay *d, int x, int y)
+{
+    const NewportVC2 *v = &d->vc2;
+    unsigned ptr = qatomic_read(&v->regs[VC2_DID_ENTRY_PTR]) + y;
+    unsigned id = 0;
+
+    if ((qatomic_read(&v->regs[VC2_DISPLAY_CONTROL]) & VC2_CTRL_DID_EN) &&
+        ptr < VC2_RAM_WORDS) {
+        ptr = qatomic_read(&v->ram[ptr]);
+        if (ptr < VC2_RAM_WORDS) {
+            id = qatomic_read(&v->ram[ptr]);
+        }
+        while (++ptr < VC2_RAM_WORDS) {
+            uint16_t w = qatomic_read(&v->ram[ptr]);
+
+            if (extract32(w, 5, 11) > x) {
+                break;
+            }
+            id = w;
+        }
+    }
+    return qatomic_read(&d->xmap[0].mode[id & 0x1f]);
+}
+
 /* ---- The picture ------------------------------------------------------ */
 
 static uint32_t gamma_rgb(const NewportDisplay *d, uint32_t bgr)
