@@ -48,3 +48,31 @@ aic6250_status(int status, size_t resid) "status 0x%02x, residue %zu"
 # rs2030_video.c
 rs2030_video_reg_read(uint64_t addr, uint8_t val) "register 0x%04" PRIx64 " read 0x%02x"
 rs2030_video_reg_write(uint64_t addr, uint64_t val) "register 0x%04" PRIx64 " write 0x%" PRIx64
+
+# sgi_mc.c
+sgi_mc_read(uint32_t off, uint32_t val) "[0x%05x] -> 0x%08x"
+sgi_mc_write(uint32_t off, uint32_t val) "[0x%05x] <- 0x%08x"
+sgi_mc_bank(int n, uint32_t base, uint64_t period, uint64_t limit) "bank %d at 0x%08x, repeats every 0x%" PRIx64 ", slot 0x%" PRIx64
+sgi_mc_gio_timeout(uint32_t addr, bool abort) "0x%08x, abort %d"
+sgi_mc_cpu_error(uint32_t addr) "0x%08x"
+sgi_mc_dma(uint32_t mem, uint32_t gio, uint32_t size, uint32_t stride, uint32_t count, uint32_t mode, uint32_t ctl) "mem 0x%08x gio 0x%08x size 0x%08x stride 0x%08x count 0x%08x mode 0x%02x ctl 0x%03x"
+sgi_mc_dma_fault(uint32_t vaddr, uint32_t cause) "0x%08x, cause 0x%x"
+
+# sgi_ioc.c
+sgi_ioc_read(uint32_t off, uint8_t val) "[0x%02x] -> 0x%02x"
+sgi_ioc_write(uint32_t off, uint8_t val) "[0x%02x] <- 0x%02x"
+sgi_ioc_irq(const char *reg, int bit, int level) "%s bit %d = %d"
+sgi_ioc_line(const char *chan, int level) "%s = %d"
+sgi_ioc_timer(int n) "timer %d"
+
+# sgi_hpc3.c
+sgi_hpc3_read(uint32_t off, unsigned size, uint32_t val) "[0x%05x] size %u -> 0x%08x"
+sgi_hpc3_write(uint32_t off, unsigned size, uint32_t val) "[0x%05x] size %u <- 0x%08x"
+sgi_hpc3_dma_irq(int ch, bool level) "channel %d = %d"
+sgi_hpc3_active(int ch, bool active) "channel %d active %d"
+sgi_hpc3_desc(int ch, uint32_t desc, uint32_t cbp, uint32_t bc, uint32_t next) "channel %d desc 0x%08x: buffer 0x%08x count 0x%08x next 0x%08x"
+sgi_hpc3_seeq_read(int reg, uint8_t val) "reg %d -> 0x%02x"
+sgi_hpc3_seeq_write(int reg, uint8_t val) "reg %d <- 0x%02x"
+sgi_hpc3_enet_tx(uint32_t len) "%u bytes"
+sgi_hpc3_enet_rx(size_t len, uint32_t desc, uint32_t room) "%zu bytes to desc 0x%08x, room %u"
+sgi_hpc3_enet_rx_lost(size_t len) "%zu bytes, channel stopped"

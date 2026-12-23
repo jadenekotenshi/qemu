@@ -138,3 +138,14 @@ config MIPS_RX2030
     select SCSI
     select PS2
     select PCNET_COMMON
+
+config SGI_INDY
+    bool
+    default y
+    depends on MIPS64 && TARGET_BIG_ENDIAN
+    select ESCC
+    select NMC93XX_EEPROM
+    select WD33C93
+    select PCKBD
+    select SGI_NEWPORT
+    select SGI_HAL2
