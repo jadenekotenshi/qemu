@@ -57,6 +57,7 @@ next_net_ss = files(
 )
 system_ss.add(when: [slirp, 'CONFIG_NEXTCUBE'], if_true: next_net_ss)
 system_ss.add(when: [slirp, 'CONFIG_HPPA_B160L'], if_true: next_net_ss)
+system_ss.add(when: [slirp, 'CONFIG_I440FX'], if_true: next_net_ss)
 system_ss.add(when: vde, if_true: files('vde.c'))
 if have_netmap
   system_ss.add(files('netmap.c'))
