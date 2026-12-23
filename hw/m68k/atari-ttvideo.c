@@ -89,8 +89,7 @@ struct AtariTTVideoState {
     int drawn_mode;
     uint32_t colours[256];
     int out_w, out_h;
-    uint32_t la_base;           /* TOS's Line-A variables, if found */
-    int64_t la_next_ms;         /* ... look for them again from then */
+    AtariLineA linea;           /* TOS's pointer */
 };
 
 static int video_mode(AtariTTVideoState *s)
@@ -258,97 +257,14 @@ static bool video_update(void *opaque)
     return true;
 }
 
-/*
- * TOS's pointer: GCURX and GCURY in the Line-A variables, which the
- * VDI's mouse code (and NVDI's) keeps up to date; M_HID_CT is 0 while it
- * shows.  Nothing tells where the variables are, so look for them as
- * Hatari does: the block in the first MB of ST-RAM where the screen's
- * size, planes and bytes per line are those of the mode.
- */
-#define LA_GCURX        (-0x25a)
-#define LA_GCURY        (-0x258)
-#define LA_M_HID_CT     (-0x256)
-#define LA_V_REZ_HZ     (-0x00c)
-#define LA_V_REZ_VT     (-0x004)
-#define LA_BYTES_LIN    (-0x002)
-#define LA_PLANES       0x000
-#define LA_WIDTH        0x002
-#define LA_BLOCK        (0x25a + LA_WIDTH + 2)  /* GCURX to WIDTH */
-#define LA_SCAN_END     0x100000
-#define LA_SCAN_MS      1000                    /* at most this often */
-
-/* @v: the variables' block, LA_BLOCK bytes from GCURX */
-static bool la_ok(const VideoMode *m, const uint8_t *v)
-{
-    const uint8_t *b = v + 0x25a;
-    int planes = lduw_be_p(b + LA_PLANES);
-    int hz = lduw_be_p(b + LA_V_REZ_HZ), vt = lduw_be_p(b + LA_V_REZ_VT);
-    int bl = lduw_be_p(b + LA_BYTES_LIN);
-    int16_t x = lduw_be_p(b + LA_GCURX), y = lduw_be_p(b + LA_GCURY);
-
-    return planes == m->planes && hz == m->width && vt == m->height &&
-           bl == lduw_be_p(b + LA_WIDTH) && bl == hz * planes / 8 &&
-           x >= 0 && x < hz && y >= 0 && y < vt;
-}
-
-static bool la_read(uint32_t a, uint8_t *v, int len)
-{
-    return address_space_read(&address_space_memory, a,
-                              MEMTXATTRS_UNSPECIFIED, v,
-                              len) == MEMTX_OK;
-}
-
-/* Where the Line-A variables are now (their base), or 0 */
-static uint32_t la_find(AtariTTVideoState *s, const VideoMode *m)
-{
-    uint8_t v[LA_BLOCK];
-    int64_t now;
-
-    if (s->la_base && la_read(s->la_base - 0x25a, v, sizeof(v)) &&
-        la_ok(m, v)) {
-        return s->la_base;
-    }
-    s->la_base = 0;
-    now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
-    if (now >= s->la_next_ms) {
-        g_autofree uint8_t *ram = g_malloc(LA_SCAN_END);
-        uint32_t a;
-
-        s->la_next_ms = now + LA_SCAN_MS;
-        if (la_read(0, ram, LA_SCAN_END)) {
-            for (a = 0x400; a + LA_BLOCK <= LA_SCAN_END; a += 2) {
-                if (la_ok(m, ram + a)) {
-                    s->la_base = a + 0x25a;
-                    break;
-                }
-            }
-        }
-    }
-    return s->la_base;
-}
-
-/*
- * The cursor box is the pixel of the hotspot (two with doubled pixels),
- * so lemu learns the hotspot as its corner; one shape, as Line-A does
- * not tell the VDI's mouse form from NVDI's or the AES's own.
- */
+/* TOS's pointer, for lemu's mouse tools */
 static bool video_cursor_state(void *opaque, QemuCursorState *cs)
 {
     AtariTTVideoState *s = opaque;
     const VideoMode *m = &modes[video_mode(s)];
-    uint32_t base = la_find(s, m);
-    uint8_t v[6];
 
-    if (!base || !la_read(base + LA_GCURX, v, sizeof(v))) {
-        return false;
-    }
-    cs->visible = !lduw_be_p(v + 4);
-    cs->x = (int16_t)lduw_be_p(v) * m->xs;
-    cs->y = (int16_t)lduw_be_p(v + 2) * m->ys;
-    cs->w = m->xs;
-    cs->h = m->ys;
-    cs->shape = 1;
-    return true;
+    return atari_linea_cursor(&s->linea, m->width, m->height, m->planes,
+                              m->xs, m->ys, cs);
 }
 
 static const GraphicHwOps video_gfx_ops = {
@@ -591,8 +507,7 @@ static void video_reset(DeviceState *dev)
     s->tt_bank = 0;
     s->fine[0] = s->fine[1] = 0;
     s->invalidate = true;
-    s->la_base = 0;
-    s->la_next_ms = 0;
+    atari_linea_reset(&s->linea);
     video_vbl(s);
 }
 

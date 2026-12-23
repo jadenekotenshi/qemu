@@ -10,6 +10,7 @@
 #define HW_M68K_ATARI_H
 
 #include "hw/core/sysbus.h"
+#include "ui/console.h"
 
 /*
  * MC68901 MFP. Registers at the odd bytes, register n at 2n + 1.
@@ -63,5 +64,20 @@ bool atari_mfp_irq_pending(DeviceState *dev);
  */
 #define TYPE_ATARI_RIEBL "atari-riebl"
 uint8_t atari_riebl_vector(DeviceState *dev);
+
+/*
+ * TOS's mouse pointer from its Line-A variables (atari-linea.c), as the
+ * cursor of a screen of @width x @height pixels with @planes bits per
+ * pixel (0: any), each shown as @xs x @ys host pixels.  False while TOS
+ * does not run GEM on that screen.
+ */
+typedef struct AtariLineA {
+    uint32_t base;              /* where the variables are, or 0 */
+    int64_t next_ms;            /* look for them again from then */
+} AtariLineA;
+
+void atari_linea_reset(AtariLineA *la);
+bool atari_linea_cursor(AtariLineA *la, int width, int height, int planes,
+                        int xs, int ys, QemuCursorState *cs);
 
 #endif

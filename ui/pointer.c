@@ -1017,6 +1017,37 @@ static int clamp_step(int d, int cap)
 }
 
 /*
+ * Closed loop: the hotspot of the cursor @cs, if known.  A card that
+ * reports the pointer itself (exact) has it at the box's corner.
+ */
+static bool pointer_cursor_hot(QemuPointer *p, const QemuCursorState *cs,
+                               PointerHot *hot)
+{
+    if (cs->exact) {
+        hot->shape = cs->shape;
+        hot->x = hot->y = 0;
+        return true;
+    }
+    return pointer_hot_get(p, cs->shape, hot);
+}
+
+/*
+ * Closed loop: how far @t is from the hotspot at @c along one axis, 0
+ * when an exact cursor's box of @size px covers it
+ */
+static int pointer_off(const QemuCursorState *cs, int t, int c, int size)
+{
+    return cs->exact && t >= c && t < c + MAX(size, 1) ? 0 : t - c;
+}
+
+/* ... and the counts that take an exact cursor there, one per box */
+static int pointer_off_counts(const QemuCursorState *cs, int d, int size)
+{
+    size = cs->exact ? MAX(size, 1) : 1;
+    return d >= 0 ? d / size : -((-d + size - 1) / size);
+}
+
+/*
  * One step of a move that lemu counts on.  An ADB mouse that gets two
  * steps between the guest's polls passes them on as one, and a guest
  * that speeds up big steps (A/UX) moves that one further: so the next
@@ -6164,7 +6195,7 @@ static bool coroutine_fn pointer_co_closed_loop(QemuPointer *p,
     int i;
 
     qemu_console_hw_cursor_state(p->con, &cs);
-    hot_known = pointer_hot_get(p, cs.shape, &hot);
+    hot_known = pointer_cursor_hot(p, &cs, &hot);
     if (!hot_known || o->home == QEMU_POINTER_HOME_ALWAYS) {
         if (!pointer_co_home_hot(p, ctx, w, h, o, &cs, &hot, errp)) {
             return false;
@@ -6199,8 +6230,8 @@ static bool coroutine_fn pointer_co_closed_loop(QemuPointer *p,
                 glide_ms = 0;       /* the rest as without it */
             }
         }
-        dx = tx - (cs.x + hot.x);
-        dy = ty - (cs.y + hot.y);
+        dx = pointer_off(&cs, tx, cs.x + hot.x, cs.w);
+        dy = pointer_off(&cs, ty, cs.y + hot.y, cs.h);
         if (!dx && !dy && (tx != x || ty != y)) {
             /* on the path: wait for the path to move on */
             qemu_co_sleep_ns_wakeable(&ctx->sleep, QEMU_CLOCK_REALTIME,
@@ -6242,8 +6273,8 @@ static bool coroutine_fn pointer_co_closed_loop(QemuPointer *p,
             }
         }
         if (!plan) {
-            sx = clamp_step(dx, capx);
-            sy = clamp_step(dy, capy);
+            sx = clamp_step(pointer_off_counts(&cs, dx, cs.w), capx);
+            sy = clamp_step(pointer_off_counts(&cs, dy, cs.h), capy);
         }
         b = qemu_input_batch_new(p->con);
         pointer_add_step(b, sx, sy);
@@ -6282,7 +6313,7 @@ static bool coroutine_fn pointer_co_closed_loop(QemuPointer *p,
 
         if (cs.shape != old.shape) {
             /* another cursor image: is its hotspot known? */
-            r = pointer_hot_get(p, cs.shape, &hot);
+            r = pointer_cursor_hot(p, &cs, &hot);
             if (!r && hot_known && old.visible && cs.visible) {
                 r = pointer_co_learn_hot(p, ctx, &old, &from, sx, sy, w, h,
                                          &cs, &hot, res, errp);
@@ -6311,8 +6342,8 @@ static bool coroutine_fn pointer_co_closed_loop(QemuPointer *p,
             }
         }
         /* overshot: the guest accelerated the move, so move less */
-        ndx = tx - (cs.x + hot.x);
-        ndy = ty - (cs.y + hot.y);
+        ndx = pointer_off(&cs, tx, cs.x + hot.x, cs.w);
+        ndy = pointer_off(&cs, ty, cs.y + hot.y, cs.h);
         if ((ndx && (ndx > 0) != (dx > 0)) || (ndy && (ndy > 0) != (dy > 0))) {
             /* planned steps learn from it, but not for ever at the end */
             if (plan && !glide_ms && ++overshot >= 3) {
@@ -6588,7 +6619,7 @@ bool coroutine_fn qemu_pointer_co_locate(QemuConsole *con, QemuInputCtx *ctx,
     if (pointer_co_cursor_shown(p, ctx, &cs)) {
         PointerHot hot;
 
-        if (pointer_hot_get(p, cs.shape, &hot)) {
+        if (pointer_cursor_hot(p, &cs, &hot)) {
             pointer_set(p, cs.x + hot.x, cs.y + hot.y, w, h,
                         QEMU_POINTER_CLOSED_LOOP);
             *how = "display card cursor";
