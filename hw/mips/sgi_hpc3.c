@@ -988,10 +988,19 @@ static bool rtc_is_time(int reg)
     return false;
 }
 
+/* lseek + read/write: Windows has no pread or pwrite */
+static ssize_t nvram_io(int fd, uint8_t *buf, int len, int off, bool write_it)
+{
+    if (lseek(fd, off, SEEK_SET) != off) {
+        return -1;
+    }
+    return write_it ? write(fd, buf, len) : read(fd, buf, len);
+}
+
 static void nvram_save(SGIHPC3State *s, int off, int len)
 {
     if (s->nvram_fd >= 0 &&
-        pwrite(s->nvram_fd, s->nvram + off, len, off) != len) {
+        nvram_io(s->nvram_fd, s->nvram + off, len, off, true) != len) {
         warn_report_once("sgi-hpc3: could not write the NVRAM file");
     }
 }
@@ -1104,7 +1113,7 @@ static bool nvram_open(SGIHPC3State *s, Error **errp)
         if (s->nvram_fd < 0) {
             return false;
         }
-        len = pread(s->nvram_fd, s->nvram, NVRAM_SIZE, 0);
+        len = nvram_io(s->nvram_fd, s->nvram, NVRAM_SIZE, 0, false);
         if (len < 0) {
             error_setg_errno(errp, errno, "could not read '%s'",
                              s->nvram_file);
