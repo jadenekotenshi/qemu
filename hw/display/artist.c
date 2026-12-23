@@ -1413,6 +1413,43 @@ static uint64_t artist_reg_read(void *opaque, hwaddr addr, unsigned size)
         val = s->misc_ctrl;
         break;
 
+    /*
+     * The drawing state reads back: the cursor interrupt of NeXTSTEP 3.3
+     * saves it, draws, and restores it in the middle of other drawing.
+     */
+    case FG_COLOR:
+        val = s->fg_color;
+        break;
+
+    case BG_COLOR:
+        val = s->bg_color;
+        break;
+
+    case PLANE_MASK:
+        val = s->plane_mask;
+        break;
+
+    case CONTROL_PLANE:
+        val = s->control_plane;
+        break;
+
+    case TRANSFER_DATA:
+        val = s->transfer_data;
+        break;
+
+    case IMAGE_BITMAP_OP:
+        val = s->image_bitmap_op;
+        break;
+
+    case DST_SRC_BM_ACCESS:
+    case DST_BM_ACCESS:
+        val = s->dst_bm_access;
+        break;
+
+    case SRC_BM_ACCESS:
+        val = s->src_bm_access;
+        break;
+
     case 0x30023c:
         val = 0xac4ffdac;
         break;
