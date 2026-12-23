@@ -2587,6 +2587,44 @@ static void test_pointer_hw_cursor(void)
 }
 
 /*
+ * A guest whose count moves the pointer 2 px, as on a screen that shows
+ * its pixels doubled: a target between two places the pointer can take
+ * is reached as near as a count goes, in a few steps, not in hundreds
+ * that go to and fro around it
+ */
+static void fake_move_steps(FakeGuest *g, int x, int y, int max_steps)
+{
+    g_autofree char *cmd = g_strdup_printf("{'execute': 'mouse-move',"
+                                           " 'arguments': {'x': %d,"
+                                           " 'y': %d}}", x, y);
+    QDict *rsp = fake_run(g, cmd);
+    QDict *ret = qdict_get_qdict(rsp, "return");
+
+    g_assert(ret);
+    g_test_message("to %d,%d, the guest has %d,%d: %s, %" PRId64 " steps",
+                   x, y, g->x, g->y, qdict_get_str(ret, "summary"),
+                   qdict_get_int(ret, "steps"));
+    g_assert(strstr(qdict_get_str(ret, "summary"), "closed-loop"));
+    g_assert_cmpint(abs(g->x - x), <=, 1);
+    g_assert_cmpint(abs(g->y - y), <=, 1);
+    g_assert_cmpint(qdict_get_int(ret, "steps"), <=, max_steps);
+    qobject_unref(rsp);
+}
+
+static void test_pointer_hw_cursor_coarse(void)
+{
+    FakeGuest g;
+
+    fake_init_hw(&g, 2, 0);
+    fake_move(&g, 100, 300, 1, "homed first");
+    fake_move_steps(&g, 301, 251, 30);
+    fake_move_steps(&g, 300, 250, 30);
+    fake_move_steps(&g, 300, 250, 10);
+    fake_move_steps(&g, 41, 120, 30);
+    screen_free(&g.s);
+}
+
+/*
  * A guest that hides its hardware cursor for a moment, as GEM does while
  * it draws under it: a move waits for it to show again and stays in the
  * closed loop, instead of falling back to the open loop
@@ -7914,6 +7952,8 @@ int main(int argc, char **argv)
         qtest_add_func("/mcp/pointer/hw-cursor", test_pointer_hw_cursor);
         qtest_add_func("/mcp/pointer/hw-cursor-clamped",
                        test_pointer_hw_cursor_clamped);
+        qtest_add_func("/mcp/pointer/hw-cursor-coarse",
+                       test_pointer_hw_cursor_coarse);
         qtest_add_func("/mcp/pointer/hw-cursor-hidden",
                        test_pointer_hw_cursor_hidden);
         qtest_add_func("/mcp/pointer/natural-hw", test_pointer_natural_hw);

@@ -6186,11 +6186,12 @@ static bool coroutine_fn pointer_co_closed_loop(QemuPointer *p,
 {
     int capx = POINTER_LOOP_CAP, capy = POINTER_LOOP_CAP;
     int stuck = 0, homings = 0, glide_ms = 0, limit;
-    int overshot = 0;
+    int overshot = 0, crossed[2] = { 0, 0 };
     int64_t glide_start = 0;
     QemuCursorState cs;
     PointerHot hot;
-    bool hot_known, plan = o->natural;
+    bool hot_known, plan = o->natural, settled[2] = { false, false };
+    bool solo = false;
     PointerPath pp;
     int i;
 
@@ -6232,6 +6233,12 @@ static bool coroutine_fn pointer_co_closed_loop(QemuPointer *p,
         }
         dx = pointer_off(&cs, tx, cs.x + hot.x, cs.w);
         dy = pointer_off(&cs, ty, cs.y + hot.y, cs.h);
+        if (settled[0]) {
+            dx = 0;
+        }
+        if (settled[1]) {
+            dy = 0;
+        }
         if (!dx && !dy && (tx != x || ty != y)) {
             /* on the path: wait for the path to move on */
             qemu_co_sleep_ns_wakeable(&ctx->sleep, QEMU_CLOCK_REALTIME,
@@ -6244,7 +6251,14 @@ static bool coroutine_fn pointer_co_closed_loop(QemuPointer *p,
             continue;
         }
         if (!dx && !dy) {
-            pointer_set(p, x, y, w, h, QEMU_POINTER_CLOSED_LOOP);
+            if (settled[0] || settled[1]) {
+                /* as near as a count goes: say where it is */
+                pointer_set(p, settled[0] ? cs.x + hot.x : x,
+                            settled[1] ? cs.y + hot.y : y, w, h,
+                            QEMU_POINTER_CLOSED_LOOP);
+            } else {
+                pointer_set(p, x, y, w, h, QEMU_POINTER_CLOSED_LOOP);
+            }
             res->method = QEMU_POINTER_CLOSED_LOOP;
             res->hot_guess = !hot_known;
             return true;
@@ -6275,6 +6289,9 @@ static bool coroutine_fn pointer_co_closed_loop(QemuPointer *p,
         if (!plan) {
             sx = clamp_step(pointer_off_counts(&cs, dx, cs.w), capx);
             sy = clamp_step(pointer_off_counts(&cs, dy, cs.h), capy);
+            if (solo && sx && abs(sx) <= 1 && abs(sy) <= 1) {
+                sy = 0;         /* one axis at a time, see below */
+            }
         }
         b = qemu_input_batch_new(p->con);
         pointer_add_step(b, sx, sy);
@@ -6344,6 +6361,25 @@ static bool coroutine_fn pointer_co_closed_loop(QemuPointer *p,
         /* overshot: the guest accelerated the move, so move less */
         ndx = pointer_off(&cs, tx, cs.x + hot.x, cs.w);
         ndy = pointer_off(&cs, ty, cs.y + hot.y, cs.h);
+        /*
+         * A count went past the target: the guest sped the step up, as
+         * across both axes, or a count moves the pointer further than
+         * that.  From here small steps go along one axis at a time, and
+         * once such a step has gone past twice, the pointer is as near
+         * on that axis as a count takes it.
+         */
+        if (!glide_ms && abs(sx) == 1 && ndx && (ndx > 0) != (dx > 0)) {
+            if (!sy && ++crossed[0] >= 2) {
+                settled[0] = true;
+            }
+            solo = true;
+        }
+        if (!glide_ms && abs(sy) == 1 && ndy && (ndy > 0) != (dy > 0)) {
+            if (!sx && ++crossed[1] >= 2) {
+                settled[1] = true;
+            }
+            solo = true;
+        }
         if ((ndx && (ndx > 0) != (dx > 0)) || (ndy && (ndy > 0) != (dy > 0))) {
             /* planned steps learn from it, but not for ever at the end */
             if (plan && !glide_ms && ++overshot >= 3) {
