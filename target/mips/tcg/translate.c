@@ -15522,7 +15522,10 @@ static void mips_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
     } else if (!(ctx->hflags & MIPS_HFLAG_M16)) {
         insn_bytes = 4;
 #if !defined(CONFIG_USER_ONLY)
-        if (ctx->nt_idle && ctx->opcode == nt351_idle_loop[0][0] && !is_slot) {
+        /* Before the mtc0, so before decode_opc() loads the opcode */
+        if (ctx->nt_idle && !is_slot &&
+            translator_ldl_end(env, &ctx->base, ctx->base.pc_next,
+                               mo_endian(ctx)) == nt351_idle_loop[0][0]) {
             gen_nt351_idle(ctx, env);
         }
 #endif
