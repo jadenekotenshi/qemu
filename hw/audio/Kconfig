@@ -59,3 +59,6 @@ config VIRTIO_SND
     bool
     default y
     depends on VIRTIO
+
+config SGI_HAL2
+    bool
