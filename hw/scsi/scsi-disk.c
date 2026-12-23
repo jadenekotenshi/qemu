@@ -1811,14 +1811,16 @@ static void scsi_disk_emulate_mode_select(SCSIDiskReq *r, uint8_t *inbuf)
     int hdr_len = (cmd == MODE_SELECT ? 4 : 8);
     int bd_len, bs;
     int pass;
+    bool pf = r->req.cmd.buf[1] & 0x10;
 
-    /* Need PF=1; SP=1 is accepted, pages are not saved */
-    if ((r->req.cmd.buf[1] & 0x10) != 0x10) {
-        if (!(s->quirks &
-            (1 << SCSI_DISK_QUIRK_MODE_PAGE_VENDOR_SPECIFIC_APPLE))) {
-            /* We only support PF=1.  */
-            goto invalid_field;
-        }
+    /*
+     * Need PF=1; SP=1 is accepted, pages are not saved.  Without pages PF
+     * says nothing: IRIX sets the block size with PF=0.
+     */
+    if (!pf && !(s->quirks &
+                 ((1 << SCSI_DISK_QUIRK_MODE_PAGE_VENDOR_SPECIFIC_APPLE) |
+                  (1 << SCSI_DISK_QUIRK_MODE_PAGE_SET_BLOCK_SIZE)))) {
+        goto invalid_field;
     }
 
     if (len < hdr_len) {
@@ -1833,6 +1835,11 @@ static void scsi_disk_emulate_mode_select(SCSIDiskReq *r, uint8_t *inbuf)
     }
     if (bd_len != 0 && bd_len != 8) {
         goto invalid_param;
+    }
+    if (!pf && len > bd_len &&
+        !(s->quirks &
+          (1 << SCSI_DISK_QUIRK_MODE_PAGE_VENDOR_SPECIFIC_APPLE))) {
+        goto invalid_field;
     }
 
     /*
