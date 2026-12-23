@@ -420,7 +420,7 @@ static bool cycle_counter_enabled(CPUAlphaState *env)
 
 static uint64_t cycle_counter_offset(CPUAlphaState *env)
 {
-    return IPR_EX64(cc_ctl, CC_CTL, COUNTER);
+    return IPR_EX64(cc_ctl, CC_CTL, OFFSET);
 }
 
 static uint64_t cycle_counter_for_timestamp(CPUAlphaState *env, uint64_t now)
@@ -453,11 +453,7 @@ uint64_t alpha_read_cyclecounter(CPUAlphaState *env)
 {
     uint64_t cc = 0;
 
-    if (env->implver == IMPLVER_2106x) {
-        SET_FIELD(cc, CC, COUNTER_FULL, cycle_counter_value(env));
-    } else {
-        SET_FIELD(cc, CC, COUNTER, cycle_counter_value(env));
-    }
+    SET_FIELD(cc, CC, COUNTER, cycle_counter_value(env));
     SET_FIELD(cc, CC, OFFSET, cycle_counter_offset(env));
     return cc;
 }
@@ -1120,25 +1116,18 @@ static void cc_write(CPUAlphaState *env, const AlphaIPRegInfo *ri,
      * and leaves the lower half unchanged.
      */
     offset = FIELD_EX64(value, CC, OFFSET);
-    SET_FIELD(env->ipr.cc_ctl, CC_CTL, COUNTER, offset);
+    SET_FIELD(env->ipr.cc_ctl, CC_CTL, OFFSET, offset);
 }
 
 static void cc_ctl_write(CPUAlphaState *env, const AlphaIPRegInfo *ri,
                          uint64_t value)
 {
-    if ((value ^ env->ipr.cc_ctl) & R_CC_CTL_CC_ENA_MASK) {
-        /*
-         * Whether the counter is being enabled or disabled, the
-         * required action is the same: sync the (ns_then, ticks_then)
-         * tuple.
-         */
-        uint64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-
-        env->cc_ticks_then = MAX(cycle_counter_for_timestamp(env, now),
-                                 env->cc_ticks_read);
-        env->cc_ns_then = now;
-    }
-    env->ipr.cc_ctl = value & (R_CC_CTL_CC_ENA_MASK | R_CC_CTL_COUNTER_MASK);
+    /* The write loads CC<31:4>, clears CC<3:0> and leaves CC<63:32> alone. */
+    env->cc_ticks_then = value & R_CC_CTL_COUNTER_MASK;
+    env->cc_ticks_read = env->cc_ticks_then;
+    env->cc_ns_then = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    SET_FIELD(env->ipr.cc_ctl, CC_CTL, CC_ENA,
+              FIELD_EX64(value, CC_CTL, CC_ENA));
 }
 
 static void pal_base_write(CPUAlphaState *env, const AlphaIPRegInfo *ri,

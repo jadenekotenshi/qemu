@@ -9,12 +9,15 @@
 #include "hw/core/registerfields.h"
 
 /* Bit definitions for CC */
-FIELD(CC, COUNTER_BOT, 0, 4)
-FIELD(CC, COUNTER_FULL, 0, 32)
-FIELD(CC, COUNTER, 4, 28)
+FIELD(CC, COUNTER, 0, 32)
 FIELD(CC, OFFSET, 32, 32)
 
-/* Bit definitions for CC_CTL */
+/*
+ * Bit definitions for CC_CTL. The register is write only. A write loads
+ * CC<31:4> from COUNTER, and what env->ipr.cc_ctl keeps in the low half is
+ * the offset, CC<63:32>.
+ */
+FIELD(CC_CTL, OFFSET, 0, 32)
 FIELD(CC_CTL, COUNTER, 4, 28)
 FIELD(CC_CTL, CC_ENA, 32, 1)
 
