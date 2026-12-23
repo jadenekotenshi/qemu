@@ -12,11 +12,19 @@
  *   0x00fa0000  cartridge port (empty, or the EtherNEC)
  *   0x00ff8000  I/O, see atari_glue_byte() for what answers
  *   0x01000000  TT-RAM (-m)
- *   0xfe000000  VME A24 (the Riebl card), 0xfeff0000 VME A16
+ *   0xfe000000  VME A24 (the Riebl card, the Crazy Dots II), 0xfeff0000 VME A16
  *   0xff000000  the low 16 MB again
  *
  * What is not there gives a bus error, as TOS and Unix probe for
  * hardware that way.
+ *
+ * vme-video=crazydots2: the TKR Crazy Dots II, a Tseng ET4000 with 1 MB
+ * and a HiColor/TrueColor DAC on the VME bus. The card puts the ISA I/O
+ * ports of the ET4000 at VME 0xbf0000 (0xfebf03c0 is port 3C0h) and its
+ * ISA memory (1 MB) at 0xc00000: the VGA window at 0xfeca0000, all of the
+ * memory at 0xfec00000 once CRTC 36h bit 4 is on. Drivers: NVDI's
+ * XVGA*.SYS (NVDI ET4000), NetBSD's et at vme. Its screen is the first
+ * display, the TT's own the second.
  *
  * Interrupts go through the SCU: VBL (4), HBL (2) and the SCU's own
  * level 1 through its system mask, the MFPs (6), the SCC and the VME
@@ -42,6 +50,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
 #include "hw/char/escc.h"
+#include "hw/isa/isa.h"
 #include "hw/net/atari-ethernec.h"
 #include "hw/m68k/atari.h"
 #include "hw/scsi/scsi.h"
@@ -62,6 +71,9 @@
 #define TT_IO_SIZE          0x8000
 #define TT_TTRAM_BASE       0x01000000
 #define TT_VME_BASE         0xfe000000
+#define TT_CD_IO            0xbf0000    /* Crazy Dots: ISA I/O, VME A24 */
+#define TT_CD_MEM           0xc00000    /* Crazy Dots: ISA memory, 1 MB */
+#define TT_CD_END           0xd00000
 #define TT_MIRROR_BASE      0xff000000
 
 #define TT_HBL_NS           64000
@@ -93,17 +105,20 @@ struct AtariTTState {
     MemoryRegion void4m;
     MemoryRegion glue;
     MemoryRegion scc_a, scc_b;
+    MemoryRegion cd_io, cd_mem, cd_io_open, cd_mem_open;
     qemu_irq *irqs;
     QEMUTimer *hbl_timer;
 
     DeviceState *mfp, *ttmfp, *video, *ikbd, *rtc, *fdc, *scsi, *scc;
     DeviceState *riebl;
     DeviceState *ethernec;
+    DeviceState *vme_video;
 
     /* properties */
     uint32_t stram_mb;
     char *nvram;
     char *monitor;
+    char *vme_video_type;
     uint32_t riebl_addr;
     bool fastboot;
 
@@ -508,6 +523,25 @@ static const MemoryRegionOps atari_void_ops = {
     .valid.max_access_size = 4,
 };
 
+/* the Crazy Dots' ISA space where the ET4000 does not answer: all ones */
+static uint64_t atari_isa_open_read(void *opaque, hwaddr addr, unsigned size)
+{
+    return MAKE_64BIT_MASK(0, size * 8);
+}
+
+static void atari_isa_open_write(void *opaque, hwaddr addr, uint64_t val,
+                                 unsigned size)
+{
+}
+
+static const MemoryRegionOps atari_isa_open_ops = {
+    .read = atari_isa_open_read,
+    .write = atari_isa_open_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid.min_access_size = 1,
+    .valid.max_access_size = 4,
+};
+
 /* ---- reset ---- */
 
 static void atari_cpu_reset(void *opaque)
@@ -590,6 +624,39 @@ static void atari_reset_insn(void *opaque, int n, int level)
 }
 
 /* ---- init ---- */
+
+/*
+ * Crazy Dots II on the VME bus: an ISA bus of its own, whose I/O and memory
+ * spaces are VME A24 windows. Created before the TT video, so that its
+ * screen is the first console.
+ */
+static void atari_crazydots_init(AtariTTState *s)
+{
+    MemoryRegion *sysmem = get_system_memory();
+    ISABus *bus;
+    ISADevice *isa;
+
+    memory_region_init(&s->cd_io, NULL, "crazydots.io", TT_CD_MEM - TT_CD_IO);
+    memory_region_init_io(&s->cd_io_open, NULL, &atari_isa_open_ops, s,
+                          "crazydots.io-open", TT_CD_MEM - TT_CD_IO);
+    memory_region_add_subregion_overlap(&s->cd_io, 0, &s->cd_io_open, -1);
+    memory_region_init(&s->cd_mem, NULL, "crazydots.mem",
+                       TT_CD_END - TT_CD_MEM);
+    memory_region_init_io(&s->cd_mem_open, NULL, &atari_isa_open_ops, s,
+                          "crazydots.mem-open", TT_CD_END - TT_CD_MEM);
+    memory_region_add_subregion_overlap(&s->cd_mem, 0, &s->cd_mem_open, -1);
+    bus = isa_bus_new(NULL, &s->cd_mem, &s->cd_io, &error_fatal);
+
+    isa = isa_new("et4000");
+    s->vme_video = DEVICE(isa);
+    qdev_prop_set_bit(DEVICE(isa), "linear", true);
+    qdev_prop_set_string(DEVICE(isa), "dac", "att20c491");
+    qdev_prop_set_string(DEVICE(isa), "romfile", "");
+    isa_realize_and_unref(isa, bus, &error_fatal);
+
+    memory_region_add_subregion(sysmem, TT_VME_BASE + TT_CD_IO, &s->cd_io);
+    memory_region_add_subregion(sysmem, TT_VME_BASE + TT_CD_MEM, &s->cd_mem);
+}
 
 static void atari_map(AtariTTState *s, DeviceState *dev, int n, hwaddr addr)
 {
@@ -700,7 +767,10 @@ static void atari_tt_init(MachineState *machine)
     /* TT MFP: no disk in drive A (GPIP4), SCSI DMA, RTC and 5380 quiet */
     s->ttmfp = atari_mfp_new(s, 0x7f, NULL, IRQ_TTMFP, 0xfffa80, false);
 
-    /* video */
+    /* video: a VME card's screen first */
+    if (s->vme_video_type && !strcmp(s->vme_video_type, "crazydots2")) {
+        atari_crazydots_init(s);
+    }
     dev = qdev_new(TYPE_ATARI_TTVIDEO);
     s->video = dev;
     qdev_prop_set_bit(dev, "mono", mono);
@@ -798,6 +868,13 @@ static void atari_tt_init(MachineState *machine)
     if (object_class_by_name(TYPE_ATARI_RIEBL)) {
         NICInfo *nd = qemu_find_nic_info(TYPE_ATARI_RIEBL, true, "riebl");
 
+        if (nd && s->vme_video && s->riebl_addr + 0x10000 > TT_CD_IO &&
+            s->riebl_addr - 0x10 < TT_CD_END) {
+            error_report("ataritt: riebl-addr 0x%x is in the Crazy Dots II "
+                         "window (0x%x-0x%x)", s->riebl_addr, TT_CD_IO,
+                         TT_CD_END - 1);
+            exit(1);
+        }
         if (nd) {
             dev = qdev_new(TYPE_ATARI_RIEBL);
             s->riebl = dev;
@@ -869,6 +946,23 @@ static void atari_set_monitor(Object *obj, const char *value, Error **errp)
     s->monitor = g_strdup(value);
 }
 
+static char *atari_get_vme_video(Object *obj, Error **errp)
+{
+    return g_strdup(ATARI_TT_MACHINE(obj)->vme_video_type ?: "none");
+}
+
+static void atari_set_vme_video(Object *obj, const char *value, Error **errp)
+{
+    AtariTTState *s = ATARI_TT_MACHINE(obj);
+
+    if (strcmp(value, "none") && strcmp(value, "crazydots2")) {
+        error_setg(errp, "vme-video must be none or crazydots2");
+        return;
+    }
+    g_free(s->vme_video_type);
+    s->vme_video_type = g_strdup(value);
+}
+
 static void atari_tt_instance_init(Object *obj)
 {
     AtariTTState *s = ATARI_TT_MACHINE(obj);
@@ -913,6 +1007,12 @@ static void atari_tt_class_init(ObjectClass *oc, const void *data)
                                   atari_set_monitor);
     object_class_property_set_description(oc, "monitor",
         "mono (the default) or color");
+    object_class_property_add_str(oc, "vme-video", atari_get_vme_video,
+                                  atari_set_vme_video);
+    object_class_property_set_description(oc, "vme-video",
+        "none (the default) or crazydots2: a Tseng ET4000 VME graphics card "
+        "(256 colours to 24-bit) as the first display, the TT's own screen "
+        "the second");
     object_class_property_add(oc, "riebl-addr", "uint32", NULL,
                               atari_get_riebl_addr, atari_set_riebl_addr,
                               NULL, NULL);
