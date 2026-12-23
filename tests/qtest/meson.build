@@ -241,7 +241,8 @@ qtests_mips = \
   (config_all_devices.has_key('CONFIG_VGA') ? ['display-vga-test'] : [])
 
 qtests_mipsel = qtests_mips
-qtests_mips64 = qtests_mips
+qtests_mips64 = qtests_mips + \
+  (config_all_devices.has_key('CONFIG_SGI_INDY') ? ['indy-test', 'wd33c93-test'] : [])
 qtests_mips64el = qtests_mips + \
   (pixman.found() ? ['mcp-test'] : [])
 
@@ -348,6 +349,7 @@ qtests_exynos4210 = \
   ['exynos4210_uart_fifo-test']
 
 qtests_arm = \
+  (config_all_devices.has_key('CONFIG_ACORN_ARCHIMEDES') ? ['wd33c93-test'] : []) + \
   (config_all_devices.has_key('CONFIG_OLIMEX_STM32_H405') ? \
    ['stm32f405-timer-test', 'stm32f405-rcc-test'] : []) + \
   (config_all_devices.has_key('CONFIG_NETDUINO2') and
