@@ -174,6 +174,22 @@ static inline void alpha_env_reset_float_exceptions(CPUAlphaState *env)
 }
 
 /**
+ * alpha_env_begin_float_op:
+ * Clear all floating point exceptions before an operation with the
+ * qualifiers QUAL.
+ *
+ * Without /I an inexact result is never reported. The flag is then set from
+ * the start: softfloat uses the host's FPU only while it is, as it need not
+ * find out whether the result is exact.
+ */
+static inline void alpha_env_begin_float_op(CPUAlphaState *env, uint32_t qual)
+{
+    set_float_exception_flags(qual & QUAL_I ? 0 : float_flag_inexact,
+                              &env->fp_status);
+    env->fp_denormal_input = false;
+}
+
+/**
  * alpha_pamax:
  * Returns the implementation defined bit-width of addressable physical memory.
  */
