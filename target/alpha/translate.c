@@ -4346,6 +4346,87 @@ static void gen_osf30_idle(DisasContext *s, CPUAlphaState *env, vaddr pc)
                       OSF_IDLE_WORD(INSN_RA(t[7]), extract32(t[6], 0, 16),
                                     sextract32(t[8], 0, 16), false));
 }
+
+/*
+ * Tru64 UNIX V5.1B. The pointers to most words are on the stack, and the
+ * loop runs some more hooks: helper_tru64_idle() knows which words count.
+ * Its registers and offsets are fixed here, so match them exactly.
+ */
+#define TRU64_IDLE_HEAD     0xa41e0050      /* ldq v0,80(sp) */
+static const uint32_t tru64_51b_idle_loop[][2] = {
+    { TRU64_IDLE_HEAD, 0xffffffff }, /* loop: ldq v0,80(sp) */
+    { 0xa43e0070, 0xffffffff },     /* ldq t0,112(sp) */
+    { 0x221f7fff, 0xffffffff },     /* lda a0,32767 */
+    { 0xa45e0058, 0xffffffff },     /* ldq t1,88(sp) */
+    { 0xa47e0078, 0xffffffff },     /* ldq t2,120(sp) */
+    { 0xa4000000, 0xffffffff },     /* ldq v0,0(v0)       next thread */
+    { 0xf4000061, 0xffffffff },     /* bne v0,out */
+    { 0xa0210000, 0xffffffff },     /* ldl t0,0(t0)       run queue */
+    { 0xf420005f, 0xffffffff },     /* bne t0,out */
+    { 0xa0420000, 0xffffffff },     /* ldl t1,0(t1)       run queue */
+    { 0x47d00100, 0xffffffff },     /* bic sp,a0,v0 */
+    { 0xa61e0060, 0xffffffff },     /* ldq a0,96(sp) */
+    { 0xf440005b, 0xffffffff },     /* bne t1,out */
+    { 0xa0630000, 0xffffffff },     /* ldl t2,0(t2)       run queue */
+    { 0x2ffe0000, 0xffffffff },     /* unop */
+    { 0x2ffe0000, 0xffffffff },     /* unop */
+    { 0xf4600057, 0xffffffff },     /* bne t2,out */
+    { 0xa0007ce4, 0xffffffff },     /* ldl v0,31972(v0)   csw needed */
+    { 0xf4000055, 0xffffffff },     /* bne v0,out */
+    { 0xa4900118, 0xffffffff },     /* ldq t3,280(a0)     work queue */
+    { 0xe4800001, 0xffffffff },     /* beq t3,1f */
+    { 0xd3400000, 0xffe00000 },     /* bsr ra,... */
+    { 0xa41e0060, 0xffffffff },     /* 1: ldq v0,96(sp) */
+    { 0x41601da1, 0xffffffff },     /* cmple s2,0,t0 */
+    { 0xa0000064, 0xffffffff },     /* ldl v0,100(v0)     pages to zero */
+    { 0x401f05a0, 0xffffffff },     /* cmpeq v0,zero,v0 */
+    { 0x44010400, 0xffffffff },     /* bis v0,t0,v0 */
+    { 0xf4000002, 0xffffffff },     /* bne v0,2f */
+    { 0xd3400000, 0xffe00000 },     /* bsr ra,... */
+    { 0x4160012b, 0xffffffff },     /* subl s2,v0,s2 */
+    { 0xa42e0000, 0xffffffff },     /* 2: ldq t0,0(s5)       work queue */
+    { 0x2ffe0000, 0xffffffff },     /* unop */
+    { 0xe4200001, 0xffffffff },     /* beq t0,3f */
+    { 0xd3400000, 0xffe00000 },     /* bsr ra,... */
+    { 0xa4090000, 0xffffffff },     /* 3: ldq v0,0(s0)       hook */
+    { 0xe4000001, 0xffffffff },     /* beq v0,4f */
+    { 0xd3400000, 0xffe00000 },     /* bsr ra,... */
+    { 0xa00a01e0, 0xffffffff },     /* 4: ldl v0,480(s1)     CPU state */
+    { 0x259d0000, 0xffff0000 },     /* ldah s3,hi(gp) */
+    { 0x47ea0410, 0xffffffff },     /* bis zero,s1,a0 */
+    { 0x218c0000, 0xffff0000 },     /* lda s3,lo(s3) */
+    { 0xa04cfff0, 0xffffffff },     /* ldl t1,-16(s3) */
+    { 0xa06cfff8, 0xffffffff },     /* ldl t2,-8(s3) */
+    { 0xe400003c, 0xffffffff },     /* beq v0,out */
+    { 0xa02a0020, 0xffffffff },     /* ldl t0,32(s1) */
+    { 0xec20000a, 0xffffffff },     /* ble t0,5f */
+    { 0x404f0642, 0xffffffff },     /* s8addq t1,fp,t1 */
+    { 0xa4420000, 0xffffffff },     /* ldq t1,0(t1) */
+    { 0x40430da2, 0xffffffff },     /* cmple t1,t2,t1 */
+    { 0xe4400002, 0xffffffff },     /* beq t1,6f */
+    { 0xd3400000, 0xffe00000 },     /* bsr ra,... */
+    { 0xc3e00004, 0xffffffff },     /* br 5f */
+    { 0xa18c0000, 0xffffffff },     /* 6: ldl s3,0(s3) */
+    { 0x47ea0410, 0xffffffff },     /* bis zero,s1,a0 */
+    { 0xe5800001, 0xffffffff },     /* beq s3,5f */
+    { 0xd3400000, 0xffe00000 },     /* bsr ra,... */
+    { 0xa18d0000, 0xffffffff },     /* 5: ldl s3,0(s4) */
+    { 0xe59fffc6, 0xffffffff },     /* beq s3,loop */
+};
+
+/* At the head of the V5.1B idle loop, let helper_tru64_idle() halt */
+static void gen_tru64_idle(DisasContext *s, CPUAlphaState *env, vaddr pc)
+{
+    if (tb_page_addr0(s->base.tb) == -1 ||
+        !nt_idle_match(s, env, pc, tru64_51b_idle_loop,
+                       ARRAY_SIZE(tru64_51b_idle_loop))) {
+        return;
+    }
+    if (tb_cflags(s->base.tb) & CF_USE_ICOUNT) {
+        translator_io_start(&s->base);
+    }
+    gen_helper_tru64_idle(tcg_env);
+}
 #endif
 
 static void alpha_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
@@ -4421,6 +4502,8 @@ static void alpha_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
             gen_osf_idle(s, env, pc);
         } else if ((insn & 0xfc000000) == 0x24000000) {   /* ldah */
             gen_osf30_idle(s, env, pc);
+        } else if (insn == TRU64_IDLE_HEAD) {
+            gen_tru64_idle(s, env, pc);
         }
     }
 #endif
