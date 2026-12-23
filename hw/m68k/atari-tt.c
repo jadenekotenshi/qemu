@@ -114,6 +114,7 @@ struct AtariTTState {
     DeviceState *ethernec;
     DeviceState *vme_video;
     AtariLineA cd_linea;        /* TOS's pointer on the Crazy Dots */
+    QemuConsole *cd_con, *tt_con;
 
     /* properties */
     uint32_t stram_mb;
@@ -123,6 +124,7 @@ struct AtariTTState {
     char *vme_video_type;
     uint32_t riebl_addr;
     bool fastboot;
+    bool seamless;
 
     /* glue state */
     uint8_t mmu_cfg;
@@ -642,6 +644,23 @@ static bool atari_crazydots_cursor(void *opaque, QemuConsole *con,
                               qemu_console_get_height(con, 0), 0, 1, 1, cs);
 }
 
+/* the seamless mouse: GEM on the card, else on the TT's screen */
+static bool atari_gem_pointer(void *opaque, QemuConsole **con,
+                              QemuCursorState *cs)
+{
+    AtariTTState *s = opaque;
+    QemuConsole *cons[] = { s->cd_con, s->tt_con };
+
+    for (int i = 0; i < ARRAY_SIZE(cons); i++) {
+        if (cons[i] && qemu_console_hw_cursor_state(cons[i], cs) &&
+            cs->exact) {
+            *con = cons[i];
+            return true;
+        }
+    }
+    return false;
+}
+
 /*
  * Crazy Dots II on the VME bus: an ISA bus of its own, whose I/O and memory
  * spaces are VME A24 windows. Created before the TT video, so that its
@@ -671,9 +690,8 @@ static void atari_crazydots_init(AtariTTState *s)
     qdev_prop_set_bit(DEVICE(isa), "dac-8bit", true);
     qdev_prop_set_string(DEVICE(isa), "romfile", "");
     isa_realize_and_unref(isa, bus, &error_fatal);
-    qemu_console_set_cursor_source(qemu_console_lookup_by_device(s->vme_video,
-                                                                 0),
-                                   atari_crazydots_cursor, s);
+    s->cd_con = qemu_console_lookup_by_device(s->vme_video, 0);
+    qemu_console_set_cursor_source(s->cd_con, atari_crazydots_cursor, s);
 
     memory_region_add_subregion(sysmem, TT_VME_BASE + TT_CD_IO, &s->cd_io);
     memory_region_add_subregion(sysmem, TT_VME_BASE + TT_CD_MEM, &s->cd_mem);
@@ -809,6 +827,7 @@ static void atari_tt_init(MachineState *machine)
     atari_map(s, dev, 0, 0xff8200);
     atari_map(s, dev, 1, 0xff8400);
     qdev_connect_gpio_out_named(dev, "vbl", 0, s->irqs[IRQ_VBL]);
+    s->tt_con = qemu_console_lookup_by_device(dev, 0);
 
     /* keyboard and MIDI ACIAs: MFP GPIP4, active low */
     dev = qdev_new(TYPE_ATARI_IKBD);
@@ -817,6 +836,9 @@ static void atari_tt_init(MachineState *machine)
     atari_map(s, dev, 0, 0xfffc00);
     qdev_connect_gpio_out_named(dev, "irq", 0,
                                 qemu_irq_invert(qdev_get_gpio_in(s->mfp, 4)));
+    if (s->seamless) {
+        atari_ikbd_set_seamless(dev, atari_gem_pointer, s);
+    }
 
     /* RTC and NVRAM: TT MFP GPIP6, active low */
     dev = qdev_new(TYPE_ATARI_RTC);
@@ -1024,6 +1046,7 @@ static void atari_tt_instance_init(Object *obj)
     s->stram_mb = 10;
     s->riebl_addr = 0x010000;
     s->fastboot = true;
+    s->seamless = true;
 }
 
 static bool atari_get_fastboot(Object *obj, Error **errp)
@@ -1034,6 +1057,16 @@ static bool atari_get_fastboot(Object *obj, Error **errp)
 static void atari_set_fastboot(Object *obj, bool value, Error **errp)
 {
     ATARI_TT_MACHINE(obj)->fastboot = value;
+}
+
+static bool atari_get_seamless(Object *obj, Error **errp)
+{
+    return ATARI_TT_MACHINE(obj)->seamless;
+}
+
+static void atari_set_seamless(Object *obj, bool value, Error **errp)
+{
+    ATARI_TT_MACHINE(obj)->seamless = value;
 }
 
 static void atari_tt_class_init(ObjectClass *oc, const void *data)
@@ -1084,6 +1117,13 @@ static void atari_tt_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "fastboot",
         "start TOS as after a warm reset: no memory test and no 80 s wait "
         "(on by default, as Hatari's --fast-boot)");
+    object_class_property_add_bool(oc, "seamless", atari_get_seamless,
+                                   atari_set_seamless);
+    object_class_property_set_description(oc, "seamless",
+        "on (the default): while TOS runs GEM the mouse is absolute, so the "
+        "host pointer goes in and out of the window with no grab and GEM's "
+        "pointer follows it; off: the mouse is always relative (click in "
+        "the window to grab it)");
 }
 
 static const TypeInfo atari_tt_info = {

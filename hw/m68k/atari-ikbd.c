@@ -37,6 +37,7 @@
 #include "system/rtc.h"
 #include "ui/input.h"
 #include "standard-headers/linux/input.h"
+#include "trace.h"
 
 OBJECT_DECLARE_SIMPLE_TYPE(AtariIKBDState, ATARI_IKBD)
 
@@ -54,6 +55,41 @@ OBJECT_DECLARE_SIMPLE_TYPE(AtariIKBDState, ATARI_IKBD)
 #define FIFO_SIZE       256
 
 enum { MOUSE_REL, MOUSE_ABS, MOUSE_KEYS, MOUSE_OFF };
+
+/* a button change, or a move while one waits (seamless mouse) */
+typedef struct SeamlessEvent {
+    int64_t t;                  /* when it came, virtual clock */
+    int ax, ay;                 /* the host pointer, 0 to ABS_MAX */
+    uint8_t buttons;
+    bool button;
+} SeamlessEvent;
+
+#define SL_QLEN         64
+
+typedef struct Seamless {
+    bool active;                /* the absolute handler takes the mouse */
+    bool lost;                  /* no GEM pointer since lost_ns */
+    int64_t lost_ns;
+    bool stale;                 /* the pointer did not follow */
+    int stale_x, stale_y;
+    int64_t stale_ns;
+    QemuConsole *con;           /* the console GEM runs on */
+    bool have;                  /* where the host pointer is is known */
+    int ax, ay;                 /* ... there, 0 to ABS_MAX */
+    uint8_t buttons;            /* the host's buttons */
+    bool frame;                 /* the last event came since the sync */
+    SeamlessEvent q[SL_QLEN];
+    int qh, qn;
+    int64_t lag;                /* the queue runs this late */
+    int64_t lag_end;            /* ... until it ran empty then */
+    int gx, gy;                 /* the goal while the queue waits */
+    int tx, ty;                 /* the goal, guest pixels */
+    bool sent;                  /* a packet of sx, sy went from fx, fy */
+    int sx, sy, fx, fy;
+    int gain_x, gain_y;         /* pixels for 16 counts */
+    int steps, dead;
+    bool settled_x, settled_y;
+} Seamless;
 
 struct AtariIKBDState {
     SysBusDevice parent_obj;
@@ -102,6 +138,14 @@ struct AtariIKBDState {
     uint8_t buttons;            /* bit 1 left, bit 0 right */
     uint8_t buttons_sent;
     int64_t clock_offset;       /* seconds, guest clock - host clock */
+    int64_t read_ns;            /* the CPU read the last byte then */
+
+    /* seamless mouse, atari_ikbd_set_seamless() */
+    AtariGemPointerFn gem_pointer;
+    void *gem_opaque;
+    QemuInputHandlerState *abs_input;
+    QEMUTimer *sl_timer;
+    Seamless sl;
 };
 
 /* Linux key codes to IKBD scan codes */
@@ -748,6 +792,402 @@ static const QemuInputHandler ikbd_input_handler = {
     .has_key = ikbd_has_key,
 };
 
+/*
+ * ---- seamless mouse ----
+ *
+ * The machine's seamless=on: while TOS runs GEM, the host pointer is an
+ * absolute position, so the UI does not grab the mouse and the pointer
+ * moves in and out of the window. GEM takes only relative packets, so
+ * these go until TOS's pointer (Line-A GCURX/GCURY, from the machine) is
+ * where the host pointer is. The packets learn how far a count moves the
+ * pointer, so a mouse accelerator does not throw them off. A button
+ * change waits until the pointer is there, and the changes after it keep
+ * their spacing, so GEM sees a click where it was made, and double
+ * clicks and drags as they were made.
+ *
+ * Without a GEM pointer (before the desktop, games, MiNT without TOS's
+ * VDI, Unix), or when the pointer does not follow the packets (a program
+ * with a mouse handler of its own), the absolute handler steps back and
+ * the mouse is relative again.
+ */
+
+#define SL_TICK_NS      (10 * SCALE_MS)
+#define SL_IDLE_NS      (100 * SCALE_MS)
+#define SL_SETTLE_NS    (3 * SCALE_MS)      /* TOS takes a packet in this */
+#define SL_LOST_NS      (2 * NANOSECONDS_PER_SECOND)
+#define SL_STALE_NS     NANOSECONDS_PER_SECOND
+#define SL_WAIT_NS      (500 * SCALE_MS)    /* a button waits at most */
+#define SL_GAP_NS       (20 * SCALE_MS)     /* moves closer in time are one */
+#define SL_KEEP_NS      (300 * SCALE_MS)    /* the lag holds for a next click */
+#define SL_STEPS        64
+#define SL_DEAD         4
+
+static void ikbd_rel_packet(AtariIKBDState *s, int dx, int dy)
+{
+    uint8_t pkt[3] = { 0xf8 | s->buttons, dx, s->y_bottom ? -dy : dy };
+
+    if (ikbd_put(s, pkt, 3)) {
+        s->buttons_sent = s->buttons;
+    }
+}
+
+static void sl_goal_reset(Seamless *sl)
+{
+    sl->sent = false;
+    sl->steps = 0;
+    sl->settled_x = sl->settled_y = false;
+}
+
+static void sl_reset(Seamless *sl)
+{
+    sl->qn = 0;
+    sl->lag = 0;
+    sl->frame = false;
+    sl->have = false;
+    sl->tx = sl->ty = -1;
+    sl->gain_x = sl->gain_y = 16;
+    sl->dead = 0;
+    sl_goal_reset(sl);
+}
+
+static void sl_set_active(AtariIKBDState *s, bool on, const char *why)
+{
+    Seamless *sl = &s->sl;
+
+    if (sl->active == on) {
+        return;
+    }
+    trace_atari_ikbd_seamless(on, why);
+    if (!on && sl->qn) {
+        /* buttons still waiting go as they are now */
+        s->buttons = sl->buttons;
+        ikbd_mouse_flush(s);
+    }
+    sl->active = on;
+    sl_reset(sl);
+    if (on) {
+        qemu_input_handler_activate(s->abs_input);
+    } else {
+        qemu_input_handler_deactivate(s->abs_input);
+    }
+}
+
+/* an absolute axis value to a pixel of a screen @size pixels wide */
+static int sl_px(int v, int size)
+{
+    int64_t px = ((int64_t)v * (size - 1) + INPUT_EVENT_ABS_MAX / 2) /
+                 INPUT_EVENT_ABS_MAX;
+
+    return MIN(MAX(px, 0), size - 1);
+}
+
+/* counts for @err pixels at @gain pixels a 16 counts, at least one */
+static int sl_counts(int err, int gain)
+{
+    int c;
+
+    if (!err) {
+        return 0;
+    }
+    c = (abs(err) * 16 + gain / 2) / gain;
+    c = MIN(MAX(c, 1), 127);
+    return err < 0 ? -c : c;
+}
+
+/* what a packet of @sent counts did: @moved pixels */
+static void sl_learn(int *gain, int sent, int moved)
+{
+    if (!sent) {
+        return;
+    }
+    if (!moved) {
+        *gain = MAX(*gain / 2, 4);      /* send more next time */
+    } else if ((moved < 0) == (sent < 0)) {
+        *gain = MIN(MAX(moved * 16 / sent, 4), 256);
+    }
+}
+
+/* the button change at the head of the queue goes to TOS now */
+static void sl_button(AtariIKBDState *s, int64_t now)
+{
+    Seamless *sl = &s->sl;
+    SeamlessEvent *e = &sl->q[sl->qh];
+
+    s->buttons = e->buttons;
+    ikbd_rel_packet(s, 0, 0);
+    sl->lag = now - e->t;
+    trace_atari_ikbd_seamless_button(e->buttons, sl->tx, sl->ty,
+                                     sl->lag / SCALE_MS);
+    sl->gx = e->ax;
+    sl->gy = e->ay;
+    sl->qh = (sl->qh + 1) % SL_QLEN;
+    if (!--sl->qn) {
+        sl->lag_end = now;
+    }
+}
+
+static void sl_tick(AtariIKBDState *s)
+{
+    Seamless *sl = &s->sl;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    QemuConsole *con = NULL;
+    QemuCursorState cs;
+    SeamlessEvent *e = NULL;
+    bool answered = false;
+    int cx, cy, tx, ty, ex, ey, w, h;
+
+    if (s->mouse_mode != MOUSE_REL) {
+        sl->stale = false;
+        sl_set_active(s, false, "the mouse is not in relative mode");
+        return;
+    }
+    if (!s->gem_pointer(s->gem_opaque, &con, &cs) || !cs.exact ||
+        cs.w <= 0 || cs.h <= 0 || !con) {
+        if (!sl->lost) {
+            sl->lost = true;
+            sl->lost_ns = now;
+        }
+        sl->stale = false;
+        if (now - sl->lost_ns >= SL_LOST_NS) {
+            sl_set_active(s, false, "no GEM pointer");
+        }
+        return;
+    }
+    sl->lost = false;
+    cx = cs.x / cs.w;
+    cy = cs.y / cs.h;
+    if (sl->stale) {
+        /* relative again until something moves the pointer */
+        if ((cx == sl->stale_x && cy == sl->stale_y) ||
+            now - sl->stale_ns < SL_STALE_NS) {
+            return;
+        }
+        sl->stale = false;
+    }
+    if (!sl->active) {
+        sl_set_active(s, true, "GEM pointer");
+    }
+    sl->con = con;
+    /* wait until TOS has taken the last packet */
+    if (!ikbd_sending(s) || !fifo8_is_empty(&s->out) || (s->sr & SR_RDRF) ||
+        now - s->read_ns < SL_SETTLE_NS) {
+        return;
+    }
+
+    if (sl->sent) {
+        int mx = cx - sl->fx, my = cy - sl->fy;
+
+        sl->sent = false;
+        answered = true;
+        sl_learn(&sl->gain_x, sl->sx, mx);
+        sl_learn(&sl->gain_y, sl->sy, my);
+        sl->dead = mx || my ? 0 : sl->dead + 1;
+        if (sl->dead >= SL_DEAD) {
+            /* the pointer does not follow: a mouse handler of its own */
+            sl_set_active(s, false, "the pointer does not follow");
+            sl->stale = true;
+            sl->stale_x = cx;
+            sl->stale_y = cy;
+            sl->stale_ns = now;
+            return;
+        }
+    }
+
+    /* the goal: the host pointer, or where the next button change was */
+    while (sl->qn) {
+        e = &sl->q[sl->qh];
+        if (now < e->t + sl->lag) {
+            e = NULL;           /* not yet: stay where the last one was */
+            break;
+        }
+        if (e->button) {
+            break;
+        }
+        sl->gx = e->ax;
+        sl->gy = e->ay;
+        sl->qh = (sl->qh + 1) % SL_QLEN;
+        if (!--sl->qn) {
+            sl->lag_end = now;
+        }
+        e = NULL;
+    }
+    if (!sl->have) {
+        return;
+    }
+    if (!sl->qn) {
+        sl->gx = sl->ax;
+        sl->gy = sl->ay;
+    }
+    w = qemu_console_get_width(con, 0);
+    h = qemu_console_get_height(con, 0);
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    tx = sl_px(e ? e->ax : sl->gx, w) / cs.w;
+    ty = sl_px(e ? e->ay : sl->gy, h) / cs.h;
+    if (tx != sl->tx || ty != sl->ty) {
+        sl->tx = tx;
+        sl->ty = ty;
+        sl_goal_reset(sl);
+    }
+    ex = tx - cx;
+    ey = ty - cy;
+    if (answered && sl->steps) {
+        /* a count past the goal: as close as this mouse gets */
+        sl->settled_x |= abs(sl->sx) == 1 && ex && (ex < 0) != (sl->sx < 0);
+        sl->settled_y |= abs(sl->sy) == 1 && ey && (ey < 0) != (sl->sy < 0);
+    }
+    if (sl->settled_x || sl->steps >= SL_STEPS) {
+        ex = 0;
+    }
+    if (sl->settled_y || sl->steps >= SL_STEPS) {
+        ey = 0;
+    }
+    if (e && ((!ex && !ey) || now - (e->t + sl->lag) >= SL_WAIT_NS)) {
+        sl_button(s, now);
+        return;
+    }
+    if (!ex && !ey) {
+        return;
+    }
+    sl->sx = sl_counts(ex, sl->gain_x);
+    sl->sy = sl_counts(ey, sl->gain_y);
+    sl->fx = cx;
+    sl->fy = cy;
+    sl->sent = true;
+    sl->steps++;
+    trace_atari_ikbd_seamless_packet(sl->sx, sl->sy, cx, cy, tx, ty);
+    ikbd_rel_packet(s, sl->sx, sl->sy);
+}
+
+static void sl_timer_cb(void *opaque)
+{
+    AtariIKBDState *s = opaque;
+
+    sl_tick(s);
+    timer_mod(s->sl_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+              (s->sl.active || s->sl.stale ? SL_TICK_NS : SL_IDLE_NS));
+}
+
+static void sl_push(AtariIKBDState *s, bool button)
+{
+    Seamless *sl = &s->sl;
+    SeamlessEvent *e;
+
+    if (sl->qn == SL_QLEN) {
+        /* too far behind: catch up */
+        s->buttons = sl->buttons;
+        ikbd_mouse_flush(s);
+        sl->qn = 0;
+        sl->lag = 0;
+        return;
+    }
+    e = &sl->q[(sl->qh + sl->qn++) % SL_QLEN];
+    e->t = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    if (sl->qn == 1 && e->t - sl->lag_end >= SL_KEEP_NS) {
+        sl->lag = 0;        /* a new start; else keep the spacing */
+    }
+    e->ax = sl->ax;
+    e->ay = sl->ay;
+    e->buttons = sl->buttons;
+    e->button = button;
+    sl->frame = true;
+}
+
+static void ikbd_abs_event(DeviceState *dev, QemuConsole *src,
+                           QemuInputEvent *evt)
+{
+    AtariIKBDState *s = ATARI_IKBD(dev);
+    Seamless *sl = &s->sl;
+    SeamlessEvent *tail;
+    uint8_t b;
+
+    switch (evt->type) {
+    case INPUT_EVENT_KIND_BTN:
+        switch (evt->btn.button) {
+        case INPUT_BUTTON_LEFT:
+            b = 2;
+            break;
+        case INPUT_BUTTON_RIGHT:
+            b = 1;
+            break;
+        default:
+            return;
+        }
+        b = evt->btn.down ? sl->buttons | b : sl->buttons & ~b;
+        if (b == sl->buttons) {
+            break;
+        }
+        sl->buttons = b;
+        if (sl->have) {
+            sl_push(s, true);
+        } else {
+            /* no position yet: a click where the pointer is */
+            s->buttons = b;
+            ikbd_mouse_flush(s);
+        }
+        break;
+    case INPUT_EVENT_KIND_ABS:
+        if (src && sl->con && src != sl->con) {
+            return;             /* the other screen */
+        }
+        if (evt->abs.axis == INPUT_AXIS_X) {
+            sl->ax = evt->abs.value;
+        } else if (evt->abs.axis == INPUT_AXIS_Y) {
+            sl->ay = evt->abs.value;
+        } else {
+            return;
+        }
+        sl->have = true;
+        if (!sl->qn) {
+            break;              /* no button waits: the goal is the pointer */
+        }
+        tail = &sl->q[(sl->qh + sl->qn - 1) % SL_QLEN];
+        if (sl->frame || (!tail->button &&
+            qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - tail->t < SL_GAP_NS)) {
+            tail->ax = sl->ax;
+            tail->ay = sl->ay;
+        } else {
+            sl_push(s, false);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+static void ikbd_abs_sync(DeviceState *dev)
+{
+    AtariIKBDState *s = ATARI_IKBD(dev);
+
+    s->sl.frame = false;
+    if (s->sl.active) {
+        sl_tick(s);
+    }
+}
+
+static const QemuInputHandler ikbd_abs_handler = {
+    .name  = "Atari IKBD (seamless)",
+    .mask  = INPUT_EVENT_MASK_BTN | INPUT_EVENT_MASK_ABS,
+    .event = ikbd_abs_event,
+    .sync  = ikbd_abs_sync,
+};
+
+void atari_ikbd_set_seamless(DeviceState *dev, AtariGemPointerFn fn,
+                             void *opaque)
+{
+    AtariIKBDState *s = ATARI_IKBD(dev);
+
+    s->gem_pointer = fn;
+    s->gem_opaque = opaque;
+    sl_reset(&s->sl);
+    /* last in the list, so not active: the relative handler goes first */
+    s->abs_input = qemu_input_handler_register(dev, &ikbd_abs_handler);
+    s->sl_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, sl_timer_cb, s);
+    timer_mod(s->sl_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+              SL_IDLE_NS);
+}
+
 /* ---- registers ---- */
 
 static uint8_t ikbd_reg_read(AtariIKBDState *s, hwaddr addr)
@@ -759,6 +1199,7 @@ static uint8_t ikbd_reg_read(AtariIKBDState *s, hwaddr addr)
         return s->sr;
     case 2:
         v = s->rdr;
+        s->read_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
         s->sr &= ~(SR_RDRF | SR_OVRN);
         acia_update(s);
         ikbd_schedule_rx(s);
@@ -874,6 +1315,9 @@ static void ikbd_reset(DeviceState *dev)
     timer_del(s->cut_timer);
     ikbd_defaults(s);
     acia_update(s);
+    s->sl.qn = 0;
+    s->sl.lag = 0;
+    sl_goal_reset(&s->sl);
 }
 
 static void ikbd_realize(DeviceState *dev, Error **errp)
@@ -896,10 +1340,26 @@ static void ikbd_init(Object *obj)
     qdev_init_gpio_out_named(DEVICE(obj), &s->irq, "irq", 1);
 }
 
+/* the seamless mouse starts again, on the loaded clock */
+static int ikbd_post_load(void *opaque, int version_id)
+{
+    AtariIKBDState *s = opaque;
+
+    if (s->sl_timer) {
+        s->sl.qn = 0;
+        s->sl.lag = 0;
+        sl_goal_reset(&s->sl);
+        timer_mod(s->sl_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                  SL_TICK_NS);
+    }
+    return 0;
+}
+
 static const VMStateDescription vmstate_ikbd = {
     .name = "atari-ikbd",
     .version_id = 2,
     .minimum_version_id = 2,
+    .post_load = ikbd_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT8(cr, AtariIKBDState),
         VMSTATE_UINT8(sr, AtariIKBDState),

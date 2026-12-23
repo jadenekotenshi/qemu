@@ -30,6 +30,18 @@ bool atari_mfp_irq_pending(DeviceState *dev);
 #define TYPE_ATARI_IKBD "atari-ikbd"
 
 /*
+ * Seamless mouse: @fn says which console GEM runs on and where TOS's
+ * pointer is there (exact, in the console's pixels), or false while GEM
+ * does not run. While it answers, the IKBD takes the host pointer as an
+ * absolute position, so the UI does not grab the mouse, and moves TOS's
+ * pointer there with relative packets.
+ */
+typedef bool (*AtariGemPointerFn)(void *opaque, QemuConsole **con,
+                                  QemuCursorState *cs);
+void atari_ikbd_set_seamless(DeviceState *dev, AtariGemPointerFn fn,
+                             void *opaque);
+
+/*
  * TT video: the shifter registers at 0xff8200 (region 0) and the TT
  * palette at 0xff8400 (region 1). GPIO out "vbl" and "hbl" pulse at the
  * start of each frame and line. GPIO out "mono" is the monitor type

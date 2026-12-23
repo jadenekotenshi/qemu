@@ -2,7 +2,12 @@
 
 `-M ataritt` is an Atari TT030. It runs TOS 3.06 and Atari System V R4.0 (ASV).
 TOS sees an EtherNEC with `-nic model=atari-ethernec` (STinG: ENEC.STX).
-The MCP mouse tools read TOS's pointer position (Line-A GCURX/GCURY), on the TT's screen and on the Crazy Dots II, so clicks land exactly (closed loop).
+Seamless mouse (`seamless=on`, the default): while GEM runs, the mouse is absolute, so the host pointer moves in and out of
+the window with no grab, and the IKBD sends relative packets until TOS's pointer (Line-A GCURX/GCURY) is there, also with
+an accelerator CPX. A click waits until the pointer is there. Before the desktop, and in programs with a mouse handler of
+their own (games, ASV), the mouse is relative again. `seamless=off`: always relative. Trace: `-trace 'atari_ikbd_seamless*'`.
+The MCP mouse tools then send absolute positions; with the relative mouse they read GCURX/GCURY, on the TT's screen and
+on the Crazy Dots II, so clicks land exactly (closed loop).
 `asv/run.sh` starts ASV. The device logic comes from Hatari; Hatari is not linked in.
 Kits: `release/mkrelease.sh asv VMDIR STAGE/m68k ataritt-asv1106-ultimate-lemu.tar.lz`;
 `release/mkrelease.sh tos VMDIR STAGE/m68k ataritt-tos306-ultimate-lemu.tar.lz` (TOS 3.06, Geneva, NeoDesk,
@@ -26,6 +31,7 @@ Kits: `release/mkrelease.sh asv VMDIR STAGE/m68k ataritt-asv1106-ultimate-lemu.t
 | `riebl-addr=` | `0x10000` | VME address of the Riebl card RAM. ASV 1.1-06 wants `0xc10000` |
 | `fastboot=` | `on` | TOS skips its memory test and its 80 s wait, as Hatari's `--fast-boot` |
 | `vme-video=` | `none` | `crazydots2`: the Crazy Dots II VME graphics card (below) |
+| `seamless=` | `on` | the mouse is absolute while GEM runs (no grab); `off`: always relative |
 
 ## Devices
 

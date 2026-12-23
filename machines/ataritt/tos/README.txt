@@ -19,8 +19,12 @@ Start
 
 - The NeoDesk desktop comes after about 20 seconds.
 - Do not click while the AUTO programs load: Geneva then does not load.
-- Click in the window to grab the mouse; Ctrl-Alt-G (Ctrl-Option-G on a
-  Mac) lets it go.
+- The mouse is seamless: once the desktop is up, the pointer moves in
+  and out of the window with no grab, and GEM's pointer follows it.
+  Before the desktop, and in programs with a mouse handler of their own
+  (games), click in the window to grab the mouse; Ctrl-Alt-G
+  (Ctrl-Option-G on a Mac) lets it go. If seamless gets in the way, turn
+  it off: MOUSE=grab ./run.sh (Windows: set MOUSE=grab, then run.cmd).
 - Geneva's menus open while the mouse button is held down: press on the
   menu title, move to the item, let go.
 - Keys go to the program that owns the menu bar: click in a window of

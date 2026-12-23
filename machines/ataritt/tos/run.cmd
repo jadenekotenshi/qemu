@@ -10,6 +10,8 @@ rem   run.cmd            the Crazy Dots II colour card and the TT's own mono scr
 rem   run.cmd high       TT high, 1280x960 mono
 rem   run.cmd mid        TT medium, 640x480 in 16 colours
 rem   run.cmd low        TT low, 320x480 in 256 colours
+rem   set MOUSE=grab     the mouse is always relative: click in the window to grab it
+rem                      (default: seamless, no grab while GEM runs)
 rem Other options after the mode go to QEMU. Modem 1 is the LEMU serial gateway;
 rem its folder for file transfers is files.
 set video=crazydots
@@ -22,6 +24,7 @@ set d=-display sdl
 if /i "%video%"=="high" (set m=rez=high& set d=)
 if /i "%video%"=="mid" (set m=rez=mid& set d=)
 if /i "%video%"=="low" (set m=rez=low& set d=)
+if /i "%MOUSE%"=="grab" set m=%m%,seamless=off
 if not exist files mkdir files
 bin\windows-%arch%\qemu-system-m68k.exe ^
  -name "Atari TOS 3.06 68030 ATARI TT" ^

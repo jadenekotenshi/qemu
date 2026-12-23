@@ -4,3 +4,8 @@
 lisa_mmu_write(int ctx, int seg, const char *reg, uint16_t val) "context %d segment %d %s 0x%04x"
 lisa_strobe(int n, bool on) "strobe %d %d"
 lisa_irq(int level, int fdir, int vint, int par, int kbd) "level %d (fdir %d vint %d parallel %d keyboard %d)"
+
+# atari-ikbd.c
+atari_ikbd_seamless(int on, const char *why) "absolute %d: %s"
+atari_ikbd_seamless_packet(int dx, int dy, int x, int y, int tx, int ty) "packet %d,%d at %d,%d for %d,%d"
+atari_ikbd_seamless_button(int buttons, int x, int y, int64_t late_ms) "buttons 0x%x at %d,%d, %" PRId64 " ms late"
