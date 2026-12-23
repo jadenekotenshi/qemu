@@ -13,13 +13,12 @@
 #include "hw/isa/apm.h"
 #include "hw/isa/superio.h"
 #include "hw/rtc/mc146818rtc.h"
-#include "hw/usb/hcd-uhci.h"
 #include "hw/core/irq.h"
 
 #define TYPE_M1543_PCI_DEVICE   "m1543-pci"
 #define TYPE_M1543_SUPERIO      "m1543-superio"
 #define TYPE_M1543_IDE          "m1543-ide"
-#define TYPE_M1543_USB_UHCI     "m1543-usb-uhci"
+#define TYPE_M1543_USB_OHCI     "m1543-usb-ohci"
 #define TYPE_M1543_PMU          "m1543-pmu"
 
 #define M1543_NUM_PIRQS         4       /* PIRQ[A-D] */
@@ -105,7 +104,6 @@ struct M1543PCIState {
     MemoryRegion ioport92;
     MC146818RtcState rtc;
     PCIIDEState ide;
-    UHCIState uhci;
     M1543PMUState pmu;
     M1543SuperIOState sio;
 
@@ -113,6 +111,7 @@ struct M1543PCIState {
     bool has_usb;
     bool has_superio;
     bool alt_pci_irq_routing;
+    int32_t rtc_base_year;
 };
 
 #endif /* _SOUTHBRIDGE_M1543_H */

@@ -27,6 +27,8 @@
 #include "hw/pci/pci_device.h"
 #include "hw/core/sysbus.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/core/irq.h"
+#include "hw/southbridge/m1543.h"
 #include "trace.h"
 #include "hcd-ohci.h"
 #include "qom/object.h"
@@ -202,8 +204,47 @@ static const TypeInfo ohci_isp1561_pci_info = {
     .class_init    = ohci_isp1561_pci_class_init,
 };
 
+/*
+ * The USB function of the ALi M1543C south bridge. Its interrupt goes to an
+ * ISA IRQ inside the chip, not to a PCI pin.
+ */
+static void ohci_m1543_realize(PCIDevice *dev, Error **errp)
+{
+    OHCIPCIState *ohci = PCI_OHCI(dev);
+    ERRP_GUARD();
+
+    usb_ohci_realize_pci(dev, errp);
+    if (*errp) {
+        return;
+    }
+    pci_set_byte(dev->config + PCI_MAX_LAT, 0x50);
+    qemu_free_irq(ohci->state.irq);
+    qdev_init_gpio_out(DEVICE(dev), &ohci->state.irq, 1);
+}
+
+static void ohci_m1543_class_init(ObjectClass *klass, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(klass);
+    PCIDeviceClass *k = PCI_DEVICE_CLASS(klass);
+
+    k->realize = ohci_m1543_realize;
+    k->vendor_id = PCI_VENDOR_ID_AL;
+    k->device_id = PCI_DEVICE_ID_AL_M5237;
+    k->revision = 0x03;
+    dc->desc = "ALi M1543C USB OHCI Controller";
+    /* Reason: part of the M1543 chipset */
+    dc->user_creatable = false;
+}
+
+static const TypeInfo ohci_m1543_info = {
+    .name          = TYPE_M1543_USB_OHCI,
+    .parent        = TYPE_PCI_OHCI,
+    .class_init    = ohci_m1543_class_init,
+};
+
 static void ohci_pci_register_types(void)
 {
+    type_register_static(&ohci_m1543_info);
     type_register_static(&ohci_pci_info);
     type_register_static(&ohci_nec_pci_info);
     type_register_static(&ohci_isp1561_pci_info);
