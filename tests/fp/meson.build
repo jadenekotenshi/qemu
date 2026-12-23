@@ -155,3 +155,13 @@ fptestlog2 = executable(
 test('fp-test-log2', fptestlog2,
      timeout: slow_fp_tests.get('log2', 30),
      suite: ['softfloat', 'softfloat-ops'])
+
+fptestmips = executable(
+  'fp-test-mips',
+  ['fp-test-mips.c', '../../fpu/softfloat.c'],
+  dependencies: [qemuutil],
+  c_args: fpcflags,
+)
+test('fp-test-mips', fptestmips, args: ['2000000'],
+     timeout: slow_fp_tests.get('mips', 30),
+     suite: ['softfloat', 'softfloat-ops'])
