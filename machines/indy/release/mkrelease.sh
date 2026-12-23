@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Pack an Indy kit: the disk, the NVRAM and the PROM, run.sh, run.cmd, README.txt and
 # qemu-system-mips64 for macOS, Linux and Windows.
-# irix53: IRIX 5.3 with GCC 3.4.6. VMDIR holds the disk irix53.raw, the NVRAM nvram.bin
+# irix53: IRIX 5.3 with its 3D programs. VMDIR holds the disk irix53.raw, the NVRAM nvram.bin
 # and SGI's PROM ip24prom.bin.
 # VMDIR is only read. The pack converts the disk to qcow2, which leaves out the zeroed
 # free space.
@@ -48,6 +48,7 @@ cp "$top/COPYING" "$top/COPYING.LIB" "$r/bin/"
 sed -n '/^ \* Copyright.*Dominik Behr/,/^ \*\//p' "$top/hw/mips/sgi_hpc3.c" |
     sed -e '/SPDX/d' -e '/^ \*\//d' -e 's/^ \* \{0,1\}//' > "$r/bin/LICENSE-IRIS.txt"
 grep -q 'POSSIBILITY OF SUCH DAMAGE' "$r/bin/LICENSE-IRIS.txt"
+cp "$here/../hostgl/LICENSE" "$r/bin/LICENSE-iris-guest-tools.txt"
 find "$top/pc-bios/keymaps" -type f ! -name meson.build \
     -exec cp {} "$r/bin/share/qemu/keymaps/" \;
 # as stage.sh does: the binary and lib/ (macOS, Linux), or the .exe, the DLLs and
