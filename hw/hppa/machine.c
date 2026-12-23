@@ -614,11 +614,13 @@ static void machine_HP_common_init_tail(MachineState *machine, PCIBus *pci_bus,
 }
 
 /*
- * Local broadcast I/O space: a write to IO_EIR (offset 0) posts an external
+ * Broadcast I/O space: a write to IO_EIR (offset 0) posts an external
  * interrupt on all processors, CMD_RESET (5) written to IO_COMMAND (0x30)
- * resets the system.  HP-UX 9 reboots through the latter.
+ * resets the system.  HP-UX 9 reboots through the local broadcast page,
+ * NeXTSTEP 3.3 through the global one.
  */
 #define HPPA_BROADCAST_HPA      0xfffc0000
+#define HPPA_GLOBAL_BROADCAST_HPA 0xfffe0000
 #define HPPA_IO_COMMAND         0x30
 #define HPPA_CMD_RESET          5
 
@@ -686,6 +688,14 @@ static void machine_HP_715_init(MachineState *machine)
     memory_region_add_subregion(addr_space,
                                 translate(NULL, HPPA_BROADCAST_HPA),
                                 dev_mr_bcast);
+
+    /* Global broadcast I/O space: there is one bus, so it does the same */
+    MemoryRegion *dev_mr_gbcast = g_new(MemoryRegion, 1);
+    memory_region_init_alias(dev_mr_gbcast, NULL, "global-broadcast",
+                             dev_mr_bcast, 0, 0x1000);
+    memory_region_add_subregion(addr_space,
+                                translate(NULL, HPPA_GLOBAL_BROADCAST_HPA),
+                                dev_mr_gbcast);
 
     /* Init Lasi chip */
     lasi_dev = DEVICE(lasi_init());
