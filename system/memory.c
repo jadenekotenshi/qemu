@@ -2439,6 +2439,12 @@ void memory_region_enable_lockless_io(MemoryRegion *mr)
     mr->disable_reentrancy_guard = true;
 }
 
+void memory_region_enable_io_in_tb(MemoryRegion *mr)
+{
+    memory_region_enable_lockless_io(mr);
+    mr->io_in_tb = true;
+}
+
 void memory_region_add_eventfd(MemoryRegion *mr,
                                hwaddr addr,
                                unsigned size,

@@ -571,6 +571,7 @@ struct MemoryRegion {
     bool rom_device;
     bool flush_coalesced_mmio;
     bool lockless_io;
+    bool io_in_tb;
     bool unmergeable;
     uint8_t dirty_log_mask;
     bool is_iommu;
@@ -2037,6 +2038,21 @@ void memory_region_clear_flush_coalesced(MemoryRegion *mr);
  * @mr: the memory region to be updated.
  */
 void memory_region_enable_lockless_io(MemoryRegion *mr);
+
+/**
+ * memory_region_enable_io_in_tb: Let TCG access the region from anywhere in
+ * a translation block, without the BQL.
+ *
+ * TCG makes an I/O access the last instruction of a translation block: it
+ * leaves the block, and runs that instruction again in a block of its own.
+ * That is slow for a device that takes millions of accesses each second. It
+ * is not necessary for a region whose accesses never change the address space
+ * or the state of the CPU, other than by raising an interrupt. This implies
+ * memory_region_enable_lockless_io(). With icount, nothing changes.
+ *
+ * @mr: the memory region to be updated.
+ */
+void memory_region_enable_io_in_tb(MemoryRegion *mr);
 
 /**
  * memory_region_add_eventfd: Request an eventfd to be triggered when a word
