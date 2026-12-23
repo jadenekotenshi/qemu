@@ -39,6 +39,9 @@ qtests_generic += [
   'readconfig-test',
   'netdev-socket',
 ]
+if slirp.found() and host_os != 'windows'
+  qtests_generic += [ 'slirp-dhcp-test' ]
+endif
 if enable_modules
   qtests_generic += [ 'modules-test' ]
 endif
