@@ -2346,6 +2346,18 @@ static void lsi_reg_writeb(LSIState *s, int offset, uint8_t val)
             if (!(s->sstat0 & LSI_SSTAT0_RST)) {
                 bus_cold_reset(BUS(&s->bus));
                 lsi_discard_completed_requests(s);
+                /*
+                 * Nobody is on the bus now.  SCRIPTS that waited for the
+                 * end of a transfer or for a reselection would wait for
+                 * ever, and with CON set the next selection would fail.
+                 */
+                timer_del(s->scripts_timer);
+                s->waiting = LSI_NOWAIT;
+                s->sto_pending = false;
+                s->command_complete = 0;
+                s->msg_action = LSI_MSG_ACTION_COMMAND;
+                s->msg_len = 0;
+                lsi_disconnect(s);
                 s->sstat0 |= LSI_SSTAT0_RST;
                 lsi_script_scsi_interrupt(s, LSI_SIST0_RST, 0);
             }
