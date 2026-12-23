@@ -15,6 +15,8 @@
  *   10.0.2.3    names of these machines, in the domain "home"
  *   10.0.2.2    the time, by NTP
  *
+ * The user network's own BOOTP answer is put in the form NeXTSTEP takes.
+ *
  * All of it is answered here, in the filter: the guest's packets for
  * 10.0.2.254 never reach the user network, and there are no host
  * sockets, so nothing but the guest reaches the servers. The filter
@@ -51,7 +53,12 @@ OBJECT_DECLARE_SIMPLE_TYPE(FilterNeXTState, FILTER_NEXT)
 #define IPPROTO_ICMP_   1
 
 #define PORT_DNS        53
+#define PORT_BOOTPS     67
+#define PORT_BOOTPC     68
 #define PORT_NTP        123
+
+#define BOOTP_VEND      236     /* vendor area in the BOOTP packet */
+#define NEXT_VEND_LEN   64
 
 #define ADDR_HOST       (CTL_NET | CTL_GATEWAY)
 #define ADDR_DNS        (CTL_NET | CTL_DNS)
@@ -88,6 +95,8 @@ struct FilterNeXTState {
     /* the user network's own Ethernet address */
     uint8_t net_mac[6];
     uint16_t ip_id;
+    bool bootp_pending;
+    uint32_t bootp_xid;
     NNTcp *tcp;
     FilterNeXTReasm reasm[REASM_SLOTS];
 };
@@ -564,6 +573,82 @@ static void filter_next_reasm(FilterNeXTState *s, const uint8_t *pkt)
 
 /* ---- the guest's packets ---- */
 
+/* ---- BOOTP ---- */
+
+static const uint8_t next_vend_magic[4] = { 'N', 'e', 'X', 'T' };
+static const uint8_t rfc1048_magic[4] = { 0x63, 0x82, 0x53, 0x63 };
+
+/*
+ * Find the BOOTP packet in an Ethernet frame going from port sport to
+ * port dport, and return where it starts, or NULL.
+ */
+static uint8_t *find_bootp(uint8_t *pkt, size_t len, uint16_t sport,
+                           uint16_t dport)
+{
+    uint8_t *ip = pkt + ETH_HLEN, *udp;
+    size_t ihl;
+
+    if (len < ETH_HLEN + 20 || lduw_be_p(pkt + 12) != ETHERTYPE_IP ||
+        (ip[0] >> 4) != 4 || ip[9] != IPPROTO_UDP) {
+        return NULL;
+    }
+    ihl = (ip[0] & 0xF) * 4;
+    if (ihl < 20 || len < ETH_HLEN + ihl + 8 + BOOTP_VEND + NEXT_VEND_LEN) {
+        return NULL;
+    }
+    udp = ip + ihl;
+    if (lduw_be_p(udp) != sport || lduw_be_p(udp + 2) != dport) {
+        return NULL;
+    }
+    return udp + 8;
+}
+
+/*
+ * NeXTSTEP asks for its address with BOOTP and the vendor magic "NeXT", and
+ * reads the vendor area of any answer in that form: byte 6 is an opcode, and
+ * if it is not 0 the kernel shows the text after it and asks the user.  The
+ * DHCP options of the user network look like that, so put a NeXT vendor area
+ * in their place: version 1, opcode 0 (it worked) and no text.  The NeXT's
+ * own Ethernet chip (hw/net/mb8795.c) does the same without this filter.
+ */
+static void filter_next_note_bootp(FilterNeXTState *s, uint8_t *pkt,
+                                   size_t len)
+{
+    uint8_t *bp = find_bootp(pkt, len, PORT_BOOTPC, PORT_BOOTPS);
+
+    if (bp && bp[0] == 1 && !memcmp(bp + BOOTP_VEND, next_vend_magic, 4)) {
+        s->bootp_pending = true;
+        s->bootp_xid = ldl_be_p(bp + 4);
+    }
+}
+
+static bool filter_next_fix_bootp(FilterNeXTState *s, uint8_t *pkt,
+                                  size_t len)
+{
+    uint8_t *bp, *ip = pkt + ETH_HLEN;
+    size_t udp_len = 8 + BOOTP_VEND + NEXT_VEND_LEN;
+    size_t ip_len;
+
+    if (!s->bootp_pending) {
+        return false;
+    }
+    bp = find_bootp(pkt, len, PORT_BOOTPS, PORT_BOOTPC);
+    if (!bp || bp[0] != 2 || ldl_be_p(bp + 4) != s->bootp_xid ||
+        memcmp(bp + BOOTP_VEND, rfc1048_magic, 4)) {
+        return false;
+    }
+    memset(bp + BOOTP_VEND, 0, NEXT_VEND_LEN);
+    memcpy(bp + BOOTP_VEND, next_vend_magic, 4);
+    bp[BOOTP_VEND + 4] = 1;     /* version */
+    stw_be_p(bp - 8 + 4, udp_len);
+    stw_be_p(bp - 8 + 6, 0);    /* no UDP checksum */
+    ip_len = (ip[0] & 0xF) * 4 + udp_len;
+    stw_be_p(ip + 2, ip_len);
+    ip_header_csum(ip);
+    filter_next_send(s, true, pkt, ETH_HLEN + ip_len);
+    return true;
+}
+
 static bool is_broadcast(uint32_t addr)
 {
     return addr == 0xFFFFFFFFu || addr == (CTL_NET | ~CTL_NET_MASK) ||
@@ -662,8 +747,10 @@ static ssize_t filter_next_receive_iov(NetFilterState *nf,
     pkt = g_malloc(size);
     iov_to_buf(iov, iovcnt, 0, pkt, size);
     if (sender == nf->netdev) {
-        taken = filter_next_from_net(s, pkt, size);
+        taken = filter_next_from_net(s, pkt, size) ||
+                filter_next_fix_bootp(s, pkt, size);
     } else {
+        filter_next_note_bootp(s, pkt, size);
         taken = filter_next_from_guest(s, pkt, size);
     }
     return taken ? size : 0;
