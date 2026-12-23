@@ -13409,6 +13409,15 @@ static void decode_opc_special(CPUMIPSState *env, DisasContext *ctx)
 #endif
         break;
     case OPC_SYSCALL:
+#ifndef CONFIG_USER_ONLY
+        if (ctx->hostcall && !(ctx->hflags & MIPS_HFLAG_BMASK) &&
+            (ctx->hflags & MIPS_HFLAG_KSU) == MIPS_HFLAG_UM) {
+            /* this raises the exception if the board doesn't want the call */
+            save_cpu_state(ctx, 1);
+            gen_helper_hostcall(tcg_env);
+            break;
+        }
+#endif
         generate_exception_end(ctx, EXCP_SYSCALL);
         break;
     case OPC_BREAK:
@@ -15293,6 +15302,7 @@ static void mips_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
     ctx->crcp = (env->CP0_Config5 >> CP0C5_CRCP) & 1;
     ctx->nt_idle = env_archcpu(env)->nt_idle &&
                    !(tb_cflags(ctx->base.tb) & CF_SINGLE_STEP);
+    ctx->hostcall = env_archcpu(env)->hostcall;
     ctx->irix_idle = env_archcpu(env)->irix_idle &&
                      !(tb_cflags(ctx->base.tb) & CF_SINGLE_STEP);
     restore_cpu_state(env, ctx);

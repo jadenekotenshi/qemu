@@ -43,8 +43,10 @@
 #include "hw/core/loader.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-properties-system.h"
+#include "hw/display/hostgl.h"
 #include "hw/display/sgi_newport.h"
 #include "hw/mips/mips.h"
+#include "hw/mips/sgi_hostcall.h"
 #include "hw/mips/sgi_indy.h"
 #include "hw/scsi/scsi.h"
 #include "net/net.h"
@@ -83,6 +85,7 @@ struct IndyMachineState {
 
     char *nvram_file;
     bool irix_idle;
+    bool host_gl;
     DeviceState *mc;
     MemoryRegion bus_error, gio_timeout, prom;
     MemoryRegion hole[3];
@@ -318,6 +321,15 @@ static void indy_init(MachineState *machine)
                                             SGI_IOC_L1(SGI_L1_RETRACE)));
         sysbus_connect_irq(SYS_BUS_DEVICE(newport), 1,
                            qdev_get_gpio_in(ioc, SGI_IOC_L0(SGI_L0_FIFO)));
+        if (s->host_gl) {
+            if (hostgl_init()) {
+                sgi_hostcall_init(cpu);
+                hostgl_set_display(sgi_newport_present, newport);
+            } else {
+                warn_report("host-gl: no usable OpenGL on this host; the "
+                            "guest's own is used");
+            }
+        }
     }
 }
 
@@ -360,6 +372,16 @@ static void indy_set_irix_idle(Object *obj, bool value, Error **errp)
     INDY_MACHINE(obj)->irix_idle = value;
 }
 
+static bool indy_get_host_gl(Object *obj, Error **errp)
+{
+    return INDY_MACHINE(obj)->host_gl;
+}
+
+static void indy_set_host_gl(Object *obj, bool value, Error **errp)
+{
+    INDY_MACHINE(obj)->host_gl = value;
+}
+
 static void indy_instance_init(Object *obj)
 {
     INDY_MACHINE(obj)->irix_idle = true;
@@ -388,6 +410,10 @@ static void indy_class_init(ObjectClass *oc, const void *data)
                                    indy_set_irix_idle);
     object_class_property_set_description(oc, "irix-idle",
         "Halt the CPU in the IRIX idle loop instead of spinning");
+    object_class_property_add_bool(oc, "host-gl", indy_get_host_gl,
+                                   indy_set_host_gl);
+    object_class_property_set_description(oc, "host-gl",
+        "Let guest programs with LEMU's libGL draw with the host's OpenGL");
 }
 
 static const TypeInfo indy_type = {

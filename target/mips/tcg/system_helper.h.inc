@@ -186,6 +186,7 @@ DEF_HELPER_3(nt_idle, void, env, tl, s32)
 DEF_HELPER_3(nt351_idle, void, env, tl, s32)
 DEF_HELPER_3(nt31_idle, void, env, tl, s32)
 DEF_HELPER_2(irix_idle, void, env, tl)
+DEF_HELPER_1(hostcall, void, env)
 
 #ifdef TARGET_MIPS64
 /* Longson CSR */
