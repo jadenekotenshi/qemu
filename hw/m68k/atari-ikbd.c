@@ -138,7 +138,6 @@ static const uint8_t ikbd_keys[KEY_MAX + 1] = {
     [KEY_KP4] = 0x6a, [KEY_KP5] = 0x6b, [KEY_KP6] = 0x6c,
     [KEY_KP1] = 0x6d, [KEY_KP2] = 0x6e, [KEY_KP3] = 0x6f,
     [KEY_KP0] = 0x70, [KEY_KPDOT] = 0x71, [KEY_KPENTER] = 0x72,
-    [KEY_END] = 0x2b,
 };
 
 /* ---- ACIA ---- */
@@ -734,12 +733,19 @@ static void ikbd_input_sync(DeviceState *dev)
     ikbd_mouse_flush(ATARI_IKBD(dev));
 }
 
+/* the Atari keyboard has no End or Print Screen key, for example */
+static bool ikbd_has_key(DeviceState *dev, unsigned int lnx)
+{
+    return lnx <= KEY_MAX && ikbd_keys[lnx];
+}
+
 static const QemuInputHandler ikbd_input_handler = {
     .name  = "Atari IKBD",
     .mask  = INPUT_EVENT_MASK_KEY | INPUT_EVENT_MASK_BTN |
              INPUT_EVENT_MASK_REL,
     .event = ikbd_input_event,
     .sync  = ikbd_input_sync,
+    .has_key = ikbd_has_key,
 };
 
 /* ---- registers ---- */

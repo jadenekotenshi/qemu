@@ -1139,10 +1139,15 @@ static int mcp_key_code(const char *name)
     return qapi_enum_parse(&QKeyCode_lookup, lower, -1, NULL);
 }
 
-/* Parse "ctrl-alt-delete" or "down*5" into Linux key codes */
-static int mcp_parse_combo(const char *spec, unsigned int *codes, int max,
-                           int *repeat, Error **errp)
+/*
+ * Parse "ctrl-alt-delete" or "down*5" into Linux key codes, keys the
+ * keyboard of @con has
+ */
+static int mcp_parse_combo(QemuConsole *con, const char *spec,
+                           unsigned int *codes, int max, int *repeat,
+                           Error **errp)
 {
+    const char *kbd;
     g_autofree char *s = g_strdup(spec);
     char *star = strrchr(s, '*');
     char **parts;
@@ -1177,6 +1182,13 @@ static int mcp_parse_combo(const char *spec, unsigned int *codes, int max,
             g_strfreev(parts);
             return -1;
         }
+        if (!qemu_input_has_key(con, qemu_input_map_qcode_to_linux[q],
+                                &kbd)) {
+            error_setg(errp, "the guest's keyboard (%s) has no '%s' key; "
+                       "nothing was pressed", kbd, parts[i]);
+            g_strfreev(parts);
+            return -1;
+        }
         codes[n++] = qemu_input_map_qcode_to_linux[q];
     }
     g_strfreev(parts);
@@ -1205,15 +1217,15 @@ static void mcp_add_combo(QemuInputBatch *b, const unsigned int *codes, int n,
 }
 
 /* Parse keys held during a click or a drag, such as "shift-alt" */
-static int mcp_parse_modifiers(const char *spec, unsigned int *codes,
-                               int max, Error **errp)
+static int mcp_parse_modifiers(QemuConsole *con, const char *spec,
+                               unsigned int *codes, int max, Error **errp)
 {
     int repeat, n;
 
     if (!spec) {
         return 0;
     }
-    n = mcp_parse_combo(spec, codes, max, &repeat, errp);
+    n = mcp_parse_combo(con, spec, codes, max, &repeat, errp);
     if (n > 0 && repeat != 1) {
         error_setg(errp, "modifiers take no '*' repeat count");
         return -1;
@@ -1290,8 +1302,8 @@ McpInputResult *coroutine_fn qmp_key(strList *keys, bool has_delay_ms,
         unsigned int codes[8];
         int repeat, n, i;
 
-        n = mcp_parse_combo(k->value, codes, ARRAY_SIZE(codes), &repeat,
-                            errp);
+        n = mcp_parse_combo(con, k->value, codes, ARRAY_SIZE(codes),
+                            &repeat, errp);
         if (n < 0) {
             qemu_input_batch_free(b);
             return NULL;
@@ -1541,7 +1553,15 @@ McpInputResult *coroutine_fn qmp_type_text(const char *text,
         gunichar c = g_utf8_get_char(p);
         McpChar mc;
         bool ok = k ? mcp_char_layout(k, c, &mc) : mcp_char_us(c, &mc);
+        const char *kbd;
 
+        if (ok && !qemu_input_has_key(con, mc.lnx, &kbd)) {
+            error_setg(errp, "character %ld needs a key the guest's "
+                       "keyboard (%s) does not have; nothing was typed",
+                       count + 1, kbd);
+            qemu_input_batch_free(b);
+            return NULL;
+        }
         if (!ok) {
             char buf[8] = { 0 };
 
@@ -1969,7 +1989,8 @@ McpInputResult *coroutine_fn qmp_mouse_click(bool has_x, int64_t x,
         error_setg(errp, "count must be 1, 2 or 3");
         return NULL;
     }
-    nmods = mcp_parse_modifiers(modifiers, mods, ARRAY_SIZE(mods), errp);
+    nmods = mcp_parse_modifiers(con, modifiers, mods, ARRAY_SIZE(mods),
+                                errp);
     if (nmods < 0) {
         return NULL;
     }
@@ -2109,7 +2130,8 @@ McpInputResult *coroutine_fn qmp_mouse_drag(McpPoint *from, McpPoint *to,
     if (!con) {
         return NULL;
     }
-    nmods = mcp_parse_modifiers(modifiers, mods, ARRAY_SIZE(mods), errp);
+    nmods = mcp_parse_modifiers(con, modifiers, mods, ARRAY_SIZE(mods),
+                                errp);
     if (nmods < 0) {
         return NULL;
     }

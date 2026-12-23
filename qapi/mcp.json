@@ -661,7 +661,9 @@
 #     ("ctrl-alt-delete", "alt-f"); "down*5" presses Down five times.
 #     Aliases: enter, space, escape, del, backspace, pageup, pagedown,
 #     win.  Modifiers go down one by one, then the key, then all come
-#     up in reverse order.
+#     up in reverse order.  A key the guest's keyboard does not have
+#     (the Atari's has no End; it has "undo" and "help") is refused
+#     before anything is pressed.
 #
 # @keys: keys or combinations to press, in order
 #

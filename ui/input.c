@@ -1093,6 +1093,19 @@ bool qemu_input_is_absolute(const QemuConsole *con)
     return (s != NULL) && (s->handler->mask & INPUT_EVENT_MASK_ABS);
 }
 
+bool qemu_input_has_key(const QemuConsole *con, unsigned int lnx,
+                        const char **kbd)
+{
+    QemuInputHandlerState *s = qemu_input_find_handler(INPUT_EVENT_MASK_KEY,
+                                                       con);
+
+    if (!s || !s->handler->has_key || s->handler->has_key(s->dev, lnx)) {
+        return true;
+    }
+    *kbd = s->handler->name;
+    return false;
+}
+
 const char *qemu_input_mouse_kind(const QemuConsole *con)
 {
     QemuInputHandlerState *s;
