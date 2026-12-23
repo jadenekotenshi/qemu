@@ -467,7 +467,8 @@ static bool newport_cursor_state(void *opaque, QemuCursorState *cs)
     int size;
 
     newport_display_cursor(&s->disp, true, &cs->x, &cs->y, &size);
-    cs->visible = v->regs[VC2_DISPLAY_CONTROL] & VC2_CTRL_CURSOR_EN;
+    cs->visible = (v->regs[VC2_DISPLAY_CONTROL] & VC2_CTRL_CURSOR_EN) &&
+                  (v->regs[VC2_DISPLAY_CONTROL] & VC2_CTRL_DISPLAY_EN);
     cs->w = size;
     cs->h = size;
     words = size == 64 ? 256 : 128;

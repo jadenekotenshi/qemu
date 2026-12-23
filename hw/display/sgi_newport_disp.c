@@ -944,11 +944,16 @@ void newport_display_update(NewportDisplay *d, uint32_t topscan,
     int adjust = d->cursor_x_adjust;
     int i;
 
-    if (d->tables_changed && (control & VC2_CTRL_TIMING_EN) &&
-        (control & VC2_CTRL_DISPLAY_EN)) {
+    bool on = control & VC2_CTRL_DISPLAY_EN;
+
+    if (d->on != on) {
+        d->on = on;
+        d->all_changed = true;
+    }
+    if (d->tables_changed && (control & VC2_CTRL_TIMING_EN) && on) {
+        d->tables_changed = false;
         decode_geometry(d);
         decode_did(d, lines);
-        d->tables_changed = false;
         d->cursor_changed |= adjust != d->cursor_x_adjust;
     }
     if (d->colors_changed) {
@@ -1111,6 +1116,10 @@ void newport_display_line(const NewportDisplay *d, const uint32_t *rgb,
     int fb = (d->topscan + 1 + y) % NEWPORT_FB_HEIGHT * NEWPORT_FB_STRIDE;
     int x = 0, end;
 
+    if (!d->on) {               /* a screen saver */
+        memset(out, 0, d->width * sizeof(*out));
+        return;
+    }
     rgb += fb;
     aux += fb;
     while (x < d->width) {

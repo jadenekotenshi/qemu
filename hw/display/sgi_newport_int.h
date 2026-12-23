@@ -348,6 +348,7 @@ typedef struct NewportDisplay {
     bool colors_changed;
     bool cursor_changed;
     bool all_changed;
+    bool on;                    /* the picture is not switched off */
     uint32_t topscan;           /* as of the last picture */
     int cursor_y0;              /* lines of the cursor in the picture */
     int cursor_y1;
