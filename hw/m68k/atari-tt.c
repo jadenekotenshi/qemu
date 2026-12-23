@@ -18,6 +18,10 @@
  * What is not there gives a bus error, as TOS and Unix probe for
  * hardware that way.
  *
+ * hostfs=DIR: a host folder as a GEMDOS drive (hostfs-drive, H: by default),
+ * as Hatari's GEMDOS drive (atari-hostfs.c). Its stub is in the ROM window
+ * at 0xeff000, past the 512 KB of TOS.
+ *
  * vme-video=crazydots2: the TKR Crazy Dots II, a Tseng ET4000 with 1 MB
  * and a HiColor/TrueColor DAC on the VME bus. The card puts the ISA I/O
  * ports of the ET4000 at VME 0xbf0000 (0xfebf03c0 is port 3C0h) and its
@@ -37,6 +41,7 @@
 
 #include "qemu/osdep.h"
 #include "qemu/units.h"
+#include "qemu/ctype.h"
 #include "qemu/datadir.h"
 #include "qemu/error-report.h"
 #include "qemu/log.h"
@@ -65,6 +70,7 @@
 #define TT_ROM_BASE         0x00e00000
 #define TT_ROM_WINDOW       (1 * MiB)
 #define TT_ROM_SIZE         (512 * KiB)
+#define TT_HOSTFS_STUB      0x00eff000  /* in the ROM window, past TOS */
 #define TT_CART_BASE        0x00fa0000
 #define TT_CART_SIZE        (128 * KiB)
 #define TT_IO_BASE          0x00ff8000
@@ -125,6 +131,9 @@ struct AtariTTState {
     uint32_t riebl_addr;
     bool fastboot;
     bool seamless;
+    char *hostfs_dir;
+    char *hostfs_drive;
+    AtariHostFS *hostfs;
 
     /* glue state */
     uint8_t mmu_cfg;
@@ -557,6 +566,16 @@ static void atari_cpu_reset(void *opaque)
     cpu_reset(cs);
     s->cpu->env.aregs[7] = ldl_be_p(rom);
     s->cpu->env.pc = ldl_be_p(rom + 4);
+    if (s->hostfs) {
+        atari_hostfs_reset(s->hostfs);
+    }
+}
+
+static bool atari_exc_hook(void *opaque, CPUM68KState *env, int excp)
+{
+    AtariTTState *s = opaque;
+
+    return atari_hostfs_exception(s->hostfs, env, excp);
 }
 
 static void atari_glue_reset(AtariTTState *s, bool cold)
@@ -795,6 +814,24 @@ static void atari_tt_init(MachineState *machine)
         error_report("ataritt: cannot load the TOS ROM %s (512 KB, TOS 3)",
                      bios);
         exit(1);
+    }
+    if (s->hostfs_dir) {
+        const char *d = s->hostfs_drive ?: "H";
+        int drive = qemu_toupper((unsigned char)d[0]) - 'A';
+
+        if (d[1] && strcmp(d + 1, ":")) {
+            drive = -1;
+        }
+        if (drive < 2 || drive > 25) {
+            error_report("ataritt: hostfs-drive must be a letter from C to Z");
+            exit(1);
+        }
+        s->hostfs = atari_hostfs_new(CPU(s->cpu), s->hostfs_dir, drive,
+                                     memory_region_get_ram_ptr(&s->rom) +
+                                     TT_HOSTFS_STUB - TT_ROM_BASE,
+                                     TT_HOSTFS_STUB, &error_fatal);
+        s->cpu->exc_hook = atari_exc_hook;
+        s->cpu->exc_hook_opaque = s;
     }
     memory_region_init_io(&s->low8, NULL, &atari_low8_ops, s, "atari.low8",
                           8);
@@ -1049,6 +1086,33 @@ static void atari_tt_instance_init(Object *obj)
     s->seamless = true;
 }
 
+static char *atari_get_hostfs(Object *obj, Error **errp)
+{
+    return g_strdup(ATARI_TT_MACHINE(obj)->hostfs_dir);
+}
+
+static void atari_set_hostfs(Object *obj, const char *value, Error **errp)
+{
+    AtariTTState *s = ATARI_TT_MACHINE(obj);
+
+    g_free(s->hostfs_dir);
+    s->hostfs_dir = *value ? g_strdup(value) : NULL;
+}
+
+static char *atari_get_hostfs_drive(Object *obj, Error **errp)
+{
+    return g_strdup(ATARI_TT_MACHINE(obj)->hostfs_drive ?: "H");
+}
+
+static void atari_set_hostfs_drive(Object *obj, const char *value,
+                                   Error **errp)
+{
+    AtariTTState *s = ATARI_TT_MACHINE(obj);
+
+    g_free(s->hostfs_drive);
+    s->hostfs_drive = g_strdup(value);
+}
+
 static bool atari_get_fastboot(Object *obj, Error **errp)
 {
     return ATARI_TT_MACHINE(obj)->fastboot;
@@ -1124,6 +1188,15 @@ static void atari_tt_class_init(ObjectClass *oc, const void *data)
         "host pointer goes in and out of the window with no grab and GEM's "
         "pointer follows it; off: the mouse is always relative (click in "
         "the window to grab it)");
+    object_class_property_add_str(oc, "hostfs", atari_get_hostfs,
+                                  atari_set_hostfs);
+    object_class_property_set_description(oc, "hostfs",
+        "a host folder to show as a GEMDOS drive (hostfs-drive), as "
+        "Hatari's GEMDOS drive: files, folders and programs");
+    object_class_property_add_str(oc, "hostfs-drive", atari_get_hostfs_drive,
+                                  atari_set_hostfs_drive);
+    object_class_property_set_description(oc, "hostfs-drive",
+        "the drive letter of hostfs, C to Z (H by default)");
 }
 
 static const TypeInfo atari_tt_info = {

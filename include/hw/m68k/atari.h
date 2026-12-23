@@ -92,4 +92,17 @@ void atari_linea_reset(AtariLineA *la);
 bool atari_linea_cursor(AtariLineA *la, int width, int height, int planes,
                         int xs, int ys, QemuCursorState *cs);
 
+/*
+ * A host folder as GEMDOS drive @drive (2 = C:), atari-hostfs.c. @stub is
+ * where its 64-byte stub goes, in the ROM window's RAM; the CPU runs it
+ * at @stub_addr. The board passes its CPU exceptions to
+ * atari_hostfs_exception() and its resets to atari_hostfs_reset().
+ */
+typedef struct AtariHostFS AtariHostFS;
+
+AtariHostFS *atari_hostfs_new(CPUState *cs, const char *dir, int drive,
+                              uint8_t *stub, uint32_t stub_addr, Error **errp);
+bool atari_hostfs_exception(AtariHostFS *h, CPUArchState *env, int excp);
+void atari_hostfs_reset(AtariHostFS *h);
+
 #endif
