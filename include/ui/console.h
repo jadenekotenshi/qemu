@@ -393,6 +393,17 @@ void qemu_console_hw_update_done(QemuConsole *con);
 void qemu_console_hw_invalidate(QemuConsole *con);
 void qemu_console_hw_text_update(QemuConsole *con, uint32_t *chardata);
 bool qemu_console_hw_cursor_state(QemuConsole *con, QemuCursorState *cs);
+
+/*
+ * Where the guest's own software draws the pointer on a card that has
+ * no hardware cursor, as the board knows it (TOS's Line-A variables on
+ * the Atari TT's VME graphics card): asked when the card's cursor_state
+ * has nothing.  The same rules as GraphicHwOps.cursor_state.
+ */
+typedef bool (*QemuCursorSource)(void *opaque, QemuConsole *con,
+                                 QemuCursorState *cs);
+void qemu_console_set_cursor_source(QemuConsole *con, QemuCursorSource fn,
+                                    void *opaque);
 void qemu_console_hw_gl_block(QemuConsole *con, bool block);
 
 void qemu_console_early_init(void);

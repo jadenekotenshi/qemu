@@ -113,6 +113,7 @@ struct AtariTTState {
     DeviceState *riebl;
     DeviceState *ethernec;
     DeviceState *vme_video;
+    AtariLineA cd_linea;        /* TOS's pointer on the Crazy Dots */
 
     /* properties */
     uint32_t stram_mb;
@@ -601,6 +602,7 @@ static void atari_machine_reset(MachineState *machine, ResetType type)
 
     qemu_devices_reset(type);
     atari_glue_reset(s, true);
+    atari_linea_reset(&s->cd_linea);
     if (s->fastboot) {
         atari_fast_boot(s);
     }
@@ -625,6 +627,20 @@ static void atari_reset_insn(void *opaque, int n, int level)
 }
 
 /* ---- init ---- */
+
+/*
+ * The ET4000 has no hardware cursor: GEM on the card (NVDI) draws the
+ * pointer itself, and keeps TOS's Line-A variables, so lemu's mouse tools
+ * take the pointer from them, as on the TT's own screen.
+ */
+static bool atari_crazydots_cursor(void *opaque, QemuConsole *con,
+                                   QemuCursorState *cs)
+{
+    AtariTTState *s = opaque;
+
+    return atari_linea_cursor(&s->cd_linea, qemu_console_get_width(con, 0),
+                              qemu_console_get_height(con, 0), 0, 1, 1, cs);
+}
 
 /*
  * Crazy Dots II on the VME bus: an ISA bus of its own, whose I/O and memory
@@ -655,6 +671,9 @@ static void atari_crazydots_init(AtariTTState *s)
     qdev_prop_set_bit(DEVICE(isa), "dac-8bit", true);
     qdev_prop_set_string(DEVICE(isa), "romfile", "");
     isa_realize_and_unref(isa, bus, &error_fatal);
+    qemu_console_set_cursor_source(qemu_console_lookup_by_device(s->vme_video,
+                                                                 0),
+                                   atari_crazydots_cursor, s);
 
     memory_region_add_subregion(sysmem, TT_VME_BASE + TT_CD_IO, &s->cd_io);
     memory_region_add_subregion(sysmem, TT_VME_BASE + TT_CD_MEM, &s->cd_mem);

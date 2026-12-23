@@ -1,16 +1,18 @@
 /*
  * TOS's mouse pointer, read from its Line-A variables, for lemu's mouse
- * tools: the TT video reports it as the cursor of its screen, so the
- * tools move the pointer in a closed loop (see QemuCursorState).
+ * tools: the TT video and the Crazy Dots II on the VME bus report it as
+ * the cursor of their screen, so the tools move the pointer in a closed
+ * loop (see QemuCursorState).
  *
  * Copyright (c) 2026 LEMU contributors
  *
  * GCURX and GCURY in the Line-A variables are where the pointer's
  * hotspot is, in the pixels of the screen GEM runs on; the VDI's mouse
- * code (and NVDI's) keeps them up to date, and M_HID_CT is 0 while the
- * pointer shows.  Nothing tells where the variables are, so look for
- * them as Hatari does: the block in the first MB of ST-RAM where the
- * screen's size, planes and bytes per line are those of the screen.
+ * code (and NVDI's, also on a graphics card) keeps them up to date, and
+ * M_HID_CT is 0 while the pointer shows.  Nothing tells where the
+ * variables are, so look for them as Hatari does: the block in the first
+ * MB of ST-RAM where the screen's size, planes and bytes per line are
+ * those of the screen.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
