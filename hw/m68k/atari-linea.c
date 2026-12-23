@@ -8,11 +8,13 @@
  *
  * GCURX and GCURY in the Line-A variables are where the pointer's
  * hotspot is, in the pixels of the screen GEM runs on; the VDI's mouse
- * code (and NVDI's, also on a graphics card) keeps them up to date, and
- * M_HID_CT is 0 while the pointer shows.  Nothing tells where the
- * variables are, so look for them as Hatari does: the block in the first
- * MB of ST-RAM where the screen's size, planes and bytes per line are
- * those of the screen.
+ * code (and NVDI's, also on a graphics card) keeps them up to date, also
+ * while it hides the pointer (M_HID_CT above 0): for a moment as GEM
+ * draws, or for good in a program that draws a pointer of its own, such
+ * as Signum!, so the pointer counts as shown then too.  Nothing tells
+ * where the variables are, so look for them as Hatari does: the block in
+ * the first MB of ST-RAM where the screen's size, planes and bytes per
+ * line are those of the screen.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -26,7 +28,6 @@
 
 #define LA_GCURX        (-0x25a)
 #define LA_GCURY        (-0x258)
-#define LA_M_HID_CT     (-0x256)
 #define LA_V_REZ_HZ     (-0x00c)
 #define LA_V_REZ_VT     (-0x004)
 #define LA_BYTES_LIN    (-0x002)
@@ -104,7 +105,7 @@ bool atari_linea_cursor(AtariLineA *la, int width, int height, int planes,
                         int xs, int ys, QemuCursorState *cs)
 {
     uint32_t base;
-    uint8_t v[6];
+    uint8_t v[4];
 
     if (width <= 0 || height <= 0) {
         return false;
@@ -113,7 +114,7 @@ bool atari_linea_cursor(AtariLineA *la, int width, int height, int planes,
     if (!base || !la_read(base + LA_GCURX, v, sizeof(v))) {
         return false;
     }
-    cs->visible = !lduw_be_p(v + 4);
+    cs->visible = true;
     cs->x = (int16_t)lduw_be_p(v) * xs;
     cs->y = (int16_t)lduw_be_p(v + 2) * ys;
     cs->w = xs;
