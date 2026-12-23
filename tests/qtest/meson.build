@@ -97,6 +97,7 @@ qtests_i386 = \
   (config_all_devices.has_key('CONFIG_HDA') ? ['intel-hda-test'] : []) +                    \
   (config_all_devices.has_key('CONFIG_GUS') ? ['gus-test'] : []) +                          \
   (config_all_devices.has_key('CONFIG_IBM8514') ? ['ibm8514-test'] : []) +                  \
+  (config_all_devices.has_key('CONFIG_WD8003') ? ['wd8003-test'] : []) +                    \
   (config_all_devices.has_key('CONFIG_I82801B11') ? ['i82801b11-test'] : []) +             \
   (config_all_devices.has_key('CONFIG_IOH3420') ? ['ioh3420-test'] : []) +                  \
   (config_all_devices.has_key('CONFIG_LPC_ICH9') ? ['lpc-ich9-test'] : []) +              \
