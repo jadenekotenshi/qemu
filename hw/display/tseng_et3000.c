@@ -33,7 +33,12 @@
  * compatible). Four reads of 3C6h in a row open its command register at
  * 3C6h; bits 7-5 = 100 or 101 give 15-bit, 110 16-bit and 111 24-bit
  * colour, two or three bytes a pixel at the ET4000's 256-colour timing:
- * little-endian words, or red, green, blue. Bit 1: 8-bit palette.
+ * little-endian words, or red, green, blue. Bit 1: 8-bit palette. The
+ * other reads of 3C6h give the pixel mask.
+ *
+ * dac-8bit=on: the palette takes 8 bits a colour whatever command bit 1
+ * says, as on the Crazy Dots II: its NVDI drivers leave the DAC in 6-bit
+ * mode and write 8-bit values (white is FFh).
  *
  * Not done: the ET3000's 256-colour high-resolution modes and separate
  * read and write segments, 128K segments, clock selection and the ET4000's
@@ -80,10 +85,12 @@ struct ET3000State {
     char *romfile;
     char *dac;
     bool linear;
+    bool dac_8bit;       /* the palette is wired for 8 bits a colour */
     bool et4000;
     int dac_type;
     uint8_t dac_cmd;     /* the RAMDAC's command register */
     uint8_t dac_reads;   /* reads of 3C6h in a row */
+    uint8_t pel_mask;    /* 3C6h: the pixel mask (not applied) */
     void (*vga_params)(VGACommonState *, VGADisplayParams *);
     void (*vga_resolution)(VGACommonState *, int *, int *);
     uint8_t atc[2];      /* ATC 16h, 17h */
@@ -179,7 +186,7 @@ static void et4000_dac_update(ET3000State *s)
 {
     bool att = s->dac_type == DAC_ATT20C491;
 
-    s->vga.dac_8bit = att && (s->dac_cmd & 2);
+    s->vga.dac_8bit = s->dac_8bit || (att && (s->dac_cmd & 2));
     s->vga.big_endian_fb = att && et4000_dac_bpp(s) == 24;
     s->vga.graphic_mode = -1;   /* redraw all */
 }
@@ -386,7 +393,7 @@ static uint64_t et3000_port_read(void *opaque, hwaddr addr, unsigned size)
             }
             s->dac_reads++;
         }
-        break;
+        return s->pel_mask;
     case 0x3c7:
     case 0x3c8:
     case 0x3c9:
@@ -444,6 +451,7 @@ static void et3000_port_write(void *opaque, hwaddr addr, uint64_t val,
             return;
         }
         s->dac_reads = 0;
+        s->pel_mask = val;
         break;
     case 0x3c7:
     case 0x3c8:
@@ -485,6 +493,7 @@ static void et3000_reset(DeviceState *dev)
     s->segment_hi = 0;
     s->dac_cmd = 0;
     s->dac_reads = 0;
+    s->pel_mask = 0xff;
     if (s->et4000) {
         et3000_update_bank(s);
         et4000_update_linear(s);
@@ -508,8 +517,8 @@ static void et3000_realize(DeviceState *dev, Error **errp)
         error_setg(errp, "dac must be vga or att20c491");
         return;
     }
-    if ((s->linear || s->dac_type != DAC_VGA) && !s->et4000) {
-        error_setg(errp, "linear and dac are for the ET4000");
+    if ((s->linear || s->dac_8bit || s->dac_type != DAC_VGA) && !s->et4000) {
+        error_setg(errp, "linear, dac and dac-8bit are for the ET4000");
         return;
     }
     if (!vga_common_init(vga, OBJECT(dev), errp)) {
@@ -582,7 +591,7 @@ static int et3000_post_load(void *opaque, int version_id)
 
 static const VMStateDescription et3000_vmstate = {
     .name = TYPE_ET3000,
-    .version_id = 3,
+    .version_id = 4,
     .minimum_version_id = 1,
     .post_load = et3000_post_load,
     .fields = (const VMStateField[]) {
@@ -594,6 +603,7 @@ static const VMStateDescription et3000_vmstate = {
         VMSTATE_UINT8_V(segment_hi, ET3000State, 2),
         VMSTATE_UINT8_V(dac_cmd, ET3000State, 3),
         VMSTATE_UINT8_V(dac_reads, ET3000State, 3),
+        VMSTATE_UINT8_V(pel_mask, ET3000State, 4),
         VMSTATE_END_OF_LIST()
     }
 };
@@ -609,6 +619,8 @@ static const Property et3000_properties[] = {
     DEFINE_PROP_BOOL("linear", ET3000State, linear, false),
     /* vga, or att20c491 for 15, 16 and 24-bit colour */
     DEFINE_PROP_STRING("dac", ET3000State, dac),
+    /* the palette always takes 8 bits a colour (Crazy Dots II) */
+    DEFINE_PROP_BOOL("dac-8bit", ET3000State, dac_8bit, false),
 };
 
 static void et3000_class_init(ObjectClass *klass, const void *data)

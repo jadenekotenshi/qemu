@@ -651,6 +651,7 @@ static void atari_crazydots_init(AtariTTState *s)
     s->vme_video = DEVICE(isa);
     qdev_prop_set_bit(DEVICE(isa), "linear", true);
     qdev_prop_set_string(DEVICE(isa), "dac", "att20c491");
+    qdev_prop_set_bit(DEVICE(isa), "dac-8bit", true);
     qdev_prop_set_string(DEVICE(isa), "romfile", "");
     isa_realize_and_unref(isa, bus, &error_fatal);
 
