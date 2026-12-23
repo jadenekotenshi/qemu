@@ -2,7 +2,8 @@
 
 `-M indy` is an SGI Indy (IP24) with a 150 MHz R4400SC and Newport ("XL")
 graphics. IRIX 5.3 installs from its CD and runs with its desktop, OpenGL,
-sound and network. `irix53/run.sh` starts it.
+sound and network. `irix53/` holds the run scripts and the README of the kit
+`indy-irix53-lemu.tar.lz`; `release/mkrelease.sh` packs it.
 
 The device models are C ports of those in
 [IRIS](https://github.com/techomancer/iris) by Dominik Behr (BSD-3-Clause).
