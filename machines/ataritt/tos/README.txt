@@ -74,7 +74,8 @@ HDDRIVER looks only at SCSI ID 0 at boot. To add a disk, turn its ID
 on in HDDRUTIL, Settings > Devices and Partitions.
 
 - C: (128 MB) the system: HDDRIVER 13.02, NVDI 5, STinG 1.26, Geneva,
-  NeoDesk 4, XCONTROL with CPXs, ST-Guide, TaskMan, NeoDesk CLI,
+  NeoDesk 4, XCONTROL with CPXs, ST-Guide, TaskMan, NeoDesk CLI
+  (its font: C:\NEODESK4\CFG_CLI.PRG, line Font, then reboot),
   network tools (C:\NET: ping, traceroute, telnet, FTP server),
   SoftPC 1.4a with MS-DOS 5 (C:\SOFTPC, needs a color mode, see
   Known problems).
@@ -122,6 +123,8 @@ on in HDDRUTIL, Settings > Devices and Partitions.
   Euler 3.04 (E:\EULER), numerical math; 3D: POV-Ray 3.0 with the
   POVBOARD front end and the demo scenes (E:\POVRAY), Phoenix
   Renderer (E:\PHOENIXR), InShape (E:\INSHAPE, needs a color mode).
+  E:\NEOCLI: the NeoDesk CLI source with the Font setting
+  (BUILD.TXT tells how to build it with Pure C).
 
 
 Serial gateway (Modem 1)
