@@ -138,6 +138,7 @@ typedef enum {
     FONT_WRITE_START = 0x100aa0,
     BLOCK_MOVE_DEST_TRIGGER = 0x100b00,
     BLOCK_MOVE_SIZE_TRIGGER = 0x100b04,
+    BLOCK_MOVE_SOURCE_TRIGGER = 0x100b08,
     LINE_XY = 0x100ccc,
     PATTERN_LINE_START = 0x100ecc,
     LINE_SIZE = 0x100e04,
@@ -187,6 +188,7 @@ static const char *artist_reg_name(uint64_t addr)
     REG_NAME(VRAM_SIZE_TRIGGER);
     REG_NAME(BLOCK_MOVE_DEST_TRIGGER);
     REG_NAME(BLOCK_MOVE_SIZE_TRIGGER);
+    REG_NAME(BLOCK_MOVE_SOURCE_TRIGGER);
     REG_NAME(TRANSFER_DATA);
     REG_NAME(CONTROL_PLANE);
     REG_NAME(IMAGE_BITMAP_OP);
@@ -1239,6 +1241,19 @@ static void artist_reg_write(void *opaque, hwaddr addr, uint64_t val,
                    artist_get_y(s->blockmove_source),
                    artist_get_x(s->blockmove_dest),
                    artist_get_y(s->blockmove_dest),
+                   artist_get_x(s->blockmove_size),
+                   artist_get_y(s->blockmove_size));
+        break;
+
+    case BLOCK_MOVE_SOURCE_TRIGGER:
+        /* NeXTSTEP moves windows with this one, the source written last */
+        combine_write_reg(addr, val, size, &s->blockmove_source);
+
+        block_move(s,
+                   artist_get_x(s->blockmove_source),
+                   artist_get_y(s->blockmove_source),
+                   artist_get_x(s->vram_start),
+                   artist_get_y(s->vram_start),
                    artist_get_x(s->blockmove_size),
                    artist_get_y(s->blockmove_size));
         break;
