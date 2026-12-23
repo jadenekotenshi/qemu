@@ -74,53 +74,6 @@ enum { HOST_4, HOST_8, HOST_12, HOST_32 };
 #define COORD_BIAS      4096            /* window coordinates start here */
 #define YFLIP_ORIGIN    0x23ff
 
-/* DRAWMODE0, DRAWMODE1 and CLIPMODE, without the bits that don't matter */
-typedef struct Rex3Mode {
-    uint8_t opcode;
-    uint8_t adrmode;
-    bool colorhost;
-    bool alphahost;
-    bool stoponx;
-    bool stopony;
-    bool skipfirst;
-    bool skiplast;
-    bool enzpattern;
-    bool enlspattern;
-    bool lsadvlast;
-    bool length32;
-    bool zpopaque;
-    bool lsopaque;
-    bool shade;
-    bool lronly;
-    bool xyoffset;
-    bool ciclamp;
-    bool endptfilter;
-    bool ystride;
-
-    uint8_t planes;
-    uint8_t depth;
-    bool dblsrc;
-    bool yflip;
-    bool rwpacked;
-    uint8_t hostdepth;
-    bool rwdouble;
-    bool swapendian;
-    uint8_t compare;
-    bool rgb;
-    bool dither;
-    bool fastclear;
-    bool blend;
-    uint8_t sfactor;
-    uint8_t dfactor;
-    bool backblend;
-    bool blendalpha;
-    uint8_t logicop;
-
-    uint8_t ensmask;
-    bool cidtest;
-    uint8_t cid_mask;
-} Rex3Mode;
-
 typedef struct Rex3Rect {
     int x0, x1, y0, y1;
 } Rex3Rect;
@@ -590,6 +543,15 @@ static QEMU_ALWAYS_INLINE int dst_address(const Rex3Mode *m, const Rex3Prim *p,
     return fb_address(m, x, y, NEWPORT_FB_WIDTH);
 }
 
+/*
+ * To be called when the line has its new pixels: the display may look at the
+ * frame buffer at any time, from another thread.
+ */
+static QEMU_ALWAYS_INLINE void mark_dirty(NewportRex3 *s, int line)
+{
+    qatomic_store_release(&s->dirty[line], 1);
+}
+
 static QEMU_ALWAYS_INLINE uint32_t read_plane(const Rex3Prim *p, int addr)
 {
     return p->plane ? (p->plane[addr] >> p->shift) & p->mask : 0;
@@ -600,7 +562,7 @@ static QEMU_ALWAYS_INLINE void write_plane(NewportRex3 *s, const Rex3Prim *p,
 {
     if (p->plane) {
         p->plane[addr] = (p->plane[addr] & ~p->wmask) | (val & p->wmask);
-        s->dirty[addr / NEWPORT_FB_STRIDE] = 1;
+        mark_dirty(s, addr / NEWPORT_FB_STRIDE);
     }
 }
 
@@ -1280,10 +1242,8 @@ static bool row_clip(const Rex3Rows *r, Rex3Row *row)
 }
 
 /* The word of the frame buffer for coordinate 0 of a row */
-static uint32_t *row_start(NewportRex3 *s, const Rex3Prim *p,
-                           const Rex3Rows *r, int line)
+static uint32_t *row_start(const Rex3Prim *p, const Rex3Rows *r, int line)
 {
-    s->dirty[line] = 1;
     return p->plane + line * NEWPORT_FB_STRIDE + r->to_phys_x;
 }
 
@@ -1311,19 +1271,23 @@ typedef struct Rex3Rop {
     uint32_t xor;
 } Rex3Rop;
 
+/* One for each place in the dither pattern, or only the first one */
 static void make_rops(const Rex3Mode *m, uint32_t color, Rex3Rop rop[16])
 {
-    int x, y;
+    int count = m->dither ? 16 : 1;
+    int i;
 
-    for (y = 0; y < 4; y++) {
-        for (x = 0; x < 4; x++) {
-            Rex3Rop *r = &rop[y * 4 + x];
-            uint32_t src = amplify(m, compress(m, color, x, y));
+    for (i = 0; i < count; i++) {
+        uint32_t src = amplify(m, compress(m, color, i & 3, i >> 2));
 
-            r->xor = logic_op(m->logicop, src, 0);
-            r->and = logic_op(m->logicop, src, ~0u) ^ r->xor;
-        }
+        rop[i].xor = logic_op(m->logicop, src, 0);
+        rop[i].and = logic_op(m->logicop, src, ~0u) ^ rop[i].xor;
     }
+}
+
+static QEMU_ALWAYS_INLINE unsigned rop_index(const Rex3Mode *m, int x, int y)
+{
+    return m->dither ? (y & 3) << 2 | (x & 3) : 0;
 }
 
 static QEMU_ALWAYS_INLINE void rop_row(uint32_t *d, int n, const Rex3Mode *m,
@@ -1376,11 +1340,47 @@ static void solid_row(uint32_t *d, int n, const Rex3Mode *mode,
 }
 
 /* A draw in one colour, or in two through the Z pattern */
+/*
+ * A row of one colour where the pattern has a 1, from left to right: text.
+ * The leftmost pixel has the top bit of @bits. There is no branch for each
+ * pixel, since the bits of a glyph are hard to predict.
+ */
+static QEMU_ALWAYS_INLINE void stipple_pixels(const NewportRex3 *s,
+                                              uint32_t *d, int len,
+                                              uint32_t bits, uint32_t color,
+                                              const Rex3Prim *p, bool cidtest,
+                                              uint8_t cid_mask)
+{
+    const uint32_t *cid = s->aux + (d - p->plane);
+    int i;
+
+    for (i = 0; i < len; i++) {
+        uint32_t wmask = p->wmask & -(bits >> 31);
+
+        if (cidtest) {
+            wmask &= -((uint32_t)(cid_mask >> (cid[i] & 3)) & 1);
+        }
+        d[i] = (d[i] & ~wmask) | (color & wmask);
+        bits = rol32(bits, 1);
+    }
+}
+
+static void stipple_row(const NewportRex3 *s, uint32_t *d, int len,
+                        uint32_t bits, uint32_t color, const Rex3Mode *m,
+                        const Rex3Prim *p)
+{
+    if (m->cidtest) {
+        stipple_pixels(s, d, len, bits, color, p, true, m->cid_mask);
+    } else {
+        stipple_pixels(s, d, len, bits, color, p, false, 0);
+    }
+}
+
 static bool draw_fill(NewportRex3 *s, const Rex3Mode *m, const Rex3Prim *p)
 {
     QEMU_UNINITIALIZED Rex3Rop fg[16], bg[16];
     Rex3Rows r;
-    bool flat;
+    bool flat, stipple;
     int n;
 
     if (m->shade || m->compare != COMPARE_ALWAYS || !rows_init(s, m, p, &r)) {
@@ -1388,10 +1388,8 @@ static bool draw_fill(NewportRex3 *s, const Rex3Mode *m, const Rex3Prim *p)
     }
 
     if (m->fastclear) {
-        for (n = 0; n < 16; n++) {
-            fg[n].and = 0;
-            fg[n].xor = p->fc_color;
-        }
+        fg[0].and = 0;
+        fg[0].xor = p->fc_color;
     } else {
         make_rops(m, source_color(s, m, 0), fg);
         if (m->enzpattern && m->zpopaque) {
@@ -1399,6 +1397,8 @@ static bool draw_fill(NewportRex3 *s, const Rex3Mode *m, const Rex3Prim *p)
         }
     }
     flat = !m->enzpattern && !m->dither && !m->cidtest;
+    stipple = m->enzpattern && !m->zpopaque && !m->dither && !fg[0].and &&
+              !r.xdec;
 
     for (n = 0; n < r.count; n++) {
         int y = r.y + n * (r.ystep >> FIX);
@@ -1411,13 +1411,22 @@ static bool draw_fill(NewportRex3 *s, const Rex3Mode *m, const Rex3Prim *p)
         if (line < 0 || !row_clip(&r, &row)) {
             continue;
         }
-        d = row_start(s, p, &r, line);
+        d = row_start(p, &r, line);
         if (flat) {
             solid_row(d + row.lo, row.hi - row.lo + 1, m, p, fg[0]);
+            mark_dirty(s, line);
+            continue;
+        }
+        if (stipple) {
+            unsigned bit = (n ? 31 : s->zpat_bit) - (row.lo - row.first);
+
+            stipple_row(s, d + row.lo, row.hi - row.lo + 1,
+                        rol32(s->zpattern, 31 - (bit & 31)), fg[0].xor, m, p);
+            mark_dirty(s, line);
             continue;
         }
         for (x = row.lo; x <= row.hi; x++) {
-            const Rex3Rop *rop = &fg[(y & 3) << 2 | (x & 3)];
+            const Rex3Rop *rop = &fg[rop_index(m, x, y)];
             uint32_t v;
 
             if (!cid_allows(s, m, d - p->plane + x)) {
@@ -1430,7 +1439,7 @@ static bool draw_fill(NewportRex3 *s, const Rex3Mode *m, const Rex3Prim *p)
                     if (!m->zpopaque) {
                         continue;
                     }
-                    rop = &bg[(y & 3) << 2 | (x & 3)];
+                    rop = &bg[rop_index(m, x, y)];
                 }
             }
             v = rop->xor;
@@ -1439,8 +1448,164 @@ static bool draw_fill(NewportRex3 *s, const Rex3Mode *m, const Rex3Prim *p)
             }
             d[x] = (d[x] & ~p->wmask) | (v & p->wmask);
         }
+        mark_dirty(s, line);
     }
     rows_finish(s, m, &r);
+    return true;
+}
+
+/*
+ * A line in one colour. It is drawn as draw_line() does it, with the masks
+ * made into one rectangle, and without a pattern or anything else that has to
+ * be followed from pixel to pixel.
+ */
+static bool draw_solid_line(NewportRex3 *s, const Rex3Mode *m,
+                            const Rex3Prim *p)
+{
+    unsigned oct = octant(s);
+    int x = s->xstart >> FIX;
+    int y = s->ystart >> FIX;
+    int dx = abs((s->xend >> FIX) - x);
+    int dy = abs((s->yend >> FIX) - y);
+    int incr1 = extract32(s->bresoctinc1, 0, 20);
+    int incr2 = sextract32(s->bresrndinc2, 0, 21);
+    int d = sextract32(s->bresd, 0, 27);
+    bool straight_on_zero = !(extract32(s->bresrndinc2, 24, 8) &
+                              BIT(bres_round_bit[oct]));
+    int straight = straight_on_zero ? 1 : 0;    /* straight on if d < this */
+    int first, last, count, i, y0, y1, line_step;
+    int col, col0, cols, line, line0, lines;
+    ptrdiff_t next1, next2;
+    uint32_t *fb;
+    Rex3Rop rop;
+    Rex3Rows r;
+
+    if ((m->adrmode != ADR_I_LINE && m->adrmode != ADR_F_LINE) ||
+        (!m->stoponx && !m->stopony) || m->shade || m->enzpattern ||
+        m->enlspattern || m->colorhost || m->alphahost || m->dither ||
+        m->blend || m->compare != COMPARE_ALWAYS || !p->plane ||
+        !clip_columns(m, p, &r)) {
+        return false;
+    }
+
+    /* the lines of the screen that the masks leave */
+    y0 = m->yflip ? YFLIP_ORIGIN - (NEWPORT_FB_HEIGHT - 1) : COORD_BIAS;
+    y1 = y0 + NEWPORT_FB_HEIGHT - 1;
+    if (m->ensmask & 1) {
+        y0 = MAX(y0, p->smask[0].y0 + p->ywin);
+        y1 = MIN(y1, p->smask[0].y1 + p->ywin);
+    }
+    for (i = 1; i < 5; i++) {
+        if (m->ensmask & BIT(i)) {
+            y0 = MAX(y0, p->smask[i].y0);
+            y1 = MIN(y1, p->smask[i].y1);
+        }
+    }
+
+    if (m->adrmode == ADR_I_LINE) {
+        count = MAX(dx, dy) + 1;
+    } else {
+        count = (oct & OCTANT_XMAJOR ? dx : dy) + 1;
+    }
+    if (m->length32) {
+        count = MIN(count, 32);
+    }
+    first = m->skipfirst ? 1 : 0;
+    last = count - (m->skiplast ? 2 : 1);
+
+    if (m->fastclear) {
+        rop.and = 0;
+        rop.xor = p->fc_color;
+    } else {
+        make_rops(m, source_color(s, m, 0), &rop);
+    }
+
+    /* from here on, columns and lines count from the edge of the masks */
+    line = y + p->ymove + p->ywin;
+    fb = p->plane + x + r.to_phys_x +
+         (m->yflip ? YFLIP_ORIGIN - line : line - COORD_BIAS) *
+         (ptrdiff_t)NEWPORT_FB_STRIDE;
+    line_step = m->yflip ? -NEWPORT_FB_STRIDE : NEWPORT_FB_STRIDE;
+    next1 = bres_steps[oct].x1 + bres_steps[oct].y1 * line_step;
+    next2 = bres_steps[oct].x2 + bres_steps[oct].y2 * line_step;
+    col = col0 = x + r.to_phys_x - r.x_min;
+    cols = r.x_max - r.x_min;
+    line = line0 = line - y0;
+    lines = y1 - y0;
+
+    if (cols < 0 || lines < 0) {
+        last = -1;
+    }
+
+    if (!rop.and && !m->cidtest && last >= 0 &&
+        col - count >= 0 && col + count <= cols &&
+        line - count >= 0 && line + count <= lines) {
+        /* The masks don't cut it, and each pixel is written only once. */
+        uint32_t keep = ~p->wmask, set = rop.xor & p->wmask;
+        uint32_t *start = fb, old = *fb;
+        int diagonal = 0;
+
+        for (i = 1; i < count; i++) {
+            int on = -(d < straight);
+
+            *fb = (*fb & keep) | set;
+            fb += (next1 & on) | (next2 & ~on);
+            d += (incr1 & on) | (incr2 & ~on);
+            diagonal += 1 + on;
+        }
+        if (last == count - 1) {
+            *fb = (*fb & keep) | set;
+        }
+        if (first) {
+            *start = old;
+        }
+        col += (count - 1 - diagonal) * bres_steps[oct].x1 +
+               diagonal * bres_steps[oct].x2;
+        line += (count - 1 - diagonal) * bres_steps[oct].y1 +
+                diagonal * bres_steps[oct].y2;
+        goto drawn;
+    }
+
+    for (i = 0; ; i++) {
+        bool on = d < straight;
+
+        if (i >= first && i <= last &&
+            (unsigned)col <= (unsigned)cols &&
+            (unsigned)line <= (unsigned)lines &&
+            cid_allows(s, m, fb - p->plane)) {
+            uint32_t v = rop.xor;
+
+            if (rop.and) {
+                v ^= amplify(m, (*fb >> p->shift) & p->mask) & rop.and;
+            }
+            *fb = (*fb & ~p->wmask) | (v & p->wmask);
+        }
+        /* The next line may go on from the last pixel, so stay on it. */
+        if (i == count - 1) {
+            break;
+        }
+        col += on ? bres_steps[oct].x1 : bres_steps[oct].x2;
+        line += on ? bres_steps[oct].y1 : bres_steps[oct].y2;
+        fb += on ? next1 : next2;
+        d += on ? incr1 : incr2;
+    }
+
+drawn:
+    if (last >= 0) {
+        int from = MAX(MIN(line0, line), 0);
+        int to = MIN(MAX(line0, line), lines);
+
+        for (i = from; i <= to; i++) {
+            mark_dirty(s, m->yflip ? YFLIP_ORIGIN - (y0 + i)
+                                   : y0 + i - COORD_BIAS);
+        }
+    }
+
+    x += col - col0;
+    y += line - line0;
+    s->xstart = x << FIX;
+    s->ystart = y << FIX;
+    s->bresd = d & 0x7ffffff;
     return true;
 }
 
@@ -1556,15 +1721,16 @@ static bool draw_shaded(NewportRex3 *s, const Rex3Mode *m, const Rex3Prim *p)
                     c[i] = *color[i] + slope[i] * skip;
                     sl[i] = slope[i] * dir;
                 }
-                shade_row(s, row_start(s, p, &r, line), &row, y, c, sl,
+                shade_row(s, row_start(p, &r, line), &row, y, c, sl,
                           bit - skip, -dir, m, p);
+                mark_dirty(s, line);
             }
             for (i = 0; i < 4; i++) {
                 *color[i] += slope[i] * (row.len - 1);
             }
             step_shade(s, m);
         } else {
-            uint32_t *d = visible ? row_start(s, p, &r, line) : NULL;
+            uint32_t *d = visible ? row_start(p, &r, line) : NULL;
 
             for (i = 0; i < row.len; i++) {
                 Rex3Row one;
@@ -1579,6 +1745,9 @@ static bool draw_shaded(NewportRex3 *s, const Rex3Mode *m, const Rex3Prim *p)
                     shade_pixels(s, d, &one, y, c, sl, bit - i, 0, m, p);
                 }
                 step_shade(s, m);
+            }
+            if (visible) {
+                mark_dirty(s, line);
             }
         }
     }
@@ -1636,7 +1805,6 @@ static bool draw_host(NewportRex3 *s, const Rex3Mode *mode, const Rex3Prim *p)
         uint32_t *d = p->plane + line * NEWPORT_FB_STRIDE + column;
 
         if (lo <= hi) {
-            s->dirty[line] = 1;
             if (!m.rgb && !m.cidtest && m.planes == PLANES_RGB &&
                 m.depth == DEPTH_8 && m.hostdepth == HOST_8 && m.rwpacked) {
                 m.rgb = false;
@@ -1649,6 +1817,7 @@ static bool draw_host(NewportRex3 *s, const Rex3Mode *mode, const Rex3Prim *p)
             } else {
                 host_pixels(s, d, v, lo, hi, x, y, &m, p);
             }
+            mark_dirty(s, line);
         }
     }
 
@@ -1758,7 +1927,7 @@ static bool draw_copy(NewportRex3 *s, const Rex3Mode *m, const Rex3Prim *p)
             continue;
         }
         len = row.hi - row.lo + 1;
-        d = row_start(s, p, &r, line) + row.lo;
+        d = row_start(p, &r, line) + row.lo;
         y += p->ywin;
         y = m->yflip ? YFLIP_ORIGIN - y : y - COORD_BIAS;
         src = p->plane + y * NEWPORT_FB_STRIDE + row.lo + p->xwin - COORD_BIAS;
@@ -1774,6 +1943,7 @@ static bool draw_copy(NewportRex3 *s, const Rex3Mode *m, const Rex3Prim *p)
         } else {
             copy_pixels(d, src, len, 1, m, p);
         }
+        mark_dirty(s, line);
     }
     rows_finish(s, m, &r);
     return true;
@@ -1866,6 +2036,9 @@ static bool draw_fast(NewportRex3 *s, const Rex3Mode *m, const Rex3Prim *p)
 {
     switch (m->opcode) {
     case OP_DRAW:
+        if (m->adrmode > ADR_BLOCK) {
+            return draw_solid_line(s, m, p);
+        }
         return draw_fill(s, m, p) || draw_shaded(s, m, p) || draw_host(s, m, p);
     case OP_SCR2SCR:
         return draw_copy(s, m, p);
@@ -1874,9 +2047,22 @@ static bool draw_fast(NewportRex3 *s, const Rex3Mode *m, const Rex3Prim *p)
     }
 }
 
+static const Rex3Mode *current_mode(NewportRex3 *s)
+{
+    if (!s->mode_valid || s->mode_key[0] != s->drawmode0 ||
+        s->mode_key[1] != s->drawmode1 || s->mode_key[2] != s->clipmode) {
+        decode_mode(s, &s->mode);
+        s->mode_key[0] = s->drawmode0;
+        s->mode_key[1] = s->drawmode1;
+        s->mode_key[2] = s->clipmode;
+        s->mode_valid = true;
+    }
+    return &s->mode;
+}
+
 static void execute_go(NewportRex3 *s)
 {
-    Rex3Mode m;
+    const Rex3Mode *m;
     Rex3Prim p;
 
     if (s->drawmode0 & DM0_DOSETUP) {
@@ -1896,10 +2082,10 @@ static void execute_go(NewportRex3 *s)
         }
     }
 
-    decode_mode(s, &m);
-    prepare(s, &m, &p);
-    if (s->generic_only || !draw_fast(s, &m, &p)) {
-        draw_generic(s, &m, &p);
+    m = current_mode(s);
+    prepare(s, m, &p);
+    if (s->generic_only || !draw_fast(s, m, &p)) {
+        draw_generic(s, m, &p);
     }
     s->host_used = 0;
 }

@@ -9,6 +9,11 @@
  * Drawing is done when a register write returns: STATUS always says idle,
  * with an empty FIFO.
  *
+ * A guest writes the drawing registers millions of times each second, so
+ * the CPU thread does it without the BQL and from the middle of a translation
+ * block (memory_region_enable_io_in_tb). The raster engine has a lock of its
+ * own. The rest of the device is under the BQL, which is taken first.
+ *
  * Ported from IRIS (https://github.com/techomancer/iris),
  * Copyright (c) 2026, Dominik Behr
  *
@@ -48,7 +53,9 @@
 #include "qemu/error-report.h"
 #include "qemu/host-utils.h"
 #include "qemu/log.h"
+#include "qemu/main-loop.h"
 #include "qemu/module.h"
+#include "qemu/thread.h"
 #include "qemu/timer.h"
 #include "qemu/units.h"
 #include "hw/core/irq.h"
@@ -80,6 +87,7 @@ struct SGINewportState {
     qemu_irq retrace_irq;
     qemu_irq fifo_irq;
 
+    QemuSpin rex3_lock;             /* the registers of rex3 and ref */
     NewportRex3 rex3;
     NewportDisplay disp;
     uint32_t config;
@@ -144,6 +152,7 @@ static void newport_check_go(SGINewportState *s, uint32_t reg)
 
 static void newport_go(SGINewportState *s, uint32_t reg)
 {
+    qemu_spin_lock(&s->rex3_lock);
     trace_sgi_newport_go(reg, s->rex3.drawmode0, s->rex3.drawmode1,
                          s->rex3.xstart >> 11, s->rex3.ystart >> 11,
                          s->rex3.xend >> 11, s->rex3.yend >> 11);
@@ -152,12 +161,14 @@ static void newport_go(SGINewportState *s, uint32_t reg)
     } else {
         newport_rex3_go(&s->rex3, reg);
     }
+    qemu_spin_unlock(&s->rex3_lock);
 }
 
 /* ---- Registers -------------------------------------------------------- */
 
 static uint32_t newport_dcb_access(SGINewportState *s, bool write, uint32_t val)
 {
+    BQL_LOCK_GUARD();
     uint32_t mode = s->disp.dcbmode;
     bool busy;
 
@@ -169,28 +180,44 @@ static uint32_t newport_dcb_access(SGINewportState *s, bool write, uint32_t val)
         trace_sgi_newport_dcb_read(mode, val);
     }
     if (busy) {
-        s->backbusy_until = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + BACKBUSY_NS;
+        qatomic_set(&s->backbusy_until,
+                    qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + BACKBUSY_NS);
     }
     return val;
+}
+
+static void newport_dcb_reset_access(SGINewportState *s)
+{
+    BQL_LOCK_GUARD();
+
+    newport_dcb_reset(&s->disp);
+    qatomic_set(&s->backbusy_until, 0);
 }
 
 static uint32_t newport_read_status(SGINewportState *s, bool clear)
 {
-    uint32_t val = s->status | STATUS_VERSION;
+    uint32_t val = qatomic_read(&s->status);
+    int64_t busy = qatomic_read(&s->backbusy_until);
 
     if (clear) {
-        if (qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) < s->backbusy_until) {
+        if (val & (STATUS_VRINT | STATUS_GFIFO_INT)) {
+            BQL_LOCK_GUARD();
+            val = s->status;
+            qatomic_set(&s->status, val & ~(STATUS_VRINT | STATUS_GFIFO_INT));
+            qemu_irq_lower(s->retrace_irq);
+            qemu_irq_lower(s->fifo_irq);
+        }
+        if (busy && qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) < busy) {
             val |= STATUS_BACKBUSY;
         }
-        s->status &= ~(STATUS_VRINT | STATUS_GFIFO_INT);
-        qemu_irq_lower(s->retrace_irq);
-        qemu_irq_lower(s->fifo_irq);
     }
-    return val;
+    return val | STATUS_VERSION;
 }
 
 static uint32_t newport_read32(SGINewportState *s, uint32_t reg)
 {
+    uint32_t val;
+
     switch (reg) {
     case REX3_CONFIG:
         return s->config & 0x1fffff;
@@ -204,7 +231,10 @@ static uint32_t newport_read32(SGINewportState *s, uint32_t reg)
     case REX3_DCBDATA1:
         return newport_dcb_access(s, false, 0);
     default:
-        return newport_rex3_read(&s->rex3, reg);
+        qemu_spin_lock(&s->rex3_lock);
+        val = newport_rex3_read(&s->rex3, reg);
+        qemu_spin_unlock(&s->rex3_lock);
+        return val;
     }
 }
 
@@ -225,14 +255,15 @@ static void newport_write32(SGINewportState *s, uint32_t reg, uint32_t val)
         newport_dcb_access(s, true, val);
         break;
     case REX3_DCBRESET:
-        newport_dcb_reset(&s->disp);
-        s->backbusy_until = 0;
+        newport_dcb_reset_access(s);
         break;
     default:
+        qemu_spin_lock(&s->rex3_lock);
         newport_rex3_write(&s->rex3, reg, val);
         if (unlikely(s->check)) {
             newport_rex3_write(&s->ref, reg, val);
         }
+        qemu_spin_unlock(&s->rex3_lock);
         break;
     }
 }
@@ -266,7 +297,9 @@ static MemTxResult newport_mmio_read(void *opaque, hwaddr addr, uint64_t *data,
     if (size == 4) {
         val = newport_read32(s, reg);
     } else if (reg == REX3_HOSTRW0) {
+        qemu_spin_lock(&s->rex3_lock);
         val = s->rex3.hostrw;
+        qemu_spin_unlock(&s->rex3_lock);
     } else {
         val = (uint64_t)newport_read32(s, reg) << 32;
         val |= newport_read32(s, reg + 4);
@@ -302,10 +335,12 @@ static MemTxResult newport_mmio_write(void *opaque, hwaddr addr, uint64_t val,
     if (size == 4) {
         newport_write32(s, reg, val);
     } else if (reg == REX3_HOSTRW0) {
+        qemu_spin_lock(&s->rex3_lock);
         newport_rex3_write_hostrw64(&s->rex3, val);
         if (unlikely(s->check)) {
             newport_rex3_write_hostrw64(&s->ref, val);
         }
+        qemu_spin_unlock(&s->rex3_lock);
     } else {
         newport_write32(s, reg, val >> 32);
         reg += 4;
@@ -367,7 +402,7 @@ static void newport_retrace(void *opaque)
         newport_update_rate(s);
     }
     newport_display_retrace(&s->disp);
-    s->status |= STATUS_VRINT;
+    qatomic_set(&s->status, s->status | STATUS_VRINT);
     qemu_irq_raise(s->retrace_irq);
 
     /* If this is late, don't make up for it with a short frame. */
@@ -387,7 +422,8 @@ static bool newport_gfx_update(void *opaque)
     DisplaySurface *surface = qemu_console_surface(s->con);
     int y, first = -1;
 
-    newport_display_update(d, s->rex3.topscan, s->dirty, s->lines);
+    newport_display_update(d, qatomic_read(&s->rex3.topscan), s->dirty,
+                           s->lines);
     if (surface_width(surface) != d->width ||
         surface_height(surface) != d->height) {
         trace_sgi_newport_size(d->width, d->height, d->cursor_x_adjust);
@@ -531,6 +567,8 @@ static void newport_init(Object *obj)
 
     memory_region_init_io(&s->mmio, obj, &newport_mmio_ops, s, "sgi-newport",
                           NEWPORT_SLOT_SIZE);
+    memory_region_enable_io_in_tb(&s->mmio);
+    qemu_spin_init(&s->rex3_lock);
     sysbus_init_mmio(sbd, &s->mmio);
     sysbus_init_irq(sbd, &s->retrace_irq);
     sysbus_init_irq(sbd, &s->fifo_irq);

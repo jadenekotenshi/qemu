@@ -99,6 +99,53 @@
 #define STATUS_VRINT        BIT(5)
 #define STATUS_GFIFO_INT    BIT(19)
 
+/* DRAWMODE0, DRAWMODE1 and CLIPMODE, without the bits that don't matter */
+typedef struct Rex3Mode {
+    uint8_t opcode;
+    uint8_t adrmode;
+    bool colorhost;
+    bool alphahost;
+    bool stoponx;
+    bool stopony;
+    bool skipfirst;
+    bool skiplast;
+    bool enzpattern;
+    bool enlspattern;
+    bool lsadvlast;
+    bool length32;
+    bool zpopaque;
+    bool lsopaque;
+    bool shade;
+    bool lronly;
+    bool xyoffset;
+    bool ciclamp;
+    bool endptfilter;
+    bool ystride;
+
+    uint8_t planes;
+    uint8_t depth;
+    bool dblsrc;
+    bool yflip;
+    bool rwpacked;
+    uint8_t hostdepth;
+    bool rwdouble;
+    bool swapendian;
+    uint8_t compare;
+    bool rgb;
+    bool dither;
+    bool fastclear;
+    bool blend;
+    uint8_t sfactor;
+    uint8_t dfactor;
+    bool backblend;
+    bool blendalpha;
+    uint8_t logicop;
+
+    uint8_t ensmask;
+    bool cidtest;
+    uint8_t cid_mask;
+} Rex3Mode;
+
 /*
  * The raster engine. Coordinates are 21.11 fixed point, colours are kept
  * as the registers hold them. All fields up to the frame buffers are plain
@@ -169,6 +216,11 @@ typedef struct NewportRex3 {
     uint32_t *aux;
     uint8_t *dirty;             /* one byte for each line */
     bool generic_only;          /* don't take the fast paths */
+
+    /* DRAWMODE0, DRAWMODE1 and CLIPMODE decoded, and what they were then */
+    Rex3Mode mode;
+    uint32_t mode_key[3];
+    bool mode_valid;
 } NewportRex3;
 
 #define NEWPORT_REX3_REGS_SIZE  offsetof(NewportRex3, rgb)

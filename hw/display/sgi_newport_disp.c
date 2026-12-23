@@ -951,9 +951,14 @@ void newport_display_update(NewportDisplay *d, uint32_t topscan,
         d->all_changed = false;
     }
     for (i = 0; i < NEWPORT_FB_HEIGHT; i++) {
-        lines[i] |= fb_dirty[(topscan + 1 + i) % NEWPORT_FB_HEIGHT];
+        uint8_t *dirty = &fb_dirty[(topscan + 1 + i) % NEWPORT_FB_HEIGHT];
+
+        /* The guest may be drawing: clear it before the pixels are read. */
+        if (qatomic_read(dirty)) {
+            qatomic_xchg(dirty, 0);
+            lines[i] = 1;
+        }
     }
-    memset(fb_dirty, 0, NEWPORT_FB_HEIGHT);
 }
 
 /* How to show the pixels of one display ID, from its XMAP9 mode word */
