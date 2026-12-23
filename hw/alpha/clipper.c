@@ -10,6 +10,7 @@
 #include "qemu/log.h"
 #include "qemu/units.h"
 #include "qapi/error.h"
+#include "qapi/visitor.h"
 #include "exec/target_page.h"
 #include "net/net.h"
 #include "hw/alpha/tsunami.h"
@@ -55,6 +56,11 @@ struct ES40MachineState {
     /*< public >*/
     int pchip_count;
     bool srm_loaded;
+    uint32_t cpu_mhz;
+    int32_t rtc_base_year;
+    bool osf_idle;
+    MC146818RtcState *rtc;
+    Notifier machine_done;
 };
 
 static void create_pflash_am29f016(TigBus *tb, const char *name)
@@ -176,6 +182,30 @@ static void es40_cpu_reset(void *opaque)
     cpu_set_pc(cs, SRM_LOAD_ADDRESS | R_PC_PAL_MODE_MASK);
 }
 
+static int es40_find_vga(Object *obj, void *opaque)
+{
+    PCIDevice *dev = (PCIDevice *)object_dynamic_cast(obj, TYPE_PCI_DEVICE);
+
+    return dev && pci_get_word(dev->config + PCI_CLASS_DEVICE) ==
+                  PCI_CLASS_DISPLAY_VGA;
+}
+
+/*
+ * The SRM console reads TOY RAM byte 0x17 to choose between the graphics
+ * and the serial console. A card given with -device counts as well, and
+ * those are only made after the machine's init function.
+ */
+static void es40_machine_done(Notifier *n, void *data)
+{
+    ES40MachineState *ms = container_of(n, ES40MachineState, machine_done);
+
+    if (MACHINE(ms)->enable_graphics &&
+        object_child_foreach_recursive(object_get_root(), es40_find_vga,
+                                       NULL)) {
+        mc146818rtc_set_cmos_data(ms->rtc, 0x17, 0x01);
+    }
+}
+
 static void es40_machine_init(MachineState *machine)
 {
     ES40MachineState *ms = ES40_MACHINE(machine);
@@ -201,12 +231,13 @@ static void es40_machine_init(MachineState *machine)
      * reset, so we must always register a handler to do so.
      */
     cpu_refclk = clock_new(OBJECT(machine), "system-refclk");
-    clock_set_hz(cpu_refclk, 500000000);
+    clock_set_hz(cpu_refclk, ms->cpu_mhz * 1000000ull);
 
     for (n = 0; n < machine->smp.cpus; n++) {
         AlphaCPU *cpu = ALPHA_CPU(object_new(machine->cpu_type));
         qdev_prop_set_bit(DEVICE(cpu), "start-powered-off", n != 0);
         qdev_connect_clock_in(DEVICE(cpu), "cpu-refclk", cpu_refclk);
+        cpu->osf_idle = ms->osf_idle;
         qdev_realize_and_unref(DEVICE(cpu), NULL, &error_fatal);
         qemu_register_reset(es40_cpu_reset, cpu);
         cpus[n] = cpu;
@@ -248,6 +279,7 @@ static void es40_machine_init(MachineState *machine)
     /* Chipset setup. */
     pci_bus = tsunami_get_pci_bus(tsunami, 0);
     m1543c = DEVICE(pci_new(PCI_DEVFN(7, 0), TYPE_M1543_PCI_DEVICE));
+    qdev_prop_set_int32(m1543c, "rtc-base-year", ms->rtc_base_year);
     pci_realize_and_unref(PCI_DEVICE(m1543c), pci_bus, &error_fatal);
     qdev_connect_gpio_out_named(m1543c, "intr", 0,
                 qdev_get_gpio_in_named(tsunami, "external", 0));
@@ -260,9 +292,9 @@ static void es40_machine_init(MachineState *machine)
     qdev_connect_gpio_out(rtc, 1,
                 qdev_get_gpio_in_named(tsunami, "timer", 0));
     mc146818rtc_set_cmos_data(MC146818_RTC(rtc), 0x21, 0xde);
-    if (machine->enable_graphics && vga_interface_type != VGA_NONE) {
-        mc146818rtc_set_cmos_data(MC146818_RTC(rtc), 0x17, 0x01);
-    }
+    ms->rtc = MC146818_RTC(rtc);
+    ms->machine_done.notify = es40_machine_done;
+    qemu_add_machine_init_done_notifier(&ms->machine_done);
 
     /* TIG bus setup. */
     tig_bus = tsunami_get_tig_bus(tsunami);
@@ -303,6 +335,58 @@ static void es40_machine_init(MachineState *machine)
     }
 }
 
+static void es40_get_cpu_mhz(Object *obj, Visitor *v, const char *name,
+                             void *opaque, Error **errp)
+{
+    visit_type_uint32(v, name, &ES40_MACHINE(obj)->cpu_mhz, errp);
+}
+
+static void es40_set_cpu_mhz(Object *obj, Visitor *v, const char *name,
+                             void *opaque, Error **errp)
+{
+    uint32_t mhz;
+
+    if (!visit_type_uint32(v, name, &mhz, errp)) {
+        return;
+    }
+    if (mhz < 100 || mhz > 2000) {
+        error_setg(errp, "cpu-mhz must be from 100 to 2000");
+        return;
+    }
+    ES40_MACHINE(obj)->cpu_mhz = mhz;
+}
+
+static void es40_get_rtc_base_year(Object *obj, Visitor *v, const char *name,
+                                   void *opaque, Error **errp)
+{
+    visit_type_int32(v, name, &ES40_MACHINE(obj)->rtc_base_year, errp);
+}
+
+static void es40_set_rtc_base_year(Object *obj, Visitor *v, const char *name,
+                                   void *opaque, Error **errp)
+{
+    int32_t year;
+
+    if (!visit_type_int32(v, name, &year, errp)) {
+        return;
+    }
+    if (year < 1900 || year > 2000) {
+        error_setg(errp, "rtc-base-year must be from 1900 to 2000");
+        return;
+    }
+    ES40_MACHINE(obj)->rtc_base_year = year;
+}
+
+static bool es40_get_osf_idle(Object *obj, Error **errp)
+{
+    return ES40_MACHINE(obj)->osf_idle;
+}
+
+static void es40_set_osf_idle(Object *obj, bool value, Error **errp)
+{
+    ES40_MACHINE(obj)->osf_idle = value;
+}
+
 static void es40_class_init(ObjectClass *oc, const void *data)
 {
     static const char * const valid_cpu_types[] = {
@@ -317,6 +401,10 @@ static void es40_class_init(ObjectClass *oc, const void *data)
         { "isa-fdc", "strict-pio", "on" },
         { "mc146818rtc", "pf-without-pie", "on" },
         { "i8042", "selftest-reply-first", "on" },
+        { "m1543-ide", "float-high", "on" },
+        { "lsi53c810", "pci-revision", "1" },
+        { "lsi53c810", "std-resumes", "on" },
+        { "lsi53c810", "istat-con", "on" },
     };
     MachineClass *mc = MACHINE_CLASS(oc);
 
@@ -328,7 +416,7 @@ static void es40_class_init(ObjectClass *oc, const void *data)
     mc->default_cpu_type = ALPHA_CPU_TYPE_NAME("ev67");
     mc->default_ram_id = "es40.ram";
     mc->default_ram_size = 1 * GiB;
-    mc->default_nic = "tulip"; /* Should really be "i82559a". */
+    mc->default_nic = "tulip-de500"; /* Should really be "i82559a". */
     mc->is_default = true;
     mc->max_cpus = ES40_MAX_CPUS;
     mc->valid_cpu_types = valid_cpu_types;
@@ -336,6 +424,30 @@ static void es40_class_init(ObjectClass *oc, const void *data)
     mc->no_parallel = !module_object_class_by_name(TYPE_ISA_PARALLEL);
 
     machine_add_audiodev_property(mc);
+
+    object_class_property_add(oc, "cpu-mhz", "uint32", &uint32_type_info,
+                              es40_get_cpu_mhz, es40_set_cpu_mhz, NULL, NULL);
+    object_class_property_set_description(oc, "cpu-mhz",
+        "The CPU clock that the guest sees, in MHz (default: 500)");
+    object_class_property_add(oc, "rtc-base-year", "int32", &int32_type_info,
+                              es40_get_rtc_base_year, es40_set_rtc_base_year,
+                              NULL, NULL);
+    object_class_property_set_description(oc, "rtc-base-year",
+        "The year that the clock chip counts from: 1952 for Tru64 UNIX, "
+        "1980 for Windows NT, 2000 for a plain two-digit year (default)");
+    object_class_property_add_bool(oc, "osf-idle", es40_get_osf_idle,
+                                   es40_set_osf_idle);
+    object_class_property_set_description(oc, "osf-idle",
+        "Halt the CPU in the idle loop of Tru64 UNIX (default: on)");
+}
+
+static void es40_instance_init(Object *obj)
+{
+    ES40MachineState *ms = ES40_MACHINE(obj);
+
+    ms->cpu_mhz = 500;
+    ms->rtc_base_year = 2000;
+    ms->osf_idle = true;
 }
 
 static const TypeInfo es40_machine_info = {
@@ -343,6 +455,7 @@ static const TypeInfo es40_machine_info = {
     .parent        = TYPE_MACHINE,
     .class_init    = es40_class_init,
     .instance_size = sizeof(ES40MachineState),
+    .instance_init = es40_instance_init,
 };
 
 static void es40_register_types(void)
