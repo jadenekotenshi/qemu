@@ -802,6 +802,18 @@ static uint32_t i82596_next_rbd(I82596State *s)
     return rbd;
 }
 
+/*
+ * The next RFD is the last one of the driver, which has not handed back the
+ * ones before it yet.  The chip would fill it and stop, but at 10 Mbit/s a
+ * driver has time to move EL on; NeXTSTEP takes the stop for a failure and
+ * resets the chip.  An RFD the driver started the RU on is meant to be filled.
+ */
+static bool i82596_rfd_is_last(I82596State *s)
+{
+    return !s->rx_take_el && s->rfd_p != s->current_rx_desc &&
+           (get_uint16(s, s->rfd_p + 2) & CMD_EOL);
+}
+
 /* The next RFD (and, unless the RFD holds a whole frame, an RBD) is free. */
 static bool i82596_rx_ring_free(I82596State *s)
 {
@@ -815,6 +827,9 @@ static bool i82596_rx_ring_free(I82596State *s)
      * i82596_hold_rfd(): the RU holds this RFD for the next frame.
      */
     if (get_uint16(s, s->rfd_p) & STAT_C) {
+        return false;
+    }
+    if (!I596_LOOPBACK && i82596_rfd_is_last(s)) {
         return false;
     }
     if (!(get_uint16(s, s->rfd_p + 2) & CMD_FLEX) ||
@@ -853,8 +868,8 @@ static void i82596_rx_retry(void *opaque)
 
     /*
      * The driver has not handed a buffer back within 20 ms: behave like the
-     * chip.  Fill the last (EL) RBD if that is all that is left, otherwise
-     * report RU out of resources so the driver can rebuild its ring.
+     * chip.  Fill the last (EL) RFD or RBD if that is all that is left,
+     * otherwise report RU out of resources so the driver can rebuild its ring.
      */
     if (s->rx_hold_start && s->rx_status == RX_READY &&
         !i82596_rx_buffers_free(s) &&
@@ -1365,6 +1380,7 @@ rx_complete:
         }
     }
     if (rfd.command & (CMD_SUSP | CMD_EOL)) {
+        s->rx_take_el = false;
         i82596_update_rx_state(s, RX_SUSPENDED);
     } else if (rbds_exhausted) {
         i82596_update_rx_state(s, RX_NO_RESOURCES);
@@ -1422,6 +1438,7 @@ ssize_t i82596_receive_iov(NetClientState *nc, const struct iovec *iov,
                             int iovcnt)
 {
     size_t sz = 0;
+    ssize_t ret;
     uint8_t *buf;
     int i;
     for (i = 0; i < iovcnt; i++) {
@@ -1444,9 +1461,10 @@ ssize_t i82596_receive_iov(NetClientState *nc, const struct iovec *iov,
         memcpy(buf + offset, iov[i].iov_base, iov[i].iov_len);
         offset += iov[i].iov_len;
     }
-    i82596_receive(nc, buf, sz);
+    /* 0 keeps the frame in the net queue, which does not ask first there */
+    ret = i82596_receive(nc, buf, sz);
     g_free(buf);
-    return sz;
+    return ret;
 }
 
 static void set_individual_address(I82596State *s, uint32_t addr)
@@ -1624,14 +1642,6 @@ static void i82596_init_dump_area(I82596State *s, uint8_t *buffer)
 {
     memset(buffer, 0, DUMP_BUF_SZ);
 
-    printf("This is the dump area function for i82596 QEMU side\n"
-            "If you are seeing this message, please contact:\n"
-            "Soumyajyotii Sarkar <soumyajyotisarkar23@gmail.com>\n"
-            "With the process in which you encountered this issue:\n"
-            "This still needs developement so,\n"
-            "I will be more than delighted to help you out!\n"
-        );
-
     write_uint16(buffer, 0x00, (s->config[5] << 8) | s->config[4]);
     write_uint16(buffer, 0x02, (s->config[3] << 8) | s->config[2]);
     write_uint16(buffer, 0x04, (s->config[9] << 8) | s->config[8]);
@@ -1719,6 +1729,7 @@ static void i82596_command_dump(I82596State *s, uint32_t cmd_addr)
     uint16_t status;
 
     dump_addr = get_addr(s, cmd_addr + 8);
+    trace_i82596_dump(dump_addr);
 
     i82596_init_dump_area(s, dump_buffer);
     address_space_write(s->dma_as, dump_addr,

@@ -218,6 +218,7 @@ qtests_hppa = \
   (config_all_accel.has_key('CONFIG_TCG') and \
    config_all_devices.has_key('CONFIG_GENERIC_LOADER') ? ['hppa-fpu-test'] : []) + \
   qtests_filter + \
+  (config_all_devices.has_key('CONFIG_LASI_82596') ? ['hppa-i82596-test'] : []) + \
   (config_all_devices.has_key('CONFIG_VGA') ? ['display-vga-test'] : [])
 
 qtests_loongarch64 = qtests_filter + \

@@ -1375,6 +1375,7 @@ F: include/hw/pci-host/dino.h
 F: pc-bios/hppa-firmware.img
 F: roms/seabios-hppa/
 F: tests/functional/hppa/
+F: tests/qtest/hppa-i82596-test.c
 F: hw/isa/pc87560.c
 F: hw/ide/pc87560-ide.c
 F: hw/usb/pc87560-ohci.c
