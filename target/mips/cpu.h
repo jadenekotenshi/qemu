@@ -1291,6 +1291,8 @@ struct ArchCPU {
     vaddr nt_idle_dpc;
     int64_t nt_idle_since;
     int64_t nt_idle_last;
+    /* The same for the IRIX idle loop */
+    bool irix_idle;
 
 #if !defined(CONFIG_USER_ONLY)
     /*

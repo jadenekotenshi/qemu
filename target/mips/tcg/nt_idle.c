@@ -1,5 +1,5 @@
 /*
- * MIPS: halt the vCPU in the Windows NT idle loop
+ * MIPS: halt the vCPU in the Windows NT and IRIX idle loops
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -19,6 +19,11 @@
  * With more CPUs, NT gives an idle CPU a thread by writing its next thread,
  * and may queue a DPC for it, without an interrupt. So the other vCPUs
  * watch these two words of an idle vCPU and wake it after a write.
+ *
+ * IRIX 5.3 calls a routine in its idle loop that executes WAIT, but only on
+ * the R4600: the R4400 has no such instruction. The translator finds the
+ * routine by its test of PRId (gen_irix_idle()) and calls
+ * helper_irix_idle(), which halts the vCPU whatever its type.
  */
 
 #include "qemu/osdep.h"
@@ -26,6 +31,7 @@
 #include "qemu/timer.h"
 #include "cpu.h"
 #include "internal.h"
+#include "accel/tcg/cpu-ldst.h"
 #include "exec/breakpoint.h"
 #include "exec/helper-proto.h"
 #include "exec/icount.h"
@@ -151,40 +157,14 @@ static bool nt_idle_watched(CPUState *cs, vaddr next, vaddr dpc)
     return qatomic_load_acquire(&cpu->nt_idle_watched) == others;
 }
 
-/*
- * Interrupts are on in the idle loop. If there is no work, halt
- * until the next interrupt or watched write: no interrupt pending, the DPC
- * list head at s3 points to itself and the processor block at prcb has no
- * next thread at offset next. The vCPU resumes at resume and the loop
- * looks for work again.
- */
-static void nt_idle_halt(CPUMIPSState *env, target_ulong resume,
-                         target_ulong prcb, int32_t next)
+/* Halt until the next interrupt, unless one is likely to come soon */
+static void nt_idle_sleep(CPUMIPSState *env, target_ulong resume)
 {
     MIPSCPU *cpu = env_archcpu(env);
     CPUState *cs = env_cpu(env);
-    target_ulong dpc = env->active_tc.gpr[19];
     int64_t now, deadline;
-    uint32_t val;
 
-    /* A watched write from here on wakes this vCPU again */
-    qatomic_xchg(&cpu->nt_idle_wake, false);
-
-    if (!cpu->nt_idle || !cpu_mips_hw_interrupts_enabled(env) ||
-        cpu_mips_hw_interrupts_pending(env)) {
-        return;
-    }
-    if (!nt_idle_watched(cs, prcb + next, dpc)) {
-        return;
-    }
-    if (!nt_idle_read(env, dpc, &val) || val != (uint32_t)dpc) {
-        return;
-    }
-    if (!nt_idle_read(env, prcb + next, &val) || val) {
-        return;
-    }
-
-    /* The mtc0 ends its TB, so it may read the clock with -icount */
+    /* The caller's instruction ends its TB, so this may read the clock */
     now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     if (now - cpu->nt_idle_last > NT_IDLE_GAP_NS) {
         cpu->nt_idle_since = now;
@@ -205,6 +185,41 @@ static void nt_idle_halt(CPUMIPSState *env, target_ulong resume,
     env->active_tc.PC = resume;
     cs->halted = 1;
     do_raise_exception(env, EXCP_HLT, 0);
+}
+
+/*
+ * Interrupts are on in the idle loop. If there is no work, halt
+ * until the next interrupt or watched write: no interrupt pending, the DPC
+ * list head at s3 points to itself and the processor block at prcb has no
+ * next thread at offset next. The vCPU resumes at resume and the loop
+ * looks for work again.
+ */
+static void nt_idle_halt(CPUMIPSState *env, target_ulong resume,
+                         target_ulong prcb, int32_t next)
+{
+    MIPSCPU *cpu = env_archcpu(env);
+    CPUState *cs = env_cpu(env);
+    target_ulong dpc = env->active_tc.gpr[19];
+    uint32_t val;
+
+    /* A watched write from here on wakes this vCPU again */
+    qatomic_xchg(&cpu->nt_idle_wake, false);
+
+    if (!cpu->nt_idle || !cpu_mips_hw_interrupts_enabled(env) ||
+        cpu_mips_hw_interrupts_pending(env)) {
+        return;
+    }
+    if (!nt_idle_watched(cs, prcb + next, dpc)) {
+        return;
+    }
+    if (!nt_idle_read(env, dpc, &val) || val != (uint32_t)dpc) {
+        return;
+    }
+    if (!nt_idle_read(env, prcb + next, &val) || val) {
+        return;
+    }
+
+    nt_idle_sleep(env, resume);
 }
 
 void HELPER(nt_idle)(CPUMIPSState *env, target_ulong resume, int32_t next)
@@ -238,4 +253,27 @@ void HELPER(nt31_idle)(CPUMIPSState *env, target_ulong resume, int32_t next)
         return;
     }
     nt_idle_halt(env, resume, env->active_tc.gpr[18], next);
+}
+
+/*
+ * In the routine that the IRIX idle loop calls to wait, with the address of
+ * its "nothing to run" flag in a0. An interrupt handler clears the flag when
+ * it makes a thread runnable. The routine is also there early in the boot
+ * with all interrupts masked, when nothing could wake the vCPU.
+ */
+void HELPER(irix_idle)(CPUMIPSState *env, target_ulong resume)
+{
+    int mmu_idx = mips_data_mmu_index(env, env->hflags);
+
+    if (!cpu_mips_hw_interrupts_enabled(env) ||
+        !(env->CP0_Status & (0xfc << CP0St_IM)) ||
+        cpu_mips_hw_interrupts_pending(env)) {
+        return;
+    }
+    if (!cpu_ldl_mmu(env, env->active_tc.gpr[4],
+                     make_memop_idx(MO_UL | mo_endian_env(env), mmu_idx),
+                     GETPC())) {
+        return;
+    }
+    nt_idle_sleep(env, resume);
 }
