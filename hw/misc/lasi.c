@@ -62,14 +62,16 @@ static MemTxResult lasi_chip_read_with_attrs(void *opaque, hwaddr addr,
     switch (addr) {
     case LASI_IRR:
         /*
-         * The interrupt request register reports the interrupts that are both
-         * pending and unmasked, derived live from IPR and IMR rather than
-         * latched, so masking or deasserting a source removes it immediately.
-         * The parisc core I/O interrupt dispatcher reads IRR; a latched bit
-         * that never cleared would be redelivered forever as a phantom
-         * "unexpected" interrupt.
+         * The interrupt request register reports the interrupts that were
+         * requested since the last read and are still pending and unmasked.
+         * Reading it clears the requests it returned: the dispatcher of
+         * NeXTSTEP 3.3 reads IRR until it is 0, while the driver that will
+         * drop the interrupt line runs later, in a thread. Masking or
+         * deasserting a source removes it at once, so no stale bit is
+         * redelivered as a phantom "unexpected" interrupt.
          */
-        val = s->ipr & s->imr;
+        val = s->irr & s->ipr & s->imr;
+        s->irr &= ~val;
         break;
     case LASI_IMR:
         val = s->imr;
@@ -222,10 +224,22 @@ static const MemoryRegionOps lasi_chip_ops = {
     },
 };
 
+static int lasi_post_load(void *opaque, int version_id)
+{
+    LasiState *s = opaque;
+
+    if (version_id < 3) {
+        /* IRR was not latched: every pending interrupt was in it */
+        s->irr = s->ipr;
+    }
+    return 0;
+}
+
 static const VMStateDescription vmstate_lasi = {
     .name = "Lasi",
-    .version_id = 2,
+    .version_id = 3,
     .minimum_version_id = 1,
+    .post_load = lasi_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32(irr, LasiState),
         VMSTATE_UINT32(imr, LasiState),
@@ -247,6 +261,7 @@ static void lasi_set_irq(void *opaque, int irq, int level)
 
     if (level) {
         s->ipr |= bit;
+        s->irr |= bit;
         if ((bit & s->imr) && (s->icr & ICR_BUS_ERROR_BIT) == 0) {
             uint32_t iar = s->iar;
             stl_be_phys(&address_space_memory, iar & -32, iar & 31);
