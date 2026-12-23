@@ -4,7 +4,7 @@
 cd `dirname $0` || exit 1
 rm -rf out *.o; mkdir out out/tests || exit 1
 bad=
-for f in *.c hostcall_trap32.s; do
+for f in *.c *.s; do
 	# glcore_stub.c is for IRIX 6.5
 	[ $f = glcore_stub.c ] && continue
 	echo $f
@@ -19,14 +19,16 @@ $so -Wl,-soname,libGL.so -Wl,-init,hgl_lib_init -o out/libGL.so \
 	hostcall_trap32.o -lXext -lX11 -lm || exit 1
 $so -Wl,-soname,libgl.so -o out/libgl.so \
 	irisgl_rt.o irisgl_draw.o irisgl_pixels.o irisgl_font.o irisgl_extra.o \
-	irisgl_wake.o irisgl_nurbs.o irisgl_pup.o irisgl_stubs.o \
+	irisgl_wake.o irisgl_show.o irisgl_wait.o irisgl_nurbs.o irisgl_pup.o irisgl_stubs.o \
 	out/libGL.so -lGLU -lXext -lX11 -lm || exit 1
 cc -o out/hostgl hostgl.o hostcall_trap32.o || exit 1
 cc -o out/tests/hctest hctest.o hostcall_trap32.o || exit 1
 for p in glcheck glbench gltest gloverlay; do
 	cc -o out/tests/$p $p.o out/libGL.so -lX11 -lm || exit 1
 done
-cc -o out/tests/irisgltest irisgltest.o out/libgl.so out/libGL.so -lX11 -lm || exit 1
+for p in irisgltest irisglcmp; do
+	cc -o out/tests/$p $p.o out/libgl.so out/libGL.so -lX11 -lm || exit 1
+done
 cp hostgl.sh sgigl.sh sgi.list install.sh LICENSE out
 rm -f cc.err
 echo "built: out"

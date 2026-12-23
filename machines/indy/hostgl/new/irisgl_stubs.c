@@ -11,19 +11,9 @@ long  blkqread(short* a0, short a1)
 	return 0;
 }
 
-void callfunc(__PFV_ a0, long a1, ...)
-{
-	hgl_irisgl_missing("callfunc");
-}
-
 void  clearhitcode(void)
 {
 	hgl_irisgl_missing("clearhitcode");
-}
-
-void  compactify(long a0)
-{
-	hgl_irisgl_missing("compactify");
 }
 
 void  convolve(long a0, long a1, long a2, long a3, const float* a4, float a5)

@@ -20,7 +20,7 @@ On the host:
 Copy `hostgl.tar` into IRIX. There, as root, with SGI's `cc`:
 
     tar xf hostgl.tar; cd hostgl
-    sh build.sh                 # about 2 minutes
+    sh build.sh                 # less than a minute
     sh install.sh               # -r takes it out again
 
 Programs that start from now on use it.
@@ -41,8 +41,11 @@ Programs that start from now on use it.
 
 - Programs linked with `libgl_s`, IRIX 4's shared library, keep SGI's code:
   Softimage 3D, Alias 3 to 5.0, Wavefront.
-- These IRIS GL calls do nothing: feedback, z-buffer drawing (`zdraw`),
-  `scrsubdivide`, `blink` and the image filters of ImageVision.
+- These IRIS GL calls do nothing: feedback, z-buffer drawing (`zdraw`,
+  `zsource`), `scrsubdivide`, `blink`, `qcontrol`, and the image filters of
+  ImageVision.
+- Colour-map programs draw in true colour. When a program changes the shared
+  colour map, what is on the screen already keeps its colours.
 - A program that asks for a bigger SGI board (VGX, RealityEngine) still finds
   an Indy.
 
@@ -50,4 +53,5 @@ Programs that start from now on use it.
 
 `out/tests` after the build: `hctest` (calls to QEMU), `glcheck`, `gltest`
 (OpenGL; the features of bigger boards fail), `irisgltest` (IRIS GL, needs a
-window manager), `glbench`.
+window manager), `irisglcmp` (run it with both libraries and compare),
+`glbench`.

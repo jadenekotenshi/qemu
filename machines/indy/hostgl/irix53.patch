@@ -103,7 +103,13 @@
  
  	if (!window_where(dpy, d, flush, &wa) || wa.depth > 16 || wa.width <= 0 || wa.height <= 0)
  		return;
-@@ -601,10 +688,14 @@
+@@ -596,15 +683,19 @@
+ 		return;
+ 	}
+ 	index_took = None;
+-	if (!flush)     /* a flush is not a swap: see present_window */
++	if (!flush && !hgl_swap_at_once)     /* a flush is not a swap: see present_window */
+ 		hgl_wait(wait);
  	/* In place: row y's pixels land no later than where they were read. */
  	f = (unsigned char *)index_frame;
  	mask = (1UL << wa.depth) - 1;
@@ -148,6 +154,15 @@
  	tmpl.screen = screen;
  	tmpl.visualid = best->id;
  	return XGetVisualInfo(dpy, VisualScreenMask | VisualIDMask, &tmpl, &n);
+@@ -2359,7 +2451,7 @@
+ 	 * HGL_GL_PRESENT_LATER) answered SGI's IRIS GL's swapinterval(2) with
+ 	 * a wait on every primitive flight drew into its cockpit.
+ 	 */
+-	if (!front)
++	if (!front && !hgl_swap_at_once)
+ 		hgl_wait(wait);
+ 	if (presented != 0)
+ 		return;
 --- a/glshim_glxcfg.c
 +++ b/glshim_glxcfg.c
 @@ -18,6 +18,7 @@
@@ -254,7 +269,7 @@
  #endif
 --- a/glshim_rt.c
 +++ b/glshim_rt.c
-@@ -82,6 +82,52 @@
+@@ -82,6 +82,59 @@
  static unsigned long st_waits_by_hgl[32];
  
  /*
@@ -276,22 +291,29 @@
 +static void
 +sgi_library(void)
 +{
-+	static char set[2048], done[] = "HGL_SGI=1";
-+	char line[128], *name, *path, *e;
-+	FILE *f;
-+	int found = 0;
++	/*
++	 * Read without stdio: its buffer comes from malloc, and programs with
++	 * a fault of their own (SGI's chess and blast) use memory from malloc
++	 * as if it were zero. It is, until something leaves text there.
++	 */
++	static char set[2048], done[] = "HGL_SGI=1", list[8192];
++	char *name, *path, *e, *line;
++	int f, n, found = 0;
 +
 +	if (__Argv == NULL || __Argv[0] == NULL || getenv("HGL_SGI") != NULL ||
-+	    (f = fopen(HGL_SGI_LIST, "r")) == NULL)
++	    (f = open(HGL_SGI_LIST, O_RDONLY)) < 0)
 +		return;
++	n = read(f, list, sizeof list - 1);
++	close(f);
++	list[n > 0 ? n : 0] = '\0';
 +	name = strrchr(__Argv[0], '/');
 +	name = name != NULL ? name + 1 : __Argv[0];
-+	while (!found && fgets(line, sizeof line, f) != NULL) {
-+		if ((e = strpbrk(line, " \t\n")) != NULL)
-+			*e = '\0';
++	for (line = list; !found && line != NULL; line = e) {
++		if ((e = strchr(line, '\n')) != NULL)
++			*e++ = '\0';
++		line[strcspn(line, " \t")] = '\0';
 +		found = line[0] != '#' && line[0] != '\0' && strcmp(line, name) == 0;
 +	}
-+	fclose(f);
 +	if (!found)
 +		return;
 +	path = getenv("LD_LIBRARY_PATH");
@@ -307,7 +329,7 @@
   * SGI's per-thread GL page. SGI's libGL maps a page of zeroes at 0x1000 --
   * rounded down to a page, so at 0 with a 64-bit kernel's 16 KB pages --
   * private to each thread (MAP_LOCAL), as it loads (__glXInit), and its GL
-@@ -96,7 +142,10 @@
+@@ -96,7 +149,10 @@
  hgl_lib_init(void)
  {
  	long at = 0x1000 & ~((long)getpagesize() - 1);
@@ -319,6 +341,27 @@
  
  	if (fd < 0)
  		return;
+@@ -530,6 +586,10 @@
+ 	return hgl_call3(op, slots, v1_out, 0);
+ }
+ 
++/* For libirisgl, which shows a single-buffered window with a swap: that swap
++ * does not wait for the next frame. mandel shows its picture after each row. */
++int hgl_swap_at_once;
++
+ void
+ hgl_wait(long long ns)
+ {
+--- a/glshim.h
++++ b/glshim.h
+@@ -119,6 +119,7 @@
+ 
+ /* Wait `ns` nanoseconds, as a host answer asked (swap interval, video sync). */
+ extern void hgl_wait(long long ns);
++extern int hgl_swap_at_once;
+ 
+ /*
+  * IRIS_GL_SWAP: tell the host what this process's swaps should do when the
 --- a/gltest.c
 +++ b/gltest.c
 @@ -25,6 +25,16 @@
@@ -340,13 +383,300 @@
  
 --- a/irisgl_draw.c
 +++ b/irisgl_draw.c
-@@ -1986,9 +1986,14 @@
+@@ -5,6 +5,7 @@
+ #include <dlfcn.h>
+ 
+ #include <math.h>
++#include <stdarg.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -152,6 +153,7 @@
+ {
+ 	TRACE("clear");
+ 	hgl_iris_ensure();
++	hgl_show_due();
+ 	if (hgl_selecting)
+ 		return;
+ 	if (getpattern() != 0) {
+@@ -384,34 +386,74 @@
+ 	hgl_projection_end();
+ }
+ 
++/*
++ * With ortho2(0, w, 0, h) a point at (5, 5) is on the corner of four pixels.
++ * SGI's boards take the pixel up and to the right of it, always. OpenGL's
++ * rules, and small errors, make a line land one pixel off, and a point on no
++ * pixel at all. So where whole numbers are on the edges of pixels, the view
++ * moves by 1/32 of a pixel (with ortho2(0, w - 1, ...) only 0 is on an edge,
++ * and w - 2 is just before one: less, then). Not where they are on the middle
++ * of pixels, as with ortho2(-0.5, w - 0.5, ...): there it would move the edges
++ * of polygons.
++ */
++static void
++off_the_edge(float lo, float hi, int size, double *plo, double *phi)
++{
++	double scale, at, by;
++
++	*plo = lo;
++	*phi = hi;
++	if (lo == hi || size <= 0)
++		return;
++	scale = size / ((double)hi - lo);
++	at = -lo * scale;
++	at -= floor(at + 0.5);
++	if (at > -1.0 / 64 && at < 1.0 / 64) {
++		by = (fabs(scale) > 0.9999 && fabs(scale) < 1.0001 ? 1.0 / 32 : 1.0 / 256) / scale;
++		*plo -= by;
++		*phi -= by;
++	}
++}
++
+ /* ortho and ortho2 define the projection, as perspective does: they replace
+  * it rather than multiplying into it. */
++static void
++define_ortho(Coord l, Coord r, Coord b, Coord t, double n, double f)
++{
++	double x0, x1, y0, y1;
++
++	hgl_projection_begin();
++	off_the_edge(l, r, hgl_iris.mask_r - hgl_iris.mask_l + 1, &x0, &x1);
++	off_the_edge(b, t, hgl_iris.mask_t - hgl_iris.mask_b + 1, &y0, &y1);
++	glOrtho(x0, x1, y0, y1, n, f);
++	hgl_projection_end();
++}
++
+ void
+ ortho(Coord l, Coord r, Coord b, Coord t, Coord n, Coord f)
+ {
+ 	TRACE("ortho");
+-	hgl_projection_begin();
+-	glOrtho(l, r, b, t, n, f);
+-	hgl_projection_end();
++	define_ortho(l, r, b, t, n, f);
+ }
+ 
+ void
+ ortho2(Coord l, Coord r, Coord b, Coord t)
+ {
+ 	TRACE("ortho2");
+-	hgl_projection_begin();
+-	glOrtho(l, r, b, t, -1.0, 1.0);
+-	hgl_projection_end();
++	define_ortho(l, r, b, t, -1.0, 1.0);
+ }
+ 
+ void translate(Coord x, Coord y, Coord z) { hgl_irisgl_tracef("translate %g %g %g", x, y, z); glTranslatef(x, y, z); }
+ void scale(float x, float y, float z) { hgl_irisgl_tracef("scale %g %g %g", x, y, z); glScalef(x, y, z); }
+ 
+-/* rot takes degrees; rotate (not this) takes tenths. */
++/* rot takes degrees; rotate (not this) takes tenths. The entry point is in
++ * irisgl_wait.s. An axis that is none is an error, and nothing turns. */
+ void
+-rot(float amount, char axis)
++hgl_rot(float amount, char axis)
+ {
+ 	hgl_irisgl_tracef("rot %g %c", amount, axis);
++	if (axis == '\0' || strchr("xyzXYZ", axis) == NULL)
++		return;
+ 	glRotatef(amount, axis == 'x' || axis == 'X',
+ 	    axis == 'y' || axis == 'Y', axis == 'z' || axis == 'Z');
+ }
+@@ -540,6 +582,7 @@
  	}
  }
  
++int hgl_compiling;
+ static void apply_material(GLenum face, short index);
+ static void apply_light(int n, short index);
+ static void apply_lmodel(short index);
+@@ -573,6 +616,7 @@
+ hgl_begin(GLenum mode)
+ {
+ 	hgl_iris_ensure();
++	hgl_show_due();
+ 	update_lighting_enable();
+ 	prim_mode = mode;
+ 	block_verts = 0;
+@@ -797,6 +841,8 @@
+ 			apply_attenuation(n);
+ }
+ 
++static int record_lmbind(int target, int index);
++
+ void
+ lmbind(short target, short index)
+ {
+@@ -806,6 +852,8 @@
+ 	hgl_iris_ensure();
+ 	if (index < 0)
+ 		return;
++	if (hgl_compiling && record_lmbind(target, index))
++		return;
+ 	if (target == MATERIAL || target == BACKMATERIAL) {
+ 		/* an undefined name binds 0: the resource is off (lmbind(3G)) */
+ 		if (id)
+@@ -816,12 +864,22 @@
+ 			bound_material = index;
+ 		else
+ 			bound_backmaterial = index;
++		/*
++		 * A new material takes the place of what colours made of the
++		 * last one, and lmcolor changes the front only while a back
++		 * material is bound: powerflip binds one after lmcolor.
++		 */
++		if (hgl_lmcolor_mode != LMC_COLOR)
++			glDisable(GL_COLOR_MATERIAL);
+ 		if (index) {
+ 			if (target == BACKMATERIAL)
+ 				apply_material(GL_BACK, index);
+ 			else
+ 				apply_material(bound_backmaterial ? GL_FRONT : GL_FRONT_AND_BACK, index);
+-		}
++		} else if (target == BACKMATERIAL && bound_material)
++			apply_material(GL_BACK, bound_material);
++		if (hgl_lmcolor_mode != LMC_COLOR)
++			hgl_lmcolor_sync();
+ 		update_lighting_enable();
+ 	} else if (target >= LIGHT0 && target <= LIGHT7) {
+ 		int n = target - LIGHT0;
+@@ -1424,23 +1482,23 @@
+ 
+ /*
+  * Colour-index mode. Everything here is RGB, so an index is looked up in a
+- * colour map of our own. It starts as the map an IRIS GL window has on an
+- * Indy: SGI's library draws colour-map windows in the X server's default
+- * colormap, which Xsgi preloads with its "4sight" map -- the eight base
+- * colours, IRIS GL's eight secondary ones at 8-15, sgilightblue at 16 and a
+- * 24-step grey ramp at 32-55 -- and leaves every other cell black. Programs
+- * use those cells without a mapcolor: clock draws its whole face from the
+- * grey ramp, which with any other ramp is a dim smudge.
++ * copy of the colour map all IRIS GL programs share. SGI's library keeps
++ * that map in the X server, and names it in a property of the root window
++ * (hgl_shared_cmap): 4096 cells -- the eight base colours, IRIS GL's eight
++ * secondary ones at 8-15, a 24-step grey ramp at 32-55, a colour cube (8
++ * greens, 5 reds, 5 blues) at 56-255, and black. Programs use those cells
++ * without a mapcolor: clock draws its whole face from the grey ramp, and
++ * cedit its sliders from the cube. What one program maps, the next one
++ * finds, until makemap sets the map back.
+  *
+- * The values were read from SGI's libgl.so on Xsgi (the colormap of clock's
+- * and cedit's windows, identical); Xsgi computes the map in the server
+- * (init4sight), and no file on the system holds it.
++ * Without the property (no IRIS GL program ran since the login), the map is
++ * our own, with the cells SGI's library would make.
+  */
+ static float cmap[HGL_CMAP_SIZE][3];
+ static int cmap_ready;
+ /* The highest index a program has defined (the preloaded ones always
+  * count): a search for a colour need not look past it. */
+-static unsigned long cmap_top = 55;
++static unsigned long cmap_top = 255;
+ 
+ static void
+ cmap_set(int i, unsigned long rgb)
+@@ -1450,37 +1508,21 @@
+ 	cmap[i][2] = (float)(rgb & 0xff) / 255.0f;
+ }
+ 
+-/*
+- * What the X server's default colormap holds now, over the table: SGI's
+- * library reads its cells, and they are not only the 4sight map -- the
+- * desktop's scheme colours sit past it (from 56 on), and a program written
+- * with FORMS reads the whole map with getmcolor and draws its panels in
+- * those cells' colours. Only for a colormap visual: a TrueColor one has no
+- * cells to read.
+- */
++/* The cells the shared map holds now, over the table. */
+ static void
+ cmap_from_server(void)
+ {
+ 	Display *d = hgl_display();
+-	Visual *v;
++	Colormap map = d == NULL ? None : hgl_shared_cmap(d);
+ 	XColor *x;
+-	int i, n;
++	int i;
+ 
+-	if (d == NULL)
+-		return;
+-	v = DefaultVisual(d, DefaultScreen(d));
+-	if (v->class != PseudoColor && v->class != GrayScale && v->class != StaticColor &&
+-	    v->class != StaticGray)
++	if (map == None || (x = malloc(HGL_CMAP_SIZE * sizeof *x)) == NULL)
+ 		return;
+-	n = DisplayCells(d, DefaultScreen(d));
+-	if (n > HGL_CMAP_SIZE)
+-		n = HGL_CMAP_SIZE;
+-	if (n <= 0 || (x = malloc(n * sizeof *x)) == NULL)
+-		return;
+-	for (i = 0; i < n; i++)
++	for (i = 0; i < HGL_CMAP_SIZE; i++)
+ 		x[i].pixel = (unsigned long)i;
+-	XQueryColors(d, DefaultColormap(d, DefaultScreen(d)), x, n);
+-	for (i = 0; i < n; i++) {
++	XQueryColors(d, map, x, HGL_CMAP_SIZE);
++	for (i = 0; i < HGL_CMAP_SIZE; i++) {
+ 		cmap[i][0] = (float)x[i].red / 65535.0f;
+ 		cmap[i][1] = (float)x[i].green / 65535.0f;
+ 		cmap[i][2] = (float)x[i].blue / 65535.0f;
+@@ -1504,12 +1546,14 @@
+ 	};
+ 	int i;
+ 
+-	/* Everything else is black, as an unallocated cell reads on Xsgi. */
+ 	memset(cmap, 0, sizeof cmap);
+ 	for (i = 0; i < 17; i++)
+ 		cmap_set(i, base[i]);
+ 	for (i = 0; i < 24; i++)
+ 		cmap_set(32 + i, ramp[i] << 16 | ramp[i] << 8 | ramp[i]);
++	for (i = 0; i < 200; i++)
++		cmap_set(56 + i, (unsigned long)(i / 8 % 5 * 255 / 4) << 16 |
++		    (unsigned long)(i % 8 * 255 / 7) << 8 | (unsigned long)(i / 40 * 255 / 4));
+ 	cmap_ready = 1;
+ 	cmap_from_server();
+ }
+@@ -1574,6 +1618,7 @@
+ 		cmap[i][0] = r / 255.0f;
+ 		cmap[i][1] = g / 255.0f;
+ 		cmap[i][2] = b / 255.0f;
++		hgl_shared_mapcolor(hgl_display(), i, r, g, b);
+ 		/* the current index shows the new colour too (mapcolor(3G)) */
+ 		if (!hgl_iris.want_rgb && i == (Colorindex)hgl_colour_index) {
+ 			int was = colour_last;
+@@ -1617,6 +1662,7 @@
+ 
+ 	hgl_irisgl_tracef("czclear %08lx %ld", c, z);
+ 	hgl_iris_ensure();
++	hgl_show_due();
+ 	if (hgl_selecting)
+ 		return;
+ 	/*
+@@ -1760,6 +1806,8 @@
+ rotate(Angle a, char axis)
+ {
+ 	hgl_irisgl_tracef("rotate %d %c", a, axis);
++	if (axis == '\0' || strchr("xyzXYZ", axis) == NULL)
++		return;
+ 	glRotatef((float)a / 10.0f, axis == 'x' || axis == 'X',
+ 	    axis == 'y' || axis == 'Y', axis == 'z' || axis == 'Z');
+ }
+@@ -1986,17 +2034,31 @@
+ 	}
+ }
+ 
++/* A call that a list cannot hold: the program's function (callfunc), or
++ * another object, which may be made or changed after this one. */
++struct pcall {
++	void (*fn)(long, ...);	/* NULL: object obj */
++	long obj, nargs, args[1];
++};
 +struct part {
 +	long tag;		/* 0: none */
 +	GLuint list;
++	struct pcall *call;	/* after the list, or NULL */
++	unsigned changes;	/* what the list changes before it, ... */
++	struct cstate after;	/* ... to this */
 +};
  struct object {
  	long id;		/* 0: free */
@@ -356,7 +686,17 @@
  	unsigned changes;	/* what calling it changes, ... */
  	struct cstate after;	/* ... to this */
  };
-@@ -2045,10 +2050,75 @@
+ static struct object *objs;
+ static int nobjs, objcap;
+-int hgl_compiling;
+ static struct object *open_obj;
+-static struct cstate before_obj;
++/* The record as it was at makeobj, and at the start of the part now written. */
++static struct cstate before_obj, before_part;
+ 
+ /* The last slot each id hashed to: callobj runs every frame, often
+  * thousands of times. */
+@@ -2045,20 +2107,115 @@
  	o = &objs[i];
  	memset(o, 0, sizeof *o);
  	o->id = id;
@@ -364,6 +704,7 @@
  	return o;
  }
  
+-/* genobj(3G): a number no object has. */
 +/*
 + * An object is one list per tag (maketag(3G)), so that editobj can write one
 + * of them again. objreplace(3G) overwrites calls one by one and leaves those
@@ -383,6 +724,8 @@
 +	o->nparts++;
 +	p[at].tag = tag;
 +	p[at].list = glGenLists(1);
++	p[at].call = NULL;
++	p[at].changes = 0;
 +	return p + at;
 +}
 +
@@ -404,19 +747,46 @@
 +{
 +	int i;
 +
-+	for (i = from; i < to; i++)
++	for (i = from; i < to; i++) {
 +		glDeleteLists(o->parts[i].list, 1);
++		free(o->parts[i].call);
++	}
 +	memmove(o->parts + from, o->parts + to, (o->nparts - to) * sizeof *o->parts);
 +	o->nparts -= to - from;
 +}
 +
++/* By number: a function that an object calls may make objects, and move them
++ * all, or change this one. */
 +static void
-+obj_call(struct object *o)
++obj_call(long id)
 +{
++	static int depth;
++	struct object *o = obj_find(id);
++	struct pcall *c;
 +	int i;
 +
-+	for (i = 0; i < o->nparts; i++)
++	if (depth >= 64)	/* an object that calls itself */
++		return;
++	depth++;
++	for (i = 0; o != NULL && i < o->nparts; i++, o = obj_find(id)) {
 +		glCallList(o->parts[i].list);
++		if ((c = o->parts[i].call) == NULL)
++			continue;
++		cstate_put(&o->parts[i].after, o->parts[i].changes);
++		if (c->fn == NULL)
++			obj_call(c->obj);
++		else {
++			long a[16];
++
++			memset(a, 0, sizeof a);
++			memcpy(a, c->args, c->nargs * sizeof a[0]);
++			(*c->fn)(c->nargs, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7],
++			    a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15]);
++		}
++	}
++	if (o != NULL)
++		cstate_put(&o->after, o->changes);
++	depth--;
 +}
 +
 +/* The part now written. */
@@ -430,10 +800,24 @@
 +	glNewList(open_obj->parts[i].list, GL_COMPILE);
 +}
 +
- /* genobj(3G): a number no object has. */
++/* genobj(3G): a number no object has. From the top down, as SGI's: i3dm asks
++ * for numbers and then makes objects 1, 2 and 3 as well. */
  Object
  genobj(void)
-@@ -2071,9 +2141,137 @@
+ {
+-	static long next = 1;
++	static long next = 0x7fffffff;
+ 
+ 	hgl_iris_ensure();
+ 	while (obj_find(next) != NULL)
+-		next++;
+-	return (Object)next++;
++		next--;
++	return (Object)next--;
+ }
+ 
+ void
+@@ -2071,21 +2228,238 @@
  	hgl_fonts_prepare();
  	if ((open_obj = obj_make((long)id)) == NULL)
  		return;
@@ -446,6 +830,7 @@
  	cstate_get(&before_obj);
 -	hgl_compiling = 1;
 -	glNewList(open_obj->list, GL_COMPILE);
++	before_part = before_obj;
 +	part_open(0);
 +}
 +
@@ -469,6 +854,7 @@
 +		return;
 +	}
 +	cstate_get(&before_obj);
++	before_part = before_obj;
 +	part_open(open_obj->nparts - 1);
 +}
 +
@@ -479,6 +865,92 @@
 +	glEndList();
 +	part_open(part_new(open_obj, at, tag) != NULL ? at : open_part);
 +}
++
++/* End the part now written with a call, and go on in a new one. */
++static void
++part_call(void (*fn)(long, ...), long obj, long nargs, const long *args)
++{
++	struct part *p = &open_obj->parts[open_part];
++	struct pcall *c;
++
++	if (nargs < 0 || nargs > 16)
++		nargs = nargs < 0 ? 0 : 16;
++	if ((c = malloc(sizeof *c + nargs * sizeof c->args[0])) == NULL)
++		return;
++	c->fn = fn;
++	c->obj = obj;
++	c->nargs = nargs;
++	if (nargs > 0)
++		memcpy(c->args, args, nargs * sizeof c->args[0]);
++	cstate_get(&p->after);
++	p->changes = cstate_diff(&before_part, &p->after);
++	before_part = p->after;
++	free(p->call);
++	p->call = c;
++	part_begin(open_part + 1, 0);
++}
++
++static void
++play_lmbind(long nargs, long target, long index)
++{
++	(void)nargs;
++	lmbind((short)target, (short)index);
++}
++
++/*
++ * lmbind in an object binds what the definition is when the object is called:
++ * Inventor binds the same material in all its caches, and a callfunc before
++ * it defines it. Here only the names are noted, for lighting_wanted, and one
++ * without a definition yet counts as bound.
++ */
++static int
++record_lmbind(int target, int index)
++{
++	long a[2];
++
++	if (open_obj == NULL)
++		return 0;
++	a[0] = target;
++	a[1] = index;
++	part_call((void (*)(long, ...))play_lmbind, 0, 2, a);
++	if (target == MATERIAL)
++		bound_material = def_slot(material_ids, index, 1);
++	else if (target == BACKMATERIAL)
++		bound_backmaterial = def_slot(material_ids, index, 1);
++	else if (target >= LIGHT0 && target <= LIGHT7)
++		bound_light[target - LIGHT0] = def_slot(light_ids, index, 1);
++	else if (target == LMODEL)
++		bound_lmodel = def_slot(lmodel_ids, index, 1);
++	cstate_get(&before_part);
++	return 1;
++}
++
++/*
++ * callfunc(3G): the program's function, called with nargs and its arguments
++ * each time the object is; at once outside one. Inventor puts them in its
++ * render caches.
++ */
++void
++callfunc(__PFV_ fn, long nargs, ...)
++{
++	long a[16], i;
++	va_list ap;
++
++	hgl_irisgl_tracef("callfunc %ld args", nargs);
++	memset(a, 0, sizeof a);
++	va_start(ap, nargs);
++	for (i = 0; i < nargs && i < 16; i++)
++		a[i] = va_arg(ap, long);
++	va_end(ap);
++	if (hgl_compiling && open_obj != NULL)
++		part_call((void (*)(long, ...))fn, 0, nargs, a);
++	else
++		(*(void (*)(long, ...))fn)(nargs, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7],
++		    a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15]);
++}
++
++/* compactify(3G): give back the memory an edited object lost. Nothing is. */
++void compactify(Object id) { (void)id; }
 +
 +void
 +maketag(Tag t)
@@ -565,7 +1037,7 @@
 +Tag
 +gentag(void)
 +{
-+	static long next = 0x10000;
++	static long next = 1;
 +
 +	while (hgl_compiling && open_obj != NULL && part_find(open_obj, next) >= 0)
 +		next++;
@@ -573,25 +1045,46 @@
  }
  
  void
-@@ -2085,7 +2283,7 @@
+ closeobj(void)
+ {
++	TRACE("closeobj");
+ 	if (!hgl_compiling)
+ 		return;
+ 	glEndList();
  	hgl_compiling = 0;
  	if (open_obj != NULL) {
  		cstate_get(&open_obj->after);
 -		open_obj->changes = cstate_diff(&before_obj, &open_obj->after);
-+		open_obj->changes |= cstate_diff(&before_obj, &open_obj->after);
++		open_obj->changes |= cstate_diff(&before_part, &open_obj->after);
  		cstate_put(&before_obj, ~0u);
  		open_obj = NULL;
  	}
-@@ -2100,7 +2298,7 @@
+@@ -2098,10 +2472,17 @@
+ 
+ 	hgl_irisgl_tracef("callobj %ld", (long)id);
  	hgl_iris_ensure();
- 	if ((o = obj_find((long)id)) == NULL)
+-	if ((o = obj_find((long)id)) == NULL)
++	if (hgl_compiling && open_obj != NULL) {
++		part_call(NULL, (long)id, 0, NULL);
++		/* what follows in this object is written after it */
++		if ((o = obj_find((long)id)) != NULL) {
++			cstate_put(&o->after, o->changes);
++			cstate_get(&before_part);
++		}
  		return;
 -	glCallList(o->list);
-+	obj_call(o);
- 	cstate_put(&o->after, o->changes);
+-	cstate_put(&o->after, o->changes);
++	}
++	hgl_show_due();
++	obj_call((long)id);
  }
  
-@@ -2112,7 +2310,9 @@
+ void
+@@ -2109,10 +2490,13 @@
+ {
+ 	struct object *o;
+ 
++	hgl_irisgl_tracef("delobj %ld", (long)id);
  	hgl_iris_ensure();
  	if ((o = obj_find((long)id)) == NULL)
  		return;
@@ -602,16 +1095,33 @@
  	o->id = 0;
  }
  
-@@ -2141,7 +2341,7 @@
+@@ -2127,12 +2511,12 @@
+ static int
+ map_back(Object vobj, Screencoord sx, Screencoord sy, GLdouble near[3], GLdouble far[3])
+ {
+-	struct object *o;
++	struct cstate was;
+ 	GLdouble mv[16], pr[16];
+ 	GLint vp[4];
+ 
+ 	hgl_iris_ensure();
+-	if ((o = obj_find((long)vobj)) == NULL)
++	if (obj_find((long)vobj) == NULL)
+ 		return 0;
+ 	glPushAttrib(GL_VIEWPORT_BIT | GL_TRANSFORM_BIT);
+ 	glMatrixMode(GL_PROJECTION);
+@@ -2141,7 +2525,9 @@
  	glMatrixMode(GL_MODELVIEW);
  	glPushMatrix();
  	glLoadIdentity();
 -	glCallList(o->list);
-+	obj_call(o);
++	cstate_get(&was);
++	obj_call((long)vobj);
++	cstate_put(&was, ~0u);
  	glGetDoublev(GL_MODELVIEW_MATRIX, mv);
  	glGetDoublev(GL_PROJECTION_MATRIX, pr);
  	glGetIntegerv(GL_VIEWPORT, vp);
-@@ -2575,7 +2775,10 @@
+@@ -2575,7 +2961,10 @@
  {
  	int was = hgl_iris.front;
  
@@ -624,7 +1134,31 @@
  		/* What it drew there is on the screen at once on the board (SGI's
 --- a/irisgl_extra.c
 +++ b/irisgl_extra.c
-@@ -148,6 +148,46 @@
+@@ -118,18 +118,11 @@
+ static void
+ layer_map_init(void)
+ {
+-	int l, i;
+-	unsigned char rgb[3];
+-
+-	/* Until a program maps them, a layer's colours are the normal map's
+-	 * first ones. */
+-	for (l = 0; l < NLAYERS; l++)
+-		for (i = 0; i < 256; i++) {
+-			hgl_cmap_rgb(i, rgb);
+-			layer_map[l][i][0] = rgb[0] / 255.0f;
+-			layer_map[l][i][1] = rgb[1] / 255.0f;
+-			layer_map[l][i][2] = rgb[2] / 255.0f;
+-		}
++	/* Until a program maps them: red, black and white for popups, as with
++	 * SGI's library on an Indy, and black for the other layers. */
++	memset(layer_map, 0, sizeof layer_map);
++	layer_map[0][1][0] = 1.0f;
++	layer_map[0][3][0] = layer_map[0][3][1] = layer_map[0][3][2] = 1.0f;
+ 	layer_map_ready = 1;
+ }
+ 
+@@ -148,6 +141,46 @@
  	XStoreColor(hgl_iris.gldpy, L->cmap[l], &c);
  }
  
@@ -671,7 +1205,7 @@
  /* Layer l's window of the current window, made on first use: a child
   * covering it, in the overlay visual, with a colormap of its own. */
  static Window
-@@ -182,8 +222,10 @@
+@@ -182,8 +215,10 @@
  	swa.colormap = L->cmap[l];
  	swa.border_pixel = 0;
  	swa.background_pixel = 0;
@@ -683,7 +1217,7 @@
  	XMapWindow(g->gldpy, L->win[l]);
  	/* The popup planes are over the overlay. */
  	if (L->win[0] != None && l != 0)
-@@ -193,7 +235,7 @@
+@@ -193,7 +228,7 @@
  		if (L->win[i] != None)
  			list[k++] = L->win[i];
  	list[k++] = g->win;
@@ -692,7 +1226,67 @@
  	XSync(g->gldpy, False);
  	hgl_irisgl_tracef("layer %d: window %lx, %d colormap cells", l, (unsigned long)L->win[l], n);
  	return L->win[l];
-@@ -1434,7 +1476,7 @@
+@@ -435,6 +470,42 @@
+ 	return 1;
+ }
+ 
++/*
++ * What a pixel of index i is in the framebuffer: its colour, or in a window
++ * drawn in indices the index itself (see color()). rectwrite, writepixels
++ * and the shaded polygons put indices there without color().
++ */
++void
++hgl_index_pixel(unsigned long i, unsigned char *rgb)
++{
++	int l = hgl_iris.index_win ? -1 : layer_of(draw_mode);
++
++	if (hgl_iris.index_win || (l >= 0 && target == l)) {
++		rgb[0] = (unsigned char)(i & 255);
++		rgb[1] = (unsigned char)(l >= 0 ? 0 : i >> 8 & 15);
++		rgb[2] = 0;
++	} else if (l >= 0) {
++		if (!layer_map_ready)
++			layer_map_init();
++		i &= 255;
++		rgb[0] = (unsigned char)(layer_map[l][i][0] * 255.0f + 0.5f);
++		rgb[1] = (unsigned char)(layer_map[l][i][1] * 255.0f + 0.5f);
++		rgb[2] = (unsigned char)(layer_map[l][i][2] * 255.0f + 0.5f);
++	} else
++		hgl_cmap_rgb(i, rgb);
++}
++
++/* The index of a pixel read from there. */
++unsigned long
++hgl_pixel_index(const unsigned char *rgb)
++{
++	int l = hgl_iris.index_win ? -1 : layer_of(draw_mode);
++
++	if (hgl_iris.index_win || (l >= 0 && target == l))
++		return rgb[0] | (unsigned long)(rgb[1] & 15) << 8;
++	return hgl_cmap_index(rgb[0], rgb[1], rgb[2]);
++}
++
+ int
+ hgl_layer_getmcolor(Colorindex i, short *r, short *g, short *b)
+ {
+@@ -764,7 +835,7 @@
+ 	for (i = 0; i < n; i++) { \
+ 		op_add((float)parray[i][0], (float)parray[i][1], dim > 2 ? (float)parray[i][dim > 2 ? 2 : 0] : 0.0f); \
+ 		if (opn == i + 1) { \
+-			hgl_cmap_rgb(iarray[i], rgb); \
++			hgl_index_pixel(iarray[i], rgb); \
+ 			opv[i].c[0] = rgb[0] / 255.0f; opv[i].c[1] = rgb[1] / 255.0f; \
+ 			opv[i].c[2] = rgb[2] / 255.0f; opv[i].c[3] = 1.0f; \
+ 		} \
+@@ -910,6 +981,7 @@
+ 	if (n < 1)
+ 		return;
+ 	hgl_iris_ensure();
++	hgl_show_due();
+ 	hgl_lighting_sync();
+ 	tex = fog = 0;
+ 	if (hgl_oldpolygon) {
+@@ -1434,7 +1506,7 @@
  	hgl_iris_ensure();
  	hgl_origin_known();
  	/* IRIS GL's screen origin is the bottom left. */
@@ -701,7 +1295,7 @@
  	XFlush(d);
  }
  
-@@ -1446,6 +1488,44 @@
+@@ -1446,6 +1518,44 @@
  	XFlush(hgl_display());
  }
  
@@ -746,7 +1340,7 @@
  /* getport(3G): winopen's old name. */
  void getport(String name) { (void)winopen(name); }
  
-@@ -1504,7 +1584,7 @@
+@@ -1504,7 +1614,7 @@
  	long i;
  
  	for (i = 0; i < n; i++) {
@@ -755,9 +1349,114 @@
  			vals[i] = (short)getvaluator(devs[i]);
  		else
  			vals[i] = (short)getbutton(devs[i]);
+@@ -1680,6 +1790,7 @@
+ 	hgl_iris_ensure();
+ 	glGetIntegerv(GL_VIEWPORT, vp);
+ 	getorigin(&ox, &oy);
++	hgl_pointer();
+ 	/* the cursor in window coordinates, then gluPickMatrix's square */
+ 	x = (float)(hgl_iris.mousex - ox);
+ 	y = (float)(hgl_iris.mousey - oy);
+--- a/irisgl_font.c
++++ b/irisgl_font.c
+@@ -327,6 +327,8 @@
+ 	static unsigned long cv[MAXSTR];
+ 
+ 	TRACE("lcharstr");
++	hgl_iris_ensure();
++	hgl_show_due();
+ 	draw_chars(cv, decode(type, str, cv, MAXSTR));
+ }
+ 
 --- a/irisgl_pixels.c
 +++ b/irisgl_pixels.c
-@@ -759,15 +759,18 @@
+@@ -249,7 +249,7 @@
+ to_rgba(unsigned long v, unsigned char *out, int index)
+ {
+ 	if (index) {
+-		hgl_cmap_rgb(v, out);
++		hgl_index_pixel(v, out);
+ 		out[3] = 0xff;
+ 		return;
+ 	}
+@@ -263,7 +263,7 @@
+ from_rgba(const unsigned char *in, int index)
+ {
+ 	if (index)
+-		return hgl_cmap_index(in[0], in[1], in[2]);
++		return hgl_pixel_index(in);
+ 	return (unsigned long)in[0] | (unsigned long)in[1] << 8 | (unsigned long)in[2] << 16
+ 	    | (unsigned long)in[3] << 24;
+ }
+@@ -347,6 +347,7 @@
+ 	if (parray == NULL || !span(x1, x2, &x, &w) || !span(y1, y2, &y, &h))
+ 		return;
+ 	hgl_iris_ensure();
++	hgl_show_due();
+ 	/* x1, y1 is the lower left of what is filled, whatever the zoom. */
+ 	x = x1;
+ 	y = y1;
+@@ -390,6 +391,7 @@
+ 	if (parray == NULL || !span(x1, x2, &x, &w) || !span(y1, y2, &y, &h))
+ 		return;
+ 	hgl_iris_ensure();
++	hgl_show_due();
+ 	if ((rgba = scratch((unsigned long)w * h * 4)) == NULL)
+ 		return;
+ 	for (i = 0; i < (unsigned long)w * h; i++)
+@@ -482,7 +484,7 @@
+ 	if ((px = read_rgba(x1, y1, w, h, 0)) == NULL)
+ 		return (long)w * h;
+ 	for (i = 0; i < (unsigned long)w * h; i++)
+-		parray[i] = (Colorindex)hgl_cmap_index(px[i * 4], px[i * 4 + 1], px[i * 4 + 2]);
++		parray[i] = (Colorindex)hgl_pixel_index(px + i * 4);
+ 	return (long)w * h;
+ }
+ 
+@@ -514,10 +516,16 @@
+ 
+ 	if (zoomed)
+ 		glPixelZoom(1.0f, 1.0f);
++	/*
++	 * The first pixel is the one the position is in. glDrawPixels fills the
++	 * pixels whose middle is up and to the right of it, and positions are
++	 * mostly on the middle of a pixel: mandel lost a row in ten.
++	 */
++	glBitmap(0, 0, 0, 0, -127.0f / 256, -127.0f / 256, NULL);
+ 	glDrawPixels(n, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+ 	if (zoomed)
+ 		glPixelZoom(zoom_x, zoom_y);
+-	glBitmap(0, 0, 0, 0, (GLfloat)n, 0, NULL);
++	glBitmap(0, 0, 0, 0, (GLfloat)n + 127.0f / 256, 127.0f / 256, NULL);
+ }
+ 
+ void
+@@ -530,6 +538,7 @@
+ 	if (n <= 0 || colors == NULL)
+ 		return;
+ 	hgl_iris_ensure();
++	hgl_show_due();
+ 	if ((rgba = scratch((unsigned long)n * 4)) == NULL)
+ 		return;
+ 	for (i = 0; i < n; i++)
+@@ -547,6 +556,7 @@
+ 	if (n <= 0 || r == NULL || g == NULL || b == NULL)
+ 		return;
+ 	hgl_iris_ensure();
++	hgl_show_due();
+ 	if ((rgba = scratch((unsigned long)n * 4)) == NULL)
+ 		return;
+ 	for (i = 0; i < n; i++) {
+@@ -587,7 +597,7 @@
+ 	if (n <= 0 || colors == NULL || (px = row_read(n)) == NULL)
+ 		return 0;
+ 	for (i = 0; i < n; i++)
+-		colors[i] = (Colorindex)hgl_cmap_index(px[i * 4], px[i * 4 + 1], px[i * 4 + 2]);
++		colors[i] = (Colorindex)hgl_pixel_index(px + i * 4);
+ 	return n;
+ }
+ 
+@@ -759,15 +769,18 @@
  	int x = (int)(x1 < x2 ? x1 : x2), w = (int)(x1 < x2 ? x2 - x1 : x1 - x2) + 1;
  	int y = (int)(y1 < y2 ? y1 : y2), h = (int)(y1 < y2 ? y2 - y1 : y1 - y2) + 1;
  
@@ -778,19 +1477,43 @@
  	XFlush(hgl_display());
  }
  
+@@ -810,12 +823,19 @@
+ void
+ lmcolor(long mode)
+ {
+-	static const GLenum what[6] = { 0, GL_EMISSION, GL_AMBIENT, GL_DIFFUSE, GL_SPECULAR,
+-	    GL_AMBIENT_AND_DIFFUSE };
+-
+ 	hgl_irisgl_tracef("lmcolor %ld", mode);
+ 	hgl_iris_ensure();
+ 	hgl_lmcolor_mode = mode;
++	hgl_lmcolor_sync();
++}
++
++void
++hgl_lmcolor_sync(void)
++{
++	static const GLenum what[6] = { 0, GL_EMISSION, GL_AMBIENT, GL_DIFFUSE, GL_SPECULAR,
++	    GL_AMBIENT_AND_DIFFUSE };
++	long mode = hgl_lmcolor_mode;
++
+ 	if (mode > LMC_COLOR && mode <= LMC_AD) {
+ 		glColorMaterial(hgl_back_material_bound() ? GL_FRONT : GL_FRONT_AND_BACK, what[mode]);
+ 		glEnable(GL_COLOR_MATERIAL);
 --- a/irisgl_rt.c
 +++ b/irisgl_rt.c
-@@ -1,7 +1,9 @@
+@@ -1,7 +1,10 @@
  /* The windows, the configuration and the event queue. See irisgl_shim.h. */
  #include "irisgl_shim.h"
 +#include <ctype.h>
  #include <gl/glws.h>
++#include <X11/Xatom.h>
  #include <X11/extensions/shape.h>
 +#include <X11/Xresource.h>
  
  #include <stdarg.h>
  #include <stdio.h>
-@@ -29,19 +31,26 @@
+@@ -29,19 +32,26 @@
  			return;
  	if (n < 256)
  		said[n++] = name;
@@ -819,7 +1542,7 @@
  		on = v && *v >= '1' && *v <= '9';
  		if (on && atol(v) > 1)
  			left = atol(v);
-@@ -50,7 +59,7 @@
+@@ -50,7 +60,7 @@
  	 * draw loop would otherwise write millions of lines a second. */
  	if (on && left > 0) {
  		left--;
@@ -828,7 +1551,7 @@
  		fflush(stderr);
  	}
  }
-@@ -124,6 +133,7 @@
+@@ -124,6 +134,7 @@
  	int w, h;
  	int opened, glx, layer, noport;
  	int origin_unknown;      /* see getorigin */
@@ -836,7 +1559,7 @@
  	int want_rgb, want_double, want_zbuf, want_ms;
  	int front, blend, mmode;
  	int mask_l, mask_r, mask_b, mask_t;
-@@ -312,6 +322,15 @@
+@@ -312,6 +323,15 @@
  		wins[g->gid].defaults_done = 1;
  }
  
@@ -852,7 +1575,7 @@
  /* ---- window constraints ----
   *
   * Set before winopen (or before winconstraints on an open window), consumed by
-@@ -346,7 +365,7 @@
+@@ -346,7 +366,7 @@
  void
  prefposition(long x1, long x2, long y1, long y2)
  {
@@ -861,7 +1584,7 @@
  	cons.pos = 1;
  	cons.x1 = (int)(x1 < x2 ? x1 : x2);
  	cons.x2 = (int)(x1 < x2 ? x2 : x1);
-@@ -379,6 +398,145 @@
+@@ -379,6 +399,145 @@
  void imakebackground(void) { }
  void foreground(void) { /* do not fork into the background: we never do */ }
  
@@ -1007,7 +1730,7 @@
  /* The rectangle the constraints ask for, in X coordinates. */
  static int
  cons_geometry(int *x, int *y, int *w, int *h)
-@@ -399,6 +557,29 @@
+@@ -399,6 +558,29 @@
  	return 0;
  }
  
@@ -1037,7 +1760,7 @@
  static void
  set_hints(Window win, int x, int y, int w, int h)
  {
-@@ -447,43 +628,23 @@
+@@ -447,43 +629,23 @@
  	 * them: every function, less resize and maximize for a fixed size. */
  	mh[0] = 3;
  	mh[1] = fixed ? 0x80002cL : 0x80003eL;
@@ -1086,7 +1809,7 @@
  	ch.res_name = inst;
  	ch.res_class = cls;
  	XSetClassHint(hgl_display(), win, &ch);
-@@ -743,6 +904,8 @@
+@@ -743,6 +905,8 @@
  
  	switch (e->type) {
  	case Expose:
@@ -1095,7 +1818,7 @@
  		if (gid && e->xexpose.count == 0 && g->queued[REDRAW & 1023])
  			push(REDRAW, (short)gid);
  		return;
-@@ -782,6 +945,11 @@
+@@ -782,6 +946,11 @@
  			push(MOUSEX, (short)g->mousex);
  		if (g->queued[MOUSEY & 1023])
  			push(MOUSEY, (short)g->mousey);
@@ -1107,7 +1830,7 @@
  		return;
  	case ButtonPress:
  	case ButtonRelease:
-@@ -1015,6 +1183,7 @@
+@@ -1015,6 +1184,7 @@
  	strncpy(hgl_iris.title, name ? name : "", sizeof hgl_iris.title - 1);
  	hgl_iris.title[sizeof hgl_iris.title - 1] = '\0';
  	wins[gid].noport = cons.noport;
@@ -1115,7 +1838,7 @@
  	open_window();
  	save_current();
  	return gid;
-@@ -1045,6 +1214,7 @@
+@@ -1045,6 +1215,7 @@
  	swa.border_pixel = 0;
  	swa.event_mask = ExposureMask | ButtonPressMask | ButtonReleaseMask |
  	    PointerMotionMask | StructureNotifyMask | EnterWindowMask | LeaveWindowMask;
@@ -1123,7 +1846,7 @@
  	hgl_iris.gid = gid;
  	hgl_iris.gldpy = d;
  	hgl_iris.vi = vi;
-@@ -1101,6 +1271,38 @@
+@@ -1101,6 +1272,38 @@
  
  long winget(void) { return hgl_iris.gid; }
  
@@ -1162,7 +1885,36 @@
  void
  hgl_origin_known(void)
  {
-@@ -1301,10 +1503,9 @@
+@@ -1222,6 +1425,7 @@
+ 
+ 	if (!hgl_iris.opened || !hgl_iris.ctx)
+ 		return;
++	hgl_shown();
+ 	/* The layers that are windows of their own, then the normal planes. */
+ 	hgl_layers_present();
+ 	if (!hgl_iris.want_double || hgl_iris.front || hgl_layer_drawn) {
+@@ -1230,8 +1434,11 @@
+ 		 * as it is. A swap would show the back. */
+ 		if (hgl_iris.want_double && hgl_iris.front && hgl_iris_fronts())
+ 			hgl_iris_present_front();
+-		else
++		else {
++			hgl_swap_at_once = 1;
+ 			glXSwapBuffers(hgl_iris.gldpy, hgl_iris.win);
++			hgl_swap_at_once = 0;
++		}
+ 		hgl_layer_resume(was);
+ 		hgl_layer_drawn = 0;
+ 	}
+@@ -1260,6 +1467,7 @@
+ 
+ 	TRACE("swapbuffers");
+ 	hgl_iris_ensure();
++	hgl_shown();
+ 	/* The layers are single-buffered: what they hold is due now too. */
+ 	hgl_layers_present();
+ 	was = hgl_layer_suspend();
+@@ -1301,10 +1509,9 @@
  		    : HeightOfScreen(DefaultScreenOfDisplay(d));
  	case GD_XMMAX:
  	case GD_YMMAX:
@@ -1176,7 +1928,7 @@
  	case GD_BITS_NORM_SNG_RED:
  	case GD_BITS_NORM_SNG_GREEN:
  	case GD_BITS_NORM_SNG_BLUE:
-@@ -1336,8 +1537,28 @@
+@@ -1336,8 +1543,28 @@
  	case GD_SCRBOX:
  	case GD_FOGVERTEX:
  	case GD_FOGPIXEL:
@@ -1206,7 +1958,7 @@
  	case GD_WSYS:
  		return GD_WSYS_4S;
  	case GD_SCRNTYPE:
-@@ -1356,10 +1577,11 @@
+@@ -1356,10 +1583,11 @@
  long
  gversion(char v[12])
  {
@@ -1222,7 +1974,7 @@
  }
  
  /* ---- the event queue ---- */
-@@ -1441,9 +1663,9 @@
+@@ -1441,9 +1669,9 @@
  static short
  tied_value(short v)
  {
@@ -1234,9 +1986,12 @@
  		return (short)hgl_iris.mousey;
  	return 0;
  }
-@@ -1456,9 +1678,9 @@
+@@ -1455,10 +1683,12 @@
+ 	if (hgl_iris.opened && hgl_iris.ctx)
  		hgl_layers_present();
  	hgl_iris_pump(0);
++	if (dev == MOUSEX || dev == CURSORX || dev == MOUSEY || dev == CURSORY)
++		hgl_pointer();
  	hgl_irisgl_tracef("getvaluator %d (mouse %d %d)", (int)dev, (int)hgl_iris.mousex, (int)hgl_iris.mousey);
 -	if (dev == MOUSEX)
 +	if (dev == MOUSEX || dev == CURSORX)
@@ -1246,7 +2001,113 @@
  		return hgl_iris.mousey;
  	return 0;
  }
-@@ -1977,6 +2199,7 @@
+@@ -1672,8 +1902,9 @@
+  * A colormap for an overlay (every cell but the transparent one, which the
+  * server keeps: AllocAll is refused) or for a colour-index window (AllocAll).
+  * Until the program maps them, its colours are IRIS GL's default map's.
+- * A new one for every answer, as for the normal visual: a program's windows
+- * do not share one unless it gives them the same.
++ * The colour-index windows' is the shared map itself, as SGI's library
++ * answers. An overlay's is a new one for every answer, as for the normal
++ * visual: a program's windows do not share one unless it gives them the same.
+  */
+ static Colormap
+ index_colormap(Display *d, int screen, XVisualInfo *vi, int overlay)
+@@ -1685,6 +1916,8 @@
+ 	int cells = vi->colormap_size < HGL_INDEX_CELLS ? vi->colormap_size : HGL_INDEX_CELLS;
+ 	int n, i, k;
+ 
++	if (!overlay && vi->colormap_size == HGL_INDEX_CELLS && (cmap = hgl_shared_cmap(d)) != None)
++		return cmap;
+ 	cmap = XCreateColormap(d, RootWindow(d, screen), vi->visual, overlay ? AllocNone : AllocAll);
+ 	for (k = 0; k < HGL_LAYER_CMAPS && layer_cmaps[k].cmap != None; k++)
+ 		;
+@@ -1716,6 +1949,73 @@
+ 	return cmap;
+ }
+ 
++static int cmap_error;
++static int
++cmap_error_seen(Display *d, XErrorEvent *e)
++{
++	(void)d; (void)e;
++	cmap_error = 1;
++	return 0;
++}
++
++/*
++ * The colour map IRIS GL programs share, or None. SGI's library makes its
++ * maps when the first program needs one and leaves them in the server: the
++ * root window's _SGI_GL_DEFAULT_COLORMAPS names them, the popup planes'
++ * first and the 12-bit colour-index one second. None as well on a board
++ * whose map has fewer cells.
++ */
++Colormap
++hgl_shared_cmap(Display *d)
++{
++	static Colormap map;
++	static int asked;
++	unsigned long n = 0, left, *v = NULL;
++	int (*was)(Display *, XErrorEvent *);
++	XColor c;
++	Atom a, type;
++	int format;
++
++	if (asked)
++		return map;
++	asked = 1;
++	if ((a = XInternAtom(d, "_SGI_GL_DEFAULT_COLORMAPS", True)) == None)
++		return None;
++	if (XGetWindowProperty(d, DefaultRootWindow(d), a, 0, 2, False, XA_COLORMAP, &type, &format,
++	    &n, &left, (unsigned char **)&v) == Success && v != NULL && format == 32 && n == 2) {
++		XSync(d, False);
++		cmap_error = 0;
++		was = XSetErrorHandler(cmap_error_seen);
++		c.pixel = HGL_INDEX_CELLS - 1;
++		XQueryColor(d, (Colormap)v[1], &c);
++		XSync(d, False);
++		XSetErrorHandler(was);
++		if (!cmap_error)
++			map = (Colormap)v[1];
++	}
++	if (v != NULL)
++		XFree(v);
++	hgl_irisgl_tracef("shared colour map %lx", (unsigned long)map);
++	return map;
++}
++
++/* mapcolor of cell i, for the programs that come after this one. */
++void
++hgl_shared_mapcolor(Display *d, Colorindex i, short r, short g, short b)
++{
++	Colormap map = d == NULL ? None : hgl_shared_cmap(d);
++	XColor c;
++
++	if (map == None)
++		return;
++	c.pixel = i;
++	c.red = (unsigned short)((r & 255) * 257);
++	c.green = (unsigned short)((g & 255) * 257);
++	c.blue = (unsigned short)((b & 255) * 257);
++	c.flags = DoRed | DoGreen | DoBlue;
++	XStoreColor(d, map, &c);
++}
++
+ /* The current window is an index window: its map entry i is (r, g, b). */
+ int
+ hgl_index_mapcolor(Colorindex i, short r, short g, short b)
+@@ -1726,6 +2026,10 @@
+ 	if (!hgl_iris.index_win)
+ 		return 0;
+ 	i &= HGL_INDEX_CELLS - 1;
++	if (hgl_iris.index_cmap == hgl_shared_cmap(hgl_iris.gldpy)) {
++		hgl_shared_mapcolor(hgl_iris.gldpy, i, r, g, b);
++		return 1;
++	}
+ 	for (k = 0; k < HGL_LAYER_CMAPS; k++)
+ 		if (layer_cmaps[k].cmap == hgl_iris.index_cmap && layer_cmaps[k].owned[i]) {
+ 			c.pixel = i;
+@@ -1977,6 +2281,7 @@
  		load_current(gid);
  	}
  	make_current_window();
@@ -1270,3 +2131,49 @@
  void hgl_iris_present_if_single(void);
  /* Something was drawn into the normal planes for a layer that has no window
   * of its own (see drawmode) since the last present. Those planes are
+@@ -175,6 +182,16 @@
+  * beforehand (hgl_fonts_prepare). */
+ extern int hgl_compiling;
+ void hgl_fonts_prepare(void);
++/* About to draw (irisgl_show.c): shows, now and then, what a single-buffered
++ * window has so far. hgl_drawn: something was drawn since the last time a
++ * picture was shown. hgl_shown: it is on its way. */
++extern int hgl_drawn;
++void hgl_show_due(void);
++void hgl_shown(void);
++/* Ask the server where the pointer is, for hgl_iris.mousex and mousey. */
++void hgl_pointer(void);
++/* glshim_rt.c: a swap that does not wait for the next frame. */
++extern int hgl_swap_at_once;
+ /* The last pixel of an open line (subpixel FALSE draws lines closed). */
+ void hgl_line_end(const float v[3]);
+ /* v4* and t2d/t3* /t4* through the bookkeeping v3f and t2f keep. */
+@@ -206,6 +223,9 @@
+  * nonzero when the call was for that layer and has been handled. */
+ int hgl_layer_mapcolor(Colorindex i, short r, short g, short b);
+ int hgl_layer_color(Colorindex i);
++/* An index as the framebuffer's pixel, and back (rectwrite, rectread). */
++void hgl_index_pixel(unsigned long i, unsigned char *rgb);
++unsigned long hgl_pixel_index(const unsigned char *rgb);
+ int hgl_layer_getmcolor(Colorindex i, short *r, short *g, short *b);
+ /* The window was placed by the program (winposition): getorigin asks the server. */
+ void hgl_origin_known(void);
+@@ -213,6 +233,9 @@
+ /* The colour map (irisgl_draw.c): an index's colour, and the index whose
+  * colour is nearest a pixel's, for the pixel calls (irisgl_pixels.c). */
+ #define HGL_CMAP_SIZE 4096
++/* The colour map IRIS GL programs share in the X server (irisgl_rt.c). */
++Colormap hgl_shared_cmap(Display *d);
++void hgl_shared_mapcolor(Display *d, Colorindex i, short r, short g, short b);
+ 
+ /*
+  * IRIS GL draws characters in the colour current when they are drawn; OpenGL
+@@ -236,6 +259,8 @@
+ unsigned long hgl_cmap_index(unsigned char r, unsigned char g, unsigned char b);
+ 
+ int hgl_back_material_bound(void);
++/* The host's state for lmcolor, again after a material was bound. */
++void hgl_lmcolor_sync(void);
+ /* Every primitive begins here, so it is lit or not as IRIS GL would light it. */
+ void hgl_begin(GLenum mode);
+ /* The lmcolor mode, which decides what colour commands do under lighting. */
