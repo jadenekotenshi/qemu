@@ -68,6 +68,13 @@ struct HppaMachineState {
 static hwaddr fw_cfg_io_base = FW_CFG_IO_BASE;
 static unsigned int min_fw_version = MIN_SEABIOS_HPPA_VERSION;
 
+/*
+ * The switch is released while its status bit is 1.  Linux reads the
+ * lowest bit, NeXTSTEP 3.3 the highest one, so both hold the status.
+ */
+#define SOFT_POWER_RELEASED     0x80000001u
+#define SOFT_POWER_SW_CONTROL   0x00000100u
+
 static hwaddr soft_power_reg;
 
 static void hppa_powerdown_req(Notifier *n, void *opaque)
@@ -75,14 +82,14 @@ static void hppa_powerdown_req(Notifier *n, void *opaque)
     uint32_t val;
 
     val = ldl_be_phys(&address_space_memory, soft_power_reg);
-    if ((val >> 8) == 0) {
+    if ((val & SOFT_POWER_SW_CONTROL) == 0) {
         /* immediately shut down when under hardware control */
         qemu_system_shutdown_request(SHUTDOWN_CAUSE_GUEST_SHUTDOWN);
         return;
     }
 
-    /* clear bit 31 to indicate that the power switch was pressed. */
-    val &= ~1;
+    /* clear the status bits to indicate that the switch was pressed. */
+    val &= ~SOFT_POWER_RELEASED;
     stl_be_phys(&address_space_memory, soft_power_reg, val);
 }
 
