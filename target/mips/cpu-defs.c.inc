@@ -673,6 +673,29 @@ const mips_def_t mips_defs[] =
         .mmu_type = MMU_TYPE_R4000,
     },
     {
+        /*
+         * R4400SC rev 5.0 of the SGI Indy: 1 MB secondary cache with 128-byte
+         * lines.
+         */
+        .name = "R4400SC",
+        .CP0_PRid = 0x00000450,
+        .CP0_Config0 = (3 << 22) | (2 << CP0C0_IC) | (2 << CP0C0_DC) |
+                       (1 << CP0C0_IB) | (1 << CP0C0_DB) | (2 << CP0C0_K0),
+        .CP0_Config1 = (1 << CP0C1_FP) | (47 << CP0C1_MMU),
+        .CP0_LLAddr_rw_bitmask = 0xFFFFFFFF,
+        .CP0_LLAddr_shift = 4,
+        .SYNCI_Step = 32,
+        .CCRes = 2,
+        .CP0_Status_rw_bitmask = 0x3678FFFF,
+        .CP1_fcr0 = (0x5 << FCR0_PRID) | (0x50 << FCR0_REV),
+        .CP1_fcr31 = 0,
+        .CP1_fcr31_rw_bitmask = 0x0183FFFF,
+        .SEGBITS = 40,
+        .PABITS = 36,
+        .insn_flags = CPU_MIPS3,
+        .mmu_type = MMU_TYPE_R4000,
+    },
+    {
         /* IDT R4600: as R4700, different PRId */
         .name = "R4600",
         .CP0_PRid = 0x00002020,
