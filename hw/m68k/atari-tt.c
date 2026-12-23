@@ -118,6 +118,7 @@ struct AtariTTState {
     uint32_t stram_mb;
     char *nvram;
     char *monitor;
+    char *rez;
     char *vme_video_type;
     uint32_t riebl_addr;
     bool fastboot;
@@ -695,9 +696,19 @@ static void atari_tt_init(MachineState *machine)
     const char *bios = machine->firmware ?: "tos306us.img";
     g_autofree char *path = NULL;
     uint64_t stram_size = (uint64_t)s->stram_mb * MiB;
-    bool mono = !s->monitor || strcmp(s->monitor, "color");
+    /* rez=: TT low 7, medium 4, high 6, as the shifter mode register */
+    uint8_t rez = !s->rez ? 0 : !strcmp(s->rez, "low") ? 7 :
+                  !strcmp(s->rez, "mid") ? 4 : 6;
+    bool mono = s->monitor ? strcmp(s->monitor, "color") != 0 :
+                rez != 7 && rez != 4;
     DeviceState *dev;
     int size;
+
+    if (rez && mono != (rez == 6)) {
+        error_report("ataritt: rez=%s needs monitor=%s", s->rez,
+                     rez == 6 ? "mono" : "color");
+        exit(1);
+    }
 
     if (s->stram_mb < 1 || s->stram_mb > 14) {
         error_report("ataritt: stram must be 1 to 14 (MB)");
@@ -794,6 +805,7 @@ static void atari_tt_init(MachineState *machine)
     if (s->nvram) {
         qdev_prop_set_string(dev, "nvram", s->nvram);
     }
+    qdev_prop_set_uint8(dev, "boot-rez", rez);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     atari_map(s, dev, 0, 0xff8960);
     qdev_connect_gpio_out_named(dev, "irq", 0,
@@ -932,7 +944,12 @@ static void atari_set_nvram(Object *obj, const char *value, Error **errp)
 
 static char *atari_get_monitor(Object *obj, Error **errp)
 {
-    return g_strdup(ATARI_TT_MACHINE(obj)->monitor ?: "mono");
+    AtariTTState *s = ATARI_TT_MACHINE(obj);
+
+    if (!s->monitor && s->rez && strcmp(s->rez, "high")) {
+        return g_strdup("color");
+    }
+    return g_strdup(s->monitor ?: "mono");
 }
 
 static void atari_set_monitor(Object *obj, const char *value, Error **errp)
@@ -945,6 +962,23 @@ static void atari_set_monitor(Object *obj, const char *value, Error **errp)
     }
     g_free(s->monitor);
     s->monitor = g_strdup(value);
+}
+
+static char *atari_get_rez(Object *obj, Error **errp)
+{
+    return g_strdup(ATARI_TT_MACHINE(obj)->rez ?: "");
+}
+
+static void atari_set_rez(Object *obj, const char *value, Error **errp)
+{
+    AtariTTState *s = ATARI_TT_MACHINE(obj);
+
+    if (strcmp(value, "low") && strcmp(value, "mid") && strcmp(value, "high")) {
+        error_setg(errp, "rez must be low, mid or high");
+        return;
+    }
+    g_free(s->rez);
+    s->rez = g_strdup(value);
 }
 
 static char *atari_get_vme_video(Object *obj, Error **errp)
@@ -1008,6 +1042,12 @@ static void atari_tt_class_init(ObjectClass *oc, const void *data)
                                   atari_set_monitor);
     object_class_property_set_description(oc, "monitor",
         "mono (the default) or color");
+    object_class_property_add_str(oc, "rez", atari_get_rez, atari_set_rez);
+    object_class_property_set_description(oc, "rez",
+        "low, mid or high: the TT resolution to start in (TT low and medium "
+        "imply monitor=color). TOS starts in TT medium or high by the "
+        "monitor; this puts the choice in NVRAM bytes 14-15 for a boot "
+        "program (machines/ataritt/tos/cd2check.S)");
     object_class_property_add_str(oc, "vme-video", atari_get_vme_video,
                                   atari_set_vme_video);
     object_class_property_set_description(oc, "vme-video",
