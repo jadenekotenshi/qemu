@@ -63,12 +63,15 @@ Screen
 Disk
 ----
 
-tos.qcow2 has AHDI 5 partitions:
+tos.qcow2 has 3 partitions. The hard disk driver is HDDRIVER 11.09
+(C:\HDDRIVER, with HDDRUTIL), with XHDI 1.30 and the SCSI Driver
+interface; the old AHDI 5 driver (C:\SHDRIVER.SYS) is no longer used.
 
-- C: (128 MB) the system: NVDI 5, STinG 1.26, Geneva, NeoDesk 4,
-  XCONTROL with CPXs, ST-Guide, TaskMan, NeoDesk CLI, network tools
-  (C:\NET: ping, traceroute, telnet, FTP server), SoftPC 1.4a with
-  MS-DOS 5 (C:\SOFTPC, needs a color mode, see Known problems).
+- C: (128 MB) the system: HDDRIVER 11.09, NVDI 5, STinG 1.26, Geneva,
+  NeoDesk 4, XCONTROL with CPXs, ST-Guide, TaskMan, NeoDesk CLI,
+  network tools (C:\NET: ping, traceroute, telnet, FTP server),
+  SoftPC 1.4a with MS-DOS 5 (C:\SOFTPC, needs a color mode, see
+  Known problems).
 - D: (256 MB) applications (some are German only):
   - Calamus SLC 2015 R3 (D:\CALAMUS) and PageStream 2.2 (D:\PGS),
     desktop publishing
