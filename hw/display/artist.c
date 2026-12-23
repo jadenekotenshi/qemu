@@ -1246,8 +1246,17 @@ static uint64_t artist_reg_read(void *opaque, hwaddr addr, unsigned size)
         }
         break;
 
-    case 0x100000:
     case 0x300000:
+        /*
+         * Status word. The top byte is the busy flag, which HP-UX and Linux
+         * read on its own: never busy. The boot loader of NeXTSTEP 3.3 polls
+         * the low byte for free FIFO slots before each write, so give the same
+         * count as FIFO1.
+         */
+        val = 0x7f;
+        break;
+
+    case 0x100000:
     case 0x300004:
     case 0x380000:
         break;
