@@ -47,7 +47,7 @@ Kits: `release/mkrelease.sh asv VMDIR STAGE/m68k ataritt-asv1106-ultimate-lemu.t
 | Z85C30 SCC: `-serial` 1 and 2 | QEMU `escc` |
 | Riebl VME Ethernet card (Am7990 LANCE): `-nic model=atari-riebl` | `atari-riebl.c` |
 | EtherNEC (NE2000 on the cartridge port, polled): `-nic model=atari-ethernec` | `hw/net/atari-ethernec.c` |
-| Crazy Dots II (Tseng ET4000, 1 MB, AT&T 20C491 DAC): `vme-video=crazydots2` | `hw/display/tseng_et3000.c` |
+| Crazy Dots II (Tseng ET4000, 1 MB, HiColor/TrueColor DAC): `vme-video=crazydots2` | `hw/display/tseng_et3000.c` |
 
 ## Crazy Dots II
 
@@ -59,6 +59,14 @@ one window each; with cocoa, View picks one. The MCP tools take `console`.
   `AUTO\SLCT_DEV.PRG` last (a resolution menu for 5 s each boot; left Shift skips it), `XVGA*.SYS` in `GEMSYS`
   and in `ASSIGN.SYS`. `VMG-4000.PRG` makes the modes in `AUTO\NVDIVGA.INF` (card "Crazy Dots II").
 - 1 MB is enough for 1152x864 in 256 colours, 800x600 in 32K/65K, 640x480 in 16M, 1280x1024 in 16 colours.
+- `vme-video-mb=2` (not real hardware: the ET4000AX addresses 1 MB) gives 2 MB with the ET4000/W32's segment
+  bits (port 3CBh) and a 2 MB window (0xfec00000-0xfedfffff): 1280x1024 and 1600x1200 in 256, 1024x768 in
+  32K/65K. 16M stays at 640x480: the CRTC shows at most 2048 bytes a line. NVDI's `XVGA256/32K/65K/16M.SYS`,
+  `SLCT_DEV.PRG` and `VMG-4000.PRG` have 1 MB in their code; the kit's are patched. File offsets,
+  00100000 -> 00200000 unless said: VMG-4000.PRG 0x1090 0x31cc 0x83ac; SLCT_DEV.PRG 0x8e0 0x9ae; XVGA256.SYS
+  0x10ee (0003ffff -> 0007ffff), 0x10f4, 0x1aba (000ffffc -> 001ffffc); XVGA32K.SYS and XVGA65K.SYS 0x145e
+  (0003ffff -> 0007ffff), 0x1464; XVGA16M.SYS 0x19e8 (0003ffff -> 0007ffff), 0x19ee; NVDIVGA.INF long 0x40.
+  Without the 0003ffff ones a 4-pixel dash stays at video byte 0xffffc.
 - After VMG-4000 saves `NVDIVGA.INF`, the next boot crashes once (2 bombs, XVGA with no card address):
   SLCT_DEV then fills in its choices. Words 0x26-0x32 of the file set to 0 do the same.
 - `tos/cd2check.S` (`m68k-atari-mint-gcc -nostdlib -s -o CD2CHECK.PRG cd2check.S`), first in `AUTO`, turns

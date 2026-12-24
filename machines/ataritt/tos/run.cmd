@@ -21,7 +21,7 @@ if not "%VIDEO%"=="" set video=%VIDEO%
 set args=%*
 for %%v in (crazydots high mid low) do if /i "%~1"=="%%v" set video=%%v
 if /i "%~1"=="%video%" call set args=%%args:*%~1=%%
-set m=rez=high,vme-video=crazydots2
+set m=rez=high,vme-video=crazydots2,vme-video-mb=2
 set d=-display sdl
 if /i "%video%"=="high" (set m=rez=high& set d=)
 if /i "%video%"=="mid" (set m=rez=mid& set d=)

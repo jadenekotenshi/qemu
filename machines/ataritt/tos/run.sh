@@ -32,7 +32,7 @@ esac
 # rez= puts the mode in the NVRAM; C:\AUTO\CD2CHECK.PRG sets Geneva's
 # resolution to it at boot. TT low and medium are a TT colour monitor.
 case "${VIDEO:-crazydots}" in
-crazydots) m=rez=high,vme-video=crazydots2 d="-display sdl" ;;
+crazydots) m=rez=high,vme-video=crazydots2,vme-video-mb=2 d="-display sdl" ;;
 high | mid | low) m=rez=$VIDEO d= ;;
 *) echo "VIDEO must be crazydots, high, mid or low" >&2; exit 1 ;;
 esac

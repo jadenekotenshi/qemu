@@ -45,16 +45,20 @@ Screen
   ./run.sh mid    run.cmd mid    TT medium, 640x480, 16 colours
   ./run.sh low    run.cmd low    TT low, 320x480, 256 colours
 
-- The Crazy Dots II is a TKR VME card: a Tseng ET4000 with 1 MB and an
-  AT&T 20C491 DAC, driven by NVDI 5. GEM runs on the card (the first
+- The Crazy Dots II is a TKR VME card: a Tseng ET4000 and a
+  HiColor/TrueColor DAC, driven by NVDI 5. The real card has 1 MB; this one has
+  2 MB (-M ataritt,vme-video-mb=2), for 1280x1024 and 1600x1200 in 256
+  colours and 1024x768 in 32K, which the real card cannot show. GEM runs on the card (the first
   window). The second window is the TT's own screen, with the boot
   text.
 - With the card, the NVDI resolution menu shows for 5 seconds at each
   boot: pick colours and size, or wait for the last choice. Left Shift
-  skips it. Modes: 1024x768, 1152x864, 1280x768 and 1280x800 in 256
-  colours, 1024x768 and 1280x1024 in 16, 800x600 in 32K and 65K,
-  640x480 in 16M, 640x400 mono. It starts in 1024x768, 256 colours.
-  C:\NVDITOOL.S\VMG4000\VMG-4000.PRG makes more (1 MB is the limit).
+  skips it. Modes: 1024x768, 1152x864, 1280x768, 1280x800, 1280x1024
+  and 1600x1200 in 256 colours, 1024x768 and 1280x1024 in 16, 800x600
+  and 1024x768 in 32K and 65K, 640x480 in 16M, 640x400 mono. It starts
+  in 1152x864, 256 colours. C:\NVDITOOL.S\VMG4000\VMG-4000.PRG makes
+  more (2 MB is the limit; 16M colours stay at 640x480). NVDI and
+  VMG-4000 are patched for 2 MB (they had 1 MB in their code).
 - C:\AUTO\CD2CHECK.PRG turns the card's programs on or off and sets
   Geneva's start resolution to the mode run.sh asks for (-M
   ataritt,rez=). Its source: machines/ataritt/tos/cd2check.S in LEMU.
