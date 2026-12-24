@@ -20,6 +20,7 @@ set -e
 R=$(cd "$(dirname "$0")" && pwd)
 SRC=$(cd "$2" && pwd)
 OUT=$(mkdir -p "$3" && cd "$3" && pwd)
+J=$(sh $R/cpus.sh)
 BINS="qemu-system-i386 qemu-system-ppc qemu-system-ppc64 qemu-system-alpha qemu-system-mips64el qemu-system-mips64 qemu-system-hppa qemu-system-sparc qemu-system-sparc64 qemu-system-m68k qemu-system-ia64 qemu-system-x86_64 qemu-system-arm"
 # libaaruformat (AaruFormat images) is built with CMake
 command -v cmake >/dev/null || { echo "cmake is needed: brew install cmake" >&2; exit 1; }
@@ -57,7 +58,7 @@ $SRC/configure "$@" --target-list=i386-softmmu,ppc-softmmu,ppc64-softmmu,alpha-s
   --enable-vpc --enable-vhdx --enable-qed --enable-bochs --enable-cloop --enable-dmg --enable-parallels \
   --enable-aaruformat --enable-libssh \
   --disable-docs --disable-werror --disable-capstone > configure.log
-ninja $BINS > ninja.log
+ninja -j$J $BINS > ninja.log
 rm -rf $O && mkdir -p $O/lib && cp $BINS $O/ && cd $O
 todo=$BINS
 while [ -n "$todo" ]; do

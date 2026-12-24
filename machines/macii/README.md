@@ -1,4 +1,4 @@
-# A/UX 2.0 and 0.7 on the Macintosh IIx (macii)
+# A/UX 2.0, 1.1 and 0.7 on the Macintosh IIx (macii)
 
 **TL;DR** `-M macii` is LEMU's Macintosh IIx: a 68030 and 68882, Apple's
 ROM 97221136, and NuBus with the Apple Macintosh Display Card 8•24 in
@@ -15,6 +15,7 @@ Kit: aux20macii-lemu.tar.lz (aux20/: run.sh, run.cmd, README.txt; pack with
 release/mkrelease.sh). It has a 1152x870 screen, serial0 on telnet
 port 32023, the Ethernet card on slirp (A/UX's telnetd on port 32123),
 and Archaic (a browser for WRP) in /usr/local/bin. A/UX 0.7: aux07macii-lemu.tar.lz (aux07/), see below.
+A/UX 1.1 has its own section too.
 
 ## Files
 
@@ -27,8 +28,12 @@ and Archaic (a browser for WRP) in /usr/local/bin. A/UX 0.7: aux07macii-lemu.tar
 
 ## Machine
 
-- RAM: 1, 4, 5, 8, 16, 17, 20, 32, 64, 65, 68, 80 or 128 MB (two banks
-  of SIMMs). The default is 8 MB.
+- RAM: 1, 4, 5, 8, 16, 17, 20, 32, 65, 68, 80 or 128 MB (two banks
+  of SIMMs). The default is 8 MB. 64 MB starts with `-kernel` only: the
+  RAM test of Apple's ROM does not know one bank of 64 MB.
+- `video=`: the card in slot 9: `mdc824`, the 8•24 (the default), `toby`,
+  the first Macintosh II Video Card (for A/UX 0.7), or `lemufb`, LEMU's
+  own card (for A/UX 1.1).
 - `monitor=N`: the monitor on the 8•24 card. Tested: 6, the 13" 640x480
   colour monitor (the default), 3, the Two-Page 1152x870 B&W monitor,
   and 0, the 21" 1152x870 colour monitor. The card's ROM picks a gamma
@@ -91,6 +96,60 @@ and Archaic (a browser for WRP) in /usr/local/bin. A/UX 0.7: aux07macii-lemu.tar
   Then Special > Logout, and `cp /tmp/Sys System`. Mac OS then uses the
   size of the monitor, whichever it is.
 
+## A/UX 1.1
+
+A/UX 1.1 (February 1989) starts from System 6.0.2 with sash, its
+standalone shell, on the same disk.
+
+    qemu-system-m68k -M macii,video=lemufb -m 32 -bios 97221136.rom \
+        -rtc base=localtime \
+        -drive file=pram.img,format=raw,if=mtd \
+        -device scsi-hd,scsi-id=0,drive=hd0 \
+        -drive file=aux11.img,format=raw,if=none,id=hd0 \
+        -nic user,model=ae6,hostfwd=tcp:127.0.0.1:2323-:23
+
+- `video=lemufb` is a must. The 8•24's driver calls `_GetVideoDefault`,
+  a trap that this kernel does not know: "Unsupported kernel A-line trap",
+  a panic that shows nothing on the screen. LEMU's card starts at
+  1024x768, 1 to 8 bits (Control Panel > Monitors in System 6). Other
+  sizes: `-global nubus-lemufb.width=1152 -global nubus-lemufb.height=870`.
+  A screen has 1 MB at most, as System 6 and the ROM draw in 24-bit mode.
+- Start: `launch` at `sash#`, or Preferences > Booting > Automatically
+  Boot at startup. Then `y` or Return at the question about the root file
+  system. The first check may repair the disk and restart the Mac.
+- `/etc/inittab`: `is:s:initdefault` starts in single user mode; `init 2`
+  goes on to multi-user, `is:2:initdefault` does so at each start. For a
+  serial login, `00:2:off` becomes `respawn`. Log in as root, no
+  password, and answer `TERM = ` with Return.
+- Power off: `/etc/powerdown` as root; QEMU ends. `/etc/reboot` restarts.
+  `/etc/shutdown` goes to single user mode, in about 50 s.
+- `-rtc base=localtime`: A/UX takes the Mac's clock for local time.
+- Network and NFS: as root, build a kernel with the drivers, set the
+  address, and reboot:
+
+  ```
+  /etc/newunix nfs
+  /etc/autoconfig -v -I -S /etc/startup -M /etc/master
+  echo '0 10.0.2.15 10.0.2.255 255.255.255.0' > /etc/NETADDRS
+  /etc/reboot
+  ```
+
+  In `/etc/inittab`, `net9` (inetd) becomes `respawn`, `nfs0` (portmap)
+  and `nfs4` (biod) `wait`. In `/etc/rc`:
+  `/usr/etc/route add default 10.0.2.2 1`. `mount -t nfs HOST:/DIR /MNT`
+  needs HOST in `/etc/hosts`.
+- `term` (multi-user only) is the Toolbox terminal; `qdsamp` and `sample`
+  in `/usr/toolboxbin` show QuickDraw and the menus.
+- A 100 MB disk image that goes around (md5
+  c99aeb50350aa6e0c3d8a059106de1cb) lacks 35 files of Installation Disk
+  06, among them `/lib/libm.a`, so `cc -lm` and `f77` fail, and its
+  `/lib/libc.a` is damaged. An installation disk is a 512-byte label and
+  a compressed cpio archive:
+  `dd if="Installation Disk 06.img" bs=512 skip=1 | gzip -dc > 06.cpio`,
+  then in A/UX, in `/`: `cpio -idmu 'lib/*' 'users*' < 06.cpio`.
+- Tested: 4 to 128 MB, 640x480 to 1152x870, C and Fortran, ping, telnet,
+  NFS, the colours in System 6 and in Toolbox programs.
+
 ## A/UX 0.7
 
 A/UX 0.7 is Apple's beta of 1987 ("UNIX/5.2: unixrl"), written for a
@@ -108,7 +167,7 @@ booter did.
   does not open.
 - `unix`: the kernel of the disk (`/unix`). The disk is the one made for
   Shoebill in 2014 (aux_beta_compacted.img).
-- RAM: the kernel finds 8 MB, whatever `-m` says.
+- RAM: 8, 32 and 64 MB tested.
 - `pram.img`: 256 bytes, byte 0 = 0xA8. `/etc/mactime` sets the date from
   the clock only when it finds 0xA8 there; else it says "non-volatile
   ram invalid".

@@ -18,7 +18,8 @@ if [ "$1" != --container ]; then
         { echo "usage: $0 amd64|arm64 SRC OUT" >&2; exit 1; }
     mkdir -p "$3"
     sh "$(dirname "$0")/get-libaaruformat.sh" "$2"
-    exec docker run --rm -e "WIN=$1" \
+    c=$(sh "$(dirname "$0")/cpus.sh" docker)
+    exec docker run --rm --cpus "$c" -e "LEMU_BUILD_CPUS=$c" -e "WIN=$1" \
         -e "PKGVERSION=$(git -C "$2" describe --match 'v*' --dirty 2>/dev/null)" \
         -v "$(cd "$2" && pwd):/src:ro" -v "$(cd "$(dirname "$0")" && pwd):/work:ro" \
         -v "$(cd "$3" && pwd):/out" registry.fedoraproject.org/fedora:43 \
@@ -30,6 +31,7 @@ arm64) out=/out/windows-arm64 t=aarch64-w64-mingw32 ;;
 esac
 exec 2>$out-err.log
 set -x
+j=${LEMU_BUILD_CPUS:+-j$LEMU_BUILD_CPUS}
 dnf -y -q install gcc make ninja-build python3 git bzip2 diffutils findutils \
     tar cmake >/dev/null
 if [ $WIN = amd64 ]; then
@@ -44,7 +46,7 @@ if [ $WIN = amd64 ]; then
     tar -C /tmp -xf /tmp/libssh.tar.xz
     mingw64-cmake -S /tmp/libssh-0.12.2 -B /tmp/libssh -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DWITH_SERVER=OFF -DWITH_GSSAPI=OFF -DWITH_EXAMPLES=OFF -DUNIT_TESTING=OFF >/dev/null
-    ninja -C /tmp/libssh install >/dev/null
+    ninja $j -C /tmp/libssh install >/dev/null
     mb=/usr/x86_64-w64-mingw32/sys-root/mingw/bin
     objdump=$t-objdump
     cross="--cross-prefix=$t-"
@@ -101,7 +103,7 @@ cd /b/build
     --enable-stack-protector --disable-docs > $out-configure.log
 exes=
 for b in $BINS; do exes="$exes $b.exe"; done
-ninja $exes > $out-ninja.log
+ninja $j $exes > $out-ninja.log
 
 rm -rf "$out"
 mkdir -p "$out/share/keymaps"

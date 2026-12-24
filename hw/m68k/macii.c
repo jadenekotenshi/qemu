@@ -5,9 +5,9 @@
  *
  * A 68030 with its 68882, the GLUE, two VIAs, the SCC, the NCR 5380, the
  * ASC, six NuBus slots and an Apple Macintosh Display Card 8*24 in slot
- * 9 (video=toby: the first Macintosh II Video Card). It runs Apple's ROM
- * of the IIx, IIcx and SE/30 (97221136), so Mac OS and A/UX 1.x to 3.x
- * start as on the real machine.
+ * 9 (video=toby: the first Macintosh II Video Card; video=lemufb: LEMU's
+ * own card). It runs Apple's ROM of the IIx, IIcx and SE/30 (97221136), so
+ * Mac OS and A/UX 1.x to 3.x start as on the real machine.
  *
  *   0x00000000  RAM: banks A and B, as the GLUE's RAM size bits place them
  *               (with the ROM over it after a reset, until VIA1 PA4 goes
@@ -108,6 +108,7 @@ struct MacIIMachineState {
     /* memory */
     MemoryRegion ram_space;
     MemoryRegion overlay;
+    MemoryRegion ram_empty;
     MemoryRegion rom;
     MemoryRegion rom_mirror[MACII_ROM_MIRRORS];
     MemoryRegion io;
@@ -251,6 +252,28 @@ static void macii_ramsize_cb(void *opaque, int n, int level)
         }
     }
 }
+
+/*
+ * The GLUE answers in all of the RAM space, so an empty bank B gives no bus
+ * error: nothing drives the data lines. The ROM's RAM test counts on it.
+ */
+static uint64_t ram_empty_read(void *opaque, hwaddr addr, unsigned size)
+{
+    return UINT32_MAX;
+}
+
+static void ram_empty_write(void *opaque, hwaddr addr, uint64_t val,
+                            unsigned size)
+{
+}
+
+static const MemoryRegionOps ram_empty_ops = {
+    .read = ram_empty_read,
+    .write = ram_empty_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid.min_access_size = 1,
+    .valid.max_access_size = 4,
+};
 
 /* With the overlay on, the ROM is all of the RAM space */
 static uint64_t overlay_read(void *opaque, hwaddr addr, unsigned size)
@@ -429,12 +452,15 @@ static void macii_boot_kernel(MacIIMachineState *s)
     while ((1 * MiB << (2 * ramsize)) < s->bank_a) {
         ramsize++;
     }
-    /* VIA2 PA7-PA6: the RAM size; the slot IRQ inputs read high */
-    macii_via_write(VIA2_OFS, 15, ramsize << 6 | 0x3f);
+    /*
+     * VIA2 PA7-PA6: the RAM size; the slot IRQ inputs read high. The
+     * direction first: the 6522 model takes port writes on outputs only.
+     */
     macii_via_write(VIA2_OFS, 3, 0xc0);
+    macii_via_write(VIA2_OFS, 15, ramsize << 6 | 0x3f);
     /* VIA1 PA4 low: the ROM overlay goes */
-    macii_via_write(VIA1_OFS, 15, 0x00);
     macii_via_write(VIA1_OFS, 3, 0x10);
+    macii_via_write(VIA1_OFS, 15, 0x00);
 
     for (int i = 0; i < s->ksect->len; i++) {
         MacIIKernelSection *ks = g_ptr_array_index(s->ksect, i);
@@ -576,6 +602,9 @@ static void macii_init(MachineState *machine)
     memory_region_init_io(&s->overlay, NULL, &overlay_ops, s,
                           "macii.rom-overlay", MACII_RAM_SPACE);
     memory_region_add_subregion_overlap(&s->ram_space, 0, &s->overlay, 1);
+    memory_region_init_io(&s->ram_empty, NULL, &ram_empty_ops, s,
+                          "macii.ram-empty", MACII_RAM_SPACE);
+    memory_region_add_subregion_overlap(&s->ram_space, 0, &s->ram_empty, -1);
     s->ram_alias = g_ptr_array_new();
     s->overlay_on = true;
     macii_map_ram(s);
@@ -720,8 +749,17 @@ static void macii_init(MachineState *machine)
         s->video = dev;
         qdev_prop_set_int32(dev, "slot", 9);
         qdev_realize_and_unref(dev, BUS(nubus), &error_fatal);
+    } else if (s->video_card && !strcmp(s->video_card, "lemufb")) {
+        /*
+         * LEMU's own card in slot 9, for A/UX 1.1: its kernel does not know
+         * the _GetVideoDefault trap that the 8*24's driver calls
+         */
+        dev = qdev_new("nubus-lemufb");
+        s->video = dev;
+        qdev_prop_set_int32(dev, "slot", 9);
+        qdev_realize_and_unref(dev, BUS(nubus), &error_fatal);
     } else if (s->video_card && strcmp(s->video_card, "mdc824")) {
-        error_report("macii: video must be mdc824 or toby");
+        error_report("macii: video must be mdc824, toby or lemufb");
         exit(1);
     } else {
         /* Macintosh Display Card 8*24 in slot 9 */
@@ -796,6 +834,9 @@ static GlobalProperty hw_compat_macii[] = {
     { "scsi-hd", "vendor", " SEAGATE" },
     { "scsi-hd", "product", "          ST225N" },
     { "scsi-hd", "ver", "1.0 " },
+    { "nubus-lemufb", "addr24", "on" },
+    { "nubus-lemufb", "width", "1024" },
+    { "nubus-lemufb", "height", "768" },
     { "scsi-cd", "quirk_mode_page_apple_vendor", "on" },
     { "scsi-cd", "quirk_mode_sense_rom_use_dbd", "on" },
     { "scsi-cd", "quirk_mode_page_vendor_specific_apple", "on" },
@@ -831,8 +872,9 @@ static void macii_class_init(ObjectClass *oc, const void *data)
                                   macii_set_video);
     object_class_property_set_description(oc, "video",
         "video card in slot 9: mdc824, the Macintosh Display Card 8*24 "
-        "(default), or toby, the Macintosh II Video Card of 1987 (640x480, "
-        "for A/UX 0.7)");
+        "(default), toby, the Macintosh II Video Card of 1987 (640x480, "
+        "for A/UX 0.7), or lemufb, LEMU's own card (for A/UX 1.1; its size "
+        "with -global nubus-lemufb.width=W and nubus-lemufb.height=H)");
     object_class_property_add_str(oc, "vrom", macii_get_vrom,
                                   macii_set_vrom);
     object_class_property_set_description(oc, "vrom",
