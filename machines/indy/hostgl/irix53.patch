@@ -154,7 +154,101 @@
  	tmpl.screen = screen;
  	tmpl.visualid = best->id;
  	return XGetVisualInfo(dpy, VisualScreenMask | VisualIDMask, &tmpl, &n);
-@@ -2359,7 +2451,7 @@
+@@ -1999,6 +2091,8 @@
+ 	Window top;
+ 	int geo_valid, width, height, depth, x, y, geo_viewable, geo_placed;
+ 	Visual *visual;
++	/* Where the host put the last frame (see window_left). */
++	int shown, shown_x, shown_y, shown_w, shown_h;
+ } vis[VIS_MAX];
+ 
+ static int
+@@ -2096,6 +2190,7 @@
+ 		vis[i].state = -1;
+ 		vis[i].top = 0;
+ 		vis[i].geo_valid = 0;
++		vis[i].shown = 0;
+ 		XSelectInput(vis_dpy, w, VisibilityChangeMask | StructureNotifyMask);
+ 		XSync(vis_dpy, False);
+ 	}
+@@ -2190,6 +2285,68 @@
+ 	return 1;
+ }
+ 
++/* The X server paints this part of the screen again: a window comes and goes. */
++static void
++repaint(int x, int y, int w, int h)
++{
++	XSetWindowAttributes swa;
++	Window root = DefaultRootWindow(vis_dpy), cover;
++
++	if (w <= 0 || h <= 0)
++		return;
++	swa.override_redirect = True;
++	cover = XCreateWindow(vis_dpy, root, x, y, (unsigned)w, (unsigned)h, 0, CopyFromParent,
++	    InputOutput, CopyFromParent, CWOverrideRedirect, &swa);
++	XMapWindow(vis_dpy, cover);
++	XDestroyWindow(vis_dpy, cover);
++}
++
++/*
++ * A frame that the host puts on the screen can come too late: the window was
++ * asked where it is, and moved before the frame was there. The X server had
++ * painted the old place by then, and does not know of the frame. So when a
++ * window is not where its last frame went, the old place is painted again,
++ * but for what the window still covers. `g`: where it is now.
++ */
++static void
++window_left(Window w, const struct where *g, int placed)
++{
++	int i, x, y, r, b, nr, nb, top, bottom;
++
++	for (i = 0; i < VIS_MAX && vis[i].w != w; i++)
++		;
++	if (vis_dpy == NULL || i == VIS_MAX)
++		return;
++	if (vis[i].shown && (!g->placed || vis[i].shown_x != g->x || vis[i].shown_y != g->y ||
++	    vis[i].shown_w != g->width || vis[i].shown_h != g->height)) {
++		vis[i].shown = 0;
++		x = vis[i].shown_x;
++		y = vis[i].shown_y;
++		r = x + vis[i].shown_w;
++		b = y + vis[i].shown_h;
++		nr = g->x + g->width;
++		nb = g->y + g->height;
++		if (!g->placed || !overlaps(x, y, r - x, b - y, g->x, g->y, g->width, g->height)) {
++			repaint(x, y, r - x, b - y);
++		} else {
++			top = y > g->y ? y : g->y;
++			bottom = b < nb ? b : nb;
++			repaint(x, y, r - x, g->y - y);
++			repaint(x, nb, r - x, b - nb);
++			repaint(x, top, g->x - x, bottom - top);
++			repaint(nr, top, r - nr, bottom - top);
++		}
++		XSync(vis_dpy, False);
++	}
++	if (placed) {
++		vis[i].shown = 1;
++		vis[i].shown_x = g->x;
++		vis[i].shown_y = g->y;
++		vis[i].shown_w = g->width;
++		vis[i].shown_h = g->height;
++	}
++}
++
+ static void present_window(Display *dpy, GLXDrawable d, int front);
+ 
+ /*
+@@ -2332,6 +2489,7 @@
+ 		force_xputimage = getenv("IRIS_HOSTGL_XPUTIMAGE") != NULL;
+ 	/* Only a window on the screen that nothing covers (see window_where). */
+ 	placed = !force_xputimage && g.placed && g.unobscured;
++	window_left(d, &g, placed);
+ 	x = placed ? g.x : 0;
+ 	y = placed ? g.y : 0;
+ 	a[4].i = x;
+@@ -2359,7 +2517,7 @@
  	 * HGL_GL_PRESENT_LATER) answered SGI's IRIS GL's swapinterval(2) with
  	 * a wait on every primitive flight drew into its cockpit.
  	 */
@@ -349,7 +443,31 @@
  
  	if (fd < 0)
  		return;
-@@ -530,6 +594,10 @@
+@@ -441,6 +505,14 @@
+ 
+ /* ---- the call ---- */
+ 
++/*
++ * libc's own, not libirisgl's (irisgl_wait.s): those first show what the
++ * program has drawn. A swap that waited for the host in one of them had
++ * another drawable current when it went on.
++ */
++extern int _sginap(long ticks);
++extern int _select(int n, fd_set *r, fd_set *w, fd_set *e, struct timeval *t);
++
+ static long long
+ hgl_call3_raw(long op, hgl_slot *slots, long long *v1_out, int noreply)
+ {
+@@ -470,7 +542,7 @@
+ 			 * the host call would stop the whole machine instead.
+ 			 */
+ 			st_not_yet++;
+-			sginap(0);
++			_sginap(0);
+ 			continue;
+ 		}
+ 		if (v0 != HGL_HOSTCALL_ENEEDPAGE)
+@@ -530,6 +602,10 @@
  	return hgl_call3(op, slots, v1_out, 0);
  }
  
@@ -360,6 +478,15 @@
  void
  hgl_wait(long long ns)
  {
+@@ -539,7 +615,7 @@
+ 		return;
+ 	tv.tv_sec = (long)(ns / 1000000000);
+ 	tv.tv_usec = (long)((ns % 1000000000) / 1000);
+-	select(0, NULL, NULL, NULL, &tv);
++	_select(0, NULL, NULL, NULL, &tv);
+ }
+ 
+ /* ---- the command buffer ---- */
 --- a/glshim.h
 +++ b/glshim.h
 @@ -119,6 +119,7 @@

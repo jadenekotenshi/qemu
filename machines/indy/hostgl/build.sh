@@ -18,7 +18,7 @@ build() {
 	[ -n "$bad" ] && { echo "not compiled:$bad"; return 1; }
 	# a list of our own of where shared libraries go in memory
 	cp $4 so_loc && chmod u+w so_loc
-	so="$cc -shared -Wl,-update_registry,./so_loc -Wl,-set_version,sgi1.0"
+	so="$cc -shared -Wl,-update_registry,../so_loc -Wl,-set_version,sgi1.0"
 	(cd $o && $so -Wl,-soname,libGL.so -Wl,-init,hgl_lib_init -o ../$out/libGL.so \
 		glshim_rt.o glshim_glx.o glshim_glxcfg.o glshim_gen.o glshim_sgi.o \
 		hostcall_trap32.o -lXext -lX11 -lm) || return 1
