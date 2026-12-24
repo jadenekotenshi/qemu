@@ -50,9 +50,12 @@ commit.
 
     sh buildall.sh ../.. OUT
 
-- It runs six builds at once: `build-mac.sh`, `build-linux.sh` and
-  `build-windows.sh`, each with `arm64` and with `amd64`. Each can also
-  run alone, e.g. `sh build-windows.sh arm64 ../.. OUT`.
+- It runs six builds, one after the other: `build-mac.sh`,
+  `build-linux.sh` and `build-windows.sh`, each with `arm64` and with
+  `amd64`. Each can also run alone, e.g.
+  `sh build-windows.sh arm64 ../.. OUT`.
+- A build uses 4 CPUs, so the computer stays usable. For more, set
+  `LEMU_BUILD_CPUS`, e.g. `LEMU_BUILD_CPUS=8 sh buildall.sh ../.. OUT`.
 - Each first runs `get-libaaruformat.sh`, which fetches libaaruformat
   (AaruFormat images) into `subprojects/libaaruformat` at the commit
   `subprojects/libaaruformat.wrap` pins, with its submodules. The Docker
