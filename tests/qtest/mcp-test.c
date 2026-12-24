@@ -628,6 +628,9 @@ typedef struct FakeGuest {
     int menu_flips;             /* ... how often it changed */
     bool eyes;                  /* xeyes: pupils that look at the pointer */
     int ex, ey;                 /* ... where they look */
+    bool resize;                /* mwm's resize: an outline to the
+                                   pointer, and a label with its size */
+    int rx, ry;                 /* ... the outline's corner */
     bool anim;                  /* a box that changes by itself, as ico */
     int anim_frame;
     int64_t anim_next;          /* us: when it changes next */
@@ -810,6 +813,13 @@ static const char *const ibeam_img[] = {
 static const char *const *fake_image(const FakeGuest *g, int x, int y,
                                      int *w, int *h, int *hx, int *hy)
 {
+    if (g->resize) {
+        *w = CORNER_W;
+        *h = CORNER_H;
+        *hx = CORNER_HX;
+        *hy = CORNER_HY;
+        return corner_img;
+    }
     if (g->frame) {
         if (x < FRAME_X) {
             *w = *h = XCUR_SIZE;
@@ -878,6 +888,69 @@ static const char *const *fake_image(const FakeGuest *g, int x, int y,
 #define EYE_R   13
 #define PUPIL_R 5
 
+/*
+ * mwm resizing a window: the outline from RESIZE_X0,RESIZE_Y0 to the
+ * pointer, and in the middle of the screen a label with the outline's
+ * size ("160x110"), in a 5x7 font drawn twice as big, that changes in
+ * place as the pointer moves
+ */
+#define RESIZE_X0 40
+#define RESIZE_Y0 40
+#define LABEL_X 290             /* the label's box */
+#define LABEL_Y 300
+#define LABEL_K 2               /* each dot of the font this many px */
+#define LABEL_W (8 + 42 * LABEL_K)
+#define LABEL_H (8 + 7 * LABEL_K)
+
+/* 0 to 9, then x */
+static const char *const digits_5x7[11][7] = {
+    { ".###.", "#...#", "#..##", "#.#.#", "##..#", "#...#", ".###." },
+    { "..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###." },
+    { ".###.", "#...#", "....#", "...#.", "..#..", ".#...", "#####" },
+    { "#####", "...#.", "..#..", "...#.", "....#", "#...#", ".###." },
+    { "...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#." },
+    { "#####", "#....", "####.", "....#", "....#", "#...#", ".###." },
+    { "..##.", ".#...", "#....", "####.", "#...#", "#...#", ".###." },
+    { "#####", "....#", "...#.", "..#..", ".#...", ".#...", ".#..." },
+    { ".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###." },
+    { ".###.", "#...#", "#...#", ".####", "....#", "...#.", ".##.." },
+    { ".....", ".....", "#...#", ".#.#.", "..#..", ".#.#.", "#...#" },
+};
+
+static bool fake_resize_ink(const FakeGuest *g, int x, int y)
+{
+    char text[16];
+    int i, c, tx, ty;
+
+    if ((x == RESIZE_X0 || x == g->rx) &&
+        y >= RESIZE_Y0 && y <= g->ry) {
+        return true;
+    }
+    if ((y == RESIZE_Y0 || y == g->ry) &&
+        x >= RESIZE_X0 && x <= g->rx) {
+        return true;
+    }
+    if (x < LABEL_X || x >= LABEL_X + LABEL_W || y < LABEL_Y ||
+        y >= LABEL_Y + LABEL_H) {
+        return false;
+    }
+    if (x == LABEL_X || x == LABEL_X + LABEL_W - 1 || y == LABEL_Y ||
+        y == LABEL_Y + LABEL_H - 1) {
+        return true;
+    }
+    snprintf(text, sizeof(text), "%dx%d", g->rx - RESIZE_X0,
+             g->ry - RESIZE_Y0);
+    tx = (x - LABEL_X - 4) / LABEL_K;
+    ty = (y - LABEL_Y - 4) / LABEL_K;
+    i = tx / 6;
+    if (x < LABEL_X + 4 || i >= strlen(text) || tx % 6 == 5 ||
+        y < LABEL_Y + 4 || ty >= 7) {
+        return false;
+    }
+    c = text[i] == 'x' ? 10 : text[i] - '0';
+    return digits_5x7[c][ty][tx % 6] == '#';
+}
+
 #define MENU_X0 420             /* a menu: rows of MENU_ROW px */
 #define MENU_X1 580
 #define MENU_Y0 40
@@ -908,6 +981,9 @@ static uint32_t fake_desktop(const FakeGuest *g, int x, int y)
         return ink == (row == g->menu_row) ? cpu_to_le32(0xffffff) : 0;
     }
 
+    if (g->resize) {
+        return fake_resize_ink(g, x, y) ? cpu_to_le32(0xffffff) : 0;
+    }
     for (i = -1; g->eyes && i <= 1; i += 2) {
         double cx = EYES_X + i * EYE_GAP, cy = EYES_Y;
         double ux = g->ex - cx, uy = g->ey - cy, d = hypot(ux, uy);
@@ -1023,6 +1099,12 @@ static void fake_draw(FakeGuest *g, int nx, int ny)
         g->ey = ny;
         top = MIN(top, EYES_Y - EYE_R);
         bottom = MAX(bottom, EYES_Y + EYE_R + 1);
+    }
+    if (g->resize) {
+        g->rx = nx;
+        g->ry = ny;
+        top = 0;
+        bottom = SCR_H;
     }
     if (g->menu && fake_menu_row(nx, ny) != g->menu_row) {
         /* the row it leaves, and the one it comes to, are drawn again */
@@ -1902,6 +1984,53 @@ static void test_pointer_turn(void)
     fake_move(&g, 120, 110, 0, NULL);
     fake_locate_at(&g, FRAME_X - 4, 250, "the middle of the pointer image",
                    1, 1);
+    screen_free(&g.s);
+}
+
+/*
+ * mwm resizing a window (Alt+F8): the outline's corner follows the
+ * pointer, so the pointer is part of a change too big to be one, and a
+ * label in the middle of the screen shows the size, its text changing
+ * in place with every move.  pointer-locate must not take the label for
+ * the pointer: it finds the pointer, or says it cannot.
+ */
+static void test_pointer_label(void)
+{
+    static const int at[][2] = {
+        { 200, 150 }, { 230, 190 }, { 260, 170 }, { 190, 210 },
+    };
+    FakeGuest g;
+    int i;
+
+    fake_init(&g, 1, 0);
+    g.resize = true;
+    for (i = 0; i < ARRAY_SIZE(at); i++) {
+        QDict *rsp, *ret;
+
+        fake_draw(&g, at[i][0], at[i][1]);
+        g.fx = g.x;
+        g.fy = g.y;
+        rsp = fake_run(&g, "{'execute': 'pointer-locate'}");
+        ret = qdict_get_qdict(rsp, "return");
+        if (ret) {
+            QDict *ptr = qdict_get_qdict(ret, "pointer");
+
+            g_test_message("locate: %s at %d,%d; the guest has %d,%d",
+                           qdict_get_str(ret, "summary"),
+                           (int)qdict_get_int(ptr, "x"),
+                           (int)qdict_get_int(ptr, "y"), g.x, g.y);
+            g_assert_cmpint(abs((int)qdict_get_int(ptr, "x") - g.x), <=, 3);
+            g_assert_cmpint(abs((int)qdict_get_int(ptr, "y") - g.y), <=, 3);
+        } else {
+            const char *desc = qdict_get_str(qdict_get_qdict(rsp, "error"),
+                                             "desc");
+
+            g_test_message("locate: %s; the guest has %d,%d", desc, g.x,
+                           g.y);
+            g_assert(strstr(desc, "give pointer-locate its x and y"));
+        }
+        qobject_unref(rsp);
+    }
     screen_free(&g.s);
 }
 
@@ -8199,6 +8328,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/natural-held", test_pointer_natural_held);
     qtest_add_func("/mcp/pointer/look-stirred", test_pointer_look_stirred);
     qtest_add_func("/mcp/pointer/told", test_pointer_told);
+    qtest_add_func("/mcp/pointer/label", test_pointer_label);
     qtest_add_func("/mcp/pointer/look-anim", test_pointer_look_anim);
     qtest_add_func("/mcp/pointer/look-on-way", test_pointer_look_on_way);
     if (qtest_has_device("ati-vga")) {
