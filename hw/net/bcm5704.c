@@ -1,5 +1,5 @@
 /*
- * Broadcom BCM5701/BCM5704 PCI Ethernet controllers
+ * Broadcom BCM5701/BCM5704 PCI and BCM5784 PCIe Ethernet controllers
  *
  * Technical references are listed in
  * docs/devel/device-emulation-provenance.rst.
@@ -12,6 +12,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/net/bcm5704.h"
 #include "hw/pci/pci_device.h"
+#include "hw/pci/pcie.h"
 #include "migration/vmstate.h"
 #include "net/net.h"
 #include "net/checksum.h"
@@ -32,6 +33,15 @@
 
 #define BCM5701_CHIPREV_ID_B5            0x0105
 #define BCM5704_CHIPREV_ID_B0            0x2100
+/*
+ * The BCM5784 reports ASIC revision 0xf ("read the product ID register")
+ * in MISC_HOST_CTRL; the real chip ID is at config offset 0xbc.
+ */
+#define BCM5784_CHIPREV_ID_PROD_ID       0xf100
+#define BCM5784_PCI_PRODID_ASICREV       0xbc
+#define BCM5784_CHIP_ID_A1               0x05784100
+#define BCM5784_PCI_PM_CAP               0x48
+#define BCM5784_PCI_EXP_CAP              0xcc
 
 #define BCM57XX_PCIX_COMMAND_RW_MASK     \
     (PCI_X_CMD_DPERR_E | PCI_X_CMD_ERO | PCI_X_CMD_MAX_READ | \
@@ -1231,9 +1241,16 @@ static uint16_t bcm57xx_chiprev_id(PCIDevice *pdev)
         return BCM5701_CHIPREV_ID_B5;
     case BCM5704_PCI_DEVICE_ID:
         return BCM5704_CHIPREV_ID_B0;
+    case BCM5784_PCI_DEVICE_ID:
+        return BCM5784_CHIPREV_ID_PROD_ID;
     default:
         g_assert_not_reached();
     }
+}
+
+static bool bcm57xx_is_5784(PCIDevice *pdev)
+{
+    return pci_get_word(pdev->config + PCI_DEVICE_ID) == BCM5784_PCI_DEVICE_ID;
 }
 
 static uint32_t bcm57xx_pcix_status(PCIDevice *pdev)
@@ -1249,9 +1266,14 @@ static uint32_t bcm57xx_pcix_status(PCIDevice *pdev)
 
 static void bcm57xx_reset_config(PCIDevice *pdev)
 {
-    pci_set_word(pdev->config + BCM57XX_PCI_PCIX_CAP + PCI_X_CMD, 0);
-    pci_set_long(pdev->config + BCM57XX_PCI_PCIX_CAP + PCI_X_STATUS,
-                 bcm57xx_pcix_status(pdev));
+    if (bcm57xx_is_5784(pdev)) {
+        pci_set_long(pdev->config + BCM5784_PCI_PRODID_ASICREV,
+                     BCM5784_CHIP_ID_A1);
+    } else {
+        pci_set_word(pdev->config + BCM57XX_PCI_PCIX_CAP + PCI_X_CMD, 0);
+        pci_set_long(pdev->config + BCM57XX_PCI_PCIX_CAP + PCI_X_STATUS,
+                     bcm57xx_pcix_status(pdev));
+    }
     pci_set_long(pdev->config + BCM57XX_PCI_MISC_HOST_CTRL,
                  (uint32_t)bcm57xx_chiprev_id(pdev)
                      << BCM57XX_MISC_HOST_CTRL_CHIPREV_SHIFT);
@@ -1265,23 +1287,54 @@ static void bcm57xx_reset_config(PCIDevice *pdev)
     pci_set_long(pdev->config + 0xb8, PCI_FUNC(pdev->devfn) ? 4 : 0);
 }
 
+/*
+ * BCM5784: power management at 0x48 and, on a PCI Express bus, the PCIe
+ * capability at 0xcc, as on the real chip. No PCI-X.
+ */
+static bool bcm5784_init_caps(PCIDevice *pdev, Error **errp)
+{
+    if (pci_pm_init(pdev, BCM5784_PCI_PM_CAP, errp) < 0) {
+        return false;
+    }
+    pci_set_word(pdev->config + BCM5784_PCI_PM_CAP + PCI_PM_PMC,
+                 PCI_PM_CAP_VER_1_2);
+    pci_set_word(pdev->wmask + BCM5784_PCI_PM_CAP + PCI_PM_CTRL,
+                 PCI_PM_CTRL_STATE_MASK);
+    if (pci_is_express(pdev) && pci_bus_is_express(pci_get_bus(pdev))) {
+        if (pcie_endpoint_cap_init(pdev, BCM5784_PCI_EXP_CAP) < 0) {
+            error_setg(errp, "cannot add the PCIe capability");
+            return false;
+        }
+    } else {
+        /* A conventional PCI bus: be a conventional PCI device. */
+        pdev->cap_present &= ~QEMU_PCI_CAP_EXPRESS;
+    }
+    return true;
+}
+
 static bool bcm57xx_init_config(PCIDevice *pdev, Error **errp)
 {
-    if (pci_pm_init(pdev, 0x48, errp) < 0) {
-        return false;
-    }
-    if (pci_add_capability(pdev, PCI_CAP_ID_PCIX, BCM57XX_PCI_PCIX_CAP,
-                           PCI_CAP_PCIX_SIZEOF_V0, errp) < 0) {
-        return false;
-    }
+    if (bcm57xx_is_5784(pdev)) {
+        if (!bcm5784_init_caps(pdev, errp)) {
+            return false;
+        }
+    } else {
+        if (pci_pm_init(pdev, 0x48, errp) < 0) {
+            return false;
+        }
+        if (pci_add_capability(pdev, PCI_CAP_ID_PCIX, BCM57XX_PCI_PCIX_CAP,
+                               PCI_CAP_PCIX_SIZEOF_V0, errp) < 0) {
+            return false;
+        }
 
-    pci_set_word(pdev->config + 0x48 + PCI_PM_PMC, PCI_PM_CAP_VER_1_1);
-    pci_set_word(pdev->wmask + 0x48 + PCI_PM_CTRL, PCI_PM_CTRL_STATE_MASK);
+        pci_set_word(pdev->config + 0x48 + PCI_PM_PMC, PCI_PM_CAP_VER_1_1);
+        pci_set_word(pdev->wmask + 0x48 + PCI_PM_CTRL, PCI_PM_CTRL_STATE_MASK);
 
-    pci_set_word(pdev->wmask + BCM57XX_PCI_PCIX_CAP + PCI_X_CMD,
-                 BCM57XX_PCIX_COMMAND_RW_MASK);
-    pci_set_long(pdev->w1cmask + BCM57XX_PCI_PCIX_CAP + PCI_X_STATUS,
-                 BCM57XX_PCIX_STATUS_W1C_MASK);
+        pci_set_word(pdev->wmask + BCM57XX_PCI_PCIX_CAP + PCI_X_CMD,
+                     BCM57XX_PCIX_COMMAND_RW_MASK);
+        pci_set_long(pdev->w1cmask + BCM57XX_PCI_PCIX_CAP + PCI_X_STATUS,
+                     BCM57XX_PCIX_STATUS_W1C_MASK);
+    }
 
     /* CLEAR_INT (bit 0) is a write pulse and is not stored. */
     pci_set_long(pdev->wmask + BCM57XX_PCI_MISC_HOST_CTRL,
@@ -1536,6 +1589,28 @@ static void bcm5704_class_init(ObjectClass *oc, const void *data)
     dc->vmsd = &vmstate_bcm5704;
 }
 
+static void bcm5784_class_init(ObjectClass *oc, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(oc);
+    PCIDeviceClass *pc = PCI_DEVICE_CLASS(oc);
+
+    pc->device_id = BCM5784_PCI_DEVICE_ID;
+    pc->revision = BCM5784_PCI_REVISION;
+    pc->subsystem_vendor_id = BCM5784_PCI_SUBSYSTEM_VENDOR_ID;
+    pc->subsystem_id = BCM5784_PCI_SUBSYSTEM_ID;
+    dc->desc = "Broadcom BCM5784 (BCM5764M) Gigabit Ethernet PCIe";
+    dc->vmsd = &vmstate_bcm5704;
+}
+
+/*
+ * A hybrid device (conventional and PCIe) sets QEMU_PCI_CAP_EXPRESS
+ * itself; realize drops it again on a conventional bus.
+ */
+static void bcm5784_instance_init(Object *obj)
+{
+    PCI_DEVICE(obj)->cap_present |= QEMU_PCI_CAP_EXPRESS;
+}
+
 static const TypeInfo bcm57xx_info = {
     .name = TYPE_BCM57XX,
     .parent = TYPE_PCI_DEVICE,
@@ -1561,11 +1636,24 @@ static const TypeInfo bcm5704_info = {
     .class_init = bcm5704_class_init,
 };
 
+static const TypeInfo bcm5784_info = {
+    .name = TYPE_BCM5784,
+    .parent = TYPE_BCM57XX,
+    .class_init = bcm5784_class_init,
+    .instance_init = bcm5784_instance_init,
+    .interfaces =
+        (const InterfaceInfo[]) {
+            { INTERFACE_PCIE_DEVICE },
+            {},
+        },
+};
+
 static void bcm57xx_register_types(void)
 {
     type_register_static(&bcm57xx_info);
     type_register_static(&bcm5701_info);
     type_register_static(&bcm5704_info);
+    type_register_static(&bcm5784_info);
 }
 
 type_init(bcm57xx_register_types)
