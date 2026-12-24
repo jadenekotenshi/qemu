@@ -27,6 +27,11 @@
  * it next calls GetNextEvent. On A/UX this is LemuResizeAUX (type 'APPL',
  * in Startup Items): A/UX starts no 'appe'.
  *
+ * Without the Display Manager the Toolbox also starts the card in grays when
+ * the 'scrn' resource doesn't describe it at its start size (no entry for
+ * it, or Monitors saved it at another size): then LEMU Resize switches it
+ * to colour. A screen set up from 'scrn' stays as Monitors left it.
+ *
  * Build: build.sh (Retro68 in Docker).
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
@@ -45,6 +50,7 @@
 #define kScreenDevice 13
 #define kRAMInit      10    /* gdFlags: set up from the 'scrn' resource */
 #define kScreenActive 15
+#define kDevType      0     /* gdFlags: colour (1) or grays (0) */
 
 #define JGNEFilter (*(void **)0x29A)
 
@@ -164,11 +170,13 @@ static unsigned long sw_mode, sw_depth;
 static Boolean in_place;    /* no Display Manager */
 static Boolean is_aux;      /* A/UX's Toolbox */
 static Boolean resized;     /* a size changed in place */
+static Boolean sw_color;    /* the switch is to colour, not to a size */
 
 static unsigned long sw_regs;   /* the card's registers, for the filter */
 static void in_place_switch(GDHandle gd, unsigned long regs);
 static Boolean fix_qd_globals(void);
 static void fix_menu_bar(Boolean draw);
+static void color_switch(GDHandle gd);
 
 #define STUB(sym) (stub + ((sym) - sys_stub))
 
@@ -203,7 +211,12 @@ void gne_filter(EventRecord *ev)
     }
     busy = true;
     if (in_place) {
-        in_place_switch(sw_gd, sw_regs);
+        if (sw_color) {
+            color_switch(sw_gd);
+            sw_color = false;
+        } else {
+            in_place_switch(sw_gd, sw_regs);
+        }
         pending = false;
         busy = false;
         return;
@@ -509,6 +522,47 @@ static void in_place_switch(GDHandle gd, unsigned long regs)
     fix_menu_bar(true);
 }
 
+/* The screen in colour, as Monitors' Colors button. Runs as gne_filter */
+static void color_switch(GDHandle gd)
+{
+    short mode = (**gd).gdMode;
+
+    SetDepth(gd, mode, 1 << kDevType, 1 << kDevType);
+    if (!TestDeviceAttribute(gd, kDevType)) {
+        /* QuickDraw took it for no change: tell it another mode was set */
+        (**gd).gdMode = mode == 0x80 ? 0x81 : 0x80;
+        SetDepth(gd, mode, 1 << kDevType, 1 << kDevType);
+    }
+    PaintOne(NULL, LM_GRAYRGN);
+    PaintBehind(LM_WINDOWLIST, LM_GRAYRGN);
+    CalcVisBehind(LM_WINDOWLIST, LM_GRAYRGN);
+    fix_menu_bar(true);
+}
+
+/*
+ * Without the Display Manager the Toolbox starts the card in grays when the
+ * 'scrn' resource doesn't describe it at its start size: switch it to
+ * colour. A screen set up from 'scrn' (kRAMInit) stays as Monitors left it.
+ */
+static void start_in_color(void)
+{
+    GDHandle gd;
+
+    for (gd = GetDeviceList(); gd; gd = GetNextDevice(gd)) {
+        if (!TestDeviceAttribute(gd, kScreenDevice) ||
+            !TestDeviceAttribute(gd, kScreenActive) ||
+            TestDeviceAttribute(gd, kDevType) ||
+            TestDeviceAttribute(gd, kRAMInit) ||
+            (**gd).gdMode == 0x80 || !lemu_regs(gd)) {
+            continue;   /* in colour, from 'scrn', black and white, other */
+        }
+        sw_gd = gd;
+        sw_color = true;
+        pending = true;
+        return;
+    }
+}
+
 /* Ask each LEMU screen whether it should change: give the filter a switch */
 static void poll(void)
 {
@@ -557,6 +611,9 @@ int main(void)
     }
     AEInstallEventHandler(kCoreEventClass, kAEQuitApplication,
                           NewAEEventHandlerUPP(do_quit), 0, false);
+    if (in_place) {
+        start_in_color();
+    }
     while (!quit) {
         if (WaitNextEvent(everyEvent, &ev, 30, NULL) &&
             ev.what == kHighLevelEvent) {
