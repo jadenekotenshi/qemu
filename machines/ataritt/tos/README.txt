@@ -127,6 +127,21 @@ on in HDDRUTIL, Settings > Devices and Partitions.
   (BUILD.TXT tells how to build it with Pure C).
 
 
+Drive H: (a folder of your computer)
+------------------------------------
+
+HOST_DIR=/path ./run.sh (Windows: set HOST_DIR=C:\path, then run.cmd)
+shows that folder as drive H: in TOS, as Hatari's GEMDOS drive does:
+open, copy, change and delete files and folders there, and start
+programs from it. It is off by default.
+
+- Names show as 8.3 names in upper case. Longer names are cut, and
+  characters TOS does not take become _. Files whose names start with a
+  dot are hidden.
+- The desktop has an icon for it, Host. Without HOST_DIR, NeoDesk says
+  the drive does not exist.
+
+
 Serial gateway (Modem 1)
 ------------------------
 
