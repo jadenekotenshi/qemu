@@ -111,6 +111,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIMCState, SGI_MC)
 #define EEROM_TO_EEPROM     (1 << 3)
 #define EEROM_FROM_EEPROM   (1 << 4)
 #define EEPROM_WORDS        128
+#define EEPROM_CACHSZ       0x11    /* secondary cache size in 4 KB pages */
 
 #define DMA_CAUSE_FAULT     0x01
 #define DMA_CAUSE_TLB_MISS  0x02
@@ -151,6 +152,7 @@ struct SGIMCState {
     MemoryRegion *ram;
     qemu_irq dma_irq;
     eeprom_t *eeprom;
+    bool scache;
     SGIMCBank bank[SGI_MC_BANKS];
 
     uint32_t cpuctrl0, cpuctrl1;
@@ -1053,6 +1055,10 @@ static void mc_realize(DeviceState *dev, Error **errp)
     for (i = 0; i < EEPROM_WORDS; i++) {
         data[i] = 0xffff;
     }
+    /* the PROM and IRIX look here if Config says no secondary cache */
+    if (!s->scache) {
+        data[EEPROM_CACHSZ] = 0;
+    }
 }
 
 static void mc_init(Object *obj)
@@ -1117,6 +1123,11 @@ static const VMStateDescription vmstate_mc = {
     }
 };
 
+static const Property mc_properties[] = {
+    /* does the CPU module have a secondary cache? */
+    DEFINE_PROP_BOOL("scache", SGIMCState, scache, true),
+};
+
 static void mc_class_init(ObjectClass *oc, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(oc);
@@ -1125,6 +1136,7 @@ static void mc_class_init(ObjectClass *oc, const void *data)
     dc->desc = "SGI MC memory controller";
     dc->realize = mc_realize;
     dc->vmsd = &vmstate_mc;
+    device_class_set_props(dc, mc_properties);
     dc->user_creatable = false;
     rc->phases.enter = mc_reset_enter;
     rc->phases.hold = mc_reset_hold;
