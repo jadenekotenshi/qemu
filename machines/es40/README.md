@@ -41,6 +41,12 @@ the serial console or on an S3 Trio64 with the CDE desktop.
   uses the screen and the PS/2 keyboard as its console, without one it
   uses COM1.
 
+## Notes for OpenVMS
+
+- VMS keeps local time in the clock chip: use `-rtc base=localtime` and
+  not `rtc-base-year`.
+- `SHUTDOWN` ends at `P00>>>`, as on the real machine.
+
 ## Install Tru64 UNIX
 
 `boot dka400` at `P00>>>` starts the installer. All 115 subsets of V5.1B

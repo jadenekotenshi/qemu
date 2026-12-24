@@ -7,6 +7,7 @@ if /i "%PROCESSOR_ARCHITEW6432%"=="ARM64" set arch=arm64
 bin\windows-%arch%\qemu-system-alpha.exe ^
  -name "OpenVMS 8.4 ALPHA ES40" ^
  -M es40,cpu-mhz=800 -cpu ev68cb -m 1024 ^
+ -rtc base=localtime ^
  -bios fw/cl67srmrom.exe ^
  -drive if=pflash,format=raw,file=flash.rom ^
  -vga none -device s3-trio64,vgamem_mb=4,bus=pci.0,addr=2,romfile=fw/86c764x1.bin ^
