@@ -515,6 +515,16 @@ static inline uint32_t read_dword(LSIState *s, uint32_t addr)
     return cpu_to_le32(buf);
 }
 
+/*
+ * The address of an entry in the table that DSA points to.  The chip fetches
+ * whole dwords and does not look at the low two bits: the 53C810 driver of
+ * OpenVMS Alpha keeps flags there while it selects a target.
+ */
+static inline uint32_t lsi_table_addr(LSIState *s, uint32_t offset)
+{
+    return (s->dsa + sextract32(offset, 0, 24)) & ~3;
+}
+
 static void lsi_stop_script(LSIState *s)
 {
     s->istat1 &= ~LSI_ISTAT1_SRUN;
@@ -1570,12 +1580,10 @@ again:
             addr = read_dword(s, addr);
         } else if (insn & (1 << 28)) {
             uint32_t buf[2];
-            int32_t offset;
             /* Table indirect addressing.  */
 
             /* 32-bit Table indirect */
-            offset = sextract32(addr, 0, 24);
-            pci_dma_read(pci_dev, s->dsa + offset, buf, 8);
+            pci_dma_read(pci_dev, lsi_table_addr(s, addr), buf, 8);
             /* byte count is stored in bits 0:23 only */
             s->dbc = cpu_to_le32(buf[0]) & 0xffffff;
             s->rbc = s->dbc;
@@ -1676,7 +1684,7 @@ again:
             uint32_t id;
 
             if (insn & (1 << 25)) {
-                id = read_dword(s, s->dsa + sextract32(insn, 0, 24));
+                id = read_dword(s, lsi_table_addr(s, insn));
             } else {
                 id = insn;
             }
