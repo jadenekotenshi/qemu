@@ -2,8 +2,8 @@
  * QTest: the chips of the SGI Indy (IP24)
  *
  * The IDs that the PROM and IRIX look at, the power button, and the end of
- * the Ethernet's transmit chain.  Nothing runs on the CPU: the test drives
- * the registers itself.
+ * the Ethernet's transmit chain.  Nothing runs on the CPU there: the test
+ * drives the registers itself.  The last test runs a small PROM.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -11,6 +11,7 @@
 #include "qemu/osdep.h"
 #include "libqtest.h"
 #include "qobject/qdict.h"
+#include "qemu/bswap.h"
 
 #define MC_SYSID        0x1fa0001cULL
 #define MC_MEMCFG0      0x1fa000c4ULL
@@ -148,6 +149,150 @@ static void test_enet_tx_end(void)
     qtest_quit(qts);
 }
 
+/*
+ * A kernel reads the instruction at EPC with EXL set, where it can't take a
+ * TLB miss: on a real CPU the page is in the TLB, since the instruction came
+ * from it.  IRIX 6.5 does so for the cvt.s.l of an R5000 rev 1.0.
+ *
+ * The PROM below maps its page 1 at 0x00400000 and calls the break there.
+ * Before each call it writes 40 random TLB entries, which drive that page's
+ * entry out about every second time.  The break's handler writes a wired
+ * entry and loads the instruction.  Counts the breaks at RESULTS, and writes
+ * to RESULTS + 4 when the load took an exception or got something else.
+ */
+#define RESULTS         0x08000800ULL
+#define PROM_SIZE       (512 * 1024)
+#define BREAKS          2000
+#define SECONDS         10
+
+/* at 0x000 */
+static const uint32_t reset_code[] = {
+    0x3c04bfa0,     /*        lui   a0, 0xbfa0      the memory controller */
+    0x3c052f20,     /*        lui   a1, 0x2f20 */
+    0xac8500c4,     /*        sw    a1, 0xc4(a0)    64 MB at 0x08000000 */
+    0x3c050040,     /*        lui   a1, 0x0040 */
+    0x40856000,     /*        mtc0  a1, Status      BEV: kernel mode */
+    0x40802800,     /*        mtc0  zero, PageMask */
+    0x24050001,     /*        addiu a1, zero, 1 */
+    0x40853000,     /*        mtc0  a1, Wired */
+    0x40801000,     /*        mtc0  zero, EntryLo0 */
+    0x40801800,     /*        mtc0  zero, EntryLo1 */
+    0x3c13a800,     /*        lui   s3, 0xa800      the results */
+    0x40057800,     /*        mfc0  a1, PRId */
+    0xae650808,     /*        sw    a1, 0x808(s3) */
+    0x3c06c000,     /*        lui   a2, 0xc000 */
+    0x34c80000,     /*        ori   t0, a2, 0       a new page for each entry */
+    0x24090040,     /*        addiu t1, zero, 64 */
+    0x40885000,     /* clear: mtc0  t0, EntryHi */
+    0x42000006,     /*        tlbwr */
+    0x2529ffff,     /*        addiu t1, t1, -1 */
+    0x1520fffc,     /*        bne   t1, zero, clear */
+    0x25082000,     /*        addiu t0, t0, 0x2000 */
+    0x341b0000,     /*        ori   k1, zero, 0 */
+    0x34100000,     /*        ori   s0, zero, 0 */
+    0x3c190040,     /*        lui   t9, 0x0040 */
+    0x37391000,     /*        ori   t9, t9, 0x1000 */
+    0x01064025,     /* round: or    t0, t0, a2      stay in kernel space */
+    0x24090028,     /*        addiu t1, zero, 40 */
+    0x40885000,     /* evict: mtc0  t0, EntryHi */
+    0x42000006,     /*        tlbwr */
+    0x2529ffff,     /*        addiu t1, t1, -1 */
+    0x1520fffc,     /*        bne   t1, zero, evict */
+    0x25082000,     /*        addiu t0, t0, 0x2000 */
+    0x0320f809,     /*        jalr  t9 */
+    0x40805000,     /*        mtc0  zero, EntryHi */
+    0xae700800,     /*        sw    s0, 0x800(s3) */
+    0x1000fff5,     /*        b     round */
+    0x00000000,     /*        nop */
+};
+
+/* at 0x200, the TLB refill vector */
+static const uint32_t refill_code[] = {
+    0x3c1a007f,     /*        lui   k0, 0x007f      the PROM, uncached */
+    0x375a0012,     /*        ori   k0, k0, 0x0012 */
+    0x409a1000,     /*        mtc0  k0, EntryLo0 */
+    0x275a0040,     /*        addiu k0, k0, 0x40 */
+    0x409a1800,     /*        mtc0  k0, EntryLo1 */
+    0x42000006,     /*        tlbwr */
+    0x40801000,     /*        mtc0  zero, EntryLo0 */
+    0x40801800,     /*        mtc0  zero, EntryLo1 */
+    0x42000018,     /*        eret */
+};
+
+/* at 0x380, the general exception vector */
+static const uint32_t general_code[] = {
+    0x17600010,     /*        bne   k1, zero, lost */
+    0x241b0001,     /*        addiu k1, zero, 1 */
+    0x40885000,     /*        mtc0  t0, EntryHi     the wired entry, a new page */
+    0x40800000,     /*        mtc0  zero, Index */
+    0x42000002,     /*        tlbwi */
+    0x25082000,     /*        addiu t0, t0, 0x2000 */
+    0x40805000,     /*        mtc0  zero, EntryHi */
+    0x401a7000,     /*        mfc0  k0, EPC */
+    0x8f5a0000,     /*        lw    k0, 0(k0)       the instruction */
+    0x241b000d,     /*        addiu k1, zero, 0xd */
+    0x175b0006,     /*        bne   k0, k1, lost */
+    0x401a7000,     /*        mfc0  k0, EPC */
+    0x275a0004,     /*        addiu k0, k0, 4 */
+    0x409a7000,     /*        mtc0  k0, EPC */
+    0x26100001,     /*        addiu s0, s0, 1 */
+    0x341b0000,     /*        ori   k1, zero, 0 */
+    0x42000018,     /*        eret */
+    0xae7b0804,     /* lost:  sw    k1, 0x804(s3) */
+    0x1000fffe,     /*        b     lost */
+    0x00000000,     /*        nop */
+};
+
+/* at 0x1000, seen at 0x00401000 */
+static const uint32_t mapped_code[] = {
+    0x0000000d,     /*        break */
+    0x03e00008,     /*        jr    ra */
+    0x00000000,     /*        nop */
+};
+
+static void put_code(uint8_t *prom, uint32_t at, const uint32_t *code,
+                     size_t words)
+{
+    for (size_t i = 0; i < words; i++) {
+        stl_be_p(prom + at + i * 4, code[i]);
+    }
+}
+
+static void test_tlb_epc(const void *data)
+{
+    const char *cpu = data;
+    g_autofree uint8_t *prom = g_malloc0(PROM_SIZE);
+    g_autofree char *path = NULL;
+    gint64 end = g_get_monotonic_time() + SECONDS * G_TIME_SPAN_SECOND;
+    uint32_t breaks = 0, lost = 0, prid;
+    QTestState *qts;
+    int fd;
+
+    put_code(prom, 0x000, reset_code, ARRAY_SIZE(reset_code));
+    put_code(prom, 0x200, refill_code, ARRAY_SIZE(refill_code));
+    put_code(prom, 0x380, general_code, ARRAY_SIZE(general_code));
+    put_code(prom, 0x1000, mapped_code, ARRAY_SIZE(mapped_code));
+    fd = g_file_open_tmp("indy-prom-XXXXXX", &path, NULL);
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(write(fd, prom, PROM_SIZE), ==, PROM_SIZE);
+    close(fd);
+
+    qts = qtest_initf(INDY_ARGS "-accel tcg -m 64 -cpu %s -bios %s", cpu, path);
+    while (g_get_monotonic_time() < end && !lost && breaks < BREAKS) {
+        g_usleep(10000);
+        breaks = qtest_readl(qts, RESULTS);
+        lost = qtest_readl(qts, RESULTS + 4);
+    }
+    prid = qtest_readl(qts, RESULTS + 8);
+    qtest_quit(qts);
+    unlink(path);
+
+    g_test_message("%s: %u breaks, lost: %u", cpu, breaks, lost);
+    g_assert_cmpuint(lost, ==, 0);
+    g_assert_cmpuint(breaks, >=, BREAKS);
+    g_assert_cmphex(prid >> 8, ==, g_str_equal(cpu, "R5000") ? 0x23 : 0x04);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -155,5 +300,9 @@ int main(int argc, char **argv)
     qtest_add_func("/indy/ids", test_ids);
     qtest_add_func("/indy/power-button", test_power_button);
     qtest_add_func("/indy/enet-tx-end", test_enet_tx_end);
+    if (qtest_has_accel("tcg")) {
+        qtest_add_data_func("/indy/tlb-epc/R4400SC", "R4400SC", test_tlb_epc);
+        qtest_add_data_func("/indy/tlb-epc/R5000", "R5000", test_tlb_epc);
+    }
     return g_test_run();
 }
