@@ -5,9 +5,9 @@
  *
  * A 68030 with its 68882, the GLUE, two VIAs, the SCC, the NCR 5380, the
  * ASC, six NuBus slots and an Apple Macintosh Display Card 8*24 in slot
- * 9 (video=toby: the first Macintosh II Video Card). It runs Apple's ROM
- * of the IIx, IIcx and SE/30 (97221136), so Mac OS and A/UX 1.x to 3.x
- * start as on the real machine.
+ * 9 (video=toby: the first Macintosh II Video Card; video=lemufb: LEMU's
+ * own card). It runs Apple's ROM of the IIx, IIcx and SE/30 (97221136), so
+ * Mac OS and A/UX 1.x to 3.x start as on the real machine.
  *
  *   0x00000000  RAM: banks A and B, as the GLUE's RAM size bits place them
  *               (with the ROM over it after a reset, until VIA1 PA4 goes
@@ -720,8 +720,17 @@ static void macii_init(MachineState *machine)
         s->video = dev;
         qdev_prop_set_int32(dev, "slot", 9);
         qdev_realize_and_unref(dev, BUS(nubus), &error_fatal);
+    } else if (s->video_card && !strcmp(s->video_card, "lemufb")) {
+        /*
+         * LEMU's own card in slot 9, for A/UX 1.1: its kernel does not know
+         * the _GetVideoDefault trap that the 8*24's driver calls
+         */
+        dev = qdev_new("nubus-lemufb");
+        s->video = dev;
+        qdev_prop_set_int32(dev, "slot", 9);
+        qdev_realize_and_unref(dev, BUS(nubus), &error_fatal);
     } else if (s->video_card && strcmp(s->video_card, "mdc824")) {
-        error_report("macii: video must be mdc824 or toby");
+        error_report("macii: video must be mdc824, toby or lemufb");
         exit(1);
     } else {
         /* Macintosh Display Card 8*24 in slot 9 */
@@ -796,6 +805,9 @@ static GlobalProperty hw_compat_macii[] = {
     { "scsi-hd", "vendor", " SEAGATE" },
     { "scsi-hd", "product", "          ST225N" },
     { "scsi-hd", "ver", "1.0 " },
+    { "nubus-lemufb", "addr24", "on" },
+    { "nubus-lemufb", "width", "1024" },
+    { "nubus-lemufb", "height", "768" },
     { "scsi-cd", "quirk_mode_page_apple_vendor", "on" },
     { "scsi-cd", "quirk_mode_sense_rom_use_dbd", "on" },
     { "scsi-cd", "quirk_mode_page_vendor_specific_apple", "on" },
@@ -831,8 +843,9 @@ static void macii_class_init(ObjectClass *oc, const void *data)
                                   macii_set_video);
     object_class_property_set_description(oc, "video",
         "video card in slot 9: mdc824, the Macintosh Display Card 8*24 "
-        "(default), or toby, the Macintosh II Video Card of 1987 (640x480, "
-        "for A/UX 0.7)");
+        "(default), toby, the Macintosh II Video Card of 1987 (640x480, "
+        "for A/UX 0.7), or lemufb, LEMU's own card (for A/UX 1.1; its size "
+        "with -global nubus-lemufb.width=W and nubus-lemufb.height=H)");
     object_class_property_add_str(oc, "vrom", macii_get_vrom,
                                   macii_set_vrom);
     object_class_property_set_description(oc, "vrom",

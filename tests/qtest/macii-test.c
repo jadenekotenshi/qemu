@@ -1,8 +1,8 @@
 /*
  * QTest testcase for the Apple Macintosh IIx (-M macii)
  *
- * The Macintosh II Video Card (video=toby), the ADB keyboard's register 2
- * and command timing,
+ * The Macintosh II Video Card (video=toby), LEMU's own card on the 24-bit
+ * bus (video=lemufb), the ADB keyboard's register 2 and command timing,
  * and -kernel with an A/UX COFF kernel that runs the 68851's pmove #imm
  * and pflushr, the 680x0's usp, isp and vbr in the MCP debug tools, and
  * the NuBus Ethernet card (-nic model=ae6) in slot A.
@@ -20,6 +20,19 @@
 #define TOBY_CLUT_ADDR  (TOBY_BASE + 0x9001c)
 #define TOBY_CLUT_DATA  (TOBY_BASE + 0x90018)
 
+#define LFB_BASE        0xf9000000u
+#define LFB_BASE24      0xf9900000u /* the same bytes, for 24-bit mode */
+#define LFB_REGS        (LFB_BASE + 0xf00000)
+#define LFB_PB          (LFB_REGS + 0x04)
+#define LFB_CALL        (LFB_REGS + 0x08)
+#define LFB_RESULT      (LFB_REGS + 0x0c)
+#define LFB_SIZE        (LFB_REGS + 0x1c)
+#define LFB_STATUS      3
+#define cscGetMode      2
+#define cscGetNextResolution 17
+#define PB              0x10000     /* CntrlParam: csCode 26, csParam 28 */
+#define PARAM           0x10100
+
 #define AE6_BASE        0xfa000000u
 #define AE6_RAM         (AE6_BASE + 0xd0000)
 #define AE6_REG(n)      (AE6_BASE + 0xe0000 + (15 - (n)) * 4)
@@ -29,9 +42,11 @@
 #define VIA1_BASE       0x50000000u
 #define VIA_ORB         (VIA1_BASE + 0x0000)
 #define VIA_DDRB        (VIA1_BASE + 0x0400)
+#define VIA_DDRA        (VIA1_BASE + 0x0600)
 #define VIA_SR          (VIA1_BASE + 0x1400)
 #define VIA_ACR         (VIA1_BASE + 0x1600)
 #define VIA_IFR         (VIA1_BASE + 0x1a00)
+#define VIA_ANH         (VIA1_BASE + 0x1e00)
 
 /* byte i of the 4 KB Declaration ROM, on byte lane 0 */
 static uint8_t toby_rom(QTestState *qts, int i)
@@ -92,6 +107,54 @@ static void test_toby_regs(void)
     for (i = 0; i < 6; i++) {
         g_assert_cmphex(qtest_readb(qts, TOBY_CLUT_DATA), ==, 0x12 + i * 0x11);
     }
+    qtest_quit(qts);
+}
+
+/* A status call to LEMU's card, as its driver makes it */
+static int32_t lfb_status(QTestState *qts, int code)
+{
+    qtest_writew(qts, PB + 26, code);
+    qtest_writel(qts, PB + 28, PARAM);
+    qtest_writel(qts, LFB_PB, PB);
+    qtest_writel(qts, LFB_CALL, LFB_STATUS);
+    return qtest_readl(qts, LFB_RESULT);
+}
+
+/*
+ * LEMU's card: this ROM and Mac OS without 32-Bit QuickDraw draw in 24-bit
+ * mode, where a slot has 1 MB at $S00000. So the screen is at $FsS00000,
+ * and no screen is larger than 1 MB or deeper than 8 bits.
+ */
+static void test_lemufb_24bit(void)
+{
+    QTestState *qts = qtest_init("-M macii,video=lemufb");
+    uint32_t id = 0xfffffffe, w, h;     /* find the first */
+    int n = 0;
+
+    /* RAM at 0, not the ROM */
+    qtest_writeb(qts, VIA_DDRA, 0x10);
+    qtest_writeb(qts, VIA_ANH, 0x00);
+
+    g_assert_cmphex(qtest_readl(qts, LFB_SIZE), ==, 1024 << 16 | 768);
+    qtest_writel(qts, LFB_BASE24 + 0x1000, 0xdeadbeef);
+    g_assert_cmphex(qtest_readl(qts, LFB_BASE + 0x1000), ==, 0xdeadbeef);
+    g_assert_cmpint(lfb_status(qts, cscGetMode), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, PARAM + 8), ==, LFB_BASE24);
+
+    for (;;) {
+        qtest_writel(qts, PARAM, id);
+        g_assert_cmpint(lfb_status(qts, cscGetNextResolution), ==, 0);
+        id = qtest_readl(qts, PARAM + 4);
+        if (id == 0xfffffffd) {         /* no more */
+            break;
+        }
+        w = qtest_readl(qts, PARAM + 8);
+        h = qtest_readl(qts, PARAM + 12);
+        g_assert_cmpuint(w * h, <, 1024 * 1024);
+        g_assert_cmphex(qtest_readw(qts, PARAM + 20), ==, 0x83);
+        g_assert_cmpint(++n, <=, 32);
+    }
+    g_assert_cmpint(n, >, 5);
     qtest_quit(qts);
 }
 
@@ -421,6 +484,7 @@ int main(int argc, char **argv)
 
     qtest_add_func("/macii/toby/rom", test_toby_rom);
     qtest_add_func("/macii/toby/regs", test_toby_regs);
+    qtest_add_func("/macii/lemufb/24bit", test_lemufb_24bit);
     qtest_add_func("/macii/adb/kbd-reg2", test_adb_kbd_reg2);
     qtest_add_func("/macii/adb/new-before-sr", test_adb_new_before_sr);
     qtest_add_func("/macii/ae6/rom", test_ae6_rom);
