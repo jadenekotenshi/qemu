@@ -34,6 +34,9 @@
 #include "qemu/error-report.h"
 #include "qemu/timer.h"
 #include "hw/sparc/sun4m_iommu.h"
+#include "hw/sparc/sun4m_hostcall.h"
+#include "hw/display/cg14.h"
+#include "hw/display/hostgl.h"
 #include "hw/rtc/m48t59.h"
 #include "migration/vmstate.h"
 #include "hw/sparc/sparc32_dma.h"
@@ -1210,6 +1213,22 @@ static void sun4m_set_linux_idle(Object *obj, bool value, Error **errp)
 }
 
 /*
+ * Let guest programs with LEMU's libGL draw with the host's OpenGL, see
+ * sun4m_hostcall.c and machines/sun4m/hostgl
+ */
+static bool sun4m_host_gl;
+
+static bool sun4m_get_host_gl(Object *obj, Error **errp)
+{
+    return sun4m_host_gl;
+}
+
+static void sun4m_set_host_gl(Object *obj, bool value, Error **errp)
+{
+    sun4m_host_gl = value;
+}
+
+/*
  * On the SS-600MP a CPU store to the SBus that the SBus answers with an error
  * acknowledge comes back as an M-to-S write error in the IOMMU's AFSR and
  * AFAR, with an interrupt; the CPU reports nothing itself.
@@ -1617,6 +1636,17 @@ static void sun4m_hw_init(MachineState *machine)
         error_report("Unsupported depth: %d", graphic_depth);
         exit (1);
     }
+    if (sun4m_host_gl) {
+        if (hostgl_init()) {
+            for (i = 0; i < smp_cpus; i++) {
+                sun4m_hostcall_init(SPARC_CPU(cpus[i]));
+            }
+        } else {
+            warn_report("host-gl: no usable OpenGL on this host; the "
+                        "guest's own is used");
+            sun4m_host_gl = false;
+        }
+    }
     if (vga_interface_type != VGA_NONE) {
         if (vga_interface_type == VGA_CG14) {
             DeviceState *cg14;
@@ -1656,6 +1686,10 @@ static void sun4m_hw_init(MachineState *machine)
                 sysbus_mmio_map(SYS_BUS_DEVICE(sx), 0, hwdef->sx_base);
                 /* memory instructions: writes to 0x8_0000_0000 + target PA */
                 sysbus_mmio_map(SYS_BUS_DEVICE(sx), 1, 0x800000000ULL);
+            }
+            if (sun4m_host_gl) {
+                /* the other frame buffers get the frames through X */
+                hostgl_set_display(sun_cg14_present, cg14);
             }
             vga_interface_created = true;
         } else if (vga_interface_type == VGA_CG6) {
@@ -2136,6 +2170,11 @@ static void sun4m_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "linux-idle",
         "Halt the CPU while Linux 2.2 to 2.6 is idle, instead of spinning "
         "(default: on)");
+
+    object_class_property_add_bool(oc, "host-gl", sun4m_get_host_gl,
+                                   sun4m_set_host_gl);
+    object_class_property_set_description(oc, "host-gl",
+        "Let guest programs with LEMU's libGL draw with the host's OpenGL");
     mc->get_hotplug_handler = sun4m_get_hotplug_handler;
     hc->pre_plug = sun4m_machine_pre_plug;
     hc->plug = sun4m_machine_plug;

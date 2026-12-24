@@ -14,6 +14,7 @@ config SUN4M
     select SUN_BPP
     select CG14
     select CG6
+    select HOSTGL
     select ESP
     select FDC_SYSBUS
     select SLAVIO
