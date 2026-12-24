@@ -22,7 +22,8 @@ screen follows the size of the QEMU window. For Mac OS 7.5 and later
   drawn again.
 - Without the Display Manager (A/UX's Toolbox is System 7.0.1) it reads
   the card's registers instead: the mode in use takes the window's size
-  in place, the depth stays, and LEMU Resize sets the screen's globals,
+  in place, the depth stays (deeper ones that don't fit leave the mode
+  until it is smaller again), and LEMU Resize sets the screen's globals,
   ports, menu bar and A/UX's kernel cursor to the new size. The card is
   back at its start size after a reset.
 - On a card without `resize=on`, or another card, it does nothing.

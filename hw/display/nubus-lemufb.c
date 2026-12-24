@@ -40,10 +40,11 @@
  * reads the size the screen should have from a register (LFB_WANT). If it
  * differs from the screen's (LFB_SIZE), a write to LFB_INPLACE gives the
  * mode in use that size in place, in the ROM too, and the program sets the
- * depth again (SetDepth), which reads the size from the ROM. The sizes come
- * back at reset. Registers, not driver calls: A/UX's kernel passes only
- * the Control and Status calls it knows to the driver, and its Toolbox
- * has the whole slot mapped.
+ * depth again (SetDepth), which reads the size from the ROM. The depth in
+ * use stays; deeper ones that don't fit the new size leave the mode until
+ * it is smaller again. The sizes come back at reset. Registers, not driver
+ * calls: A/UX's kernel passes only the Control and Status calls it knows
+ * to the driver, and its Toolbox has the whole slot mapped.
  *
  * Slot space: VRAM at offset 0, registers at 0xF00000, the Declaration ROM
  * at the top. The driver keeps the gamma table in RAM.
@@ -478,6 +479,8 @@ static void lfb_put_switch_info(NubusLemuFbState *s, uint32_t p, int mode,
     lfb_wr(s, p + 8, lfb_base(s), 4);
 }
 
+static void lfb_update_rom(NubusLemuFbState *s);
+
 /* cscSwitchMode: another resolution and depth */
 static int32_t lfb_switch_mode(NubusLemuFbState *s, uint32_t p)
 {
@@ -490,6 +493,7 @@ static int32_t lfb_switch_mode(NubusLemuFbState *s, uint32_t p)
     }
     s->cur = r;
     lfb_set_depth(s, mode);
+    lfb_update_rom(s);              /* the size in the board's name */
     lfb_wr(s, p + 8, lfb_base(s), 4);
     /*
      * The window mode offered: Monitors marks it as the one in use (it
@@ -770,6 +774,7 @@ static void lfb_regs_write(void *opaque, hwaddr addr, uint64_t val,
                 if (s->depth >= lfb_cur(s)->num_depths) {
                     lfb_set_depth(s, 0);
                 }
+                lfb_update_rom(s);  /* the size in the board's name */
             }
             s->req_w = lfb_cur(s)->w;
             s->req_h = lfb_cur(s)->h;
@@ -949,6 +954,24 @@ static uint32_t rb_cstr(RomBuf *r, const char *str)
     return at;
 }
 
+/*
+ * The board's name, which Monitors shows (Options), with the size in use.
+ * Always as long as the longest: the ROM keeps its layout.
+ */
+#define LFB_NAME "LEMU Frame Buffer"
+static uint32_t rb_board_name(RomBuf *r, NubusLemuFbState *s)
+{
+    char name[sizeof(LFB_NAME " 4096x4096")] = "";
+    uint32_t at;
+
+    snprintf(name, sizeof(name), LFB_NAME " %dx%d",
+             lfb_cur(s)->w, lfb_cur(s)->h);
+    rb_align(r);
+    at = rb_pos(r);
+    g_byte_array_append(r->b, (const guint8 *)name, sizeof(name));
+    return at;
+}
+
 /* An entry pointing to an offset in the ROM, relative to the entry */
 static void rb_ofs(RomBuf *r, uint8_t id, uint32_t target)
 {
@@ -1020,7 +1043,7 @@ static GByteArray *lfb_make_rom(NubusLemuFbState *s)
     stw_be_p(r->b->data + rb_pos(r) - 4, s->num_res);
     stw_be_p(r->b->data + rb_pos(r) - 2, lfb_list_id(s));
 
-    board_name = rb_cstr(r, "LEMU Frame Buffer");
+    board_name = rb_board_name(r, s);
     video_name = rb_cstr(r, "Display_Video_LEMU_FB");
     vendor = rb_cstr(r, "LEMU");
     rev = rb_cstr(r, "1.0");
@@ -1049,8 +1072,12 @@ static GByteArray *lfb_make_rom(NubusLemuFbState *s)
     /* A video sResource for each resolution, its modes for each depth */
     for (m = 0; m < s->num_res; m++) {
         LfbRes *res = &s->res[m];
-        /* A window mode has room for all depths: the layout stays */
-        uint32_t nd = res->win ? LFB_NUM_DEPTHS : res->num_depths;
+        /*
+         * Room for all depths where the size can change (a window mode,
+         * or any mode with resize=on, see LFB_INPLACE): the layout stays
+         */
+        uint32_t nd = res->win || s->resize ? LFB_NUM_DEPTHS
+                                             : res->num_depths;
 
         for (i = 0; i < nd; i++) {
             vp[i] = rb_pos(r);
@@ -1362,15 +1389,14 @@ static int32_t lfb_resize_status(NubusLemuFbState *s, uint32_t p)
 
 /*
  * The size the screen should have without the Display Manager: the
- * window's, made to fit the depths of the mode in use, for the ROM keeps
- * its layout. @set: the mode in use takes it (LFB_INPLACE). 0 without
- * resize=on.
+ * window's, made to fit the depth in use. @set: the mode in use takes it
+ * (LFB_INPLACE), with the depths that fit. 0 without resize=on.
  */
 static uint32_t lfb_inplace(NubusLemuFbState *s, bool set)
 {
     LfbRes *r = lfb_cur(s);
     uint32_t w = s->req_w, h = s->req_h;
-    int need = r->win ? s->depth + 1 : r->num_depths;
+    int need = s->depth + 1;
 
     if (!s->resize || !w || !h) {
         return 0;
@@ -1385,9 +1411,7 @@ static uint32_t lfb_inplace(NubusLemuFbState *s, bool set)
     if (set && (w != r->w || h != r->h)) {
         r->w = w;
         r->h = h;
-        if (r->win) {
-            r->num_depths = lfb_res_depths(w, h);
-        }
+        r->num_depths = lfb_res_depths(w, h);
         lfb_update_rom(s);
         trace_nubus_lemufb_inplace(r->id, w, h, s->depth);
     }
@@ -1478,23 +1502,20 @@ static void lfb_reset(DeviceState *dev)
     s->isr = 0;
     s->gray = 0;
     lfb_gray_palette(s);
-    if (s->resize && s->rom_len) {
-        bool changed = false;
+    if (s->rom_len) {
         uint32_t i;
 
         /* A size changed in place (LFB_INPLACE) */
-        for (i = 0; i < s->num_res; i++) {
+        for (i = 0; s->resize && i < s->num_res; i++) {
             LfbRes *r = &s->res[i];
 
             if (!r->win && (r->w != r->orig_w || r->h != r->orig_h)) {
                 r->w = r->orig_w;
                 r->h = r->orig_h;
-                changed = true;
+                r->num_depths = lfb_res_depths(r->w, r->h);
             }
         }
-        if (changed) {
-            lfb_update_rom(s);
-        }
+        lfb_update_rom(s);
     }
     if (s->vram_ptr) {
         memset(s->vram_ptr, 0, s->vram_size);
@@ -1538,21 +1559,19 @@ static int lfb_post_load(void *opaque, int version_id)
         return -EINVAL;
     }
     if (s->resize && s->cur_w && !lfb_cur(s)->win) {
-        /* a size changed in place keeps the mode's depths */
+        /* a size changed in place, with the depths that fit it */
         if ((s->cur_w & 7) || !s->cur_h || s->cur_w > LFB_MAX_WH ||
-            s->cur_h > LFB_MAX_WH ||
-            lfb_res_depths(s->cur_w, s->cur_h) < lfb_cur(s)->num_depths) {
+            s->cur_h > LFB_MAX_WH) {
             return -EINVAL;
         }
         lfb_cur(s)->w = s->cur_w;
         lfb_cur(s)->h = s->cur_h;
+        lfb_cur(s)->num_depths = lfb_res_depths(s->cur_w, s->cur_h);
     }
-    if (s->resize) {
-        if (s->offer >= s->num_res) {
-            s->offer = -1;
-        }
-        lfb_update_rom(s);
+    if (s->resize && s->offer >= s->num_res) {
+        s->offer = -1;
     }
+    lfb_update_rom(s);
     if (s->depth >= lfb_cur(s)->num_depths) {
         return -EINVAL;
     }

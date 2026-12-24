@@ -597,10 +597,38 @@ static void lfb_res_size(QTestState *qts, uint32_t want, uint32_t *w,
     } while (id != want);
 }
 
+/* The board's name, which Monitors shows, with the size in use */
+static void check_board_name(QTestState *qts, const char *want)
+{
+    uint32_t dir = rom_entry(qts, LFB_ROM_TOP - 19, 0);
+    uint32_t name = rom_entry(qts, rom_entry(qts, dir, 1), 2);
+    char buf[64];
+    int i;
+
+    for (i = 0; i < sizeof(buf) - 1; i++) {
+        buf[i] = qtest_readb(qts, name + i);
+        if (!buf[i]) {
+            break;
+        }
+    }
+    buf[i] = 0;
+    g_assert_cmpstr(buf, ==, want);
+}
+
+/* cscSetMode: the depth (0x80 + its index) */
+static void lfb_set_depth(QTestState *qts, int mode)
+{
+    qtest_writew(qts, PARAM, mode);
+    qtest_writel(qts, PARAM + 2, 0);
+    qtest_writew(qts, PARAM + 6, 0);
+    g_assert_cmpint(lfb_call(qts, CALL_CONTROL, cscSetMode, PB, PARAM), ==, 0);
+}
+
 /*
  * Without the Display Manager (A/UX): the program reads the size the screen
- * should have, and the mode in use takes it in place, in the ROM too. The
- * mode keeps its depths; reset gives it back its size.
+ * should have, and the mode in use takes it in place, in the ROM too. It
+ * keeps the depth in use, and has the depths that fit its size; reset gives
+ * it back its size.
  */
 static void test_resize_inplace(void)
 {
@@ -616,6 +644,7 @@ static void test_resize_inplace(void)
     qtest_writel(qts, R_CALL, CALL_OPEN | 128 << 16);
     g_assert_cmpint(qtest_readl(qts, R_RESULT), ==, 0);
     g_assert_cmphex(qtest_readl(qts, R_WANT), ==, 640 << 16 | 480);
+    check_board_name(qts, "LEMU Frame Buffer 640x480");
 
     set_window(qts, "1001x700");
     g_assert_cmphex(qtest_readl(qts, R_WANT), ==, 1000 << 16 | 700);
@@ -623,29 +652,52 @@ static void test_resize_inplace(void)
     qtest_writel(qts, R_INPLACE, 1);
     g_assert_cmphex(qtest_readl(qts, R_SIZE), ==, 1000 << 16 | 700);
     check_rom_crc(qts);
+    check_board_name(qts, "LEMU Frame Buffer 1000x700");
     lfb_res_size(qts, 128, &w, &h, &max);
     g_assert_cmpuint(w, ==, 1000);
     g_assert_cmpuint(h, ==, 700);
     g_assert_cmphex(max, ==, 0x85);
 
-    /* Too large for 32 bits: the largest of the window's shape that fits */
-    set_window(qts, "4096x2304");
+    /* 4K at 256 colours: the deeper modes go */
+    lfb_set_depth(qts, 0x83);
+    set_window(qts, "3840x2160");
+    g_assert_cmphex(qtest_readl(qts, R_WANT), ==, 3840 << 16 | 2160);
+    qtest_writel(qts, R_INPLACE, 1);
+    g_assert_cmphex(qtest_readl(qts, R_SIZE), ==, 3840 << 16 | 2160);
+    check_rom_crc(qts);
+    check_board_name(qts, "LEMU Frame Buffer 3840x2160");
+    lfb_res_size(qts, 128, &w, &h, &max);
+    g_assert_cmpuint(w, ==, 3840);
+    g_assert_cmphex(max, ==, 0x83);
+    g_assert_cmphex(qtest_readl(qts, R_MODE), ==, 0x83);
+
+    /* Too large for the depth in use: the largest of its shape that fits */
+    set_window(qts, "4096x4096");
     want = qtest_readl(qts, R_WANT);
     w = want >> 16;
     h = want & 0xffff;
     g_assert_cmpuint(w % 8, ==, 0);
-    g_assert_cmpuint(w * h * 4, <=, 0xf00000);
-    g_assert_cmpuint(w, >, 2500);
+    g_assert_cmpuint(w, ==, h & ~7);
+    g_assert_cmpuint(w * h, <=, 0xf00000);
+    g_assert_cmpuint(w, >, 3500);
     qtest_writel(qts, R_INPLACE, 1);
     g_assert_cmphex(qtest_readl(qts, R_SIZE), ==, want);
     check_rom_crc(qts);
 
+    /* Smaller again: the deeper modes come back */
+    set_window(qts, "1000x700");
+    qtest_writel(qts, R_INPLACE, 1);
+    lfb_res_size(qts, 128, &w, &h, &max);
+    g_assert_cmphex(max, ==, 0x85);
+
     qtest_system_reset(qts);
     g_assert_cmphex(qtest_readl(qts, R_SIZE), ==, 640 << 16 | 480);
     check_rom_crc(qts);
+    check_board_name(qts, "LEMU Frame Buffer 640x480");
     lfb_res_size(qts, 128, &w, &h, &max);
     g_assert_cmpuint(w, ==, 640);
     g_assert_cmpuint(h, ==, 480);
+    g_assert_cmphex(max, ==, 0x85);
     qtest_quit(qts);
 }
 

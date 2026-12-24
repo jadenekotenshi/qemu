@@ -94,7 +94,12 @@ The disk holds three partitions:
 - `resize=on` in A/UX 3.1.1: put LEMU Resize in Startup Items
   ([lemuresize](lemuresize/README.md)). With no Display Manager the screen
   keeps its mode and depth and takes the window's size in place; there
-  are no window modes in Monitors. Back to W x H at reset.
+  are no window modes in Monitors. The mode has the depths that fit the
+  size: in 256 colours a 3840x2160 window (full screen on a 4K display)
+  gets 3840x2160, and Monitors lists up to 256 until the screen is
+  smaller again. Back to W x H at reset.
+- Monitors > Options shows the card's name with the size in use, such as
+  "LEMU Frame Buffer 1152x870".
 - Games that need 256 colours, such as Pirates! Gold, quit in thousands
   or millions. Run in 256 Colors ([run256](run256/README.md)) sets 256
   colours, starts the game and sets the depth back after it.
