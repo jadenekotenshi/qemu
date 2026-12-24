@@ -374,6 +374,31 @@ static char *kernel_file(const uint8_t *code, size_t len)
     return path;
 }
 
+/* One bank of SIMMs: the other one is empty, but gives no bus error */
+static void test_ram_empty_bank(void)
+{
+    static const uint8_t code[] = {
+        0x20, 0x39, 0x04, 0x00, 0x00, 0x00,     /* move.l $04000000,d0 */
+        0x23, 0xc0, 0x00, 0x00, 0x20, 0x00,     /* move.l d0,$2000 */
+        0x23, 0xfc, 0x12, 0x34, 0x56, 0x78,     /* move.l #$12345678, */
+        0x00, 0x00, 0x20, 0x04,                 /*   $2004 */
+        0x60, 0xfe,                             /* bra.s * */
+    };
+    g_autofree char *path = kernel_file(code, sizeof(code));
+    QTestState *qts;
+    int i;
+
+    qts = qtest_initf("-M macii,video=toby -m 64 -accel tcg -kernel %s",
+                      path);
+    for (i = 0; i < 500 && qtest_readl(qts, 0x2004) != 0x12345678; i++) {
+        g_usleep(10000);
+    }
+    g_assert_cmphex(qtest_readl(qts, 0x2004), ==, 0x12345678);
+    g_assert_cmphex(qtest_readl(qts, 0x2000), ==, 0xffffffff);
+    qtest_quit(qts);
+    unlink(path);
+}
+
 static void test_kernel_coff(void)
 {
     static const uint8_t code[] = {
@@ -491,6 +516,7 @@ int main(int argc, char **argv)
     qtest_add_func("/macii/ae6/regs", test_ae6_regs);
     qtest_add_func("/macii/ae6/none", test_ae6_none);
     qtest_add_func("/macii/kernel/coff", test_kernel_coff);
+    qtest_add_func("/macii/ram/empty-bank", test_ram_empty_bank);
     qtest_add_func("/macii/kernel/reboot", test_kernel_reboot);
     qtest_add_func("/macii/mcp/sys-regs", test_mcp_sys_regs);
     qtest_add_func("/macii/mcp/mmu030-regs", test_mmu030_regs);

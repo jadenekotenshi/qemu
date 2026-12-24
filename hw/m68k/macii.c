@@ -108,6 +108,7 @@ struct MacIIMachineState {
     /* memory */
     MemoryRegion ram_space;
     MemoryRegion overlay;
+    MemoryRegion ram_empty;
     MemoryRegion rom;
     MemoryRegion rom_mirror[MACII_ROM_MIRRORS];
     MemoryRegion io;
@@ -251,6 +252,28 @@ static void macii_ramsize_cb(void *opaque, int n, int level)
         }
     }
 }
+
+/*
+ * The GLUE answers in all of the RAM space, so an empty bank B gives no bus
+ * error: nothing drives the data lines. The ROM's RAM test counts on it.
+ */
+static uint64_t ram_empty_read(void *opaque, hwaddr addr, unsigned size)
+{
+    return UINT32_MAX;
+}
+
+static void ram_empty_write(void *opaque, hwaddr addr, uint64_t val,
+                            unsigned size)
+{
+}
+
+static const MemoryRegionOps ram_empty_ops = {
+    .read = ram_empty_read,
+    .write = ram_empty_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid.min_access_size = 1,
+    .valid.max_access_size = 4,
+};
 
 /* With the overlay on, the ROM is all of the RAM space */
 static uint64_t overlay_read(void *opaque, hwaddr addr, unsigned size)
@@ -429,12 +452,15 @@ static void macii_boot_kernel(MacIIMachineState *s)
     while ((1 * MiB << (2 * ramsize)) < s->bank_a) {
         ramsize++;
     }
-    /* VIA2 PA7-PA6: the RAM size; the slot IRQ inputs read high */
-    macii_via_write(VIA2_OFS, 15, ramsize << 6 | 0x3f);
+    /*
+     * VIA2 PA7-PA6: the RAM size; the slot IRQ inputs read high. The
+     * direction first: the 6522 model takes port writes on outputs only.
+     */
     macii_via_write(VIA2_OFS, 3, 0xc0);
+    macii_via_write(VIA2_OFS, 15, ramsize << 6 | 0x3f);
     /* VIA1 PA4 low: the ROM overlay goes */
-    macii_via_write(VIA1_OFS, 15, 0x00);
     macii_via_write(VIA1_OFS, 3, 0x10);
+    macii_via_write(VIA1_OFS, 15, 0x00);
 
     for (int i = 0; i < s->ksect->len; i++) {
         MacIIKernelSection *ks = g_ptr_array_index(s->ksect, i);
@@ -576,6 +602,9 @@ static void macii_init(MachineState *machine)
     memory_region_init_io(&s->overlay, NULL, &overlay_ops, s,
                           "macii.rom-overlay", MACII_RAM_SPACE);
     memory_region_add_subregion_overlap(&s->ram_space, 0, &s->overlay, 1);
+    memory_region_init_io(&s->ram_empty, NULL, &ram_empty_ops, s,
+                          "macii.ram-empty", MACII_RAM_SPACE);
+    memory_region_add_subregion_overlap(&s->ram_space, 0, &s->ram_empty, -1);
     s->ram_alias = g_ptr_array_new();
     s->overlay_on = true;
     macii_map_ram(s);
