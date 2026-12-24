@@ -204,6 +204,7 @@ typedef struct DisasContext {
     bool solaris_idle;
     bool solaris_idle_mp;
     bool linux_idle;
+    bool hostcall;
 #endif
 #endif
 
@@ -2980,6 +2981,17 @@ static bool do_tcc(DisasContext *dc, int cond, int cc,
     }
 
     finishing_insn(dc);
+
+#if !defined(TARGET_SPARC64) && !defined(CONFIG_USER_ONLY)
+    /* A user program's call to the board: see hostcall.c */
+    if (dc->hostcall && cond == 8 && rs1 == 0 && imm &&
+        (rs2_or_imm & mask) == TT_HOSTCALL) {
+        /* this raises the trap if the board doesn't want the call */
+        save_state(dc);
+        gen_helper_hostcall(tcg_env);
+        return advance_pc(dc);
+    }
+#endif
 
     /* Trap always.  */
     if (cond == 8) {
@@ -6048,6 +6060,7 @@ static void sparc_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
                           !(tb_cflags(dc->base.tb) & CF_SINGLE_STEP);
     dc->linux_idle = cpu_env(cs)->linux_idle && dc->supervisor &&
                      !(tb_cflags(dc->base.tb) & CF_SINGLE_STEP);
+    dc->hostcall = env_archcpu(cpu_env(cs))->hostcall && !dc->supervisor;
 # endif
 #endif
 #ifdef TARGET_SPARC64

@@ -69,6 +69,8 @@ enum {
 #define TT_DIV_ZERO 0x2a
 #define TT_NCP_INSN 0x24
 #define TT_TRAP     0x80
+/* the software trap of ArchCPU.hostcall */
+#define TT_HOSTCALL 0x4c
 #else
 #define TT_POWER_ON_RESET 0x01
 #define TT_TFAULT   0x08
@@ -810,6 +812,13 @@ struct ArchCPU {
     bool (*store_error)(void *opaque, hwaddr addr, unsigned size,
                         unsigned mid, bool supervisor);
     void *store_error_opaque;
+    /*
+     * The board's answer to software trap TT_HOSTCALL of a user program
+     * ("ta 0x4c"): a call to a service of the host, which the guest's
+     * kernel never sees.  Returns false for a trap that the guest is to
+     * take after all.
+     */
+    bool (*hostcall)(CPUSPARCState *env);
 #endif
 };
 
