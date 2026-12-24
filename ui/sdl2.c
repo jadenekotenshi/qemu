@@ -27,6 +27,7 @@
 #include "qemu/osdep.h"
 #include "qemu/module.h"
 #include "qemu/cutils.h"
+#include "qemu/error-report.h"
 #include "qemu/main-loop.h"
 #include "ui/console.h"
 #include "ui/input.h"
@@ -572,6 +573,19 @@ static bool sdl2_ctrl_cmd_ungrab(struct sdl2_console *scon,
 }
 #endif
 
+/* Ctrl+Alt+S: save the screen as a PNG file on the desktop */
+static void sdl2_screenshot(struct sdl2_console *scon)
+{
+    Error *err = NULL;
+    g_autofree char *path = qemu_console_save_screenshot(scon->dcl.con, &err);
+
+    if (!path) {
+        error_reportf_err(err, "screenshot: ");
+        return;
+    }
+    info_report("screenshot saved to %s", path);
+}
+
 static void handle_keydown(SDL_Event *ev)
 {
     int win;
@@ -621,6 +635,11 @@ static void handle_keydown(SDL_Event *ev)
             break;
         case SDL_SCANCODE_F:
             toggle_full_screen(scon);
+            scon->gui_keysym = true;
+            break;
+        case SDL_SCANCODE_S:
+            sdl2_screenshot(scon);
+            sdl2_release_modifiers(scon);
             scon->gui_keysym = true;
             break;
         case SDL_SCANCODE_G:

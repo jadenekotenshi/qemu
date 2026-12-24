@@ -442,6 +442,7 @@ void coroutine_fn qemu_console_co_wait_update(QemuConsole *con);
 pixman_image_t *coroutine_fn
 qemu_console_co_capture(QemuConsole *con, const ScreenRegion *region,
                         double scale, Error **errp);
+char *qemu_console_save_screenshot(QemuConsole *con, Error **errp);
 #endif
 
 /* console-gl.c */
