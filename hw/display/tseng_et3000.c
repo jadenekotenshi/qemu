@@ -37,6 +37,11 @@
  * little-endian words, or red, green, blue. Bit 1: 8-bit palette. The
  * other reads of 3C6h give the pixel mask.
  *
+ * dac=crazydots2: the Crazy Dots II's RAMDAC as NVDI 5 programs it: as
+ * att20c491, but 111 with bit 4 off is 16-bit. VMG-4000's manual lists
+ * A0h for 32K, E0h (or C0h) for 64K and F0h for 16M colours, and its
+ * card "Crazy Dots II" takes E0h and F0h.
+ *
  * dac-8bit=on: the palette takes 8 bits a colour whatever command bit 1
  * says, as on the Crazy Dots II: its NVDI drivers leave the DAC in 6-bit
  * mode and write 8-bit values (white is FFh).
@@ -75,7 +80,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(ET3000State, ET3000)
 
 #define ET4000_LINEAR       0x10
 
-enum { DAC_VGA, DAC_ATT20C491 };
+enum { DAC_VGA, DAC_ATT20C491, DAC_CD2 };
 
 struct ET3000State {
     ISADevice parent_obj;
@@ -142,7 +147,7 @@ static bool et4000_packed(VGACommonState *vga)
 /* bits a pixel of the RAMDAC in a 256-colour (byte a clock) mode */
 static int et4000_dac_bpp(ET3000State *s)
 {
-    if (s->dac_type != DAC_ATT20C491) {
+    if (s->dac_type == DAC_VGA) {
         return 8;
     }
     switch (s->dac_cmd >> 5) {
@@ -152,7 +157,7 @@ static int et4000_dac_bpp(ET3000State *s)
     case 6:
         return 16;
     case 7:
-        return 24;
+        return s->dac_type == DAC_CD2 && !(s->dac_cmd & 0x10) ? 16 : 24;
     default:
         return 8;
     }
@@ -187,7 +192,7 @@ static void et3000_resolution(VGACommonState *vga, int *width, int *height)
  */
 static void et4000_dac_update(ET3000State *s)
 {
-    bool att = s->dac_type == DAC_ATT20C491;
+    bool att = s->dac_type != DAC_VGA;
 
     s->vga.dac_8bit = s->dac_8bit || (att && (s->dac_cmd & 2));
     s->vga.big_endian_fb = att && et4000_dac_bpp(s) == 24;
@@ -516,8 +521,10 @@ static void et3000_realize(DeviceState *dev, Error **errp)
         s->dac_type = DAC_VGA;
     } else if (!strcmp(s->dac, "att20c491")) {
         s->dac_type = DAC_ATT20C491;
+    } else if (!strcmp(s->dac, "crazydots2")) {
+        s->dac_type = DAC_CD2;
     } else {
-        error_setg(errp, "dac must be vga or att20c491");
+        error_setg(errp, "dac must be vga, att20c491 or crazydots2");
         return;
     }
     if ((s->linear || s->dac_8bit || s->dac_type != DAC_VGA) && !s->et4000) {
@@ -620,7 +627,7 @@ static const Property et3000_properties[] = {
     DEFINE_PROP_STRING("romfile", ET3000State, romfile),
     /* ET4000 on another bus: CRTC 36h bit 4 maps the memory at 0 */
     DEFINE_PROP_BOOL("linear", ET3000State, linear, false),
-    /* vga, or att20c491 for 15, 16 and 24-bit colour */
+    /* vga, or att20c491 or crazydots2 for 15, 16 and 24-bit colour */
     DEFINE_PROP_STRING("dac", ET3000State, dac),
     /* the palette always takes 8 bits a colour (Crazy Dots II) */
     DEFINE_PROP_BOOL("dac-8bit", ET3000State, dac_8bit, false),
