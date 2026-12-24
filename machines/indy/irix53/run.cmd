@@ -16,6 +16,6 @@ bin\windows-%arch%\qemu-system-mips64.exe ^
  -M indy,nvram=nvram.bin -bios ip24prom.bin -m 256 ^
  -drive file=irix53.qcow2,format=qcow2,if=scsi,unit=1 ^
  -drive "if=scsi,unit=4,media=cdrom,readonly=on%cdimg%" ^
- -nic user,net=192.168.0.0/24,host=192.168.0.1,dns=192.168.0.3,hostfwd=tcp:127.0.0.1:45323-192.168.0.2:23 ^
+ -nic user,net=192.168.0.0/24,host=192.168.0.1,dns=192.168.0.3,hostfwd=tcp:127.0.0.1:45323-192.168.0.2:23,hostfwd=tcp:127.0.0.1:45314-192.168.0.2:514 ^
  -monitor stdio ^
  %*

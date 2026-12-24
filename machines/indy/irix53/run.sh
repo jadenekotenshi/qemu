@@ -20,7 +20,8 @@ esac
 # host-gl=on: IRIX programs draw with this computer's OpenGL (machines/indy/hostgl in the QEMU
 #   source). HOSTGL=off ./run.sh leaves all drawing to SGI's library and the emulated graphics.
 # Network: QEMU user networking (NAT). IRIX has the fixed address 192.168.0.2, gateway
-#   192.168.0.1, DNS 192.168.0.3. telnet port 45323 on this host reaches the guest.
+#   192.168.0.1, DNS 192.168.0.3. telnet port 45323 and rsh port 45314 on this host
+#   reach the guest.
 # Shut down with "shutdown -y -g0 -i0 -p", or "system_powerdown" in the monitor (the power
 #   button); QEMU ends when IRIX is down. "init 0" only halts IRIX.
 # The terminal holds the QEMU monitor (NOGRAPHIC: Ctrl-A c switches to it).
@@ -34,5 +35,5 @@ exec "$q" \
 	-M "indy,nvram=nvram.bin,host-gl=${HOSTGL:-on}" -bios ip24prom.bin -m 256 \
 	-drive file=irix53.qcow2,format=qcow2,if=scsi,unit=1 \
 	-drive "if=scsi,unit=4,media=cdrom,readonly=on${CD:+,format=raw,file=$CD}" \
-	-nic user,net=192.168.0.0/24,host=192.168.0.1,dns=192.168.0.3,hostfwd=tcp:127.0.0.1:45323-192.168.0.2:23 \
+	-nic user,net=192.168.0.0/24,host=192.168.0.1,dns=192.168.0.3,hostfwd=tcp:127.0.0.1:45323-192.168.0.2:23,hostfwd=tcp:127.0.0.1:45314-192.168.0.2:514 \
 	"$@"

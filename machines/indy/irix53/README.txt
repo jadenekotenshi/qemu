@@ -32,7 +32,7 @@ Click in the QEMU window to grab the mouse; Ctrl-Alt-G (Ctrl-Option-G on a Mac) 
 Extra QEMU options are passed through, e.g. ./run.sh -display vnc=127.0.0.1:1.
 CD: CD=file.iso ./run.sh (Windows: set CDISO=file.iso, then run.cmd) puts a CD in the drive, and IRIX mounts it on /CDROM. Later, eject in a shell opens the tray, and change scsi0-cd4 file.iso raw in the QEMU monitor puts in another CD.
 No window: NOGRAPHIC=1 ./run.sh gives the console in the terminal. At the PROM's menu, type 1. Ctrl-A C switches to the QEMU monitor.
-Network is QEMU user mode NAT: IRIX is 192.168.0.2 (IRIS), the gateway is 192.168.0.1, DNS is 192.168.0.3. telnet localhost 45323 reaches IRIX. It listens on this computer only, but root has no password: any user of this computer can log in.
+Network is QEMU user mode NAT: IRIX is 192.168.0.2 (IRIS), the gateway is 192.168.0.1, DNS is 192.168.0.3. telnet localhost 45323 reaches IRIX, and so do rsh and rcp as root on port 45314. Both ports listen on this computer only, but root has no password: any user of this computer can log in.
 Shut down with System > System Shutdown in the Toolchest: tick "Power off the system", then click Ok. Without the tick IRIX stops at "Okay to power off the system now", and you close the QEMU window then. In a shell: /etc/shutdown -y -g0 -i0 -p. system_powerdown in the QEMU monitor presses the Indy's power button. QEMU ends when IRIX is down. Do not close the window while IRIX runs.
 irix53.qcow2 is the disk (6 GB, 0.85 GB free in /usr). nvram.bin keeps the PROM's settings, the Ethernet address and the clock. ip24prom.bin is SGI's PROM.
 Not there yet: the video input and camera, ISDN and the parallel port.
