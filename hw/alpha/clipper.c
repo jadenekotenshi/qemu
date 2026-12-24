@@ -405,6 +405,8 @@ static void es40_class_init(ObjectClass *oc, const void *data)
         { "lsi53c810", "pci-revision", "1" },
         { "lsi53c810", "std-resumes", "on" },
         { "lsi53c810", "istat-con", "on" },
+        { "scsi-hd", "quirk_short_replies", "on" },
+        { "scsi-cd", "quirk_short_replies", "on" },
     };
     MachineClass *mc = MACHINE_CLASS(oc);
 
