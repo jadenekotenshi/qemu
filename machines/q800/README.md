@@ -13,11 +13,17 @@ release tools.
 
     sh release/mkrelease.sh aux311 VMDIR STAGE/m68k aux311q800-lemu.tar.lz
 
-`VMDIR` holds the disk `root.img` (raw), the PRAM `pram-aux.img`, the
-Portrait PRAM `pram-portrait.img` and `Quadra800.rom`. The kit gets them as
-`aux311.qcow2`, `pram.img`, `pram-portrait.img` and `Quadra800.rom`.
-`run-portrait.sh` and `run-portrait.cmd` start the kit on the Portrait
-Display.
+`VMDIR` holds the disk `root.img` (raw), the PRAM of the built-in video
+`pram-aux.img`, the Portrait PRAM `pram-portrait.img`, the card's PRAMs
+`pram-lemufb.img` (256 colours) and `pram-hires.img` (millions) and
+`Quadra800.rom`. The kit gets them as `aux311.qcow2`, `pram.img`,
+`pram-portrait.img`, `pram-lemufb.img`, `pram-hires.img` and
+`Quadra800.rom`. The kit's `run.sh` starts on LEMU's NuBus card with
+`resize=on` and `abs-mouse=on`, and its disk has LEMU Resize in Startup
+Items, so the screen takes the window's size (up to 3840x2160 in 256
+colours, full screen too). `AUX_VIDEO=builtin` gives the built-in video;
+`run-portrait.sh` uses it for the Portrait Display, and `run-hires.sh`
+starts the card at 1600x1200 in millions of colours.
 
 ## Files
 
