@@ -17,7 +17,7 @@ exec "$q" \
  -M pc -cpu 486 -m 16 \
  -rtc base=localtime \
  -vga none -device ibm8514 \
- -drive file=qnx221.img,if=none,id=hd0,format=raw \
+ -drive file=qnx221.qcow2,if=none,id=hd0,format=qcow2 \
  -device ide-hd,drive=hd0,bus=ide.0,unit=0,cyls=978,heads=4,secs=32 \
  -drive if=floppy,index=0,id=fd0 -global isa-fdc.fallback=144 \
  -boot order=c,menu=off \
