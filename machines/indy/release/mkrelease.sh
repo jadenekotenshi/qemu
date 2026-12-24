@@ -2,24 +2,24 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Pack an Indy kit: the disk, the NVRAM and the PROM, run.sh, run.cmd, README.txt and
 # qemu-system-mips64 for macOS, Linux and Windows.
-# irix53: IRIX 5.3 with its 3D programs. VMDIR holds the disk irix53.raw, the NVRAM nvram.bin
-# and SGI's PROM ip24prom.bin.
+# irix53: IRIX 5.3 with its 3D programs. irix65: IRIX 6.5.22. VMDIR holds the disk
+# (irix53.raw or irix65.raw), the NVRAM nvram.bin and SGI's PROM ip24prom.bin.
 # VMDIR is only read. The pack converts the disk to qcow2, which leaves out the zeroed
 # free space.
 # BINDIR is STAGE/mips from ../../release/stage.sh, or the OUT of buildall.sh: the six
 # platform folders. Only qemu-system-mips64 and its libraries go into the kit.
 # OUT names the kit: the folder inside is its file name without .tar.lz.
-# usage: mkrelease.sh irix53 VMDIR BINDIR OUT.tar.lz
+# usage: mkrelease.sh irix53|irix65 VMDIR BINDIR OUT.tar.lz
 set -e
-[ $# -eq 4 ] || { echo "usage: $0 irix53 VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
+[ $# -eq 4 ] || { echo "usage: $0 irix53|irix65 VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 top=$(cd "$here/../../.." && pwd)
 os=$1 vm=$2 bin=$3 q=qemu-system-mips64
 case $os in
-irix53) ;;
+irix53|irix65) ;;
 *) echo "unknown OS: $os" >&2; exit 1 ;;
 esac
-for f in irix53.raw nvram.bin ip24prom.bin; do
+for f in $os.raw nvram.bin ip24prom.bin; do
     [ -f "$vm/$f" ] || { echo "$0: no $vm/$f" >&2; exit 1; }
 done
 plats="macos-arm64 macos-x86_64 linux-x86_64 linux-aarch64 windows-x86_64 windows-arm64"
@@ -39,7 +39,7 @@ trap 'rm -rf "$t"' EXIT
 r=$t/$name
 mkdir -p "$r/bin/share/qemu/keymaps"
 
-qemu-img convert -O qcow2 "$vm/irix53.raw" "$r/$os.qcow2"
+qemu-img convert -O qcow2 "$vm/$os.raw" "$r/$os.qcow2"
 cp "$vm/nvram.bin" "$vm/ip24prom.bin" "$r/"
 cp "$here/../$os/run.sh" "$here/../$os/README.txt" "$r/"
 sed 's/$/\r/' "$here/../$os/run.cmd" > "$r/run.cmd"
