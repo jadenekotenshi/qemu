@@ -92,26 +92,37 @@ static struct sdl2_console *get_scon_from_window(uint32_t window_id)
 }
 
 /*
- * Open the other graphic consoles, like a front panel, left of the first one:
- * it grows to the right on a mode change, and SDL on macOS parks the host
- * cursor in its middle
+ * Put the other graphic consoles, like a front panel or a second screen,
+ * left of the first one, again each time they change size: the first one
+ * grows to the right on a mode change, and SDL on macOS parks the host
+ * cursor in its middle. Without room on the left, the first one moves right
+ * if both fit side by side.
  */
 static void sdl2_window_place(struct sdl2_console *scon)
 {
     struct sdl2_console *head = &sdl2_console[0];
     SDL_Rect usable;
-    int x, y, w, display;
+    int x, y, w, h, hx, hw, display;
 
     if (scon == head || scon->hidden || !scon->real_window ||
         !head->real_window || gui_fullscreen) {
         return;
     }
-    SDL_GetWindowPosition(head->real_window, &x, &y);
-    SDL_GetWindowSize(scon->real_window, &w, NULL);
-    x -= w;
+    SDL_GetWindowPosition(head->real_window, &hx, &y);
+    SDL_GetWindowSize(head->real_window, &hw, NULL);
+    SDL_GetWindowSize(scon->real_window, &w, &h);
+    x = hx - w;
     display = SDL_GetWindowDisplayIndex(head->real_window);
     if (!SDL_GetDisplayUsableBounds(display, &usable)) {
-        x = MAX(x, usable.x);
+        if (x < usable.x) {
+            x = usable.x;
+            if (w + hw <= usable.w) {
+                SDL_SetWindowPosition(head->real_window, x + w, y);
+            }
+        }
+        if (y + h > usable.y + usable.h) {
+            y = MAX(usable.y, usable.y + usable.h - h);
+        }
     }
     SDL_SetWindowPosition(scon->real_window, x, y);
 }
@@ -216,6 +227,7 @@ void sdl2_window_resize(struct sdl2_console *scon)
     SDL_SetWindowSize(scon->real_window,
                       surface_width(scon->surface),
                       surface_height(scon->surface));
+    sdl2_window_place(scon);
 }
 
 static void sdl2_redraw(struct sdl2_console *scon)

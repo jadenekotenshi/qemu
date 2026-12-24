@@ -72,6 +72,11 @@ config ET3000
     depends on ISA_BUS
     select VGA
 
+config IBM8514
+    bool
+    depends on ISA_BUS
+    select VGA
+
 config LASERVIEW
     bool
     depends on ISA_BUS
@@ -213,3 +218,6 @@ config MAC_PVG_PCI
     bool
     depends on MAC_PVG && PCI
     default y if PCI_DEVICES
+
+config SGI_NEWPORT
+    bool

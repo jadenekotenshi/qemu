@@ -39,6 +39,9 @@ qtests_generic += [
   'readconfig-test',
   'netdev-socket',
 ]
+if slirp.found() and host_os != 'windows'
+  qtests_generic += [ 'slirp-dhcp-test' ]
+endif
 if enable_modules
   qtests_generic += [ 'modules-test' ]
 endif
@@ -93,6 +96,10 @@ qtests_i386 = \
   (config_all_devices.has_key('CONFIG_PVPANIC_PCI') ? ['pvpanic-pci-test'] : []) +          \
   (config_all_devices.has_key('CONFIG_HDA') ? ['intel-hda-test'] : []) +                    \
   (config_all_devices.has_key('CONFIG_GUS') ? ['gus-test'] : []) +                          \
+  (config_all_devices.has_key('CONFIG_IBM8514') ? ['ibm8514-test'] : []) +                  \
+  (config_all_devices.has_key('CONFIG_WD8003') ? ['wd8003-test'] : []) +                    \
+  (config_all_devices.has_key('CONFIG_I440FX') and                                          \
+   config_all_accel.has_key('CONFIG_TCG') ? ['x86-idle-jmp-test'] : []) +                   \
   (config_all_devices.has_key('CONFIG_I82801B11') ? ['i82801b11-test'] : []) +             \
   (config_all_devices.has_key('CONFIG_IOH3420') ? ['ioh3420-test'] : []) +                  \
   (config_all_devices.has_key('CONFIG_LPC_ICH9') ? ['lpc-ich9-test'] : []) +              \
@@ -230,6 +237,7 @@ qtests_m68k = ['boot-serial-test', 'm68k-disas-test'] + \
                                                 'q800-reset-test',
                                                 'q800-absmouse-test'] : []) + \
   (config_all_devices.has_key('CONFIG_MACII') ? ['macii-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_ATARI_TT') ? ['ataritt-seamless-test'] : []) + \
   qtests_filter
 
 qtests_microblaze = ['boot-serial-test'] + \
@@ -241,7 +249,8 @@ qtests_mips = \
   (config_all_devices.has_key('CONFIG_VGA') ? ['display-vga-test'] : [])
 
 qtests_mipsel = qtests_mips
-qtests_mips64 = qtests_mips
+qtests_mips64 = qtests_mips + \
+  (config_all_devices.has_key('CONFIG_SGI_INDY') ? ['indy-test', 'wd33c93-test'] : [])
 qtests_mips64el = qtests_mips + \
   (pixman.found() ? ['mcp-test'] : [])
 
@@ -348,6 +357,7 @@ qtests_exynos4210 = \
   ['exynos4210_uart_fifo-test']
 
 qtests_arm = \
+  (config_all_devices.has_key('CONFIG_ACORN_ARCHIMEDES') ? ['wd33c93-test'] : []) + \
   (config_all_devices.has_key('CONFIG_OLIMEX_STM32_H405') ? \
    ['stm32f405-timer-test', 'stm32f405-rcc-test'] : []) + \
   (config_all_devices.has_key('CONFIG_NETDUINO2') and

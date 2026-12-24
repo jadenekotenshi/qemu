@@ -24,6 +24,8 @@ struct QemuConsole {
     QEMUTimer *ui_timer;
     const GraphicHwOps *hw_ops;
     void *hw;
+    QemuCursorSource cursor_source;
+    void *cursor_source_opaque;
     CoQueue dump_queue;
 
     QTAILQ_ENTRY(QemuConsole) next;

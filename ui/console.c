@@ -258,6 +258,11 @@ bool qemu_console_hw_cursor_state(QemuConsole *con, QemuCursorState *cs)
         con->hw_ops->cursor_state(con->hw, cs)) {
         return true;
     }
+    memset(cs, 0, sizeof(*cs));
+    if (con->cursor_source &&
+        con->cursor_source(con->cursor_source_opaque, con, cs)) {
+        return true;
+    }
     /*
      * A card that hands its cursor to the display instead of drawing it
      * (qemu_console_set_cursor, qemu_console_set_mouse) gives the
@@ -284,6 +289,13 @@ bool qemu_console_hw_cursor_state(QemuConsole *con, QemuCursorState *cs)
     cs->shape = qemu_cursor_shape(cs->shape, &gc->cursor->hot_y,
                                   sizeof(gc->cursor->hot_y));
     return true;
+}
+
+void qemu_console_set_cursor_source(QemuConsole *con, QemuCursorSource fn,
+                                    void *opaque)
+{
+    con->cursor_source = fn;
+    con->cursor_source_opaque = opaque;
 }
 
 static void displaychangelistener_gfx_switch(DisplayChangeListener *dcl,

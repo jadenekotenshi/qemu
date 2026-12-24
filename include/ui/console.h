@@ -342,6 +342,13 @@ typedef struct QemuCursorState {
     int x, y;
     int w, h;
     uint32_t shape;
+    /*
+     * Not a cursor image but the pointer itself: the hotspot is at @x,
+     * @y, and @w x @h is one guest pixel (more than one framebuffer
+     * pixel on a screen that shows its pixels doubled), so there is no
+     * hotspot to learn and a target anywhere in the box is reached.
+     */
+    bool exact;
 } QemuCursorState;
 
 /*
@@ -386,6 +393,17 @@ void qemu_console_hw_update_done(QemuConsole *con);
 void qemu_console_hw_invalidate(QemuConsole *con);
 void qemu_console_hw_text_update(QemuConsole *con, uint32_t *chardata);
 bool qemu_console_hw_cursor_state(QemuConsole *con, QemuCursorState *cs);
+
+/*
+ * Where the guest's own software draws the pointer on a card that has
+ * no hardware cursor, as the board knows it (TOS's Line-A variables on
+ * the Atari TT's VME graphics card): asked when the card's cursor_state
+ * has nothing.  The same rules as GraphicHwOps.cursor_state.
+ */
+typedef bool (*QemuCursorSource)(void *opaque, QemuConsole *con,
+                                 QemuCursorState *cs);
+void qemu_console_set_cursor_source(QemuConsole *con, QemuCursorSource fn,
+                                    void *opaque);
 void qemu_console_hw_gl_block(QemuConsole *con, bool block);
 
 void qemu_console_early_init(void);

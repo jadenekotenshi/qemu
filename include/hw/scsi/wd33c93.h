@@ -26,12 +26,15 @@ OBJECT_DECLARE_SIMPLE_TYPE(WD33C93State, WD33C93)
 typedef int (*WD33C93DMAFunc)(void *opaque, uint8_t *buf, int len,
                               bool to_mem);
 
+#define WD33C93_FIFO    12
+
 struct WD33C93State {
     DeviceState parent_obj;
 
     SCSIBus bus;
     qemu_irq irq;
     QEMUTimer *timer;
+    QEMUBH *bh;
     QEMUTimer *disc_timer;
     WD33C93DMAFunc dma;
     void *dma_opaque;
@@ -45,11 +48,19 @@ struct WD33C93State {
     bool in_reset;
     int64_t dma_next_ns;    /* no DMA burst before this time */
 
+    /* properties: the pace of the DMA (0 ns: at once), and the late 0x85 */
+    uint32_t dma_burst;
+    uint64_t dma_burst_ns;
+    uint64_t disconnect_ns;
+    bool sync;              /* the targets agree to synchronous transfers */
+
     /* the command in progress */
     uint8_t cmd;
     bool busy;
     int xfer_phase;
-    bool data_full;     /* data register holds a byte for the other side */
+    bool data_full;     /* data register holds a byte for the host */
+    uint8_t fifo[WD33C93_FIFO];     /* bytes from the host for the target */
+    uint32_t fifo_len;
     uint8_t data;
 
     /* the selected target, as the chip sees the bus */
@@ -66,7 +77,7 @@ struct WD33C93State {
     int msgout_len;
     uint8_t cdb[16];
     int cdb_len, cdb_need;
-    uint8_t msgin[4];
+    uint8_t msgin[8];
     int msgin_len, msgin_pos;
     int after_msgin;    /* phase after MSG IN, or -1 to disconnect */
     int pending_phase;  /* phase to go on with after MSG OUT, or -1 */

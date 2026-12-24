@@ -295,10 +295,16 @@ static void m68k_interrupt_all(CPUM68KState *env, int is_hw)
     uint64_t last_pc = env->pc;
 
     if (!is_hw) {
+        M68kCPU *cpu = env_archcpu(env);
+
         switch (cs->exception_index) {
         case EXCP_RTE:
             /* Return from an exception.  */
             m68k_rte(env);
+            return;
+        }
+        if (cpu->exc_hook &&
+            cpu->exc_hook(cpu->exc_hook_opaque, env, cs->exception_index)) {
             return;
         }
     }

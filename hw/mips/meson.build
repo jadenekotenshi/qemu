@@ -13,6 +13,8 @@ mips_ss.add(when: 'CONFIG_SNI_RM200', if_true: files('sni_rm200.c'))
 mips_ss.add(when: 'CONFIG_MIPS_RX2030', if_true: files('rx2030.c', 'rx2030_iop.c',
                                                      'rs2030_video.c', 'aic6250.c',
                                                      'nec_v30.c', 'nec_v50.c'))
+mips_ss.add(when: 'CONFIG_SGI_INDY', if_true: files('sgi_indy.c', 'sgi_mc.c',
+                                                   'sgi_hpc3.c', 'sgi_ioc.c'))
 mips_ss.add(when: 'CONFIG_FULOONG', if_true: files('fuloong2e.c'))
 mips_ss.add(when: 'CONFIG_MIPS_BOSTON', if_true: files('boston.c'))
 endif

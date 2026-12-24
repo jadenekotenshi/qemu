@@ -25,11 +25,25 @@
  * Register meanings as in 86Box src/video/vid_et3000.c and vid_et4000.c:
  * Copyright 2016-2018 Miran Grca.
  *
+ * linear=on (cards on other buses, such as the Crazy Dots on the Atari VME
+ * bus): CRTC 36h bit 4 maps all of the memory at ISA memory address 0,
+ * packed pixels straight, planes through the VGA latches.
+ *
+ * dac=att20c491: a HiColor/TrueColor RAMDAC (AT&T 20C491, Sierra SC1148x
+ * compatible). Four reads of 3C6h in a row open its command register at
+ * 3C6h; bits 7-5 = 100 or 101 give 15-bit, 110 16-bit and 111 24-bit
+ * colour, two or three bytes a pixel at the ET4000's 256-colour timing:
+ * little-endian words, or red, green, blue. Bit 1: 8-bit palette. The
+ * other reads of 3C6h give the pixel mask.
+ *
+ * dac-8bit=on: the palette takes 8 bits a colour whatever command bit 1
+ * says, as on the Crazy Dots II: its NVDI drivers leave the DAC in 6-bit
+ * mode and write 8-bit values (white is FFh).
+ *
  * Not done: the ET3000's 256-colour high-resolution modes and separate
- * read and write segments, 128K segments, clock selection, the ET4000's
- * 15/16-bit colour (Sierra DAC) and linear memory above 1 MB (CRTC 36h).
- * No vendor option ROM is included; QEMU's VGA BIOS is the default,
- * romfile= loads another.
+ * read and write segments, 128K segments, clock selection and the ET4000's
+ * linear memory above 1 MB. No vendor option ROM is included; QEMU's VGA
+ * BIOS is the default, romfile= loads another, romfile="" none.
  */
 
 #include "qemu/osdep.h"
@@ -54,15 +68,29 @@ OBJECT_DECLARE_SIMPLE_TYPE(ET3000State, ET3000)
 #define ET3000_CRTC_OVF_HI  0x25 /* bit 2: VDE bit 10, bit 7: interlace */
 #define ET4000_CRTC_START   0x33 /* bits 1-0: start address bits 17-16 */
 #define ET4000_CRTC_OVF_HI  0x35 /* bit 2: VDE bit 10, bit 7: interlace */
+#define ET4000_CRTC_VSCFG   0x36 /* bit 4: linear memory map */
 #define ET4000_CRTC_HOVF    0x3f /* bit 7: row offset bit 8 */
+
+#define ET4000_LINEAR       0x10
+
+enum { DAC_VGA, DAC_ATT20C491 };
 
 struct ET3000State {
     ISADevice parent_obj;
     VGACommonState vga;
     MemoryRegion ports;
     MemoryRegion bank;   /* ET4000: A0000-AFFFF while read != write segment */
+    MemoryRegion linear_ram;    /* linear map, packed pixels */
+    MemoryRegion linear_planes; /* linear map, through the latches */
     char *romfile;
+    char *dac;
+    bool linear;
+    bool dac_8bit;       /* the palette is wired for 8 bits a colour */
     bool et4000;
+    int dac_type;
+    uint8_t dac_cmd;     /* the RAMDAC's command register */
+    uint8_t dac_reads;   /* reads of 3C6h in a row */
+    uint8_t pel_mask;    /* 3C6h: the pixel mask (not applied) */
     void (*vga_params)(VGACommonState *, VGADisplayParams *);
     void (*vga_resolution)(VGACommonState *, int *, int *);
     uint8_t atc[2];      /* ATC 16h, 17h */
@@ -102,12 +130,41 @@ static void et3000_params(VGACommonState *vga, VGADisplayParams *params)
     }
 }
 
+static bool et4000_packed(VGACommonState *vga)
+{
+    return ((vga->gr[VGA_GFX_MODE] >> 5) & 3) >= 2 &&
+           !(vga->ar[VGA_ATC_MODE] & 0x40);
+}
+
+/* bits a pixel of the RAMDAC in a 256-colour (byte a clock) mode */
+static int et4000_dac_bpp(ET3000State *s)
+{
+    if (s->dac_type != DAC_ATT20C491) {
+        return 8;
+    }
+    switch (s->dac_cmd >> 5) {
+    case 4:
+    case 5:
+        return 15;
+    case 6:
+        return 16;
+    case 7:
+        return 24;
+    default:
+        return 8;
+    }
+}
+
 static void et3000_resolution(VGACommonState *vga, int *width, int *height)
 {
     ET3000State *s = et3000_of(vga);
     uint8_t ovf = vga->cr[s->et4000 ? ET4000_CRTC_OVF_HI : ET3000_CRTC_OVF_HI];
 
     s->vga_resolution(vga, width, height);
+    if (s->et4000 && et4000_packed(vga)) {
+        /* The CRTC counts bytes; the DAC makes a pixel of 2 or 3. */
+        *width /= DIV_ROUND_UP(et4000_dac_bpp(s), 8);
+    }
     if (ovf & 4) {
         *height += 0x400;
     }
@@ -120,18 +177,112 @@ static void et3000_resolution(VGACommonState *vga, int *width, int *height)
     }
 }
 
+/*
+ * Command bit 1 makes the palette 8 bits a colour. In 24-bit mode the
+ * 20C491 takes red first: NVDI's XVGA16M.SYS for the Crazy Dots II stores
+ * pixels red, green, blue. 15 and 16-bit pixels are little-endian words.
+ */
+static void et4000_dac_update(ET3000State *s)
+{
+    bool att = s->dac_type == DAC_ATT20C491;
+
+    s->vga.dac_8bit = s->dac_8bit || (att && (s->dac_cmd & 2));
+    s->vga.big_endian_fb = att && et4000_dac_bpp(s) == 24;
+    s->vga.graphic_mode = -1;   /* redraw all */
+}
+
 static int et4000_get_bpp(VGACommonState *vga)
 {
     /*
-     * 256 colours with the full pixel clock: one byte a pixel. With ATC 10h
-     * bit 6 on (mode 13h) the core draws each byte twice, as a VGA does.
+     * 256 colours with the full pixel clock: one byte a pixel, or what the
+     * HiColor DAC makes of 2 or 3 bytes. With ATC 10h bit 6 on (mode 13h)
+     * the core draws each byte twice, as a VGA does.
      */
-    if (((vga->gr[VGA_GFX_MODE] >> 5) & 3) >= 2 &&
-        !(vga->ar[VGA_ATC_MODE] & 0x40)) {
-        return 8;
+    if (et4000_packed(vga)) {
+        return et4000_dac_bpp(et3000_of(vga));
     }
     return 0;
 }
+
+/*
+ * linear=on: with CRTC 36h bit 4 all of the memory is at ISA address 0.
+ * Packed pixels with all planes open are plain memory; anything else goes
+ * through the core's latches, as a 64K window moved to the address.
+ */
+static void et4000_update_linear(ET3000State *s)
+{
+    VGACommonState *vga = &s->vga;
+    bool on = s->linear && (vga->cr[ET4000_CRTC_VSCFG] & ET4000_LINEAR);
+    bool packed = (vga->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M) &&
+                  (vga->sr[VGA_SEQ_PLANE_WRITE] & VGA_SR02_ALL_PLANES) ==
+                  VGA_SR02_ALL_PLANES;
+
+    if (!s->linear) {
+        return;
+    }
+    memory_region_transaction_begin();
+    memory_region_set_enabled(&s->linear_ram, on && packed);
+    memory_region_set_enabled(&s->linear_planes, on && !packed);
+    memory_region_transaction_commit();
+}
+
+/*
+ * The linear map goes through the core one 64K map at a time. The ET4000
+ * keeps chain 4 pixels in byte order and takes CRTC 14h double word mode
+ * as byte mode: the core gets that from double word on with chain 4 and
+ * off without it. The caller puts back GR06, CRTC 14h and the bank.
+ */
+static void et4000_linear_enter(VGACommonState *vga, hwaddr addr)
+{
+    vga->gr[VGA_GFX_MISC] = (vga->gr[VGA_GFX_MISC] & ~0x0c) | 0x04;
+    if (vga->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M) {
+        vga->cr[VGA_CRTC_UNDERLINE] |= VGA_CR14_DW;
+    } else {
+        vga->cr[VGA_CRTC_UNDERLINE] &= ~VGA_CR14_DW;
+    }
+    vga->bank_offset = addr & ~0xffff;
+}
+
+static uint64_t et4000_linear_read(void *opaque, hwaddr addr, unsigned size)
+{
+    ET3000State *s = opaque;
+    VGACommonState *vga = &s->vga;
+    uint8_t misc = vga->gr[VGA_GFX_MISC];
+    uint8_t ul = vga->cr[VGA_CRTC_UNDERLINE];
+    int32_t bank = vga->bank_offset;
+    uint64_t val;
+
+    et4000_linear_enter(vga, addr);
+    val = vga_mem_readb(vga, addr & 0xffff);
+    vga->gr[VGA_GFX_MISC] = misc;
+    vga->cr[VGA_CRTC_UNDERLINE] = ul;
+    vga->bank_offset = bank;
+    return val;
+}
+
+static void et4000_linear_write(void *opaque, hwaddr addr, uint64_t val,
+                                unsigned size)
+{
+    ET3000State *s = opaque;
+    VGACommonState *vga = &s->vga;
+    uint8_t misc = vga->gr[VGA_GFX_MISC];
+    uint8_t ul = vga->cr[VGA_CRTC_UNDERLINE];
+    int32_t bank = vga->bank_offset;
+
+    et4000_linear_enter(vga, addr);
+    vga_mem_writeb(vga, addr & 0xffff, val);
+    vga->gr[VGA_GFX_MISC] = misc;
+    vga->cr[VGA_CRTC_UNDERLINE] = ul;
+    vga->bank_offset = bank;
+}
+
+static const MemoryRegionOps et4000_linear_ops = {
+    .read = et4000_linear_read,
+    .write = et4000_linear_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
+    .impl = { .min_access_size = 1, .max_access_size = 1 },
+};
 
 static void et3000_update_bank(ET3000State *s)
 {
@@ -234,6 +385,20 @@ static uint64_t et3000_port_read(void *opaque, hwaddr addr, unsigned size)
         break;
     case 0x3cd:
         return s->segment;
+    case 0x3c6:
+        if (s->dac_type != DAC_VGA) {
+            if (s->dac_reads == 4) {
+                s->dac_reads = 0;
+                return s->dac_cmd;
+            }
+            s->dac_reads++;
+        }
+        return s->pel_mask;
+    case 0x3c7:
+    case 0x3c8:
+    case 0x3c9:
+        s->dac_reads = 0;
+        break;
     }
     return vga_ioport_read(vga, port);
 }
@@ -278,11 +443,34 @@ static void et3000_port_write(void *opaque, hwaddr addr, uint64_t val,
         s->segment = val;
         et3000_update_bank(s);
         return;
+    case 0x3c6:
+        if (s->dac_type != DAC_VGA && s->dac_reads == 4) {
+            s->dac_reads = 0;
+            s->dac_cmd = val;
+            et4000_dac_update(s);
+            return;
+        }
+        s->dac_reads = 0;
+        s->pel_mask = val;
+        break;
+    case 0x3c7:
+    case 0x3c8:
+    case 0x3c9:
+        s->dac_reads = 0;
+        break;
     }
     vga_ioport_write(vga, port, val);
     if (s->et4000 && (port == 0x3c5 || port == 0x3cf)) {
-        /* SR04 (chain 4) and GR06 (memory map) decide the read window. */
+        /*
+         * SR04 (chain 4) and GR06 (memory map) decide the read window,
+         * SR02 and SR04 the linear map.
+         */
         et3000_update_bank(s);
+        et4000_update_linear(s);
+    }
+    if (s->et4000 && (port == 0x3b5 || port == 0x3d5) &&
+        vga->cr_index == ET4000_CRTC_VSCFG) {
+        et4000_update_linear(s);
     }
 }
 
@@ -290,7 +478,7 @@ static const MemoryRegionOps et3000_port_ops = {
     .read = et3000_port_read,
     .write = et3000_port_write,
     .endianness = DEVICE_LITTLE_ENDIAN,
-    .valid = { .min_access_size = 1, .max_access_size = 2 },
+    .valid = { .min_access_size = 1, .max_access_size = 4 },
     .impl = { .min_access_size = 1, .max_access_size = 1 },
 };
 
@@ -303,8 +491,13 @@ static void et3000_reset(DeviceState *dev)
     memset(s->sr, 0, sizeof(s->sr));
     s->segment = 0;
     s->segment_hi = 0;
+    s->dac_cmd = 0;
+    s->dac_reads = 0;
+    s->pel_mask = 0xff;
     if (s->et4000) {
         et3000_update_bank(s);
+        et4000_update_linear(s);
+        et4000_dac_update(s);
     }
 }
 
@@ -316,9 +509,24 @@ static void et3000_realize(DeviceState *dev, Error **errp)
     const MemoryRegionPortio *vga_ports, *vbe_ports;
     MemoryRegion *lowmem;
 
+    if (!s->dac || !strcmp(s->dac, "vga")) {
+        s->dac_type = DAC_VGA;
+    } else if (!strcmp(s->dac, "att20c491")) {
+        s->dac_type = DAC_ATT20C491;
+    } else {
+        error_setg(errp, "dac must be vga or att20c491");
+        return;
+    }
+    if ((s->linear || s->dac_8bit || s->dac_type != DAC_VGA) && !s->et4000) {
+        error_setg(errp, "linear, dac and dac-8bit are for the ET4000");
+        return;
+    }
     if (!vga_common_init(vga, OBJECT(dev), errp)) {
         return;
     }
+    /* Pixels are in the DAC's order on any bus: see et4000_dac_update(). */
+    vga->default_endian_fb = false;
+    vga->big_endian_fb = false;
     if (s->et4000) {
         /* 256K a plane with 1 MB; packed pixels reach all of it. */
         vga->plane_addr_mask = vga->vram_size - 1;
@@ -327,7 +535,8 @@ static void et3000_realize(DeviceState *dev, Error **errp)
         /* 17 CRTC address bits: 128K a plane, 1024x768 in 16 colours. */
         vga->plane_addr_mask = 512 * KiB - 1;
     }
-    if (rom_add_vga(s->romfile ? s->romfile : VGABIOS_FILENAME) < 0) {
+    if ((!s->romfile || *s->romfile) &&
+        rom_add_vga(s->romfile ? s->romfile : VGABIOS_FILENAME) < 0) {
         error_setg(errp, "could not load VGA BIOS '%s'",
                    s->romfile ? s->romfile : VGABIOS_FILENAME);
         return;
@@ -350,6 +559,19 @@ static void et3000_realize(DeviceState *dev, Error **errp)
         memory_region_add_subregion_overlap(isa_address_space(isa), 0xa0000,
                                             &s->bank, 3);
     }
+    if (s->linear) {
+        memory_region_init_alias(&s->linear_ram, OBJECT(dev), "et4000-linear",
+                                 &vga->vram, 0, vga->vram_size);
+        memory_region_set_enabled(&s->linear_ram, false);
+        memory_region_add_subregion_overlap(isa_address_space(isa), 0,
+                                            &s->linear_ram, 4);
+        memory_region_init_io(&s->linear_planes, OBJECT(dev),
+                              &et4000_linear_ops, s, "et4000-linear-planes",
+                              vga->vram_size);
+        memory_region_set_enabled(&s->linear_planes, false);
+        memory_region_add_subregion_overlap(isa_address_space(isa), 0,
+                                            &s->linear_planes, 4);
+    }
     /* No VBE: the ET3000 and ET4000 have none. */
     memory_region_init_io(&s->ports, OBJECT(dev), &et3000_port_ops, s,
                           s->et4000 ? "et4000-vga" : "et3000-vga", 0x30);
@@ -360,12 +582,16 @@ static void et3000_realize(DeviceState *dev, Error **errp)
 static int et3000_post_load(void *opaque, int version_id)
 {
     et3000_update_bank(opaque);
+    if (ET3000(opaque)->et4000) {
+        et4000_update_linear(opaque);
+        et4000_dac_update(opaque);
+    }
     return 0;
 }
 
 static const VMStateDescription et3000_vmstate = {
     .name = TYPE_ET3000,
-    .version_id = 2,
+    .version_id = 4,
     .minimum_version_id = 1,
     .post_load = et3000_post_load,
     .fields = (const VMStateField[]) {
@@ -375,6 +601,9 @@ static const VMStateDescription et3000_vmstate = {
         VMSTATE_UINT8_ARRAY(sr, ET3000State, 2),
         VMSTATE_UINT8(segment, ET3000State),
         VMSTATE_UINT8_V(segment_hi, ET3000State, 2),
+        VMSTATE_UINT8_V(dac_cmd, ET3000State, 3),
+        VMSTATE_UINT8_V(dac_reads, ET3000State, 3),
+        VMSTATE_UINT8_V(pel_mask, ET3000State, 4),
         VMSTATE_END_OF_LIST()
     }
 };
@@ -386,6 +615,12 @@ static const Property et3000_properties[] = {
      */
     DEFINE_PROP_UINT32("vgamem_mb", ET3000State, vga.vram_size_mb, 1),
     DEFINE_PROP_STRING("romfile", ET3000State, romfile),
+    /* ET4000 on another bus: CRTC 36h bit 4 maps the memory at 0 */
+    DEFINE_PROP_BOOL("linear", ET3000State, linear, false),
+    /* vga, or att20c491 for 15, 16 and 24-bit colour */
+    DEFINE_PROP_STRING("dac", ET3000State, dac),
+    /* the palette always takes 8 bits a colour (Crazy Dots II) */
+    DEFINE_PROP_BOOL("dac-8bit", ET3000State, dac_8bit, false),
 };
 
 static void et3000_class_init(ObjectClass *klass, const void *data)

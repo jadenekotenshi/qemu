@@ -2,8 +2,9 @@ TOS 3.06 on an Atari TT030, in LEMU (QEMU): the "ultimate" TT
 =============================================================
 
 An Atari TT030: 68030 with 68882 FPU, 10 MB ST-RAM, 256 MB TT-RAM,
-TOS 3.06, the TT high resolution monitor (1280x960 mono) and a 640 MB
-SCSI disk, with the Geneva multitasking AES, the NeoDesk 4 desktop,
+TOS 3.06, a Crazy Dots II colour graphics card (Tseng ET4000) next to
+the TT's own screen, and a 640 MB SCSI disk, with the Geneva
+multitasking AES, the NeoDesk 4 desktop,
 NVDI 5, STinG networking on an EtherNEC, and many GEM applications:
 desktop publishing, word processing, graphics, a web browser,
 terminals and compilers.
@@ -16,10 +17,14 @@ You need nothing else.
 Start
 -----
 
-- The NeoDesk desktop comes after about 15 seconds.
+- The NeoDesk desktop comes after about 20 seconds.
 - Do not click while the AUTO programs load: Geneva then does not load.
-- Click in the window to grab the mouse; Ctrl-Alt-G (Ctrl-Option-G on a
-  Mac) lets it go.
+- The mouse is seamless: once the desktop is up, the pointer moves in
+  and out of the window with no grab, and GEM's pointer follows it.
+  Before the desktop, and in programs with a mouse handler of their own
+  (games), click in the window to grab the mouse; Ctrl-Alt-G
+  (Ctrl-Option-G on a Mac) lets it go. If seamless gets in the way, turn
+  it off: MOUSE=grab ./run.sh (Windows: set MOUSE=grab, then run.cmd).
 - Geneva's menus open while the mouse button is held down: press on the
   menu title, move to the item, let go.
 - Keys go to the program that owns the menu bar: click in a window of
@@ -32,15 +37,48 @@ Start
 - macOS: if the binary is blocked, run xattr -cr . in this folder.
 
 
+Screen
+------
+
+  ./run.sh        run.cmd        the Crazy Dots II colour card, 2 windows
+  ./run.sh high   run.cmd high   TT high, 1280x960 mono
+  ./run.sh mid    run.cmd mid    TT medium, 640x480, 16 colours
+  ./run.sh low    run.cmd low    TT low, 320x480, 256 colours
+
+- The Crazy Dots II is a TKR VME card: a Tseng ET4000 with 1 MB and an
+  AT&T 20C491 DAC, driven by NVDI 5. GEM runs on the card (the first
+  window). The second window is the TT's own screen, with the boot
+  text.
+- With the card, the NVDI resolution menu shows for 5 seconds at each
+  boot: pick colours and size, or wait for the last choice. Left Shift
+  skips it. Modes: 1024x768, 1152x864, 1280x768 and 1280x800 in 256
+  colours, 1024x768 and 1280x1024 in 16, 800x600 in 32K and 65K,
+  640x480 in 16M, 640x400 mono. It starts in 1024x768, 256 colours.
+  C:\NVDITOOL.S\VMG4000\VMG-4000.PRG makes more (1 MB is the limit).
+- C:\AUTO\CD2CHECK.PRG turns the card's programs on or off and sets
+  Geneva's start resolution to the mode run.sh asks for (-M
+  ataritt,rez=). Its source: machines/ataritt/tos/cd2check.S in LEMU.
+- NeoDesk keeps a desktop for each screen size: TTLOW.INF, TTMED.INF,
+  else DEFAULT.INF (C:\NEODESK4; Settings > INF Files).
+- Control Panel > Color Setup (C:\CPX\COLOR.CPX) is patched: on the
+  card the original crashed when it closed.
+
+
 Disk
 ----
 
-tos.qcow2 has AHDI 5 partitions:
+tos.qcow2 has 3 partitions. The hard disk driver is HDDRIVER 13.02
+(C:\HDDRIVER, with HDDRUTIL), with XHDI 1.30 and the SCSI Driver
+interface; the old AHDI 5 driver (C:\SHDRIVER.SYS) is no longer used.
+HDDRIVER looks only at SCSI ID 0 at boot. To add a disk, turn its ID
+on in HDDRUTIL, Settings > Devices and Partitions.
 
-- C: (128 MB) the system: NVDI 5, STinG 1.26, Geneva, NeoDesk 4,
-  XCONTROL with CPXs, ST-Guide, TaskMan, NeoDesk CLI, network tools
-  (C:\NET: ping, traceroute, telnet, FTP server), SoftPC 1.4a with
-  MS-DOS 5 (C:\SOFTPC, needs a color mode, see Known problems).
+- C: (128 MB) the system: HDDRIVER 13.02, NVDI 5, STinG 1.26, Geneva,
+  NeoDesk 4, XCONTROL with CPXs, ST-Guide, TaskMan, NeoDesk CLI
+  (its font: C:\NEODESK4\CFG_CLI.PRG, line Font, then reboot),
+  network tools (C:\NET: ping, traceroute, telnet, FTP server),
+  SoftPC 1.4a with MS-DOS 5 (C:\SOFTPC, needs a color mode, see
+  Known problems).
 - D: (256 MB) applications (some are German only):
   - Calamus SLC 2015 R3 (D:\CALAMUS) and PageStream 2.2 (D:\PGS),
     desktop publishing
@@ -85,6 +123,23 @@ tos.qcow2 has AHDI 5 partitions:
   Euler 3.04 (E:\EULER), numerical math; 3D: POV-Ray 3.0 with the
   POVBOARD front end and the demo scenes (E:\POVRAY), Phoenix
   Renderer (E:\PHOENIXR), InShape (E:\INSHAPE, needs a color mode).
+  E:\NEOCLI: the NeoDesk CLI source with the Font setting
+  (BUILD.TXT tells how to build it with Pure C).
+
+
+Drive H: (a folder of your computer)
+------------------------------------
+
+HOST_DIR=/path ./run.sh (Windows: set HOST_DIR=C:\path, then run.cmd)
+shows that folder as drive H: in TOS, as Hatari's GEMDOS drive does:
+open, copy, change and delete files and folders there, and start
+programs from it. It is off by default.
+
+- Names show as 8.3 names in upper case. Longer names are cut, and
+  characters TOS does not take become _. Files whose names start with a
+  dot are hidden.
+- The desktop has an icon for it, Host. Without HOST_DIR, NeoDesk says
+  the drive does not exist.
 
 
 Serial gateway (Modem 1)
@@ -159,11 +214,15 @@ Known problems
   POV3_FR\POV3_FPU.TTP; the picture is a TGA file. The GEM build
   (POV3G821) needs TOS2GEM in AUTO, which makes DA's Picture hang, and
   it stops at "Parsing..." in TT high anyway.
-- These need a color mode, which this kit does not have yet: Crack Art,
-  InShape, SoftPC. These do not work in TT high: Artis 4 (crashes after
-  its setup box), Technobox CAD/1, Platon (empty menu bar), Timeworks
-  Publisher (no font widths without an old GDOS printer driver).
-- 1st Word Plus 3.20TT was made for TT medium resolution.
+- InShape runs in TT medium (./run.sh mid). Crack Art wants ST low
+  resolution (320x200), which this TT does not start in. SoftPC starts
+  in TT medium, but has no PC hard disk file yet: the MS-DOS 5 files
+  are in C:\SOFTPC\DOS5, not installed.
+- These do not work in TT high (not tried in colour): Artis 4 (crashes
+  after its setup box), Technobox CAD/1, Platon (empty menu bar),
+  Timeworks Publisher (no font widths without an old GDOS printer
+  driver).
+- 1st Word Plus 3.20TT was made for TT medium (./run.sh mid).
 - No floppy drive and no sound yet.
 
 
@@ -172,8 +231,8 @@ LEMU
 
 The Atari TT machine in LEMU (-M ataritt) has ports of Hatari's device
 logic: the MFPs, the keyboard processor (IKBD), TT video, the clock and
-NVRAM, the NCR5380 SCSI; the EtherNEC is LEMU's. Notes: machines/ataritt
-in the QEMU source.
+NVRAM, the NCR5380 SCSI; the EtherNEC and the Crazy Dots II are LEMU's.
+Notes: machines/ataritt in the QEMU source.
 
 AI agents (macOS, Linux): in this folder,
   claude mcp add lemu -s user -- "$PWD/bin/macos-arm64/qemu-system-m68k" -mcp-bridge

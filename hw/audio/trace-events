@@ -89,3 +89,16 @@ sun_dbri_sdp(uint32_t pipe, uint32_t val, uint32_t ptr) "SDP pipe %u word 0x%08x
 sun_dbri_cdp(uint32_t pipe, uint32_t desc, uint32_t last) "CDP pipe %u (current 0x%08x, last 0x%08x)"
 sun_dbri_dts(uint32_t pipe, uint32_t val, uint32_t in_ts, uint32_t out_ts) "DTS pipe %u word 0x%08x in 0x%08x out 0x%08x"
 sun_dbri_ssp(uint32_t pipe, uint32_t data) "SSP pipe %u data 0x%08x"
+
+# sgi_hal2.c
+sgi_hal2_read(uint64_t addr, unsigned size, uint32_t val) "0x%03"PRIx64" size %u: 0x%04x"
+sgi_hal2_write(uint64_t addr, unsigned size, uint64_t val) "0x%03"PRIx64" size %u: 0x%04"PRIx64
+sgi_hal2_indirect_read(uint16_t iar, uint16_t idr0, uint16_t idr1) "0x%04x: 0x%04x 0x%04x"
+sgi_hal2_indirect_write(uint16_t iar, uint16_t idr0, uint16_t idr1) "0x%04x: 0x%04x 0x%04x"
+sgi_hal2_volume(const char *side, uint8_t val) "%s 0x%02x"
+sgi_hal2_kick(int chan, bool active) "PBUS DMA channel %d active %d"
+sgi_hal2_engine(int engine, int chan, int mode, uint32_t rate) "engine %d (0 codec A, 1 codec B, 2 AES TX, 3 AES RX): channel %d mode %d at %u Hz"
+sgi_hal2_late(int engine, uint64_t frames) "engine %d drops %"PRIu64" frames after a stall"
+sgi_hal2_voice(uint32_t rate) "host voice at %u Hz"
+sgi_hal2_underrun(uint32_t frames) "the host ran dry with %u frames left"
+sgi_hal2_overrun(uint32_t frames) "%u frames the host did not take"

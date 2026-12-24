@@ -91,3 +91,5 @@ config ATARI_TT
     select SCSI
     select PCNET_COMMON
     select ATARI_ETHERNEC
+    select ISA_BUS
+    select ET3000

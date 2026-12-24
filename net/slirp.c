@@ -31,6 +31,7 @@
 #include <pwd.h>
 #include <sys/wait.h>
 #endif
+#include "net/checksum.h"
 #include "net/eth.h"
 #include "net/net.h"
 #include "clients.h"
@@ -50,6 +51,14 @@
 #include "migration/register.h"
 #include "migration/vmstate.h"
 #include "migration/qemu-file-types.h"
+
+/* DHCP messages: the offsets of some fields, and the size without options */
+#define DHCP_SERVER_PORT    67
+#define DHCP_XID            4
+#define DHCP_FLAGS          10
+#define DHCP_FLAG_BROADCAST 0x8000
+#define DHCP_CHADDR         28
+#define DHCP_MIN_SIZE       236
 
 static int get_str_sep(char *buf, int buf_size, const char **pp, int sep)
 {
@@ -99,6 +108,9 @@ typedef struct SlirpState {
     gchar *smb_dir;
 #endif
     GSList *fwd;
+    /* The last DHCP request that net_slirp_fix_dhcp_request() changed */
+    bool dhcp_unicast;
+    uint32_t dhcp_xid;
 } SlirpState;
 
 static struct slirp_config_str *slirp_configs;
@@ -116,19 +128,102 @@ static void slirp_smb_cleanup(SlirpState *s);
 static inline void slirp_smb_cleanup(SlirpState *s) { }
 #endif
 
+/* The DHCP message in a UDP packet of an Ethernet frame, or NULL */
+static const uint8_t *net_slirp_dhcp(const uint8_t *buf, size_t size,
+                                     int port_offset, size_t *udp_offset)
+{
+    const struct ip_header *ip = (const void *)(buf + ETH_HLEN);
+    size_t udp;
+
+    if (size < ETH_HLEN + sizeof(*ip) ||
+        lduw_be_p(buf + 12) != ETH_P_IP ||
+        IP_HEADER_VERSION(ip) != IP_HEADER_VERSION_4 ||
+        ip->ip_p != IP_PROTO_UDP || IP4_IS_FRAGMENT(ip)) {
+        return NULL;
+    }
+    udp = ETH_HLEN + IP_HDR_GET_LEN(ip);
+    if (udp < ETH_HLEN + sizeof(*ip) ||
+        size < udp + sizeof(struct udp_header) + DHCP_MIN_SIZE ||
+        lduw_be_p(buf + udp + port_offset) != DHCP_SERVER_PORT) {
+        return NULL;
+    }
+    *udp_offset = udp;
+    return buf + udp + sizeof(struct udp_header);
+}
+
+/*
+ * A DHCP client without an address should send from 0.0.0.0, but the one in
+ * IRIX 5.3 sends from 255.255.255.0, and libslirp drops packets from class E
+ * addresses since 4.9.6. Return a copy of such a request from 0.0.0.0, or
+ * NULL for any other packet.
+ */
+static uint8_t *net_slirp_fix_dhcp_request(SlirpState *s, const uint8_t *buf,
+                                           size_t size)
+{
+    size_t udp;
+    const uint8_t *dhcp = net_slirp_dhcp(buf, size,
+                                         offsetof(struct udp_header, uh_dport),
+                                         &udp);
+    struct ip_header *ip;
+    uint8_t *copy;
+
+    if (!dhcp || ldl_be_p(buf + ETH_HLEN +
+                          offsetof(struct ip_header, ip_src)) < 0xf0000000) {
+        return NULL;
+    }
+
+    s->dhcp_unicast = !(lduw_be_p(dhcp + DHCP_FLAGS) & DHCP_FLAG_BROADCAST);
+    s->dhcp_xid = ldl_be_p(dhcp + DHCP_XID);
+
+    copy = g_memdup2(buf, size);
+    ip = (void *)(copy + ETH_HLEN);
+    stl_be_p(&ip->ip_src, 0);
+    stw_be_p(&ip->ip_sum, 0);
+    stw_be_p(&ip->ip_sum, net_raw_checksum((uint8_t *)ip, udp - ETH_HLEN));
+    /* This sum is over the addresses too; 0 means that there is none */
+    stw_be_p(copy + udp + offsetof(struct udp_header, uh_sum), 0);
+    return copy;
+}
+
+/*
+ * libslirp broadcasts all its DHCP replies. That client did not ask for it:
+ * it takes only frames for its own Ethernet address, as servers send them.
+ */
+static uint8_t *net_slirp_fix_dhcp_reply(SlirpState *s, const uint8_t *buf,
+                                         size_t size)
+{
+    size_t udp;
+    const uint8_t *dhcp;
+    uint8_t *copy;
+
+    if (!s->dhcp_unicast) {
+        return NULL;
+    }
+    dhcp = net_slirp_dhcp(buf, size, offsetof(struct udp_header, uh_sport),
+                          &udp);
+    if (!dhcp || ldl_be_p(dhcp + DHCP_XID) != s->dhcp_xid) {
+        return NULL;
+    }
+    copy = g_memdup2(buf, size);
+    memcpy(copy, dhcp + DHCP_CHADDR, ETH_ALEN);
+    return copy;
+}
+
 static ssize_t net_slirp_send_packet(const void *pkt, size_t pkt_len,
                                      void *opaque)
 {
     SlirpState *s = opaque;
+    g_autofree uint8_t *fixed = net_slirp_fix_dhcp_reply(s, pkt, pkt_len);
 
-    return qemu_send_packet(&s->nc, pkt, pkt_len);
+    return qemu_send_packet(&s->nc, fixed ?: pkt, pkt_len);
 }
 
 static ssize_t net_slirp_receive(NetClientState *nc, const uint8_t *buf, size_t size)
 {
     SlirpState *s = DO_UPCAST(SlirpState, nc, nc);
+    g_autofree uint8_t *fixed = net_slirp_fix_dhcp_request(s, buf, size);
 
-    slirp_input(s->slirp, buf, size);
+    slirp_input(s->slirp, fixed ?: buf, size);
 
     return size;
 }
