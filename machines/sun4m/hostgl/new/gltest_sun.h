@@ -1,0 +1,61 @@
+/*
+ * gltest on Solaris: the names of SGI's extensions that Sun's gl.h and glx.h
+ * lack. The host has the extensions; the test asks for them by number.
+ */
+#ifndef GLTEST_SUN_H
+#define GLTEST_SUN_H
+
+typedef GLXPbuffer GLXPbufferSGIX;
+
+#ifndef GL_POST_TEXTURE_FILTER_BIAS_SGIX
+#define GL_POST_TEXTURE_FILTER_BIAS_SGIX 0x8179
+#define GL_POST_TEXTURE_FILTER_SCALE_SGIX 0x817A
+#endif
+#ifndef GL_FOG_FUNC_SGIS
+#define GL_FOG_FUNC_SGIS 0x812A
+#endif
+#ifndef GL_FOG_OFFSET_SGIX
+#define GL_FOG_OFFSET_SGIX 0x8198
+#define GL_FOG_OFFSET_VALUE_SGIX 0x8199
+#endif
+#ifndef GL_REFERENCE_PLANE_SGIX
+#define GL_REFERENCE_PLANE_SGIX 0x817D
+#endif
+#ifndef GL_FILTER4_SGIS
+#define GL_FILTER4_SGIS 0x8146
+#endif
+#ifndef GL_LINEAR_SHARPEN_SGIS
+#define GL_LINEAR_SHARPEN_SGIS 0x80AD
+#endif
+#ifndef GL_INTERLACE_SGIX
+#define GL_INTERLACE_SGIX 0x8094
+#endif
+#ifndef GL_DETAIL_TEXTURE_2D_SGIS
+#define GL_DETAIL_TEXTURE_2D_SGIS 0x8095
+#define GL_LINEAR_DETAIL_SGIS 0x8097
+#define GL_DETAIL_TEXTURE_MODE_SGIS 0x809B
+#endif
+#ifndef GL_QUAD_INTENSITY8_SGIS
+#define GL_QUAD_INTENSITY8_SGIS 0x8123
+#define GL_QUAD_TEXTURE_SELECT_SGIS 0x8125
+#endif
+#ifndef GL_TEXTURE_4D_SGIS
+#define GL_TEXTURE_4D_SGIS 0x8134
+#endif
+#ifndef GL_SPRITE_SGIX
+#define GL_SPRITE_SGIX 0x8148
+#define GL_SPRITE_MODE_SGIX 0x8149
+#define GL_SPRITE_AXIS_SGIX 0x814A
+#define GL_SPRITE_AXIAL_SGIX 0x814C
+#endif
+#ifndef GL_PIXEL_TEX_GEN_SGIX
+#define GL_PIXEL_TEX_GEN_SGIX 0x8139
+#endif
+#ifndef GL_LINEAR_CLIPMAP_LINEAR_SGIX
+#define GL_LINEAR_CLIPMAP_LINEAR_SGIX 0x8170
+#define GL_TEXTURE_CLIPMAP_CENTER_SGIX 0x8171
+#define GL_TEXTURE_CLIPMAP_OFFSET_SGIX 0x8173
+#define GL_TEXTURE_CLIPMAP_VIRTUAL_DEPTH_SGIX 0x8174
+#endif
+
+#endif

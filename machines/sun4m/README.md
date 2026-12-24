@@ -40,6 +40,7 @@ lacks.
 | `-M SS-5,sunos-idle=off` | Let the idle loop spin, as SunOS does on a real machine (default: on) |
 | `-M SS-20,solaris-idle=off` | The same for Solaris 2.1 to 9 with one CPU (default: on) |
 | `-M SS-20,solaris-smp-idle=off` | The same for Solaris 2.5.1 to 9 with more than one CPU (default: on) |
+| `-M SS-20,host-gl=on` | Solaris programs draw with the host's OpenGL (default: off). Needs the library in [hostgl](hostgl/README.md) |
 | `-vga cg3 -g 1920x1080x8` | Screen size: 640x480 or more, a width that 8 divides. See [cgthree](cgthree/README.md) |
 | `-m 256` | RAM. SunOS gets 16 MB less than this |
 

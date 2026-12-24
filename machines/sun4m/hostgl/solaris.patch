@@ -1,0 +1,328 @@
+--- a/glshim.h
++++ b/glshim.h
+@@ -97,7 +97,15 @@
+ extern int iris_hostcall_trap32(long number, const long *args, long *v0, long *v1);
+ /* The same for 64-bit programs (hostcall_trap64.s): arguments loaded whole. */
+ extern int iris_hostcall_trap64(long number, const long *args, long *v0, long *v1);
+-#if defined(_MIPS_SZLONG) && _MIPS_SZLONG == 64
++#if defined(__sparc)
++/*
++ * LEMU's sun4m machines (lemu_hostcall.c): software trap 0x4c, with `number`
++ * in %g1 and args[0..5] in %o0-%o5. Nonzero and *v0 = ENOSYS when the machine
++ * does not answer the trap (a real SPARCstation, or LEMU without host-gl=on).
++ */
++extern int lemu_hostcall(long number, const long *args, long *v0, long *v1);
++#define HGL_TRAP lemu_hostcall
++#elif defined(_MIPS_SZLONG) && _MIPS_SZLONG == 64
+ #define HGL_TRAP iris_hostcall_trap64
+ #else
+ #define HGL_TRAP iris_hostcall_trap32
+--- a/glshim_rt.c
++++ b/glshim_rt.c
+@@ -24,10 +24,18 @@
+ #include <sys/mman.h>
+ #include <sys/time.h>
+ #include <time.h>
++#ifdef __sun
++#include <signal.h>
++#endif
+ #include <GL/gl.h>
+ #include "glshim.h"
+ #include "glshim_rt.h"
+ 
++#ifndef GL_GEOMETRY_DEFORMATION_SGIX
++#define GL_GEOMETRY_DEFORMATION_SGIX 0x8194
++#define GL_TEXTURE_DEFORMATION_SGIX 0x8195
++#endif
++
+ /* ---- the host call ---- */
+ 
+ /* 1: the host answered HELLO for process hgl_pid; -1: it is not there. */
+@@ -92,6 +100,7 @@
+  * way when this library loads (-init, see build.sh), so SGI's IRIS GL can run
+  * on host OpenGL. Nothing here uses the page.
+  */
++#ifndef __sun
+ void
+ hgl_lib_init(void)
+ {
+@@ -106,6 +115,7 @@
+ 	(void)mmap((void *)at, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED | MAP_LOCAL, fd, 0);
+ 	close(fd);
+ }
++#endif
+ 
+ /*
+  * Microseconds from a clock that does not jump. CLOCK_SGI_CYCLE is the free
+@@ -114,6 +124,10 @@
+ double
+ hgl_now_us(void)
+ {
++#ifdef __sun
++	/* Solaris: no system call, and no library but libc. */
++	return gethrtime() / 1e3;
++#else
+ 	struct timespec ts;
+ 	struct timeval tv;
+ 
+@@ -123,6 +137,7 @@
+ 		return ts.tv_sec * 1e6 + ts.tv_nsec / 1e3;
+ 	gettimeofday(&tv, NULL);
+ 	return tv.tv_sec * 1e6 + tv.tv_usec;
++#endif
+ }
+ 
+ void
+@@ -249,10 +264,18 @@
+ 	args[0] = HGL_GL_HELLO;
+ 	args[1] = HGL_PROTOCOL;
+ 	if (HGL_TRAP(HGL_HOSTCALL_GL, args, &rv0, &rv1) != 0) {
++#ifdef __sun
++		fprintf(stderr, "libGL: host OpenGL is not available (host call %d "
++		    "answered errno %ld): this libGL works only in LEMU with "
++		    "-M SS-20,host-gl=on; OpenGL calls will do nothing. "
++		    "\"/etc/init.d/hostgl off\" brings Sun's library back.\n",
++		    HGL_HOSTCALL_GL, rv0);
++#else
+ 		fprintf(stderr, "libGL: host OpenGL is not available (IRIS host call %d "
+ 		    "answered errno %ld): this libGL works only under the IRIS emulator "
+ 		    "with its host GL service; OpenGL calls will do nothing.\n",
+ 		    HGL_HOSTCALL_GL, rv0);
++#endif
+ 		hgl_state = -1;
+ 		return 0;
+ 	}
+@@ -470,7 +493,11 @@
+ 			 * the host call would stop the whole machine instead.
+ 			 */
+ 			st_not_yet++;
++#ifdef __sun
++			yield();
++#else
+ 			sginap(0);
++#endif
+ 			continue;
+ 		}
+ 		if (v0 != HGL_HOSTCALL_ENEEDPAGE)
+--- a/glshim_glx.c
++++ b/glshim_glx.c
+@@ -43,6 +43,14 @@
+ #define GLX_PBUFFER_HEIGHT	0x8040
+ #define GLX_PBUFFER_WIDTH	0x8041
+ #endif
++#ifdef __sun
++/* Sun OpenGL 1.2's glx.h has GLX 1.3 with names of its own for SGI's types,
++ * and attribute lists that are const. */
++typedef GLXPbuffer GLXPbufferSGIX;
++#define HGL_ATTRIBS const int
++#else
++#define HGL_ATTRIBS int
++#endif
+ #include "glshim.h"
+ #include "glshim_rt.h"
+ #include "glshim_glxcfg.h"
+@@ -103,7 +111,9 @@
+  */
+ /* An FBConfig is a visual. 6.5.22's glx.h names the struct __GLXFBConfigRec
+  * (GLX 1.3's, which the SGIX one now shares), 6.5.7's __GLXFBConfigSGIXRec. */
+-#ifdef GLX_VERSION_1_3
++#if defined(__sun)
++#define HGL_FBCONFIG_REC __glXFBConfigSGIXRec
++#elif defined(GLX_VERSION_1_3)
+ #define HGL_FBCONFIG_REC __GLXFBConfigRec
+ #else
+ #define HGL_FBCONFIG_REC __GLXFBConfigSGIXRec
+@@ -1012,6 +1022,20 @@
+ 		vi = XGetVisualInfo(dpy, VisualScreenMask | VisualDepthMask | VisualClassMask, &tmpl, &n);
+ 		if (vi != NULL)
+ 			return vi;
++#ifdef __sun
++		/* Sun's frame buffers have 8 bits of colour index: the default
++		 * visual, if it is such a one. */
++		tmpl.visualid = XVisualIDFromVisual(DefaultVisual(dpy, screen));
++		vi = XGetVisualInfo(dpy, VisualScreenMask | VisualIDMask, &tmpl, &n);
++		if (vi != NULL && vi->class == PseudoColor && vi->depth == 8)
++			return vi;
++		if (vi != NULL)
++			XFree(vi);
++		tmpl.depth = 8;
++		vi = XGetVisualInfo(dpy, VisualScreenMask | VisualDepthMask | VisualClassMask, &tmpl, &n);
++		if (vi != NULL)
++			return vi;
++#endif
+ 	}
+ 	if (rgba && !dbl && (tmpl.visualid = single_visual(dpy, screen)) != 0)
+ 		return XGetVisualInfo(dpy, VisualScreenMask | VisualIDMask, &tmpl, &n);
+@@ -1112,6 +1136,14 @@
+ 		}
+ 		return 0;
+ 	}
++	/* An RGBA frame is 24-bit pixels: no other TrueColor or DirectColor
++	 * visual, such as the 8-bit ones of Sun's X server, can show it. */
++	if (vis != NULL && vis->depth != 24) {
++		if (attrib != GLX_USE_GL)
++			return GLX_BAD_VISUAL;
++		*value = 0;
++		return 0;
++	}
+ 	switch (attrib) {
+ 	case GLX_USE_GL:
+ 	case GLX_RGBA:
+@@ -1540,7 +1572,7 @@
+ }
+ 
+ GLXFBConfigSGIX *
+-glXChooseFBConfigSGIX(Display *dpy, int screen, int *attrib_list, int *nitems)
++glXChooseFBConfigSGIX(Display *dpy, int screen, HGL_ATTRIBS *attrib_list, int *nitems)
+ {
+ 	XVisualInfo tmpl, *vis;
+ 	GLXFBConfigSGIX *out;
+@@ -1726,22 +1758,31 @@
+ 	pbuffers[p].id = None;
+ }
+ 
+-int
++/* Sun's glx.h has it without a result. */
++#ifdef __sun
++#define HGL_PBQ void
++#define HGL_PBQ_RETURN(v) return
++#else
++#define HGL_PBQ int
++#define HGL_PBQ_RETURN(v) return (v)
++#endif
++
++HGL_PBQ
+ glXQueryGLXPbufferSGIX(Display *dpy, GLXPbufferSGIX pbuf, int attribute, unsigned int *value)
+ {
+ 	int p = pbuffer_of(pbuf);
+ 
+ 	(void)dpy;
+ 	if (p < 0)
+-		return GLX_BAD_VALUE;
++		HGL_PBQ_RETURN(GLX_BAD_VALUE);
+ 	switch (attribute) {
+-	case GLX_WIDTH_SGIX: *value = pbuffers[p].w; return 0;
+-	case GLX_HEIGHT_SGIX: *value = pbuffers[p].h; return 0;
+-	case GLX_PRESERVED_CONTENTS_SGIX: *value = True; return 0;
+-	case GLX_LARGEST_PBUFFER_SGIX: *value = False; return 0;
+-	case GLX_FBCONFIG_ID_SGIX: *value = 0; return 0;
++	case GLX_WIDTH_SGIX: *value = pbuffers[p].w; HGL_PBQ_RETURN(0);
++	case GLX_HEIGHT_SGIX: *value = pbuffers[p].h; HGL_PBQ_RETURN(0);
++	case GLX_PRESERVED_CONTENTS_SGIX: *value = True; HGL_PBQ_RETURN(0);
++	case GLX_LARGEST_PBUFFER_SGIX: *value = False; HGL_PBQ_RETURN(0);
++	case GLX_FBCONFIG_ID_SGIX: *value = 0; HGL_PBQ_RETURN(0);
+ 	}
+-	return GLX_BAD_ATTRIBUTE;
++	HGL_PBQ_RETURN(GLX_BAD_ATTRIBUTE);
+ }
+ 
+ /*
+@@ -2397,7 +2438,7 @@
+  * they answer as a machine without them does.
+  */
+ GLXFBConfig *
+-glXChooseFBConfig(Display *dpy, int screen, int *attribList, int *nitems)
++glXChooseFBConfig(Display *dpy, int screen, HGL_ATTRIBS *attribList, int *nitems)
+ {
+ 	return glXChooseFBConfigSGIX(dpy, screen, attribList, nitems);
+ }
+@@ -2442,7 +2483,7 @@
+ }
+ 
+ GLXPixmap
+-glXCreatePixmap(Display *dpy, GLXFBConfig config, Pixmap pixmap, int *attrib_list)
++glXCreatePixmap(Display *dpy, GLXFBConfig config, Pixmap pixmap, HGL_ATTRIBS *attrib_list)
+ {
+ 	(void)attrib_list;
+ 	return glXCreateGLXPixmapWithConfigSGIX(dpy, config, pixmap);
+@@ -2456,7 +2497,7 @@
+ 
+ /* A GLX window is the X window itself here. */
+ GLXWindow
+-glXCreateWindow(Display *dpy, GLXFBConfig config, Window win, int *attrib_list)
++glXCreateWindow(Display *dpy, GLXFBConfig config, Window win, HGL_ATTRIBS *attrib_list)
+ {
+ 	(void)dpy;
+ 	(void)config;
+@@ -2472,7 +2513,7 @@
+ }
+ 
+ GLXPbuffer
+-glXCreatePbuffer(Display *dpy, GLXFBConfig config, int *attrib_list)
++glXCreatePbuffer(Display *dpy, GLXFBConfig config, HGL_ATTRIBS *attrib_list)
+ {
+ 	unsigned int w = 0, h = 0;
+ 	int i;
+@@ -2570,7 +2611,9 @@
+ void glXFreeContextEXT(Display *dpy, GLXContext gc) { (void)dpy; (void)gc; }
+ 
+ /* glXCopyContext: the host copies nothing between contexts yet. */
+-#ifdef GLX_VERSION_1_3
++#if defined(__sun)
++#define HGL_COPY_MASK unsigned int
++#elif defined(GLX_VERSION_1_3)
+ #define HGL_COPY_MASK unsigned long
+ #else
+ #define HGL_COPY_MASK GLuint	/* 6.5.7's glx.h; the same size */
+@@ -2607,6 +2650,7 @@
+ 	return glXGetProcAddress(name);
+ }
+ 
++#ifndef __sun
+ /* SGI hardware that isn't here. */
+ int glXBindChannelToWindowSGIX(Display *d, int s, int c, Window w) { (void)d; (void)s; (void)c; (void)w; return 0; }
+ int glXQueryChannelDeltasSGIX(Display *d, int s, int c, int *x, int *y, int *w, int *h) { (void)d; (void)s; (void)c; (void)x; (void)y; (void)w; (void)h; return 0; }
+@@ -2638,6 +2682,8 @@
+ GLXFBConfigSGIX *glXChooseFBConfigWithFltSGIX(Display *d, int s, int *a, float *fa, int *n) { (void)fa; return glXChooseFBConfigSGIX(d, s, a, n); }
+ int glXGetFBConfigFltAttribSGIX(Display *d, GLXFBConfigSGIX c, int a, float *v) { (void)d; (void)c; (void)a; (void)v; return GLX_BAD_ATTRIBUTE; }
+ 
++#endif
++
+ /*
+  * SGI's private GL_SGIX_igloo_interface, which SGI's IRIS GL (IGLOO) looks up
+  * in libGL.so to have SGI's library do the IRIS GL things OpenGL does not.
+--- a/glshim_gen.c
++++ b/glshim_gen.c
+@@ -1,4 +1,14 @@
+ /* Generated by iris-hostgl/tools/glshim.py from tools/glapi.json -- do not edit. */
++#ifdef __sun
++/* Sun OpenGL 1.2's gl.h gives these three other pointer types. */
++#define glEdgeFlagPointer hgl_sun_glEdgeFlagPointer
++#define glSeparableFilter2D hgl_sun_glSeparableFilter2D
++#define glSeparableFilter2DEXT hgl_sun_glSeparableFilter2DEXT
++#include <GL/gl.h>
++#undef glEdgeFlagPointer
++#undef glSeparableFilter2D
++#undef glSeparableFilter2DEXT
++#endif
+ #include <GL/gl.h>
+ #include "glshim.h"
+ #include "glshim_ops.h"
+--- a/gltest.c
++++ b/gltest.c
+@@ -24,6 +24,9 @@
+ #include <X11/Xutil.h>
+ #include <GL/gl.h>
+ #include <GL/glx.h>
++#ifdef __sun
++#include "gltest_sun.h"
++#endif
+ 
+ #define W 64
+ #define H 64
+@@ -1508,8 +1511,15 @@
+ 	pbuf = glXCreateGLXPbufferSGIX(dpy, cfgs[0], 32, 32, NULL);
+ 	check("glXCreateGLXPbufferSGIX", pbuf != None);
+ 	if (pbuf != None) {
++#ifdef __sun
++		/* Sun's glx.h has it without a result. */
++		value = 0;
++		glXQueryGLXPbufferSGIX(dpy, pbuf, GLX_WIDTH_SGIX, &value);
++		check("glXQueryGLXPbufferSGIX width", value == 32);
++#else
+ 		check("glXQueryGLXPbufferSGIX width",
+ 		    glXQueryGLXPbufferSGIX(dpy, pbuf, GLX_WIDTH_SGIX, &value) == 0 && value == 32);
++#endif
+ 		reset_view();
+ 		glColor3f(1, 0, 0);
+ 		glRecti(0, 0, W, H);            /* the window: red */
