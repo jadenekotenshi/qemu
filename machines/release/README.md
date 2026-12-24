@@ -20,6 +20,7 @@ compiles the same code 15 times, with slightly different features.
 | qemu-system-ppc | beos11d7bebox, beos11d71bebox, beosdr8bebox, beosprbebox, beospr2bebox, beosr3bebox, beosr4bebox, beosr45bebox, beosr5bebox | `../bebox/release/mkrelease.sh` |
 | qemu-system-ppc64 | aix53pseries, aix61pseries, aix71pseries, aix72pseries, aix73pseries | `../pseries/release/mkrelease.sh` |
 | qemu-system-alpha | nt31axp, nt351axp, nt40axp, vms15axp, osf20axp, osf30axp, osf32baxp, osf32caxp, osf32gaxp | `../jensen/release/pack.sh` |
+| qemu-system-alpha | decunix40es40, openvms84es40 | `../es40/release/pack.sh` |
 | qemu-system-mips64el | nt31mips, nt351-jazz, nt351-rm200, nt4-jazz, nt4-rm200, nt4-rm200-smp, nt4srv-rm300-smp4 | `../rm200/release/pack.sh` |
 | qemu-system-mips64 | sinixn545 | `../rm200/release/pack.sh` |
 | qemu-system-mips64 | indy-irix53, indy-irix65 | `../indy/release/mkrelease.sh` |
