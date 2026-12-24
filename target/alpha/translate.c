@@ -4427,6 +4427,36 @@ static void gen_tru64_idle(DisasContext *s, CPUAlphaState *env, vaddr pc)
     }
     gen_helper_tru64_idle(tcg_env);
 }
+
+/* The end of the loop in SCH$IDLE of OpenVMS Alpha V8.4, see nt_idle.c */
+#define VMS_IDLE_HEAD   0x2ffe0000
+static const uint32_t vms84_idle_loop[][2] = {
+    { VMS_IDLE_HEAD, 0xffffffff },  /* unop */
+    { 0x2ffe0000, 0xffffffff },     /* unop */
+    { 0xa78f5468, 0xffffffff },     /* ldq at,21608(fp)   idle CPUs */
+    { 0x47e03416, 0xffffffff },     /* mov 1,t8 */
+    { 0x4ac50738, 0xffffffff },     /* sll t8,t4,t10      this CPU's bit */
+    { 0x47980018, 0xffffffff },     /* and at,t10,t10 */
+    { 0xe7000000, 0xffe00000 },     /* beq t10,out */
+    { 0xa76d0080, 0xffffffff },     /* ldq t12,128(s4) */
+    { 0xa35b0000, 0xffffffff },     /* ldl ra,0(t12)      hook */
+    { 0x2ffe0000, 0xffffffff },     /* unop */
+    { 0xe3400000, 0xffe00000 },     /* blbc ra,loop */
+};
+
+/* At the end of the V8.4 idle loop, let helper_vms_idle() halt */
+static void gen_vms_idle(DisasContext *s, CPUAlphaState *env, vaddr pc)
+{
+    if (tb_page_addr0(s->base.tb) == -1 ||
+        !nt_idle_match(s, env, pc, vms84_idle_loop,
+                       ARRAY_SIZE(vms84_idle_loop))) {
+        return;
+    }
+    if (tb_cflags(s->base.tb) & CF_USE_ICOUNT) {
+        translator_io_start(&s->base);
+    }
+    gen_helper_vms_idle(tcg_env);
+}
 #endif
 
 static void alpha_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
@@ -4504,6 +4534,8 @@ static void alpha_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
             gen_osf30_idle(s, env, pc);
         } else if (insn == TRU64_IDLE_HEAD) {
             gen_tru64_idle(s, env, pc);
+        } else if (insn == VMS_IDLE_HEAD) {
+            gen_vms_idle(s, env, pc);
         }
     }
 #endif

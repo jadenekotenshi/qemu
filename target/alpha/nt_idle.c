@@ -1,5 +1,5 @@
 /*
- * Alpha: halt the vCPU in the Windows NT and DEC OSF/1 idle loops
+ * Alpha: halt the vCPU in the idle loops of Windows NT, DEC OSF/1 and OpenVMS
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -264,5 +264,39 @@ void HELPER(tru64_idle)(CPUAlphaState *env)
     }
     cpu_restore_state(cs, GETPC());
     trace_alpha_osf_idle(cs->cpu_index, env->pc);
+    alpha_idle_halt(env);
+}
+
+/*
+ * OpenVMS V8.4's SCH$IDLE, at vms84_idle_loop in translate.c. The scheduler
+ * takes this CPU's bit out of the mask of idle CPUs when a process can run.
+ * Until then the loop only zeroes free pages, and counts them. Halt while
+ * the bit is set and no page was zeroed since the last call. With more CPUs
+ * another one may clear the bit without an interrupt: let the loop spin.
+ */
+void HELPER(vms_idle)(CPUAlphaState *env)
+{
+    CPUState *cs = env_cpu(env);
+    AlphaCPU *cpu = env_archcpu(env);
+    uint64_t *r = env->gpregs;
+    int64_t idle_cpus, zeroed;
+
+    if (!alpha_idle_enabled(env) || CPU_NEXT(first_cpu) ||
+        !osf_idle_read(env, r[IR_FP] + 21608, true, &idle_cpus) ||
+        !(idle_cpus & (1ull << (r[IR_T4] & 63))) ||
+        !osf_idle_read(env, r[IR_T5] + 1432, true, &zeroed)) {
+        return;
+    }
+    if (alpha_idle_poll(env)) {
+        cpu->vms_idle_zeroed = zeroed;
+        return;
+    }
+    if (zeroed != cpu->vms_idle_zeroed) {
+        cpu->vms_idle_zeroed = zeroed;
+        cpu->nt_idle_since = cpu->nt_idle_last;
+        return;
+    }
+    cpu_restore_state(cs, GETPC());
+    trace_alpha_vms_idle(cs->cpu_index, env->pc);
     alpha_idle_halt(env);
 }

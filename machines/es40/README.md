@@ -15,7 +15,7 @@ with the CDE desktop.
 |---|---|
 | `cpu-mhz=800` | the CPU clock that the guest sees (default 500): SRM and Tru64 UNIX print it, and CC counts at this rate |
 | `rtc-base-year=1952` | the year that the clock chip counts from: 1952 for Tru64 UNIX, 1980 for Windows NT, 2000 by default. With the wrong one the date is wrong |
-| `osf-idle=off` | let the idle loop of Tru64 UNIX V5.1B spin; by default QEMU halts the CPU there, so an idle VM uses about 20% of a host core and not 100% |
+| `osf-idle=off` | let the idle loops of Tru64 UNIX V5.1B and OpenVMS V8.4 spin; by default QEMU halts the CPU there, so an idle VM uses about 15 to 20% of a host core and not 100%. The OpenVMS one works with one CPU |
 
 ## Files
 

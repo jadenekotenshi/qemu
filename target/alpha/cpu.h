@@ -330,6 +330,7 @@ struct ArchCPU {
     bool osf_idle;
     int64_t nt_idle_since;
     int64_t nt_idle_last;
+    int64_t vms_idle_zeroed;
 };
 
 typedef struct AlphaCPUInfo {

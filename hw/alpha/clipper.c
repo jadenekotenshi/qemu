@@ -438,7 +438,8 @@ static void es40_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_bool(oc, "osf-idle", es40_get_osf_idle,
                                    es40_set_osf_idle);
     object_class_property_set_description(oc, "osf-idle",
-        "Halt the CPU in the idle loop of Tru64 UNIX (default: on)");
+        "Halt the CPU in the idle loop of Tru64 UNIX and OpenVMS "
+        "(default: on)");
 }
 
 static void es40_instance_init(Object *obj)
