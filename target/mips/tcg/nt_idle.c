@@ -20,7 +20,7 @@
  * and may queue a DPC for it, without an interrupt. So the other vCPUs
  * watch these two words of an idle vCPU and wake it after a write.
  *
- * IRIX 5.3 calls a routine in its idle loop that executes WAIT, but only on
+ * IRIX calls a routine in its idle loop that executes WAIT, but only on
  * the R4600: the R4400 has no such instruction. The translator finds the
  * routine by its test of PRId (gen_irix_idle()) and calls
  * helper_irix_idle(), which halts the vCPU whatever its type.
@@ -256,23 +256,26 @@ void HELPER(nt31_idle)(CPUMIPSState *env, target_ulong resume, int32_t next)
 }
 
 /*
- * In the routine that the IRIX idle loop calls to wait, with the address of
- * its "nothing to run" flag in a0. An interrupt handler clears the flag when
- * it makes a thread runnable. The routine is also there early in the boot
- * with all interrupts masked, when nothing could wake the vCPU.
+ * In the routine that the IRIX idle loop calls to wait. a0 points to the
+ * "nothing to run" flag of IRIX 5.3 or to the next thread of IRIX 6.5. An
+ * interrupt handler clears the flag or sets the thread when it makes one
+ * runnable. The routine is also there early in the boot with all interrupts
+ * masked, when nothing could wake the vCPU.
  */
-void HELPER(irix_idle)(CPUMIPSState *env, target_ulong resume)
+void HELPER(irix_idle)(CPUMIPSState *env, target_ulong resume, uint32_t irix65)
 {
     int mmu_idx = mips_data_mmu_index(env, env->hflags);
+    uint32_t val;
 
     if (!cpu_mips_hw_interrupts_enabled(env) ||
         !(env->CP0_Status & (0xfc << CP0St_IM)) ||
         cpu_mips_hw_interrupts_pending(env)) {
         return;
     }
-    if (!cpu_ldl_mmu(env, env->active_tc.gpr[4],
-                     make_memop_idx(MO_UL | mo_endian_env(env), mmu_idx),
-                     GETPC())) {
+    val = cpu_ldl_mmu(env, env->active_tc.gpr[4],
+                      make_memop_idx(MO_UL | mo_endian_env(env), mmu_idx),
+                      GETPC());
+    if (irix65 ? val : !val) {
         return;
     }
     nt_idle_sleep(env, resume);

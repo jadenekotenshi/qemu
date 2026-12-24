@@ -15403,11 +15403,12 @@ static const uint32_t nt31_idle_loop[][2] = {
 };
 
 /*
- * The routine that the IRIX 5.3 idle loop calls to wait. It returns at once
- * unless PRId says R4600; there it looks at the word at a0 with interrupts
- * off and executes WAIT.
+ * The routine that the IRIX idle loop calls to wait. It returns at once
+ * unless PRId says R4600; there it looks at the memory at a0 with interrupts
+ * off and executes WAIT. a0 points to a word that is not 0 while there is
+ * nothing to run in IRIX 5.3, and to the next thread, if any, in IRIX 6.5.
  */
-static const uint32_t irix_idle_wait[][2] = {
+static const uint32_t irix53_idle_wait[][2] = {
     { 0x400a7800, 0xffffffff },     /* mfc0  t2,prid */
     { 0, 0xffffffff }, { 0, 0xffffffff }, { 0, 0xffffffff },
     { 0, 0xffffffff },
@@ -15418,6 +15419,28 @@ static const uint32_t irix_idle_wait[][2] = {
     { 0x40056000, 0xffffffff },     /* mfc0  a1,sr */
     { 0x40806000, 0xffffffff },     /* mtc0  zero,sr */
     { 0x8c890000, 0xffffffff },     /* lw    t1,0(a0) */
+};
+
+static const uint32_t irix65_idle_wait[][2] = {
+    { 0x400e7800, 0xffffffff },     /* mfc0  t6,prid */
+    { 0, 0xffffffff }, { 0, 0xffffffff }, { 0, 0xffffffff },
+    { 0, 0xffffffff },
+    { 0x31ceff00, 0xffffffff },     /* andi  t6,t6,0xff00 */
+    { 0x25cee000, 0xffffffff },     /* addiu t6,t6,-0x2000   R4600? */
+    { 0x11c00000, 0xffff0000 },     /* beqz  t6,...          yes */
+    { 0, 0xffffffff },
+    { 0x25ceff00, 0xffffffff },     /* addiu t6,t6,-0x100    R4700? */
+    { 0x11c00000, 0xffff0000 },     /* beqz  t6,... */
+    { 0, 0xffffffff },
+    { 0x25cefe00, 0xffffffff },     /* addiu t6,t6,-0x200    R5000? */
+    { 0x11c00000, 0xffff0000 },     /* beqz  t6,... */
+    { 0, 0xffffffff },
+    { 0x25cefb00, 0xffffffff },     /* addiu t6,t6,-0x500    RM5200? */
+    { 0x15c00000, 0xffff0000 },     /* bnez  t6,...          no */
+    { 0, 0xffffffff },
+    { 0x40056000, 0xffffffff },     /* mfc0  a1,sr */
+    { 0x40806000, 0xffffffff },     /* mtc0  zero,sr */
+    { 0x908d0000, 0xffffffff },     /* lbu   t5,0(a0) */
 };
 
 /*
@@ -15508,12 +15531,16 @@ static void gen_nt351_idle(DisasContext *ctx, CPUMIPSState *env)
 /* After the mfc0 at its top, which ends the TB, let helper_irix_idle halt */
 static void gen_irix_idle(DisasContext *ctx, CPUMIPSState *env)
 {
+    bool irix65 = ctx->opcode == irix65_idle_wait[0][0];
     uint32_t insn;
 
-    if (nt_idle_match(ctx, env, irix_idle_wait, ARRAY_SIZE(irix_idle_wait),
-                      &insn)) {
+    if (irix65 ? nt_idle_match(ctx, env, irix65_idle_wait,
+                               ARRAY_SIZE(irix65_idle_wait), &insn)
+               : nt_idle_match(ctx, env, irix53_idle_wait,
+                               ARRAY_SIZE(irix53_idle_wait), &insn)) {
         save_cpu_state(ctx, 1);
-        gen_helper_irix_idle(tcg_env, tcg_constant_tl(ctx->base.pc_next + 4));
+        gen_helper_irix_idle(tcg_env, tcg_constant_tl(ctx->base.pc_next + 4),
+                             tcg_constant_i32(irix65));
         ctx->base.is_jmp = DISAS_TOO_MANY;
     }
 }
@@ -15550,7 +15577,8 @@ static void mips_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
             gen_nt31_idle(ctx, env);
         }
         if (ctx->irix_idle && !is_slot && ctx->base.is_jmp == DISAS_NEXT &&
-            ctx->opcode == irix_idle_wait[0][0]) {
+            (ctx->opcode == irix53_idle_wait[0][0] ||
+             ctx->opcode == irix65_idle_wait[0][0])) {
             gen_irix_idle(ctx, env);
         }
 #endif
