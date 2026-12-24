@@ -1,11 +1,11 @@
-QNX 2.21 (Quantum Software Systems) with QNX Windows 2.3.5 at 2048x1536 in 256 colours, on QEMU's PC (486, 16 MB, IBM 8514/A, 64 MB IDE disk, WD8003EB Ethernet, Microsoft serial mouse)
+QNX 2.21 (Quantum Software Systems) with QNX Windows 2.3.5 in 256 colours at up to 2048x1536, on QEMU's PC (486, 16 MB, IBM 8514/A, 64 MB IDE disk, WD8003EB Ethernet, Microsoft serial mouse)
 
 Run ./run.sh (macOS 26+ arm64 or 13+ x86_64, Linux x86_64/aarch64 with glibc 2.34+ and X11/XWayland) or run.cmd (Windows 10+ x64 or arm64).
-QNX boots by itself to QNX Windows (OPEN LOOK) in about 12 seconds, with a Shell window. There are no passwords.
+QNX boots by itself to QNX Windows (OPEN LOOK) at 1280x1024 in about 12 seconds, with a Shell window. There are no passwords.
 Click in the QEMU window to use the mouse. Ctrl-Alt-G lets it go.
 Menu: right-click the desktop. Programs has the File Manager, Shell, the QWEdit editor, the Archaic web browser, Calculator, Clock, Symbol Editor, Interface Editor, Mandelbrot, Gnuplot, Chess, Othello, Solitaire, Video Poker, Hypertext, slides and more. Click the pin to keep a menu open.
-Text consoles: Exit in the menu ends QNX Windows. At Login: type / for the superuser, or guest. win starts QNX Windows again.
-Screen size: Exit, log in as /, then type win and the size, such as win 1600x1200. Sizes: 1024x768 1280x1024 1600x1200 1920x1080 1920x1200 2048x1536. To keep a size, change the last line of /config/sys.init and /config/sys.init.0.
+Text consoles: Exit in the menu ends QNX Windows. Press Enter. At Login: type / for the superuser, or guest. win starts QNX Windows again.
+Screen size: 1280x1024 at the start. For another size: Exit in the menu, press Enter, log in as /, then type win and the size, such as win 2048x1536. Sizes: 1024x768 1280x1024 1600x1200 1920x1080 1920x1200 2048x1536. To keep a size, put it in the last line (win) of /config/sys.init and /config/sys.init.0.
 Web: run WRP (https://github.com/tenox7/wrp) on this computer; it listens on port 8080. Then start Web Browser Archaic in the Programs menu, or type archaic HOST:PORT in a Shell window for a WRP somewhere else. Ctrl-Q quits. Its source is at https://github.com/tenox7/archaic (sh mkqnx2 builds it on QNX).
 QNX in short: ^ is the parent directory, files is ls (files +v: ls -l), tsk is ps, slay NAME kills, query 3 is df, locate is grep, COMMAND ? shows its help. cc hello.c makes the program hello.
 /free2 has text games, music, demos and QNX Windows C samples from the QNX 2 user library (/usr/free2 of ftp.qnx.com).
@@ -26,7 +26,7 @@ QNX Windows
 - The server is /windows/drivers/qw.*, one for each card. qw.8514 drives the IBM 8514/A at 640x480 or 1024x768 in 16 or 256 colours.
 - QEMU's ibm8514 device has a 2048x2048 drawing map and shows any size that fits. tools/patch8514.py (in the LEMU source) makes a driver for another size, up to 2048x1984: patch8514.py qw.8514 qw.2048x1536 2048x1536. It changes the mode table, the scissors and a line limit at pixel 1500. It knows one qw.8514, of 70949 bytes (v2.11).
 - The same patch, also without a size, repairs a driver bug: an image with an even width was sent as words in an 8-bit command, and half of its pixels were lost.
-- Start: mdrv microsoft serial mouse +com1 &+; qw.2048x1536 g=4 &+; /windows/bin/wnd. g=2 is 16 colours.
+- Start: mdrv microsoft serial mouse +com1 &+; qw.1280x1024 g=4 &+; /windows/bin/wnd. g=2 is 16 colours.
 - Do a cd 3:/ in sys.init before you start it. Without a current directory the first Shell window shows a prompt but never runs a command.
 - The Programs menu is /windows/apps/Olwm/olwm.list: a name on one line, its command on the next. A program that opens its terminal ($tty0) for reading takes the keyboard from QNX Windows when the menu starts it.
 - qw.vga16 works on -vga cirrus and -vga std in 640x480.
