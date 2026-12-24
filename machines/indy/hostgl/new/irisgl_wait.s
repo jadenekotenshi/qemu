@@ -6,6 +6,33 @@
 	.text
 	.globl	hgl_waiting
 
+#if defined(_ABIN32) && _MIPS_SIM == _ABIN32
+#define WAIT(name, real)			\
+	.globl	name;				\
+	.ent	name;				\
+name:	.frame	$sp, 64, $31;			\
+	subu	$sp, 64;			\
+	.cpsetup $25, 48, name;			\
+	sd	$31, 40($sp);			\
+	sd	$4, 0($sp);			\
+	sd	$5, 8($sp);			\
+	sd	$6, 16($sp);			\
+	sd	$7, 24($sp);			\
+	sd	$8, 32($sp);			\
+	move	$4, $31;			\
+	jal	hgl_waiting;			\
+	ld	$31, 40($sp);			\
+	ld	$4, 0($sp);			\
+	ld	$5, 8($sp);			\
+	ld	$6, 16($sp);			\
+	ld	$7, 24($sp);			\
+	ld	$8, 32($sp);			\
+	la	$25, real;			\
+	.cpreturn;				\
+	addu	$sp, 64;			\
+	j	$25;				\
+	.end	name
+#else
 #define WAIT(name, real)			\
 	.globl	name;				\
 	.ent	name;				\
@@ -31,6 +58,7 @@ name:	.frame	$sp, 40, $31;			\
 	addu	$sp, 40;			\
 	j	$25;				\
 	.end	name
+#endif
 
 WAIT(select, _select)
 WAIT(poll, _poll)
@@ -45,6 +73,18 @@ WAIT(sleep, _sleep)
  */
 	.globl	rot
 	.ent	rot
+#if defined(_ABIN32) && _MIPS_SIM == _ABIN32
+rot:	.frame	$sp, 32, $31
+	subu	$sp, 32
+	.cpsetup $25, 16, rot
+	sd	$31, 8($sp)
+	jal	hgl_rot
+	ld	$31, 8($sp)
+	la	$5, hgl_iris
+	.cpreturn
+	addu	$sp, 32
+	j	$31
+#else
 rot:	.frame	$sp, 32, $31
 	.set	noreorder
 	.cpload	$25
@@ -57,4 +97,5 @@ rot:	.frame	$sp, 32, $31
 	la	$5, hgl_iris
 	addu	$sp, 32
 	j	$31
+#endif
 	.end	rot

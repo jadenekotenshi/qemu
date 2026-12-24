@@ -269,22 +269,28 @@
  #endif
 --- a/glshim_rt.c
 +++ b/glshim_rt.c
-@@ -82,6 +82,59 @@
+@@ -82,6 +82,67 @@
  static unsigned long st_waits_by_hgl[32];
  
  /*
 + * Programs that need SGI's own library: HGL_SGI_LIST has their names, one a
 + * line, # for a comment. Such a program starts again, before its main, with
-+ * SGI's library first in LD_LIBRARY_PATH. They are programs that draw in
++ * SGI's library first in rld's search path. They are programs that draw in
 + * single planes of a colour map window (writemask(3G) with some bits set, as
 + * Alias does for its grid, its curves and its picks): OpenGL on the host
 + * writes a whole colour or none of it. HGL_SGI=1 in the environment says the
 + * program did start again (or, set by a person, not to), so that a set-uid
-+ * program, for which rld ignores LD_LIBRARY_PATH, runs with this library
++ * program, for which rld ignores that path, runs with this library
 + * instead of starting for ever.
 + */
 +#define HGL_SGI_LIST "/usr/gfx/lemu/sgi.list"
++#if defined(_ABIN32) && _MIPS_SIM == _ABIN32
++#define HGL_SGI_LIBS "/usr/gfx/arch/IP22NG132"
++#define HGL_LIB_PATH "LD_LIBRARYN32_PATH"
++#else
 +#define HGL_SGI_LIBS "/usr/gfx/arch/IP22NG1"
++#define HGL_LIB_PATH "LD_LIBRARY_PATH"
++#endif
 +
 +extern char **__Argv;
 +
@@ -316,10 +322,12 @@
 +	}
 +	if (!found)
 +		return;
-+	path = getenv("LD_LIBRARY_PATH");
++	/* an n32 program searches LD_LIBRARY_PATH if it has no path of its own */
++	if ((path = getenv(HGL_LIB_PATH)) == NULL)
++		path = getenv("LD_LIBRARY_PATH");
 +	if (path != NULL && strlen(path) + sizeof HGL_SGI_LIBS + 20 > sizeof set)
 +		return;
-+	sprintf(set, "LD_LIBRARY_PATH=%s%s%s", HGL_SGI_LIBS, path != NULL ? ":" : "", path != NULL ? path : "");
++	sprintf(set, HGL_LIB_PATH "=%s%s%s", HGL_SGI_LIBS, path != NULL ? ":" : "", path != NULL ? path : "");
 +	putenv(set);
 +	putenv(done);
 +	execvp(__Argv[0], __Argv);
@@ -329,7 +337,7 @@
   * SGI's per-thread GL page. SGI's libGL maps a page of zeroes at 0x1000 --
   * rounded down to a page, so at 0 with a 64-bit kernel's 16 KB pages --
   * private to each thread (MAP_LOCAL), as it loads (__glXInit), and its GL
-@@ -96,7 +149,10 @@
+@@ -96,7 +157,10 @@
  hgl_lib_init(void)
  {
  	long at = 0x1000 & ~((long)getpagesize() - 1);
@@ -341,7 +349,7 @@
  
  	if (fd < 0)
  		return;
-@@ -530,6 +586,10 @@
+@@ -530,6 +594,10 @@
  	return hgl_call3(op, slots, v1_out, 0);
  }
  
@@ -1513,7 +1521,15 @@
  
  #include <stdarg.h>
  #include <stdio.h>
-@@ -29,19 +32,26 @@
+@@ -9,6 +12,7 @@
+ #include <string.h>
+ #include <sys/time.h>
+ #include <sys/types.h>
++#include <sys/utsname.h>
+ #include <time.h>
+ #include <unistd.h>
+ 
+@@ -29,19 +33,26 @@
  			return;
  	if (n < 256)
  		said[n++] = name;
@@ -1542,7 +1558,7 @@
  		on = v && *v >= '1' && *v <= '9';
  		if (on && atol(v) > 1)
  			left = atol(v);
-@@ -50,7 +60,7 @@
+@@ -50,7 +61,7 @@
  	 * draw loop would otherwise write millions of lines a second. */
  	if (on && left > 0) {
  		left--;
@@ -1551,7 +1567,7 @@
  		fflush(stderr);
  	}
  }
-@@ -124,6 +134,7 @@
+@@ -124,6 +135,7 @@
  	int w, h;
  	int opened, glx, layer, noport;
  	int origin_unknown;      /* see getorigin */
@@ -1559,7 +1575,7 @@
  	int want_rgb, want_double, want_zbuf, want_ms;
  	int front, blend, mmode;
  	int mask_l, mask_r, mask_b, mask_t;
-@@ -312,6 +323,15 @@
+@@ -312,6 +324,15 @@
  		wins[g->gid].defaults_done = 1;
  }
  
@@ -1575,7 +1591,7 @@
  /* ---- window constraints ----
   *
   * Set before winopen (or before winconstraints on an open window), consumed by
-@@ -346,7 +366,7 @@
+@@ -346,7 +367,7 @@
  void
  prefposition(long x1, long x2, long y1, long y2)
  {
@@ -1584,7 +1600,7 @@
  	cons.pos = 1;
  	cons.x1 = (int)(x1 < x2 ? x1 : x2);
  	cons.x2 = (int)(x1 < x2 ? x2 : x1);
-@@ -379,6 +399,145 @@
+@@ -379,6 +400,145 @@
  void imakebackground(void) { }
  void foreground(void) { /* do not fork into the background: we never do */ }
  
@@ -1730,7 +1746,7 @@
  /* The rectangle the constraints ask for, in X coordinates. */
  static int
  cons_geometry(int *x, int *y, int *w, int *h)
-@@ -399,6 +558,29 @@
+@@ -399,6 +559,29 @@
  	return 0;
  }
  
@@ -1760,7 +1776,7 @@
  static void
  set_hints(Window win, int x, int y, int w, int h)
  {
-@@ -447,43 +629,23 @@
+@@ -447,43 +630,23 @@
  	 * them: every function, less resize and maximize for a fixed size. */
  	mh[0] = 3;
  	mh[1] = fixed ? 0x80002cL : 0x80003eL;
@@ -1809,7 +1825,7 @@
  	ch.res_name = inst;
  	ch.res_class = cls;
  	XSetClassHint(hgl_display(), win, &ch);
-@@ -743,6 +905,8 @@
+@@ -743,6 +906,8 @@
  
  	switch (e->type) {
  	case Expose:
@@ -1818,7 +1834,7 @@
  		if (gid && e->xexpose.count == 0 && g->queued[REDRAW & 1023])
  			push(REDRAW, (short)gid);
  		return;
-@@ -782,6 +946,11 @@
+@@ -782,6 +947,11 @@
  			push(MOUSEX, (short)g->mousex);
  		if (g->queued[MOUSEY & 1023])
  			push(MOUSEY, (short)g->mousey);
@@ -1830,7 +1846,7 @@
  		return;
  	case ButtonPress:
  	case ButtonRelease:
-@@ -1015,6 +1184,7 @@
+@@ -1015,6 +1185,7 @@
  	strncpy(hgl_iris.title, name ? name : "", sizeof hgl_iris.title - 1);
  	hgl_iris.title[sizeof hgl_iris.title - 1] = '\0';
  	wins[gid].noport = cons.noport;
@@ -1838,7 +1854,7 @@
  	open_window();
  	save_current();
  	return gid;
-@@ -1045,6 +1215,7 @@
+@@ -1045,6 +1216,7 @@
  	swa.border_pixel = 0;
  	swa.event_mask = ExposureMask | ButtonPressMask | ButtonReleaseMask |
  	    PointerMotionMask | StructureNotifyMask | EnterWindowMask | LeaveWindowMask;
@@ -1846,7 +1862,7 @@
  	hgl_iris.gid = gid;
  	hgl_iris.gldpy = d;
  	hgl_iris.vi = vi;
-@@ -1101,6 +1272,38 @@
+@@ -1101,6 +1273,38 @@
  
  long winget(void) { return hgl_iris.gid; }
  
@@ -1885,7 +1901,7 @@
  void
  hgl_origin_known(void)
  {
-@@ -1222,6 +1425,7 @@
+@@ -1222,6 +1426,7 @@
  
  	if (!hgl_iris.opened || !hgl_iris.ctx)
  		return;
@@ -1893,7 +1909,7 @@
  	/* The layers that are windows of their own, then the normal planes. */
  	hgl_layers_present();
  	if (!hgl_iris.want_double || hgl_iris.front || hgl_layer_drawn) {
-@@ -1230,8 +1434,11 @@
+@@ -1230,8 +1435,11 @@
  		 * as it is. A swap would show the back. */
  		if (hgl_iris.want_double && hgl_iris.front && hgl_iris_fronts())
  			hgl_iris_present_front();
@@ -1906,7 +1922,7 @@
  		hgl_layer_resume(was);
  		hgl_layer_drawn = 0;
  	}
-@@ -1260,6 +1467,7 @@
+@@ -1260,6 +1468,7 @@
  
  	TRACE("swapbuffers");
  	hgl_iris_ensure();
@@ -1914,7 +1930,7 @@
  	/* The layers are single-buffered: what they hold is due now too. */
  	hgl_layers_present();
  	was = hgl_layer_suspend();
-@@ -1301,10 +1509,9 @@
+@@ -1301,10 +1510,9 @@
  		    : HeightOfScreen(DefaultScreenOfDisplay(d));
  	case GD_XMMAX:
  	case GD_YMMAX:
@@ -1928,7 +1944,7 @@
  	case GD_BITS_NORM_SNG_RED:
  	case GD_BITS_NORM_SNG_GREEN:
  	case GD_BITS_NORM_SNG_BLUE:
-@@ -1336,8 +1543,28 @@
+@@ -1336,8 +1544,28 @@
  	case GD_SCRBOX:
  	case GD_FOGVERTEX:
  	case GD_FOGPIXEL:
@@ -1958,7 +1974,7 @@
  	case GD_WSYS:
  		return GD_WSYS_4S;
  	case GD_SCRNTYPE:
-@@ -1356,10 +1583,11 @@
+@@ -1356,10 +1584,15 @@
  long
  gversion(char v[12])
  {
@@ -1966,15 +1982,19 @@
 -	 * high-end machine answers, and what a demo expects to see. */
 -	strncpy(v, "GL4DLG-iris", 12);
 -	return 1;
-+	/* What SGI's library says on an Indy with IRIX 5.3. Programs switch on
-+	 * the first letters: they pick their window size and their level of
-+	 * detail with them. */
++	/* What SGI's library says on an Indy, with the release of IRIX.
++	 * Programs switch on the first letters: they pick their window size
++	 * and their level of detail with them. */
++	struct utsname u;
++
 +	strncpy(v, "GL4DNP-5.3", 12);
++	if (uname(&u) >= 0)
++		sprintf(v, "GL4DNP-%.4s", u.release);
 +	return 0;
  }
  
  /* ---- the event queue ---- */
-@@ -1441,9 +1669,9 @@
+@@ -1441,9 +1674,9 @@
  static short
  tied_value(short v)
  {
@@ -1986,7 +2006,7 @@
  		return (short)hgl_iris.mousey;
  	return 0;
  }
-@@ -1455,10 +1683,12 @@
+@@ -1455,10 +1688,12 @@
  	if (hgl_iris.opened && hgl_iris.ctx)
  		hgl_layers_present();
  	hgl_iris_pump(0);
@@ -2001,7 +2021,7 @@
  		return hgl_iris.mousey;
  	return 0;
  }
-@@ -1672,8 +1902,9 @@
+@@ -1672,8 +1907,9 @@
   * A colormap for an overlay (every cell but the transparent one, which the
   * server keeps: AllocAll is refused) or for a colour-index window (AllocAll).
   * Until the program maps them, its colours are IRIS GL's default map's.
@@ -2013,7 +2033,7 @@
   */
  static Colormap
  index_colormap(Display *d, int screen, XVisualInfo *vi, int overlay)
-@@ -1685,6 +1916,8 @@
+@@ -1685,6 +1921,8 @@
  	int cells = vi->colormap_size < HGL_INDEX_CELLS ? vi->colormap_size : HGL_INDEX_CELLS;
  	int n, i, k;
  
@@ -2022,7 +2042,7 @@
  	cmap = XCreateColormap(d, RootWindow(d, screen), vi->visual, overlay ? AllocNone : AllocAll);
  	for (k = 0; k < HGL_LAYER_CMAPS && layer_cmaps[k].cmap != None; k++)
  		;
-@@ -1716,6 +1949,73 @@
+@@ -1716,6 +1954,73 @@
  	return cmap;
  }
  
@@ -2096,7 +2116,7 @@
  /* The current window is an index window: its map entry i is (r, g, b). */
  int
  hgl_index_mapcolor(Colorindex i, short r, short g, short b)
-@@ -1726,6 +2026,10 @@
+@@ -1726,6 +2031,10 @@
  	if (!hgl_iris.index_win)
  		return 0;
  	i &= HGL_INDEX_CELLS - 1;
@@ -2107,7 +2127,7 @@
  	for (k = 0; k < HGL_LAYER_CMAPS; k++)
  		if (layer_cmaps[k].cmap == hgl_iris.index_cmap && layer_cmaps[k].owned[i]) {
  			c.pixel = i;
-@@ -1977,6 +2281,7 @@
+@@ -1977,6 +2286,7 @@
  		load_current(gid);
  	}
  	make_current_window();

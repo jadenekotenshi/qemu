@@ -2,13 +2,13 @@
 
 IRIX programs draw with the OpenGL of the host, not with the emulated CPU.
 `libGL.so` and `libgl.so` in this folder take the place of SGI's in IRIX 5.3
-and pass the calls to QEMU (`-M indy,host-gl=on`), which draws them.
+and 6.5 and pass the calls to QEMU (`-M indy,host-gl=on`), which draws them.
 A Gouraud-shaded torus of 1920 triangles in a 500x400 window: 16 frames per
 second with SGI's library, 60 with this one, which is the refresh rate of the
 monitor, and more than 900 without that limit.
 
 The library is [iris-guest-tools](https://github.com/atomchild411/iris-guest-tools)
-(BSD-3-Clause, `LICENSE`), made for IRIS, with changes for IRIX 5.3:
+(BSD-3-Clause, `LICENSE`), made for IRIS, with changes for IRIX 5.3 and 6.5:
 `irix53.patch` and the files in `new/`.
 
 ## Build and install
@@ -23,14 +23,20 @@ Copy `hostgl.tar` into IRIX. There, as root, with SGI's `cc`:
     sh build.sh                 # less than a minute
     sh install.sh               # -r takes it out again
 
-Programs that start from now on use it.
+Programs that start from now on use it. Restart IRIX 6.5 first, for its X
+server.
 
 ## What it does in IRIX
 
 - `/etc/init.d/hostgl start` runs at each boot. It asks QEMU and links
   `/var/arch/lib/libGL.so` and `libgl.so` to this library, or to SGI's when
-  there is no host OpenGL. So the same disk works with and without
-  `host-gl=on`, and on a real Indy. `hostgl on` and `hostgl off` switch by hand.
+  there is no host OpenGL. On IRIX 6.5 it does the same in `/var/arch/lib32`,
+  for n32 programs, and with `libGLcore.so`. So the same disk works with and
+  without `host-gl=on`, and on a real Indy. `hostgl on` and `hostgl off` switch
+  by hand.
+- On IRIX 6.5 the X server needs SGI's `libGLcore.so`: `install.sh` puts
+  `/sbin/env LD_LIBRARYN32_PATH=/usr/gfx/arch/IP22NG132` before it in
+  `/var/X11/xdm/Xservers`.
 - `sgigl PROGRAM` runs one program with SGI's library.
 - `/usr/gfx/lemu/sgi.list` names the programs that always get SGI's library.
   Alias is one: it draws into single bit planes, which OpenGL cannot do.
