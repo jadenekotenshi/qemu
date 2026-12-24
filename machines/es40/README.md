@@ -46,6 +46,11 @@ the serial console or on an S3 Trio64 with the CDE desktop.
 - VMS keeps local time in the clock chip: use `-rtc base=localtime` and
   not `rtc-base-year`.
 - `SHUTDOWN` ends at `P00>>>`, as on the real machine.
+- With DHCP, TCP/IP Services turns its name resolver on only when the server
+  sends a host name and a domain: on user networking give `hostname=` and
+  `domainname=`.
+- The machine turns on `quirk_short_replies` of `scsi-hd` and `scsi-cd`.
+  Without it VMS crashes in `SYS$XFCACHE` some minutes after the boot.
 
 ## Install Tru64 UNIX
 

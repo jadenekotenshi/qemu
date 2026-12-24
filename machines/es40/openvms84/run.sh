@@ -20,5 +20,5 @@ exec "$q" \
  -device scsi-hd,bus=scsi0.0,scsi-id=0,drive=hd0,vendor=DEC,product='RZ58     (C) DEC',ver=2000,serial=SRL0000,scsi_version=2 \
  -drive if=none,id=cd0,media=cdrom,readonly=on \
  -device scsi-cd,bus=scsi0.0,scsi-id=4,drive=cd0,vendor=DEC,product='RRD42   (C) DEC',ver=4.5d,serial=SRL0000,scsi_version=2,quirk_mode_page_set_block_size=on \
- -netdev user,id=n0,hostfwd=tcp:127.0.0.1:18423-:23 -device tulip-de500,netdev=n0,bus=pci.0,addr=4 \
+ -netdev user,id=n0,hostname=a1,domainname=local.lan,hostfwd=tcp:127.0.0.1:18423-:23 -device tulip-de500,netdev=n0,bus=pci.0,addr=4 \
  "$@"

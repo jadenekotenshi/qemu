@@ -3,7 +3,7 @@ OpenVMS Alpha 8.4 on QEMU's AlphaServer ES40 (one 800 MHz EV68 CPU, 1 GB, Symbio
 Run ./run.sh (macOS 26+ arm64 or 13+ x86_64, Linux x86_64/aarch64 with glibc 2.34+ and X11/XWayland) or run.cmd (Windows 10+ x64 or arm64).
 VMS boots by itself in about 1 minute, to the DECwindows (CDE) login at 1280x1024: log in as SYSTEM, password PASSWORD. Or telnet 127.0.0.1 18423.
 Installed: HP OpenVMS Alpha V8.4 (UPDATE V12) with TCP/IP Services V5.7, DECwindows Motif V1.7, DECnet-Plus V8.4, SSL, Kerberos and CDSA, with licences.
-Apps, as DCL commands: MOZILLA (HP Secure Web Browser 1.1-12), NETSCAPE, NEDIT and NC (NEdit 5.0), SNG, TENOXVNC (a VNC viewer). Also DECwrite 3.1, DEC Notes 2.5 and SoftWindows 1.0 (Windows 3.1).
+Apps, as DCL commands in a DECterm: MOZILLA (HP Secure Web Browser 1.1-12), NETSCAPE (Navigator Gold 3.03), NEDIT and NC (NEdit 5.0), SNG, TENOXVNC (a VNC viewer), SOFTWIN (SoftWindows 1.0 with MS-DOS 6.21 and Windows 3.1: type win), NOTES (DEC Notes 2.5), and RUN SYS$SYSTEM:DECWRITE (DECwrite 3.1, samples in SYS$COMMON:[SYSHLP.EXAMPLES.DECWRITE]).
 Click in the window to use the mouse. Ctrl-Alt-G lets it go.
 Shut down: SHUTDOWN in a DECterm or over telnet, then answer YES. Wait for the P00>>> prompt, then close the window. REBOOT restarts VMS. To boot from P00>>>, type boot.
 Network: a DEC DE500-BA card (EWA0) on QEMU user mode NAT. TCP/IP Services gets 10.0.2.15 by DHCP, the gateway 10.0.2.2 (this computer) and the DNS server 10.0.2.3. The telnet port listens on 127.0.0.1 only, so other computers can't reach it.
