@@ -571,6 +571,33 @@ void monitor_list_append(Monitor *mon)
     }
 }
 
+/*
+ * At exit nobody polls the chardev any more. An MCP reply with a
+ * screenshot is bigger than a socket buffer, and the bridge still reads
+ * it: write until it has all, but don't wait for a client that has
+ * stopped reading for a second.
+ */
+static void monitor_drain_mcp(Monitor *mon)
+{
+    int idle = 0;
+
+    if (!object_dynamic_cast(OBJECT(mon), TYPE_MONITOR_MCP)) {
+        return;
+    }
+    QEMU_LOCK_GUARD(&mon->mon_lock);
+    while (mon->outbuf->len && mon->chr.fe_is_open && idle < 1000) {
+        size_t len = mon->outbuf->len;
+
+        monitor_flush_locked(mon);
+        if (mon->outbuf->len < len) {
+            idle = 0;
+        } else {
+            g_usleep(1000);
+            idle++;
+        }
+    }
+}
+
 void monitor_cleanup(void)
 {
     /*
@@ -616,6 +643,7 @@ void monitor_cleanup(void)
         /* Permit QAPI event emission from character frontend release */
         qemu_mutex_unlock(&monitor_lock);
         monitor_flush(mon);
+        monitor_drain_mcp(mon);
         qemu_mutex_lock(&monitor_lock);
         object_unparent(OBJECT(mon));
     }

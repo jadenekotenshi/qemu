@@ -217,9 +217,9 @@ static void vbe_write(QTestState *qts, uint16_t index, uint16_t val)
     qtest_outw(qts, VBE_DATA, val);
 }
 
-static void screen_init_machine(Screen *s, const char *machine)
+/* Set up the screen of @s->qts, a PC with -vga std */
+static void screen_setup(Screen *s)
 {
-    s->qts = qtest_initf("-machine %s -display none -vga std", machine);
     s->bus = qpci_new_pc(s->qts, NULL);
     s->dev = qpci_device_find(s->bus, QPCI_DEVFN(2, 0));
     g_assert(s->dev);
@@ -233,6 +233,12 @@ static void screen_init_machine(Screen *s, const char *machine)
     /* attribute controller: palette address source, so not blanked */
     qtest_inb(s->qts, 0x3da);
     qtest_outb(s->qts, 0x3c0, 0x20);
+}
+
+static void screen_init_machine(Screen *s, const char *machine)
+{
+    s->qts = qtest_initf("-machine %s -display none -vga std", machine);
+    screen_setup(s);
 }
 
 static void screen_init(Screen *s)
@@ -5707,6 +5713,44 @@ static void test_debug_trace(void)
 }
 
 /*
+ * "vm-power" quit as the last step: the reply, with a screenshot bigger
+ * than the socket's buffer, still arrives whole before QEMU ends
+ */
+static void test_steps_quit(void)
+{
+    g_autofree uint32_t *noise = g_new(uint32_t, SCR_W * SCR_H);
+    StepsVm v;
+    Screen s;
+    QDict *json;
+    bool is_error, image;
+    char *text;
+    int i;
+
+    steps_vm_start(&v, "-machine pc -vga std");
+    s.qts = v.qts;
+    screen_setup(&s);
+    for (i = 0; i < SCR_W * SCR_H; i++) {
+        noise[i] = g_random_int();      /* a PNG of 900 KB */
+    }
+    qpci_memwrite(s.dev, s.lfb, 0, noise, SCR_W * SCR_H * 4);
+
+    text = steps_call(v.fd, 2, "[{\"tool\": \"screenshot\"}, "
+                      "{\"tool\": \"vm-power\", \"args\": "
+                      "{\"action\": \"quit\"}}]",
+                      &is_error, &image, &json);
+    g_assert(!is_error);
+    g_assert(image);
+    steps_has(text, "\n2. vm-power: quitting", true);
+    g_assert_cmpint(qdict_get_int(json, "steps-done"), ==, 2);
+    qobject_unref(json);
+    g_free(text);
+    qtest_wait_qemu(v.qts);
+    g_free(s.dev);
+    qpci_free_pc(s.bus);
+    steps_vm_stop(&v);
+}
+
+/*
  * A debug-run step that does not get to its address stops the steps,
  * and a debug-step that does all its steps lets them go on
  */
@@ -8035,6 +8079,7 @@ int main(int argc, char **argv)
         qtest_add_func("/mcp/debug/condition-hits",
                        test_debug_condition_hits);
         qtest_add_func("/mcp/steps/debug", test_steps_debug);
+        qtest_add_func("/mcp/steps/quit", test_steps_quit);
         qtest_add_func("/mcp/debug/retry", test_debug_retry);
         qtest_add_func("/mcp/debug/registers", test_debug_registers);
         qtest_add_func("/mcp/debug/watch", test_debug_watch);
