@@ -16,11 +16,12 @@
  * with linear addresses), one byte a pixel when ATC 10h bit 6 (pixel clock
  * / 2) is off. Port 3CDh bits 3-0 select the 64K write segment and bits
  * 7-4 the read segment. CRTC 33h bits 1-0 are start address bits 17-16,
- * CRTC 35h bit 2 is vertical display end bit 10 and bit 7 interlace, CRTC
- * 3Fh bit 7 is row offset bit 8. vgamem_mb=2 gives 2 MB, and port 3CBh
- * bits 1-0 and 5-4 then add write and read segment bits 5-4, as on the
- * ET4000/W32 (1280x1024 in 256 colours needs 1.25 MB). The KEY sequence
- * (3BFh, 3D8h) is taken and not needed: the registers are always open.
+ * CRTC 35h bit 2 is vertical display end bit 10, bit 4 line compare bit 10
+ * and bit 7 interlace, CRTC 3Fh bit 7 is row offset bit 8. vgamem_mb=2
+ * gives 2 MB, and port 3CBh bits 1-0 and 5-4 then add write and read
+ * segment bits 5-4, as on the ET4000/W32 (1280x1024 in 256 colours needs
+ * 1.25 MB). The KEY sequence (3BFh, 3D8h) is taken and not needed: the
+ * registers are always open.
  *
  * Register meanings as in 86Box src/video/vid_et3000.c and vid_et4000.c:
  * Copyright 2016-2018 Miran Grca.
@@ -67,7 +68,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(ET3000State, ET3000)
 #define ET3000_CRTC_RAS_CAS 0x23 /* bit 1: start address bit 16 */
 #define ET3000_CRTC_OVF_HI  0x25 /* bit 2: VDE bit 10, bit 7: interlace */
 #define ET4000_CRTC_START   0x33 /* bits 1-0: start address bits 17-16 */
-#define ET4000_CRTC_OVF_HI  0x35 /* bit 2: VDE bit 10, bit 7: interlace */
+/* bit 2: VDE bit 10, bit 4: line compare bit 10, bit 7: interlace */
+#define ET4000_CRTC_OVF_HI  0x35
 #define ET4000_CRTC_VSCFG   0x36 /* bit 4: linear memory map */
 #define ET4000_CRTC_HOVF    0x3f /* bit 7: row offset bit 8 */
 
@@ -121,6 +123,7 @@ static void et3000_params(VGACommonState *vga, VGADisplayParams *params)
     if (s->et4000) {
         params->start_addr |= (vga->cr[ET4000_CRTC_START] & 3) << 16;
         params->line_offset |= (vga->cr[ET4000_CRTC_HOVF] & 0x80) << 4;
+        params->line_compare |= (vga->cr[ET4000_CRTC_OVF_HI] & 0x10) << 6;
         return;
     }
     params->start_addr |= (vga->cr[ET3000_CRTC_RAS_CAS] & 2) << 15;
