@@ -249,6 +249,12 @@ apple_gfx_iosfc_unmap_memory_region(void* mem, void *region) "unmapping @ %p fro
 apple_gfx_iosfc_raise_irq(uint32_t vector) "vector=0x%x"
 
 
+# ibm8514.c
+ibm8514_command(unsigned cmd, unsigned x, unsigned y, unsigned dx, unsigned dy, unsigned major, unsigned minor) "cmd=0x%04x xy=%u,%u dest=%u,%u count=%u,%u"
+ibm8514_mode(int w, int h) "%dx%d"
+ibm8514_read(unsigned port, uint64_t value, unsigned size) "port=0x%04x value=0x%" PRIx64 " size=%u"
+ibm8514_write(unsigned port, uint64_t value, unsigned size) "port=0x%04x value=0x%" PRIx64 " size=%u"
+
 # s3_928.c
 s3_928_cr(unsigned index, unsigned value, bool write) "index=0x%02x value=0x%02x write=%d"
 s3_928_io(unsigned port, uint64_t value, unsigned size, bool write) "port=0x%04x value=0x%" PRIx64 " size=%u write=%d"

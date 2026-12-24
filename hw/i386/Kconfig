@@ -97,6 +97,7 @@ config ISAPC
     imply VGA_ISA
     imply S3_928
     imply ET3000
+    imply IBM8514
     imply LASERVIEW
     select ISA_BUS
     select PC

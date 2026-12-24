@@ -16,6 +16,8 @@
 #                               terminal program, as a real line (default: off, fast)
 #   MOUSE=grab ./run.sh         a relative mouse: click in the window to grab
 #                               it (default: seamless, no grab while GEM runs)
+#   HOST_DIR=/path ./run.sh     a folder of your computer as drive H: in TOS:
+#                               files, folders and programs (default: none)
 cd "$(dirname "$0")" || exit 1
 case "$(uname -s)-$(uname -m)" in
 Darwin-arm64) q=bin/macos-arm64/qemu-system-m68k ;;
@@ -39,6 +41,10 @@ seamless) ;;
 grab) m=$m,seamless=off ;;
 *) echo "MOUSE must be seamless or grab" >&2; exit 1 ;;
 esac
+if [ -n "${HOST_DIR-}" ]; then
+	[ -d "$HOST_DIR" ] || { echo "HOST_DIR $HOST_DIR is not a folder" >&2; exit 1; }
+	m="$m,hostfs=$(printf %s "$HOST_DIR" | sed 's/,/,,/g')"
+fi
 # TOS 3.06 (tos306us.img) starts the disk at SCSI ID 0; tt.nvram keeps the
 # TT's NVRAM. The terminal holds the QEMU monitor.
 # Network: QEMU user networking (NAT) on a net that fits the TT's fixed

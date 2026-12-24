@@ -74,6 +74,12 @@ static void cchip_cpu_irq_update(TsunamiState *s)
     }
 }
 
+/*
+ * A CPU that let a second of ticks go by was not taking them, such as one that
+ * the firmware has not started. It gets none of them later.
+ */
+#define TSUNAMI_LATE_TICKS_MAX  1024
+
 static void cchip_timer_irq_update(TsunamiState *s, bool level)
 {
     int i;
@@ -85,7 +91,18 @@ static void cchip_timer_irq_update(TsunamiState *s, bool level)
     for (i = 0; i < s->num_cpus; i++) {
         uint64_t iic = cchip_iic_decrement(s->cchip.regs.iic[i]);
 
-        if (FIELD_EX64(iic, IIC, OF)) {
+        if (FIELD_EX64(iic, IIC, OF) && cchip_itintr_test(s, i)) {
+            /*
+             * The host is late and the CPU has not seen the last tick yet.
+             * Keep this one until it has: guests count ticks to tell time.
+             * Not for a CPU that never took one since the reset: it has not
+             * started yet, and measures its speed by the ticks when it does.
+             */
+            if (s->takes_ticks[i] &&
+                s->late_ticks[i] < TSUNAMI_LATE_TICKS_MAX) {
+                s->late_ticks[i]++;
+            }
+        } else if (FIELD_EX64(iic, IIC, OF)) {
             /* Set the ITI bit for this cpu. */
             cchip_itintr_set(s, i);
 
@@ -163,6 +180,17 @@ static void cchip_misc_update(TsunamiState *s, uint64_t val)
             if (cchip_itintr_bittest(val, i)) {
                 trace_tsunami_timer_irq_update(i, 0);
                 qemu_irq_lower(s->cpus[i].timer_irq);
+                s->takes_ticks[i] = true;
+
+                if (s->late_ticks[i] == TSUNAMI_LATE_TICKS_MAX) {
+                    s->late_ticks[i] = 0;
+                } else if (s->late_ticks[i]) {
+                    s->late_ticks[i]--;
+                    cchip_itintr_set(s, i);
+                    trace_tsunami_timer_irq_update(i, 1);
+                    qemu_irq_raise(s->cpus[i].timer_irq);
+                    s->irq_counts[TSUNAMI_IRQ_STAT_TIMER]++;
+                }
             }
         }
 
@@ -228,6 +256,9 @@ static void cchip_reset(TsunamiState *s)
 {
     ram_addr_t ram_size, ram_base;
     int i, rev, nbanks = 0;
+
+    memset(s->late_ticks, 0, sizeof(s->late_ticks));
+    memset(s->takes_ticks, 0, sizeof(s->takes_ticks));
 
     rev = s->num_cpus > 2 ? MISC_REV_TYPHOON : MISC_REV_TSUNAMI;
 
@@ -1449,6 +1480,22 @@ static IOMMUTLBEntry tsunami_translate_iommu(IOMMUMemoryRegion *mr,
 
     switch (tsunami_iommu_walk(s, addr, flag, &tlbe)) {
     case IOMMU_STATUS_ABORT:
+        if (addr <= UINT32_MAX) {
+            /*
+             * No window takes it, so the Pchip does not answer and the cycle
+             * stays on the PCI bus, where a device may. Tru64 UNIX's 53C810
+             * SCRIPTS move data to and from the chip's own registers so.
+             * The smallest step between a window and none is the PCTL
+             * hole's 512 KB; a page is well within it.
+             */
+            entry.perm = IOMMU_RW;
+            entry.addr_mask = 0x1fff;
+            entry.iova = addr & ~entry.addr_mask;
+            entry.translated_addr = TSUNAMI_IO_BASE + entry.iova +
+                                    pchip_memmap[s->bus_nr].pci_mem.base;
+            trace_tsunami_iommu_translate_peer(mr->parent_obj.name, addr);
+            break;
+        }
         trace_tsunami_iommu_translate_abort(mr->parent_obj.name, addr);
         break;
     case IOMMU_STATUS_SUCCESS:
@@ -1702,6 +1749,12 @@ static uint64_t pchip_read(void *opaque, hwaddr addr, unsigned size)
 
     case A_PCHIP_SPRST:
         /* SPRST: Soft PCI Reset Register. */
+        ret = 0;
+        break;
+
+    case A_PCHIP_TLBIV:
+    case A_PCHIP_TLBIA:
+        /* Write-only, but Tru64 UNIX reads them back as a barrier. */
         ret = 0;
         break;
 

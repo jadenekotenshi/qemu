@@ -303,7 +303,7 @@ uint64_t HELPER(ieee_cvtst)(CPUAlphaState *env, uint64_t val, uint32_t qual)
     float_status *fpst = &env->fp_status;
     float64 input, ret;
 
-    alpha_env_reset_float_exceptions(env);
+    alpha_env_begin_float_op(env, qual);
     input = ieee_input(env, val, qual, false);
     ret = float32_to_float64(ieee_register_to_single(input), fpst);
     return ret;
@@ -315,7 +315,7 @@ uint64_t HELPER(ieee_cvtts)(CPUAlphaState *env, uint64_t val, uint32_t qual)
     float64 input;
     float32 ret;
 
-    alpha_env_reset_float_exceptions(env);
+    alpha_env_begin_float_op(env, qual);
     input = ieee_input(env, val, qual, false);
     ret = float64_to_float32(input, fpst);
     return ieee_single_to_register(ret);
@@ -325,7 +325,7 @@ uint64_t HELPER(ieee_cvtqs)(CPUAlphaState *env, uint64_t val, uint32_t qual)
 {
     float32 ret;
 
-    alpha_env_reset_float_exceptions(env);
+    alpha_env_begin_float_op(env, qual);
     ret = int64_to_float32(val, &env->fp_status);
     return ieee_single_to_register(ret);
 }
@@ -334,7 +334,7 @@ uint64_t HELPER(ieee_cvtqt)(CPUAlphaState *env, uint64_t val, uint32_t qual)
 {
     float64 ret;
 
-    alpha_env_reset_float_exceptions(env);
+    alpha_env_begin_float_op(env, qual);
     ret = int64_to_float64(val, &env->fp_status);
     return ret;
 }
@@ -343,7 +343,7 @@ uint64_t HELPER(ieee_cvtql)(CPUAlphaState *env, uint64_t val, uint32_t qual)
 {
     float_status *fpst = &env->fp_status;
 
-    alpha_env_reset_float_exceptions(env);
+    alpha_env_begin_float_op(env, qual);
     if (unlikely(val != (int32_t)val)) {
         float_raise(float_flag_invalid_cvti | float_flag_inexact, fpst);
     }
@@ -359,9 +359,21 @@ uint64_t HELPER(ieee_cvttq)(CPUAlphaState *env, uint64_t val, uint32_t qual)
     float64 input;
     int64_t ret;
 
-    alpha_env_reset_float_exceptions(env);
+    alpha_env_begin_float_op(env, qual);
     input = ieee_input(env, val, qual, false);
     ret = float64_to_int64_modulo(input, mode, fpst);
+
+    /*
+     * softfloat reports each overflow as an invalid operation too. Here only
+     * an infinity is one: a finite value that does not fit is an integer
+     * overflow, which traps only with /V.
+     */
+    if (get_float_exception_flags(fpst) & float_flag_invalid_cvti) {
+        set_float_exception_flags(float64_is_infinity(input) ?
+                                  float_flag_invalid :
+                                  float_flag_invalid_cvti | float_flag_inexact,
+                                  fpst);
+    }
     return ret;
 }
 
@@ -372,7 +384,7 @@ uint64_t HELPER(NAME)(CPUAlphaState *env, uint64_t a,       \
     float_status *fpst = &env->fp_status;                   \
     float64 lhs, rhs, ret;                                  \
                                                             \
-    alpha_env_reset_float_exceptions(env);                  \
+    alpha_env_begin_float_op(env, qual);                    \
     lhs = ieee_input(env, a, qual, true);                  \
     rhs = ieee_input(env, b, qual, true);                  \
     if (CMPFN(lhs, rhs, fpst)) {                            \
@@ -405,7 +417,7 @@ uint64_t HELPER(NAME)(CPUAlphaState *env, uint64_t a,       \
     float64 input1, input2;                                 \
     float32 lhs, rhs, ret;                                  \
                                                             \
-    alpha_env_reset_float_exceptions(env);                  \
+    alpha_env_begin_float_op(env, qual);                    \
     input1 = ieee_input(env, a, qual, false);              \
     input2 = ieee_input(env, b, qual, false);              \
     lhs = ieee_register_to_single(input1);                  \
@@ -422,7 +434,7 @@ uint64_t HELPER(NAME)(CPUAlphaState *env, uint64_t a,       \
     float64 input;                                          \
     float32 lhs, ret;                                       \
                                                             \
-    alpha_env_reset_float_exceptions(env);                  \
+    alpha_env_begin_float_op(env, qual);                    \
     input = ieee_input(env, a, qual, false);               \
     lhs = ieee_register_to_single(input);                   \
     ret = FN(lhs, fpst);                                    \
@@ -442,7 +454,7 @@ uint64_t HELPER(NAME)(CPUAlphaState *env, uint64_t a,       \
     float_status *fpst = &env->fp_status;                   \
     float64 lhs, rhs, ret;                                  \
                                                             \
-    alpha_env_reset_float_exceptions(env);                  \
+    alpha_env_begin_float_op(env, qual);                    \
     lhs = ieee_input(env, a, qual, false);                 \
     rhs = ieee_input(env, b, qual, false);                 \
     ret = FN(lhs, rhs, fpst);                               \
@@ -456,7 +468,7 @@ uint64_t HELPER(NAME)(CPUAlphaState *env, uint64_t a,       \
     float_status *fpst = &env->fp_status;                   \
     float64 lhs, ret;                                       \
                                                             \
-    alpha_env_reset_float_exceptions(env);                  \
+    alpha_env_begin_float_op(env, qual);                    \
     lhs = ieee_input(env, a, qual, false);                 \
     ret = FN(lhs, fpst);                                    \
     return ret;                                             \
@@ -470,6 +482,12 @@ GEN_HELPER_UNOP_T(ieee_sqrtt, float64_sqrt)
 
 void HELPER(check_float_exceptions)(CPUAlphaState *env, uint32_t qual)
 {
+    /* An inexact result alone is not reported without /I. */
+    if (likely(!(qual & QUAL_I) &&
+               !(get_float_exception_flags(&env->fp_status) &
+                 ~float_flag_inexact))) {
+        return;
+    }
     check_float_exceptions(env, qual, GETPC());
 }
 

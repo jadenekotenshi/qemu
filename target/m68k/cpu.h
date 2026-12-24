@@ -258,6 +258,14 @@ struct ArchCPU {
     int (*iack)(void *opaque, int level);
     void *iack_opaque;
 
+    /*
+     * The board's look at an exception (not an interrupt) before the CPU
+     * takes it. True: the board did the work, and the CPU goes on at
+     * env->pc with no stack frame. False: the CPU takes the exception.
+     */
+    bool (*exc_hook)(void *opaque, CPUM68KState *env, int excp);
+    void *exc_hook_opaque;
+
     /* 68030: the page of address space 1 that serves a cleared-DF cycle */
     MemoryRegion *df_mr;
 };

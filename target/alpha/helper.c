@@ -420,7 +420,7 @@ static bool cycle_counter_enabled(CPUAlphaState *env)
 
 static uint64_t cycle_counter_offset(CPUAlphaState *env)
 {
-    return IPR_EX64(cc_ctl, CC_CTL, COUNTER);
+    return IPR_EX64(cc_ctl, CC_CTL, OFFSET);
 }
 
 static uint64_t cycle_counter_for_timestamp(CPUAlphaState *env, uint64_t now)
@@ -453,11 +453,7 @@ uint64_t alpha_read_cyclecounter(CPUAlphaState *env)
 {
     uint64_t cc = 0;
 
-    if (env->implver == IMPLVER_2106x) {
-        SET_FIELD(cc, CC, COUNTER_FULL, cycle_counter_value(env));
-    } else {
-        SET_FIELD(cc, CC, COUNTER, cycle_counter_value(env));
-    }
+    SET_FIELD(cc, CC, COUNTER, cycle_counter_value(env));
     SET_FIELD(cc, CC, OFFSET, cycle_counter_offset(env));
     return cc;
 }
@@ -465,7 +461,9 @@ uint64_t alpha_read_cyclecounter(CPUAlphaState *env)
 void cpu_get_tb_cpu_state(CPUAlphaState *env, vaddr *pc,
                           uint64_t *cs_base, uint32_t *flags)
 {
+#ifdef CONFIG_DEBUG_TCG
     assert_hflags_rebuild_correctly(env);
+#endif
 
     *pc = env->pc;
     *cs_base = 0;
@@ -1120,25 +1118,18 @@ static void cc_write(CPUAlphaState *env, const AlphaIPRegInfo *ri,
      * and leaves the lower half unchanged.
      */
     offset = FIELD_EX64(value, CC, OFFSET);
-    SET_FIELD(env->ipr.cc_ctl, CC_CTL, COUNTER, offset);
+    SET_FIELD(env->ipr.cc_ctl, CC_CTL, OFFSET, offset);
 }
 
 static void cc_ctl_write(CPUAlphaState *env, const AlphaIPRegInfo *ri,
                          uint64_t value)
 {
-    if ((value ^ env->ipr.cc_ctl) & R_CC_CTL_CC_ENA_MASK) {
-        /*
-         * Whether the counter is being enabled or disabled, the
-         * required action is the same: sync the (ns_then, ticks_then)
-         * tuple.
-         */
-        uint64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-
-        env->cc_ticks_then = MAX(cycle_counter_for_timestamp(env, now),
-                                 env->cc_ticks_read);
-        env->cc_ns_then = now;
-    }
-    env->ipr.cc_ctl = value & (R_CC_CTL_CC_ENA_MASK | R_CC_CTL_COUNTER_MASK);
+    /* The write loads CC<31:4>, clears CC<3:0> and leaves CC<63:32> alone. */
+    env->cc_ticks_then = value & R_CC_CTL_COUNTER_MASK;
+    env->cc_ticks_read = env->cc_ticks_then;
+    env->cc_ns_then = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    SET_FIELD(env->ipr.cc_ctl, CC_CTL, CC_ENA,
+              FIELD_EX64(value, CC_CTL, CC_ENA));
 }
 
 static void pal_base_write(CPUAlphaState *env, const AlphaIPRegInfo *ri,
@@ -2437,6 +2428,9 @@ static void ev6_va_ctl_write(CPUAlphaState *env, const AlphaIPRegInfo *ri,
                     R_EV6_VA_CTL_VA_FORM_32_MASK |
                     R_EV6_VA_CTL_VPTB_MASK;
 
+    if ((env->ipr.va_ctl ^ value) & R_EV6_VA_CTL_VA_48_MASK) {
+        tlb_flush_by_mmuidx_no_jmp_cache(env_cpu(env), all_tlbmask());
+    }
     env->ipr.va_ctl = value & mask;
 }
 
@@ -2521,10 +2515,15 @@ static void ev6_ier_cm_write(CPUAlphaState *env, const AlphaIPRegInfo *ri,
         MERGE_FIELD(env->ipr.ier_cm, value, wmask);
     }
 
-    if (ri->ipr & 0b01) {
-        /* We may be performing a mode switch, so flush the TLBs. */
+    if ((ri->ipr & 0b01) &&
+        ((env->ipr.ier_cm ^ value) & R_EV6_IER_CM_CM_MASK)) {
+        /*
+         * Each mode has its own TLB, so a mode switch, which every system
+         * call does twice, leaves those alone. Only the HW_LD and HW_ST types
+         * that check against the current mode need a flush.
+         */
         MERGE_FIELD(env->ipr.ier_cm, value, R_EV6_IER_CM_CM_MASK);
-        tlb_flush_by_mmuidx(env_cpu(env), all_tlbmask());
+        tlb_flush_by_mmuidx_no_jmp_cache(env_cpu(env), curmode_tlbmask());
     }
 
     alpha_rebuild_hflags(env);
@@ -2585,6 +2584,10 @@ static void ev6_ictl_write(CPUAlphaState *env, const AlphaIPRegInfo *ri,
                        R_EV6_I_CTL_CALL_PAL_R23_MASK |
                        R_EV6_I_CTL_CHIP_ID_MASK);
 
+    if ((env->ipr.i_ctl ^ value) &
+        (R_EV6_I_CTL_SPE_MASK | R_EV6_I_CTL_VA_48_MASK)) {
+        tlb_flush_by_mmuidx(env_cpu(env), all_tlbmask());
+    }
     MERGE_FIELD(env->ipr.i_ctl, value, wmask);
     env->ipr.i_ctl = sextract64(env->ipr.i_ctl, 0,
                                 R_EV6_I_CTL_VPTB_SEXT0_SHIFT);
@@ -2775,7 +2778,7 @@ static void ev6_dtb_altmode_write(CPUAlphaState *env, const AlphaIPRegInfo *ri,
     CPUState *cs = env_cpu(env);
 
     env->ipr.dtb_altmode = value & R_EV6_DTB_ALT_MODE_MODE_MASK;
-    tlb_flush_by_mmuidx(cs, altmode_tlbmask());
+    tlb_flush_by_mmuidx_no_jmp_cache(cs, altmode_tlbmask());
 }
 
 static void ev6_dtb_iap_write(CPUAlphaState *env, const AlphaIPRegInfo *ri,
@@ -2819,6 +2822,9 @@ static void ev6_mctl_write(CPUAlphaState *env, const AlphaIPRegInfo *ri,
 {
     uint64_t wmask = R_EV6_M_CTL_SPE_MASK | R_EV6_M_CTL_SMC_MASK;
 
+    if ((env->ipr.m_ctl ^ value) & R_EV6_M_CTL_SPE_MASK) {
+        tlb_flush_by_mmuidx_no_jmp_cache(env_cpu(env), all_tlbmask());
+    }
     MERGE_FIELD(env->ipr.m_ctl, value, wmask);
 }
 

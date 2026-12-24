@@ -88,4 +88,5 @@ DEF_HELPER_FLAGS_1(get_fpcr, TCG_CALL_NO_RWG_SE, i64, env)
 DEF_HELPER_4(nt_idle, void, env, i32, i32, i32)
 DEF_HELPER_7(osf_idle, void, env, i64, i64, i64, i64, i64, i64)
 DEF_HELPER_FLAGS_2(osf_idle_word, TCG_CALL_NO_WG, i32, env, i64)
+DEF_HELPER_1(tru64_idle, void, env)
 #endif

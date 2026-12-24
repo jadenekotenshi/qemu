@@ -7,6 +7,7 @@
 
 #define TYPE_TULIP "tulip"
 #define TYPE_TULIP_21041 "tulip-21041"
+#define TYPE_TULIP_DE500 "tulip-de500"
 OBJECT_DECLARE_SIMPLE_TYPE(TULIPState, TULIP)
 
 #define CSR(_x) ((_x) << 3)
@@ -104,6 +105,12 @@ OBJECT_DECLARE_SIMPLE_TYPE(TULIPState, TULIP)
 #define CSR6_TR_160     3
 
 #define CSR6_CA         BIT(17)
+#define CSR6_PS         BIT(18)
+#define CSR6_HBD        BIT(19)
+#define CSR6_TTM        BIT(22)
+#define CSR6_PCS        BIT(23)
+#define CSR6_SCR        BIT(24)
+#define CSR6_MBO        BIT(25)
 #define CSR6_RA         BIT(30)
 #define CSR6_SC         BIT(31)
 
@@ -173,6 +180,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(TULIPState, TULIP)
 #define CSR14_CPEN_SHIFT 4
 #define CSR14_CPEN_MASK 3
 #define CSR14_MBO       BIT(6)
+#define CSR14_TH        BIT(6)      /* 21143: 10BASE-T half duplex */
 #define CSR14_ANE       BIT(7)
 #define CSR14_RSQ       BIT(8)
 #define CSR14_CSQ       BIT(9)
@@ -182,6 +190,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(TULIPState, TULIP)
 #define CSR14_APE       BIT(13)
 #define CSR14_SPP       BIT(14)
 #define CSR14_TAS       BIT(15)
+#define CSR14_THX       BIT(16)
+#define CSR14_TXF       BIT(17)
+#define CSR14_T4        BIT(18)
 
 #define CSR15_JBD       BIT(0)
 #define CSR15_HUJ       BIT(1)

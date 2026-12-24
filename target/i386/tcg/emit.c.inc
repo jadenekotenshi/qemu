@@ -2543,6 +2543,24 @@ static void gen_JCXZ(DisasContext *s, X86DecodedInsn *decode)
 static void gen_JMP(DisasContext *s, X86DecodedInsn *decode)
 {
     gen_update_cc_op(s);
+#if defined(CONFIG_SYSTEM_ONLY) && !X86_IA32_SYSTEM_ENV
+    /*
+     * A jump to itself does nothing until an interrupt comes: the idle
+     * loop of QNX 2, and the end of many boot loaders. Halt on it rather
+     * than spin, with EIP still at the jump. With more CPUs another one
+     * may change the code, so spin then; a single step, the guest's
+     * or a debugger's, must end; and an SVM guest must not exit to its
+     * host as if it ran HLT.
+     */
+    if (s->pc + decode->immediate == s->base.pc_next &&
+        !(s->flags & HF_TF_MASK) && !GUEST(s) &&
+        !(tb_cflags(s->base.tb) & (CF_PARALLEL | CF_SINGLE_STEP))) {
+        gen_update_eip_cur(s);
+        gen_helper_hlt(tcg_env);
+        s->base.is_jmp = DISAS_NORETURN;
+        return;
+    }
+#endif
     gen_jmp_rel(s, s->dflag, decode->immediate, 0, true);
 }
 

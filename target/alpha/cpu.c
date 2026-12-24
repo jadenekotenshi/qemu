@@ -241,7 +241,7 @@ static void alpha_ev68cb_initfn(Object *obj)
     AlphaCPU *cpu = ALPHA_CPU(obj);
 
     cpu->bfd_mach = bfd_mach_alpha_ev6;
-    cpu->chip_id = 0b011100;        /* EV68CB/EV68DC pass 2.4 */
+    cpu->chip_id = 0b100001;        /* EV68CB pass 4 */
     cpu->proc_id = PROCID_EV68CB;
     cpu->isa_implver = IMPLVER_21264;
     cpu->isa_amask = AMASK_BWX | AMASK_FIX | AMASK_MVI | AMASK_CIX |
@@ -467,12 +467,11 @@ static void alpha_cpu_init_clock(AlphaCPU *cpu)
     }
 
     /*
-     * Trial and error have suggested that the PCC actually increments every
-     * 32 processor cycles. The 21064 counts every cycle, as the Jensen SRM's
-     * delay loop (150000 per ms at 150 MHz) assumes.
+     * The cycle counter counts every cycle: the Jensen SRM's delay loop
+     * (150000 per ms at 150 MHz) and the ES40 SRM's measurement of the CPU
+     * speed both rely on it.
      */
-    clock_set_mul_div(cpu->sysclk_div,
-                      cpu->isa_implver == IMPLVER_2106x ? 1 : 32, 1);
+    clock_set_mul_div(cpu->sysclk_div, 1, 1);
     clock_set_source(cpu->sysclk_div, cpu->refclk);
     clock_set_source(cpu->sysclk, cpu->sysclk_div);
 }
