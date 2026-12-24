@@ -493,7 +493,9 @@ paused VM records nothing. Two options leave the waiting out:
   starts `lemu-mcp`: the tools that `lemu-mcp` was built with, plus any
   other tools of the first VM it finds. After you rebuild, start a new
   agent session. A VM that still runs an older build answers newer tools
-  and options with an error until you restart it.
+  and options with an error until you restart it; `lemu-mcp` adds to
+  that error that the VM is older, as its own text ("Parameter 'y' is
+  unexpected") reads like a wrong call.
 - **Your own socket.** `-mcp unix:vm.mcp,server=on,wait=off` gives a VM its
   own socket instead of the default one. `lemu-mcp` still finds it. On
   macOS, Unix socket paths must stay under about 104 bytes, and on

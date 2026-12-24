@@ -7921,6 +7921,165 @@ static void test_bridge_wait_telnet(void)
 }
 
 /*
+ * A VM that runs an older build than the bridge, played by the test: it
+ * does not know pointer-locate's x and y, which the bridge's tool list
+ * offers, nor the tool screen-layout.  Old VMs answer as the QAPI
+ * visitor does, "Parameter 'y' is unexpected", for the first argument.
+ */
+static gpointer old_vm_serve(gpointer opaque)
+{
+    int lfd = GPOINTER_TO_INT(opaque);
+    int fd = accept(lfd, NULL, NULL);
+    FILE *f = fd >= 0 ? fdopen(fd, "r+") : NULL;
+    g_autofree char *line = NULL;
+    size_t cap = 0;
+
+    while (f && getline(&line, &cap, f) > 0) {
+        g_autoptr(QDict) msg = qobject_to(QDict, qobject_from_json(line,
+                                                                   NULL));
+        const char *method = msg ? qdict_get_try_str(msg, "method") : NULL;
+        QDict *params = msg ? qdict_get_qdict(msg, "params") : NULL;
+        g_autoptr(QDict) reply = qdict_new();
+        g_autoptr(GString) out = NULL;
+
+        if (!method || !qdict_haskey(msg, "id")) {
+            continue;           /* notifications */
+        }
+        qdict_put_str(reply, "jsonrpc", "2.0");
+        qdict_put_obj(reply, "id", qobject_ref(qdict_get(msg, "id")));
+        if (!strcmp(method, "initialize")) {
+            QDict *r = qdict_new(), *info = qdict_new();
+
+            qdict_put_str(r, "protocolVersion", "2025-06-18");
+            qdict_put(r, "capabilities", qdict_new());
+            qdict_put_str(info, "name", "lemu");
+            qdict_put_str(info, "version", "11.1.92-mcp");
+            qdict_put(r, "serverInfo", info);
+            qdict_put(reply, "result", r);
+        } else if (!strcmp(qdict_get_try_str(params, "name"),
+                           "screen-layout")) {
+            QDict *e = qdict_new();
+
+            qdict_put_int(e, "code", -32602);
+            qdict_put_str(e, "message", "unknown tool 'screen-layout'");
+            qdict_put(reply, "error", e);
+        } else {
+            QDict *args = qdict_get_qdict(params, "arguments");
+            QDict *r = qdict_new(), *b = qdict_new();
+            QList *content = qlist_new();
+            g_autofree char *text = g_strdup_printf(
+                "Parameter '%s' is unexpected",
+                qdict_entry_key(qdict_first(args)));
+
+            qdict_put_str(b, "type", "text");
+            qdict_put_str(b, "text", text);
+            qlist_append(content, b);
+            qdict_put(r, "content", content);
+            qdict_put_bool(r, "isError", true);
+            qdict_put(reply, "result", r);
+        }
+        out = qobject_to_json(QOBJECT(reply));
+        g_string_append_c(out, '\n');
+        fputs(out->str, f);
+        fflush(f);
+    }
+    if (f) {
+        fclose(f);
+    }
+    return NULL;
+}
+
+/* The text of the reply to tools/call @tool with @args on the old VM */
+static char *old_vm_call(Bridge *b, int id, const char *tool,
+                         const char *args, bool *is_error)
+{
+    g_autofree char *call = g_strdup_printf(
+        "{\"jsonrpc\": \"2.0\", \"id\": %d, \"method\": \"tools/call\","
+        " \"params\": {\"name\": \"%s\", \"arguments\": {\"vm\":"
+        " \"mcp-test-old\", %s}}}", id, tool, args);
+    g_autofree char *buf = NULL;
+    size_t cap = 0;
+    g_autoptr(QDict) reply = NULL;
+    QDict *result, *err;
+    char *text;
+
+    g_assert(write(b->in, call, strlen(call)) == strlen(call));
+    g_assert(write(b->in, "\n", 1) == 1);
+    g_assert(getline(&buf, &cap, b->out) > 0);
+    reply = qobject_to(QDict, qobject_from_json(buf, &error_abort));
+    result = qdict_get_qdict(reply, "result");
+    err = qdict_get_qdict(reply, "error");
+    if (err) {
+        *is_error = true;
+        text = g_strdup(qdict_get_str(err, "message"));
+    } else {
+        *is_error = qdict_get_bool(result, "isError");
+        text = g_strdup(bridge_text(result, 0));
+    }
+    g_test_message("%s %s: %s", tool, args, text);
+    return text;
+}
+
+static void test_bridge_older_vm(void)
+{
+    g_autofree char *dir = g_strdup_printf("/tmp/lemu-%u",
+                                           (unsigned)getuid());
+    g_autofree char *reg = NULL;
+    g_autofree char *json = NULL;
+    g_autofree char *t1 = NULL, *t2 = NULL, *t3 = NULL;
+    char *argv[] = { (char *)"sleep", (char *)"60", NULL };
+    g_autoptr(GError) err = NULL;
+    GThread *thread;
+    GPid pid;
+    Bridge b;
+    bool is_error;
+    int lfd, port;
+
+    /* a live process for the registry entry, as a VM's own PID */
+    g_assert(g_spawn_async(NULL, argv, NULL,
+                           G_SPAWN_SEARCH_PATH | G_SPAWN_DO_NOT_REAP_CHILD,
+                           NULL, NULL, &pid, &err));
+    g_assert_no_error(err);
+    lfd = telnet_listen(&port, true);
+    thread = g_thread_new("old-vm", old_vm_serve, GINT_TO_POINTER(lfd));
+    g_assert(!g_mkdir_with_parents(dir, 0700));
+    reg = g_strdup_printf("%s/%d.json", dir, (int)pid);
+    json = g_strdup_printf("{\"name\": \"mcp-test-old\", \"socket\": null,"
+                           " \"endpoints\": {\"mcp\":"
+                           " [\"tcp:127.0.0.1:%d\"]}, \"cwd\": \"/\","
+                           " \"machine\": \"none\", \"started\":"
+                           " \"2000-01-01T00:00:00Z\", \"by-agent\": false}",
+                           port);
+    g_assert(g_file_set_contents(reg, json, -1, NULL));
+    bridge_start(&b);
+
+    /* offered by the bridge: the VM is older */
+    t1 = old_vm_call(&b, 1, "pointer-locate", "\"x\": 497, \"y\": 288",
+                     &is_error);
+    g_assert(is_error);
+    g_assert(strstr(t1, "is unexpected"));
+    g_assert(strstr(t1, "older lemu build"));
+    /* not offered: the agent's own slip, said as the VM says it */
+    t2 = old_vm_call(&b, 2, "pointer-locate", "\"z\": 1", &is_error);
+    g_assert(is_error);
+    g_assert_cmpstr(t2, ==, "Parameter 'z' is unexpected");
+    /* a tool the VM does not have yet */
+    t3 = old_vm_call(&b, 3, "screen-layout", "\"console\": 0", &is_error);
+    g_assert(is_error);
+    g_assert(strstr(t3, "unknown tool"));
+    g_assert(strstr(t3, "older lemu build"));
+
+    bridge_stop(&b);
+    unlink(reg);
+    kill(pid, SIGTERM);
+    g_assert(waitpid(pid, NULL, 0) == pid);
+    g_spawn_close_pid(pid);
+    shutdown(lfd, SHUT_RDWR);
+    close(lfd);
+    g_thread_join(thread);
+}
+
+/*
  * A script that starts QEMU without exec: "run.sh &" gives the shell's
  * PID, and the VM is its child. vm-wait must find the VM by that PID.
  */
@@ -7987,6 +8146,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/bridge/wait-telnet-greet",
                    test_bridge_wait_telnet_greet);
     qtest_add_func("/mcp/bridge/wrapper-pid", test_bridge_wrapper_pid);
+    qtest_add_func("/mcp/bridge/older-vm", test_bridge_older_vm);
 
     qtest_add_func("/mcp/keys", test_keys);
     qtest_add_func("/mcp/screen/change", test_screen_change);
