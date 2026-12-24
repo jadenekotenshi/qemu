@@ -4428,6 +4428,99 @@ static void gen_tru64_idle(DisasContext *s, CPUAlphaState *env, vaddr pc)
     gen_helper_tru64_idle(tcg_env);
 }
 
+/*
+ * The idle loop of Digital UNIX V4.0G. As in V5.1B, but some of the words
+ * are at an offset from the gp, which differs from kernel to kernel.
+ */
+#define OSF40_IDLE_HEAD 0xa41e0058
+static const uint32_t osf40_idle_loop[][2] = {
+    { OSF40_IDLE_HEAD, 0xffffffff },/* loop: ldq v0,88(sp) */
+    { 0x249d0000, 0xffff0000 },     /* ldah t3,hi(gp) */
+    { 0x221f3fff, 0xffffffff },     /* lda a0,16383 */
+    { 0x20840000, 0xffff0000 },     /* lda t3,lo(t3) */
+    { 0xa4200000, 0xffffffff },     /* ldq t0,0(v0)       next thread */
+    { 0xa0840000, 0xffffffff },     /* ldl t3,0(t3)       pages to zero */
+    { 0x47d00100, 0xffffffff },     /* bic sp,a0,v0 */
+    { 0xf4200046, 0xffffffff },     /* bne t0,out */
+    { 0xa04b0000, 0xffffffff },     /* ldl t1,0(s2)       run queue */
+    { 0x453f0484, 0xffffffff },     /* cmoveq s0,zero,t3 */
+    { 0xf4400043, 0xffffffff },     /* bne t1,out */
+    { 0xa06e0000, 0xffffffff },     /* ldl t2,0(s5)       run queue */
+    { 0xf4600041, 0xffffffff },     /* bne t2,out */
+    { 0xa0003d1c, 0xffffffff },     /* ldl v0,15644(v0)   csw needed */
+    { 0xf400003f, 0xffffffff },     /* bne v0,out */
+    { 0xe4800002, 0xffffffff },     /* beq t3,1f */
+    { 0xd3400000, 0xffe00000 },     /* bsr ra,... */
+    { 0x41200129, 0xffffffff },     /* subl s0,v0,s0 */
+    { 0x243d0000, 0xffff0000 },     /* 1: ldah t0,hi(gp) */
+    { 0x20210000, 0xffff0000 },     /* lda t0,lo(t0) */
+    { 0xa4210000, 0xffffffff },     /* ldq t0,0(t0)       work queue */
+    { 0xe4200001, 0xffffffff },     /* beq t0,2f */
+    { 0xd3400000, 0xffe00000 },     /* bsr ra,... */
+    { 0x241d0000, 0xffff0000 },     /* 2: ldah v0,hi(gp) */
+    { 0x20000000, 0xffff0000 },     /* lda v0,lo(v0) */
+    { 0xa0000000, 0xffffffff },     /* ldl v0,0(v0)       hook */
+    { 0xe4000001, 0xffffffff },     /* beq v0,3f */
+    { 0xd3400000, 0xffe00000 },     /* bsr ra,... */
+    { 0xa02d05f4, 0xffffffff },     /* 3: ldl t0,1524(s4) */
+    { 0x245d0000, 0xffff0000 },     /* ldah t1,hi(gp) */
+    { 0x20420000, 0xffff0000 },     /* lda t1,lo(t1) */
+    { 0xa06c0000, 0xffffffff },     /* ldl t2,0(s3) */
+    { 0xa0420000, 0xffffffff },     /* ldl t1,0(t1) */
+    { 0x249d0000, 0xffff0000 },     /* ldah t3,hi(gp) */
+    { 0xec20000e, 0xffffffff },     /* ble t0,4f */
+    { 0x20840000, 0xffff0000 },     /* lda t3,lo(t3) */
+    { 0x47ed0410, 0xffffffff },     /* bis zero,s4,a0 */
+    { 0x40440642, 0xffffffff },     /* s8addq t1,t3,t1 */
+    { 0xa4420000, 0xffffffff },     /* ldq t1,0(t1) */
+    { 0x40430da2, 0xffffffff },     /* cmple t1,t2,t1 */
+    { 0xe4400002, 0xffffffff },     /* beq t1,5f */
+    { 0xd3400000, 0xffe00000 },     /* bsr ra,... */
+    { 0xc3e00006, 0xffffffff },     /* br 4f */
+    { 0x241d0000, 0xffff0000 },     /* 5: ldah v0,hi(gp) */
+    { 0x47ed0410, 0xffffffff },     /* bis zero,s4,a0 */
+    { 0x20000000, 0xffff0000 },     /* lda v0,lo(v0) */
+    { 0xa0000000, 0xffffffff },     /* ldl v0,0(v0) */
+    { 0xe4000001, 0xffffffff },     /* beq v0,4f */
+    { 0xd3400000, 0xffe00000 },     /* bsr ra,... */
+    { 0xa04a0000, 0xffffffff },     /* 4: ldl t1,0(s1) */
+    { 0x241d0000, 0xffff0000 },     /* ldah v0,hi(gp) */
+    { 0xa47e0060, 0xffffffff },     /* ldq t2,96(sp) */
+    { 0x20000000, 0xffff0000 },     /* lda v0,lo(v0) */
+    { 0xa4200000, 0xffffffff },     /* ldq t0,0(v0) */
+    { 0x406109a1, 0xffffffff },     /* cmplt t2,t0,t0 */
+    { 0x443f0482, 0xffffffff },     /* cmoveq t0,zero,t1 */
+    { 0xe45fffc7, 0xffffffff },     /* beq t1,loop */
+};
+
+/* The word at the ldah and lda pair hi, lo of the V4.0G loop at pc */
+static uint64_t osf40_idle_gp(DisasContext *s, CPUAlphaState *env, vaddr pc,
+                              int hi, int lo, bool quad)
+{
+    uint32_t h = translator_ldl_end(env, &s->base, pc + 4 * hi, MO_LE);
+    uint32_t l = translator_ldl_end(env, &s->base, pc + 4 * lo, MO_LE);
+
+    return OSF_IDLE_WORD(IR_GP, 0, sextract32(h, 0, 16) * 65536 +
+                         sextract32(l, 0, 16), quad);
+}
+
+/* At the head of the V4.0G idle loop, let helper_osf40_idle() halt */
+static void gen_osf40_idle(DisasContext *s, CPUAlphaState *env, vaddr pc)
+{
+    if (tb_page_addr0(s->base.tb) == -1 ||
+        !nt_idle_match(s, env, pc, osf40_idle_loop,
+                       ARRAY_SIZE(osf40_idle_loop))) {
+        return;
+    }
+    if (tb_cflags(s->base.tb) & CF_USE_ICOUNT) {
+        translator_io_start(&s->base);
+    }
+    gen_helper_osf40_idle(tcg_env,
+        tcg_constant_i64(osf40_idle_gp(s, env, pc, 1, 3, false)),
+        tcg_constant_i64(osf40_idle_gp(s, env, pc, 18, 19, true)),
+        tcg_constant_i64(osf40_idle_gp(s, env, pc, 23, 24, false)));
+}
+
 /* The end of the loop in SCH$IDLE of OpenVMS Alpha V8.4, see nt_idle.c */
 #define VMS_IDLE_HEAD   0x2ffe0000
 static const uint32_t vms84_idle_loop[][2] = {
@@ -4534,6 +4627,8 @@ static void alpha_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
             gen_osf30_idle(s, env, pc);
         } else if (insn == TRU64_IDLE_HEAD) {
             gen_tru64_idle(s, env, pc);
+        } else if (insn == OSF40_IDLE_HEAD) {
+            gen_osf40_idle(s, env, pc);
         } else if (insn == VMS_IDLE_HEAD) {
             gen_vms_idle(s, env, pc);
         }
