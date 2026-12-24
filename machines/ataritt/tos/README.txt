@@ -71,20 +71,20 @@ Screen
 Disk
 ----
 
-tos.qcow2 has 3 partitions. The hard disk driver is HDDRIVER 13.02
-(C:\HDDRIVER, with HDDRUTIL), with XHDI 1.30 and the SCSI Driver
-interface; the old AHDI 5 driver (C:\SHDRIVER.SYS) is no longer used.
-HDDRIVER looks only at SCSI ID 0 at boot. To add a disk, turn its ID
-on in HDDRUTIL, Settings > Devices and Partitions.
+tos.qcow2 has 3 partitions. The hard disk driver is CBHD 5.02 by
+Claus Brod and Steffen Engel, freeware (C:\CBHD, with the CBHDConf
+setup program and the SCSI Driver source), with XHDI and the SCSI
+Driver interface; the old AHDI 5 driver (C:\SHDRIVER.SYS) is not used.
+CBHD looks at the ACSI and SCSI buses at each boot.
 
-- C: (128 MB) the system: HDDRIVER 13.02, NVDI 5, STinG 1.26, Geneva,
+- C: (128 MB) the system: CBHD 5.02, NVDI 5, STinG 1.26, Geneva,
   NeoDesk 4, XCONTROL with CPXs, ST-Guide, TaskMan, NeoDesk CLI
   (its font: C:\NEODESK4\CFG_CLI.PRG, line Font, then reboot),
   network tools (C:\NET: ping, traceroute, telnet, FTP server),
   SoftPC 1.4a with MS-DOS 5 (C:\SOFTPC, needs a color mode, see
   Known problems).
 - D: (256 MB) applications (some are German only):
-  - Calamus SLC 2015 R3 (D:\CALAMUS) and PageStream 2.2 (D:\PGS),
+  - Calamus SL (DMC, 1992; D:\CALAMUS) and PageStream 2.2 (D:\PGS),
     desktop publishing
   - Papyrus 5 (D:\PAPYRUS), Signum!4 4.1 (D:\SIGNUM, German) and
     Tempus Word 1.0 (D:\TEMPUS, German), word processors
@@ -117,7 +117,7 @@ on in HDDRUTIL, Settings > Devices and Partitions.
   - Technobox CAD/1 1.53 (D:\TBCAD1, German) and Platon 2.01
     (D:\PLATON, German), CAD
   - CAB 2.7 (D:\CAB), web browser
-  - Archaic (D:\ARCHAIC), today's web sites through WRP (see Network)
+  - Archaic 0.15 (D:\ARCHAIC), today's web sites through WRP (see Network)
   - Connect 95 (D:\CONNECT), terminal
   - KK Commander (D:\KKCMD), file manager
   - ST-Guide (D:\STGUIDE), hypertext help
