@@ -2,7 +2,7 @@
  * QTest: the chips of the SGI Indy (IP24)
  *
  * The IDs that the PROM and IRIX look at, the power button, and the end of
- * the Ethernet's transmit chain.  Nothing runs on the CPU there: the test
+ * the Ethernet's rings.  Nothing runs on the CPU there: the test
  * drives the registers itself.  The last test runs a small PROM.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
@@ -17,9 +17,12 @@
 #define MC_MEMCFG0      0x1fa000c4ULL
 
 #define HPC3            0x1fb80000ULL
+#define ENET_RX_NBDP    (HPC3 + 0x14004)
+#define ENET_RX_CTRL    (HPC3 + 0x15004)
 #define ENET_RESET      (HPC3 + 0x15014)
 #define ENET_TX_NBDP    (HPC3 + 0x16004)
 #define ENET_TX_CTRL    (HPC3 + 0x17004)
+#define SEEQ_RX_CMD     (HPC3 + 0x5401b)
 #define IOC             (HPC3 + 0x59800)
 #define IOC_PANEL       (IOC + 0x53)
 #define IOC_SYS_ID      (IOC + 0x5b)
@@ -33,6 +36,8 @@
 
 #define RESET_CLRINT    0x02
 #define TX_ACTIVE       0x200
+#define RX_ACTIVE       0x200
+#define RX_ALL          0x40            /* promiscuous */
 
 /* a transmit descriptor: buffer, flags and count, next */
 #define RING            0x08100000ULL
@@ -42,6 +47,7 @@
 #define DESC_EOP        0x40000000
 #define DESC_XIE        0x20000000
 #define DESC_TXD        0x00008000
+#define DESC_ROWN       0x00004000
 
 #define INDY_ARGS       "-machine indy,graphics=off "
 
@@ -147,6 +153,85 @@ static void test_enet_tx_end(void)
     g_assert_false(tx_active(qts));
 
     qtest_quit(qts);
+}
+
+/* A descriptor for one received frame, the last of the chain */
+static void rx_queue(QTestState *qts, int n)
+{
+    qtest_writel(qts, DESC(n), BUFFER);
+    qtest_writel(qts, DESC(n) + 4, DESC_EOX | DESC_XIE | DESC_ROWN | 1586);
+    qtest_writel(qts, DESC(n) + 8, DESC(n + 1));
+    qtest_writel(qts, BUFFER + 16, 0);
+}
+
+static void rx_start(QTestState *qts, int n)
+{
+    rx_queue(qts, n);
+    qtest_writel(qts, ENET_RX_NBDP, DESC(n));
+    qtest_writel(qts, ENET_RX_CTRL, RX_ACTIVE);
+}
+
+/* From the other end of the wire: a frame that says n in its data */
+static void rx_send(int fd, uint8_t n)
+{
+    uint8_t frame[4 + 60] = { 0, 0, 0, 60, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+
+    memset(frame + 4 + 14, n, 4);
+    g_assert_cmpint(write(fd, frame, sizeof(frame)), ==, sizeof(frame));
+}
+
+/* The frame that came in, 0 if none does */
+static uint8_t rx_wait(QTestState *qts, int n)
+{
+    int i;
+
+    for (i = 0; i < 20; i++) {
+        if (!(qtest_readl(qts, DESC(n) + 4) & DESC_ROWN)) {
+            /* two bytes of padding come first */
+            return qtest_readb(qts, BUFFER + 16);
+        }
+        g_usleep(10000);
+    }
+    return 0;
+}
+
+/*
+ * The channel stops at the last descriptor.  The frames that come before the
+ * driver starts it again wait, but not for ever.
+ */
+static void test_enet_rx_hold(void)
+{
+    QTestState *qts;
+    int fd[2];
+
+    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, fd), ==, 0);
+    qts = qtest_initf(INDY_ARGS "-m 64 -nic socket,fd=%d", fd[1]);
+    close(fd[1]);
+    qtest_writel(qts, MC_MEMCFG0, 0x2f200000);
+    qtest_writel(qts, ENET_RESET, 0);
+    qtest_writeb(qts, SEEQ_RX_CMD, RX_ALL);
+    qtest_clock_step(qts, 1000);
+
+    rx_start(qts, 0);
+    rx_send(fd[0], 1);
+    rx_send(fd[0], 2);
+    g_assert_cmpint(rx_wait(qts, 0), ==, 1);
+    g_assert_cmphex(qtest_readl(qts, ENET_RX_CTRL) & RX_ACTIVE, ==, 0);
+    qtest_clock_step(qts, 10 * 1000 * 1000);
+    rx_start(qts, 1);
+    g_assert_cmpint(rx_wait(qts, 1), ==, 2);
+
+    /* nobody comes for this one */
+    rx_send(fd[0], 3);
+    g_usleep(50000);
+    qtest_clock_step(qts, 200 * 1000 * 1000);
+    rx_start(qts, 2);
+    g_assert_cmpint(rx_wait(qts, 2), ==, 0);
+    rx_send(fd[0], 4);
+    g_assert_cmpint(rx_wait(qts, 2), ==, 4);
+
+    qtest_quit(qts);
+    close(fd[0]);
 }
 
 /*
@@ -300,6 +385,7 @@ int main(int argc, char **argv)
     qtest_add_func("/indy/ids", test_ids);
     qtest_add_func("/indy/power-button", test_power_button);
     qtest_add_func("/indy/enet-tx-end", test_enet_tx_end);
+    qtest_add_func("/indy/enet-rx-hold", test_enet_rx_hold);
     if (qtest_has_accel("tcg")) {
         qtest_add_data_func("/indy/tlb-epc/R4400SC", "R4400SC", test_tlb_epc);
         qtest_add_data_func("/indy/tlb-epc/R5000", "R5000", test_tlb_epc);

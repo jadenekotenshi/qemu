@@ -167,8 +167,10 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIHPC3State, SGI_HPC3)
 #define TX_MAX_FRAME        (16 * 1024)
 
 /*
- * A frame that would fill the last descriptor waits, while the driver still
- * has frames to take out of the ring: it is about to move the end on.
+ * A frame waits when the driver is about to make room for it, which on the
+ * wire it has the time for: when it would fill the last descriptor and the
+ * driver still has frames to take out of the ring, and after the channel
+ * stopped at the last one, until the driver starts it again.
  */
 #define RX_HOLD_MAX_NS      (100 * SCALE_MS)
 #define RX_HOLD_POLL_NS     SCALE_MS
@@ -635,20 +637,20 @@ static void enet_tx_schedule(SGIHPC3State *s)
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
     if (!timer_pending(s->tx_timer)) {
-        timer_mod(s->tx_timer, MAX(now + 1000, s->tx_next_ns));
+        s->tx_next_ns = MAX(now + 1000, s->tx_next_ns);
+        timer_mod(s->tx_timer, s->tx_next_ns);
     }
 }
 
-/* Send one packet */
-static void enet_tx(void *opaque)
+/* Send one packet; false if there is none */
+static bool enet_tx_packet(SGIHPC3State *s)
 {
-    SGIHPC3State *s = opaque;
     HPC3Channel *c = &s->ch[CH_ENET_TX];
     bool irq = false, sent = false;
 
     if (s->rx_reset & RX_RESET_CH_RESET) {
         s->tx_len = 0;
-        return;
+        return false;
     }
     while (c->active && !sent) {
         uint32_t n = c->bc & DESC_COUNT;
@@ -673,10 +675,10 @@ static void enet_tx(void *opaque)
         ch_next(s, CH_ENET_TX);
     }
     if (!sent) {
-        return;
+        return false;
     }
     trace_sgi_hpc3_enet_tx(s->tx_len);
-    s->tx_next_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + TX_GAP_NS;
+    s->tx_next_ns += TX_GAP_NS;
     if (s->tx_len) {
         qemu_send_packet(qemu_get_queue(s->nic), s->tx_buf, s->tx_len);
     }
@@ -684,9 +686,24 @@ static void enet_tx(void *opaque)
     s->seeq_tx_stat = SEEQ_TX_SUCCESS;
     s->tx_end_new = !c->active;
     enet_update(s, irq);
-    if (c->active) {
-        enet_tx_schedule(s);
-    }
+    return c->active;
+}
+
+/*
+ * The host can run the timer much later than asked, macOS 1.5 ms: then send
+ * all packets whose time has come.
+ */
+static void enet_tx(void *opaque)
+{
+    SGIHPC3State *s = opaque;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    do {
+        if (!enet_tx_packet(s)) {
+            return;
+        }
+    } while (s->tx_next_ns <= now);
+    enet_tx_schedule(s);
 }
 
 /*
@@ -746,6 +763,21 @@ static void enet_rx_flush(void *opaque)
     qemu_flush_queued_packets(qemu_get_queue(s->nic));
 }
 
+/* Let a frame wait? */
+static bool enet_rx_hold(SGIHPC3State *s)
+{
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    if (!s->hold_since) {
+        s->hold_since = now;
+    }
+    if (now - s->hold_since >= RX_HOLD_MAX_NS) {
+        return false;
+    }
+    timer_mod(s->rx_timer, now + RX_HOLD_POLL_NS);
+    return true;
+}
+
 static bool enet_can_receive(NetClientState *nc)
 {
     return true;
@@ -765,20 +797,16 @@ static ssize_t enet_receive(NetClientState *nc, const uint8_t *buf,
         return size;
     }
     if ((s->rx_reset & RX_RESET_CH_RESET) || !c->active) {
-        /* nothing holds a frame for a channel that is stopped */
+        /* hold_since: it stopped by itself, not that long ago */
+        if (!(s->rx_reset & RX_RESET_CH_RESET) && s->hold_since &&
+            enet_rx_hold(s)) {
+            return 0;
+        }
         trace_sgi_hpc3_enet_rx_lost(size);
         return size;
     }
-    if (enet_rx_last(s)) {
-        int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-
-        if (!s->hold_since) {
-            s->hold_since = now;
-        }
-        if (now - s->hold_since < RX_HOLD_MAX_NS) {
-            timer_mod(s->rx_timer, now + RX_HOLD_POLL_NS);
-            return 0;
-        }
+    if (enet_rx_last(s) && enet_rx_hold(s)) {
+        return 0;
     }
     s->hold_since = 0;
 
@@ -826,6 +854,9 @@ static ssize_t enet_receive(NetClientState *nc, const uint8_t *buf,
         irq = true;
     }
     ch_next(s, CH_ENET_RX);
+    if (!c->active) {
+        s->hold_since = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    }
     s->seeq_rx_stat = status;
     enet_update(s, irq);
     return size;
@@ -923,6 +954,9 @@ static void enet_ch_write(SGIHPC3State *s, int n, uint32_t reg, uint32_t val)
             break;
         }
         ch_set_active(s, n, (val & ENET_ACTIVE) != 0);
+        if (rx && was_active != c->active) {
+            s->hold_since = 0;
+        }
         if (was_active || !c->active) {
             break;
         }
