@@ -67,6 +67,22 @@ qemu-system-sparc64 -M ultra2,creator=on -m 1024 \
 - While root is logged in on the console Solaris 10 holds the desktop login
   back.
 
+## Debian
+
+The installed system does not boot as the installer leaves it:
+
+- The initramfs lacks the SCSI driver and stops at `(initramfs)`. Add `sun_esp`
+  to `/etc/initramfs-tools/modules` and run `update-initramfs -u`, from the
+  installer's shell before the restart.
+- `/boot` starts at the first block of the disk, so `sda`, `sda1` and `sda3` show
+  the same UUID and mounting it fails now and then. Write `/dev/sda1` in
+  `/etc/fstab`.
+- The installer picks the kernel for one CPU. For two install the four
+  `linux-*-sparc64-smp` packages from the CD.
+- GRUB tries every OpenBoot device alias, which takes about a minute, and does not
+  get past an empty CD drive for many minutes. To have no drive, give the disk as
+  `-drive if=none,id=disk0,... -device scsi-hd,drive=disk0,scsi-id=0`.
+
 ## Tested
 
 On an Apple M-series Mac:
@@ -85,21 +101,24 @@ On an Apple M-series Mac:
 - Floppy: a 1.44 MB image read on Solaris 9 matches. Not written to.
 - NVRAM file: a variable set in Solaris is there at the next start.
 - `migrate` to a file and back, with Solaris 9 on two CPUs and ttya.
-- 30 starts with `-smp 2`, up to eight at a time.
+- Over 60 starts with `-smp 2`, up to eight at a time. Before the last fix 2 of
+  the first 26 or so stopped in OpenBoot: CPU 0 looked for CPU 1's mark before
+  CPU 1 had made it. The LED register now holds CPU 0 back; with CPU 1 slowed
+  down on purpose 5 of 5 starts stopped without that and none of 7 with it.
+- OpenBSD 8.0: installs from its CD and boots from disk; disk, network, two CPUs
+  (`bsd.mp`), the Creator's console.
+- NetBSD 11.1: installs from its CD and boots from disk; disk, network, two CPUs
+  (5 of 5 starts), the Creator's console and the Sun keyboard.
+- Debian sparc64 (13.0.0 netinst CD, kernel 7.0.12): installs from its CD and
+  boots from disk; disk, network, two CPUs with four checksum jobs, the Creator's
+  console and the Sun keyboard; the sound driver loads.
 - cg6 is shared with sun4m: Solaris 8's installer on `-M SS-20 -vga cg6`.
 - qtests: `tests/qtest/ultra2-test.c`, `QTEST_QEMU_BINARY=./qemu-system-sparc64
   tests/qtest/ultra2-test`.
 
 ## Not there, or not tested
 
-- OpenBSD 8.0 installs from its CD and boots from disk: disk, network, two CPUs
-  (`bsd.mp`) and the Creator's console work. X and sound are not tried.
-- NetBSD 11.1 installs from its CD and boots from disk: disk, network, the
-  Creator's console and the Sun keyboard work with one CPU. The one start with
-  two CPUs stopped in OpenBoot (next point). X and sound are not tried.
-- With two CPUs, 2 of about 26 starts on a busy host stopped in OpenBoot before
-  the banner. The cause is not known.
-- Linux: the installer of Debian's sparc64 port runs; no installed system tried.
+- X and playing sound on NetBSD, OpenBSD and Linux: not tried.
 - Creator: 2D only. No 3D pipeline (OpenGL), no vertical retrace interrupt.
 - Sound: recording is not tested.
 - Parallel port: Solaris finds it, nothing was printed.
