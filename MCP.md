@@ -208,7 +208,12 @@ Use these:
   When the guest ends the session, the serial tools say so at once;
   `serial-connect` again opens a new one on the same port name. After a
   guest reset the old session is dead, though nothing says so with user
-  networking: `serial-connect` then closes it and opens a new one.
+  networking: `serial-connect` then closes it and opens a new one. A
+  host that restarted forgot the session too, but says so only when
+  something comes: so `serial-connect` to an open session first sends
+  the server a telnet probe (DO TIMING-MARK), and if the host answers
+  with a reset, it opens a new session. `new` `true` opens one more
+  session to the same address, such as `telnet1`, for a second shell.
   `vm-wait` until `port` answers the options the same way, so `expect`
   `login:` on that port waits for the guest's login banner.
 - **A login in one call:** `steps` with this list types the user name,

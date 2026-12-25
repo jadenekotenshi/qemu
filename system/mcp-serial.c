@@ -42,6 +42,7 @@
 #define SERIAL_QUIET_MAX_MS 2000
 #define SERIAL_CONNECT_MS   15000
 #define SERIAL_GREET_MS     3000    /* for the telnet server's greeting */
+#define SERIAL_PROBE_MS     1000    /* for the answer to a telnet probe */
 
 /*
  * The line serial-run types first for a command with '#' or '@', to see
@@ -1525,19 +1526,31 @@ static bool mcp_serial_telnet_parse(const char *address, char **host,
     return true;
 }
 
+/*
+ * A session to @host:@tcp_port: an open one first, else a closed one to
+ * open again.  With @closed, only a closed one.
+ */
 static McpSerialPort *mcp_serial_telnet_find(const char *host,
-                                             const char *tcp_port)
+                                             const char *tcp_port,
+                                             bool closed)
 {
+    McpSerialPort *found = NULL;
     int i;
 
     for (i = 0; serial_ports && i < serial_ports->len; i++) {
         McpSerialPort *port = g_ptr_array_index(serial_ports, i);
 
-        if (port->telnet && mcp_telnet_matches(port->telnet, host, tcp_port)) {
+        if (!port->telnet ||
+            !mcp_telnet_matches(port->telnet, host, tcp_port)) {
+            continue;
+        }
+        if (mcp_serial_closed(port)) {
+            found = found ? found : port;
+        } else if (!closed) {
             return port;
         }
     }
-    return NULL;
+    return found;
 }
 
 /*
@@ -1676,8 +1689,41 @@ static bool coroutine_fn mcp_serial_telnet_open(McpSerialPort *port,
     return true;
 }
 
+/*
+ * Whether @port's open session still works.  A host that restarted
+ * forgot the connection, but nothing tells this end until it sends
+ * something: then the host answers with a reset.  So send a telnet DO
+ * TIMING-MARK, which telnet servers answer and QEMU's own drops, and
+ * wait a little for the answer or the reset.  A server that never sent
+ * a telnet command may not take one: it gets nothing.
+ */
+static bool coroutine_fn mcp_serial_telnet_alive(McpSerialPort *port,
+                                                 QemuInputCtx *ctx)
+{
+    McpTelnet *t = port->telnet;
+    McpSerialWaiter w = { .notifier.notify = mcp_serial_wake, .ctx = ctx };
+    int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
+    int64_t deadline = now + SERIAL_PROBE_MS;
+    uint64_t received = mcp_telnet_received(t);
+
+    if (!mcp_telnet_is_telnet(t)) {
+        return true;
+    }
+    qemu_chr_tap_add_notifier(port->tap, &w.notifier);
+    mcp_telnet_probe(t);
+    while (mcp_telnet_state(t) == MCP_TELNET_OPEN &&
+           mcp_telnet_received(t) == received && !ctx->cancelled &&
+           now < deadline) {
+        mcp_serial_sleep(ctx, deadline - now);
+        now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
+    }
+    qemu_chr_tap_remove_notifier(&w.notifier);
+    return mcp_telnet_state(t) == MCP_TELNET_OPEN;
+}
+
 McpSerialResult *coroutine_fn qmp_serial_connect(const char *address,
                                                  bool has_close, bool close,
+                                                 bool has_q_new, bool q_new,
                                                  Error **errp)
 {
     g_auto(QemuInputCtx) local = { 0 };
@@ -1689,12 +1735,16 @@ McpSerialResult *coroutine_fn qmp_serial_connect(const char *address,
     McpSerialResult *res;
     uint64_t first, end;
     const char *name;
-    const char *note = "";
+    g_autofree char *note = NULL;
 
+    if (has_close && close && has_q_new && q_new) {
+        error_setg(errp, "give close or new, not both");
+        return NULL;
+    }
     if (!mcp_serial_telnet_parse(address, &host, &tcp_port, errp)) {
         return NULL;
     }
-    port = mcp_serial_telnet_find(host, tcp_port);
+    port = mcp_serial_telnet_find(host, tcp_port, has_q_new && q_new);
     if (has_close && close) {
         if (!port || mcp_telnet_state(port->telnet) != MCP_TELNET_OPEN) {
             error_setg(errp, "no telnet session to %s is open",
@@ -1730,14 +1780,20 @@ McpSerialResult *coroutine_fn qmp_serial_connect(const char *address,
          * one.
          */
         mcp_telnet_close(port->telnet, "the guest was reset");
-        note = "the guest was reset since the old session opened, so it "
-               "was closed and ";
+        note = g_strdup("the guest was reset since the old session opened, "
+                        "so it was closed and ");
+    } else if (mcp_telnet_state(port->telnet) == MCP_TELNET_OPEN &&
+               !mcp_serial_telnet_alive(port, ctx)) {
+        note = g_strdup_printf("the old session was dead (%s), so it "
+                               "was closed and ",
+                               mcp_telnet_reason(port->telnet));
     }
     if (mcp_telnet_state(port->telnet) == MCP_TELNET_OPEN) {
         res->start = res->cursor = port->mark;
         res->summary = g_strdup_printf("%s: already connected to %s; the "
                                        "serial tools go on from cursor %"
-                                       PRIu64, name,
+                                       PRIu64 ". For a second session, "
+                                       "give new: true", name,
                                        mcp_telnet_address(port->telnet),
                                        port->mark);
         return res;
@@ -1754,7 +1810,7 @@ McpSerialResult *coroutine_fn qmp_serial_connect(const char *address,
                                    "\"%s\" to the serial tools, which "
                                    "start at cursor %"
                                    PRIu64 "%s%s", name,
-                                   note,
+                                   note ? note : "",
                                    mcp_telnet_address(port->telnet), name,
                                    port->mark,
                                    text->len ? ". It says:\n"

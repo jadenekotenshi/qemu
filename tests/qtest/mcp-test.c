@@ -23,6 +23,9 @@
  * The bridge's "vm-wait" until port must answer the options of a
  * telnetd that shows its login banner only then, and match expect on
  * the text, also when the telnetd sends a greeting before its options.
+ * "serial-connect" to an open session must probe it: a server that
+ * answers keeps it, one that resets it, as a host that restarted does,
+ * gets a new one.  With new, it opens a second session.
  *
  * The steps test runs several tools in one call over MCP: it must stop
  * at the first wait that is not met or the first error, and run nothing
@@ -3354,6 +3357,7 @@ static void test_serial_run_cancel(void)
 #define TN_BINARY  "\x00"
 #define TN_ECHO    "\x01"
 #define TN_SGA     "\x03"
+#define TN_TM      "\x06"
 #define TN_TTYPE   "\x18"
 #define TN_NAWS    "\x1f"
 #define TN_NEWENV  "\x27"
@@ -3482,6 +3486,71 @@ static gpointer telnet_server(gpointer opaque)
     }
 out:
     close(fd);
+    return NULL;
+}
+
+/* A short greeting: the options QEMU's telnet server asks, then @text */
+static bool telnet_greet(TelnetServer *ts, int fd, const char *text)
+{
+    TN_SEND(fd, TN_IAC TN_WILL TN_ECHO TN_IAC TN_WILL TN_SGA);
+    telnet_send(fd, text, strlen(text));
+    return TN_EXPECT(ts, fd, "option answers",
+                     TN_IAC TN_DO TN_ECHO TN_IAC TN_DO TN_SGA);
+}
+
+/* Drop the connection with a reset, as a host that restarted answers */
+static void telnet_reset(int fd)
+{
+    struct linger l = { .l_onoff = 1, .l_linger = 0 };
+
+    setsockopt(fd, SOL_SOCKET, SO_LINGER, &l, sizeof(l));
+    close(fd);
+}
+
+static gpointer telnet_probe_server(gpointer opaque)
+{
+    TelnetServer *ts = opaque;
+    int fd1, fd2 = -1, fd3 = -1;
+    char c;
+
+    fd1 = telnet_accept(ts->fd);
+    if (!telnet_greet(ts, fd1, "first\r\nlogin: ")) {
+        goto out;
+    }
+    /* connecting again: a probe, which this server answers */
+    if (!TN_EXPECT(ts, fd1, "a probe", TN_IAC TN_DO TN_TM)) {
+        goto out;
+    }
+    TN_SEND(fd1, TN_IAC TN_WILL TN_TM);
+    /* new: a second session to the same port */
+    fd2 = telnet_accept(ts->fd);
+    if (!telnet_greet(ts, fd2, "second\r\n$ ")) {
+        goto out;
+    }
+    /* a probe again, with no answer to the WILL before it: a reset */
+    if (!TN_EXPECT(ts, fd1, "a second probe", TN_IAC TN_DO TN_TM)) {
+        goto out;
+    }
+    telnet_reset(fd1);
+    fd1 = -1;
+    fd3 = telnet_accept(ts->fd);
+    if (!telnet_greet(ts, fd3, "back\r\nlogin: ")) {
+        goto out;
+    }
+    /* close ends the first open session, then the other */
+    if (recv(fd3, &c, 1, 0) != 0 || recv(fd2, &c, 1, 0) != 0) {
+        ts->failed = g_strdup("serial-connect close left a session open");
+    }
+out:
+    if (fd1 >= 0) {
+        close(fd1);
+    }
+    if (fd2 >= 0) {
+        close(fd2);
+    }
+    if (fd3 >= 0) {
+        close(fd3);
+    }
     return NULL;
 }
 
@@ -3676,6 +3745,64 @@ static void test_serial_telnet(void)
     telnet_error(qts, "serial-connect", args, "no telnet session");
     telnet_error(qts, "serial-connect", telnet_args("address", "", NULL, NULL),
                  "is not host:port");
+    qtest_quit(qts);
+}
+
+static void test_serial_telnet_probe(void)
+{
+    TelnetServer ts = { 0 };
+    QTestState *qts = qtest_init("-machine none -display none");
+    g_autofree char *addr = NULL;
+    QDict *args, *ret;
+
+    ts.fd = telnet_listen(&ts.port, true);
+    ts.thread = g_thread_new("telnet", telnet_probe_server, &ts);
+    addr = g_strdup_printf("%d", ts.port);
+
+    ret = telnet_ok(qts, "serial-connect",
+                    telnet_args("address", addr, NULL, NULL));
+    g_assert_cmpstr(qdict_get_str(ret, "port"), ==, "telnet0");
+    telnet_summary(ret, "first");
+
+    /* the server answers the probe: the session stays */
+    ret = telnet_ok(qts, "serial-connect",
+                    telnet_args("address", addr, NULL, NULL));
+    g_assert_cmpstr(qdict_get_str(ret, "port"), ==, "telnet0");
+    telnet_summary(ret, "already connected");
+
+    args = telnet_args("address", addr, NULL, NULL);
+    qdict_put_bool(args, "new", true);
+    ret = telnet_ok(qts, "serial-connect", args);
+    g_assert_cmpstr(qdict_get_str(ret, "port"), ==, "telnet1");
+    telnet_summary(ret, "second");
+
+    /* the server forgot the first session: a new one takes its place */
+    ret = telnet_ok(qts, "serial-connect",
+                    telnet_args("address", addr, NULL, NULL));
+    g_assert_cmpstr(qdict_get_str(ret, "port"), ==, "telnet0");
+    g_assert(strstr(qdict_get_str(ret, "summary"),
+                    "the old session was dead ("));
+    telnet_summary(ret, "back");
+
+    args = telnet_args("address", addr, NULL, NULL);
+    qdict_put_bool(args, "close", true);
+    telnet_summary(telnet_ok(qts, "serial-connect", args),
+                   "telnet0: closed the session");
+    args = telnet_args("address", addr, NULL, NULL);
+    qdict_put_bool(args, "close", true);
+    telnet_summary(telnet_ok(qts, "serial-connect", args),
+                   "telnet1: closed the session");
+    g_thread_join(ts.thread);
+    close(ts.fd);
+    if (ts.failed) {
+        g_test_message("telnet server: %s", ts.failed);
+        g_assert_not_reached();
+    }
+
+    args = telnet_args("address", addr, NULL, NULL);
+    qdict_put_bool(args, "close", true);
+    qdict_put_bool(args, "new", true);
+    telnet_error(qts, "serial-connect", args, "not both");
     qtest_quit(qts);
 }
 
@@ -8365,6 +8492,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/serial/run-cancel", test_serial_run_cancel);
     qtest_add_func("/mcp/serial/run-tty", test_serial_run_tty);
     qtest_add_func("/mcp/serial/telnet", test_serial_telnet);
+    qtest_add_func("/mcp/serial/telnet-probe", test_serial_telnet_probe);
     qtest_add_func("/mcp/steps", test_steps);
     qtest_add_func("/mcp/media/disc", test_media_disc);
     qtest_add_func("/mcp/media/floppy", test_media_floppy);

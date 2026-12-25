@@ -1439,13 +1439,20 @@
 #     one, use hmp "hostfwd_add tcp:127.0.0.1:2323-:23".  lemu answers
 #     the telnet options itself (terminal type VT100).  When the guest
 #     ends the session, the serial tools say so; connect again for a
-#     new one.  After a guest reset, connecting again replaces the old
-#     session, which died with the guest.  The summary shows what the
-#     guest sent first, such as its login prompt.
+#     new one.  Connecting again to a session that is open checks it
+#     first: after a guest reset, or when a host that restarted resets
+#     the connection, it replaces the dead session with a new one.
+#     The summary shows what the guest sent first, such as its login
+#     prompt.
 #
 # @address: host:port, a host (port 23), or just a port on 127.0.0.1
 #
-# @close: end the session instead (default: false)
+# @close: end the session instead, the first one when several are
+#     open; to end another one, type exit in it (default: false)
+#
+# @new: open one more session even when one to @address is open, for
+#     a second shell while a command runs in the first; it gets the
+#     next port name, such as telnet1 (default: false)
 #
 # Features:
 #
@@ -1454,7 +1461,7 @@
 # Since: 11.2
 ##
 { 'command': 'serial-connect',
-  'data': { 'address': 'str', '*close': 'bool' },
+  'data': { 'address': 'str', '*close': 'bool', '*new': 'bool' },
   'returns': 'McpSerialResult',
   'features': [ 'mcp' ],
   'coroutine': true }

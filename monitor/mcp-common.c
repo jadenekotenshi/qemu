@@ -219,12 +219,12 @@ GString *mcp_unescape(const char *text)
 }
 
 enum {
-    T_SE = 240, T_SB = 250, T_WILL = 251, T_WONT = 252, T_DO = 253,
-    T_DONT = 254, T_IAC = MCP_TELNET_IAC,
+    T_SE = 240, T_SB = 250, T_WILL = 251, T_WONT = 252,
+    T_DO = MCP_TELNET_DO, T_DONT = 254, T_IAC = MCP_TELNET_IAC,
 };
 
 enum { OPT_BINARY = MCP_TELNET_BINARY, OPT_ECHO = 1, OPT_SGA = 3,
-       OPT_TTYPE = 24 };
+       OPT_TM = MCP_TELNET_TM, OPT_TTYPE = 24 };
 enum { TTYPE_IS = 0, TTYPE_SEND = 1 };
 
 enum { RX_DATA, RX_CR, RX_IAC, RX_OPT, RX_SB, RX_SB_IAC };
@@ -264,6 +264,9 @@ static void mcp_telnet_option(McpTelnetRx *rx, uint8_t cmd, uint8_t opt,
         }
         break;
     case T_WILL:
+        if (opt == OPT_TM) {
+            break;              /* the answer to serial-connect's probe */
+        }
         if (!rx->him[opt]) {
             rx->him[opt] = opt == OPT_ECHO || opt == OPT_SGA ||
                            opt == OPT_BINARY;
@@ -318,6 +321,7 @@ size_t mcp_telnet_rx(McpTelnetRx *rx, const uint8_t *buf, size_t len,
             break;
         case RX_IAC:
             rx->state = RX_DATA;
+            rx->commands |= c != T_IAC;
             if (c == T_IAC) {
                 text[n++] = c;
             } else if (c >= T_WILL) {
