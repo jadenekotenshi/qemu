@@ -382,6 +382,27 @@ static const VMStateDescription vmstate_sparc64_irq = {
         VMSTATE_END_OF_LIST()
     }
 };
+
+/* An interrupt vector that the guest is about to send to another CPU */
+static bool sparc64_ivec_out_needed(void *opaque)
+{
+    CPUSPARCState *env = &((SPARCCPU *)opaque)->env;
+
+    return env->ivec_out[0] || env->ivec_out[1] || env->ivec_out[2] ||
+           env->ivec_out_status;
+}
+
+static const VMStateDescription vmstate_sparc64_ivec_out = {
+    .name = "cpu/sparc64_ivec_out",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = sparc64_ivec_out_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT64_ARRAY(env.ivec_out, SPARCCPU, 3),
+        VMSTATE_UINT64(env.ivec_out_status, SPARCCPU),
+        VMSTATE_END_OF_LIST()
+    }
+};
 #endif
 
 /* 32-bit SPARC retains migration compatibility with older versions
@@ -509,6 +530,7 @@ const VMStateDescription vmstate_sparc_cpu = {
 #else
     .subsections = (const VMStateDescription * const []) {
         &vmstate_sparc64_irq,
+        &vmstate_sparc64_ivec_out,
         NULL
     },
 #endif

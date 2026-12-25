@@ -23,6 +23,9 @@
 #include "qemu/range.h"
 #include "qemu/main-loop.h"
 #include "hw/core/irq.h"
+#if defined(TARGET_SPARC64) && !defined(CONFIG_USER_ONLY)
+#include "hw/sparc/sparc64.h"
+#endif
 #include "cpu.h"
 #include "tcg/tcg.h"
 #include "exec/helper-proto.h"
@@ -1745,8 +1748,11 @@ uint64_t HELPER(ld_asi)(CPUSPARCState *env, target_ulong addr,
         g_assert_not_reached();
 
     case ASI_UPA_CONFIG: /* UPA config */
-        /* reads back as written: OpenBoot sets ELIM and checks it */
-        ret = env->upa_config;
+        /*
+         * Reads back as written: OpenBoot sets ELIM and checks it. But the
+         * CPU's UPA port is fixed.
+         */
+        ret = deposit64(env->upa_config, 17, 5, env_cpu(env)->cpu_index);
         break;
     case ASI_LSU_CONTROL: /* LSU */
         ret = env->lsu;
@@ -1870,6 +1876,7 @@ uint64_t HELPER(ld_asi)(CPUSPARCState *env, target_ulong addr,
             break;
         }
     case ASI_INTR_DISPATCH_STAT: /* Interrupt dispatch, RO */
+        ret = env->ivec_out_status;
         break;
     case ASI_INTR_RECEIVE: /* Interrupt data receive */
         ret = env->ivec_status;
@@ -2278,11 +2285,28 @@ void HELPER(st_asi)(CPUSPARCState *env, target_ulong addr, target_ulong val,
         case 0x38: /* SDBL control */
             env->sdb_control[1] = val;
             break;
+        case 0x40:
+        case 0x50:
+        case 0x60:
+            env->ivec_out[((addr & 0x7f) - 0x40) >> 4] = val;
+            break;
+        case 0x70: /* send them, to the CPU at the UPA port in the address */
+            {
+                CPUState *to = qemu_get_cpu(extract64(addr, 14, 5));
+                BQL_LOCK_GUARD();
+
+                /* it is never busy; NACK is for the guest to try again */
+                env->ivec_out_status =
+                    to && sparc64_cpu_send_ivec(SPARC_CPU(to),
+                                                env->ivec_out[0],
+                                                env->ivec_out[1],
+                                                env->ivec_out[2]) ? 0 : 2;
+            }
+            break;
         default:
             /*
              * The SDB error registers (0x00, 0x18), cleared by writing
-             * their bits, never have an error here; the dispatch data and
-             * command (0x40-0x70) have no other CPU to go to.
+             * their bits, never have an error here.
              */
             break;
         }

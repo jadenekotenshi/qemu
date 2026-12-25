@@ -726,6 +726,9 @@ struct CPUArchState {
     /* Interrupt vector registers */
     uint64_t ivec_status;
     uint64_t ivec_data[3];
+    /* ... and the ones to send to another CPU, with the dispatch status */
+    uint64_t ivec_out[3];
+    uint64_t ivec_out_status;
 #if !defined(CONFIG_USER_ONLY)
     /* Halt in the idle loop of a sun4u guest, see sparc64_idle.c */
     bool idle_halt;
