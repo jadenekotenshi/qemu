@@ -92,7 +92,14 @@ On an Apple M-series Mac:
 
 ## Not there, or not tested
 
-- NetBSD, OpenBSD and Linux: not tried.
+- OpenBSD 8.0 installs from its CD and boots from disk: disk, network, two CPUs
+  (`bsd.mp`) and the Creator's console work. X and sound are not tried.
+- NetBSD 11.1 installs from its CD and boots from disk: disk, network, the
+  Creator's console and the Sun keyboard work with one CPU. The one start with
+  two CPUs stopped in OpenBoot (next point). X and sound are not tried.
+- With two CPUs, 2 of about 26 starts on a busy host stopped in OpenBoot before
+  the banner. The cause is not known.
+- Linux: the installer of Debian's sparc64 port runs; no installed system tried.
 - Creator: 2D only. No 3D pipeline (OpenGL), no vertical retrace interrupt.
 - Sound: recording is not tested.
 - Parallel port: Solaris finds it, nothing was printed.
