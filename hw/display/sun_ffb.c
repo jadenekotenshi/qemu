@@ -73,6 +73,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(FFBState, SUN_FFB)
 #define FBC_BG          0x20c
 #define FBC_VCLIPMIN    0x220
 #define FBC_VCLIPMAX    0x224
+#define FBC_BLENDC      0x244
 #define FBC_FBC         0x254
 #define FBC_ROP         0x258
 #define FBC_FBCFG0      0x270
@@ -105,6 +106,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(FFBState, SUN_FFB)
 #define PPC_ACE_DISABLE 0x00040000
 #define PPC_ACE_SUB     0x00080000
 #define PPC_ACE_ADD     0x000c0000
+#define PPC_ABE_MASK    0x0000c000
+#define PPC_ABE_ENABLE  0x0000c000
 #define PPC_VCE_MASK    0x00003000
 #define PPC_VCE_DISABLE 0x00001000
 #define PPC_APE_MASK    0x00000c00
@@ -116,6 +119,11 @@ OBJECT_DECLARE_SIMPLE_TYPE(FFBState, SUN_FFB)
 #define PPC_XS_CONST    0x0000000c
 #define PPC_CS_MASK     0x00000003
 #define PPC_CS_CONST    0x00000003
+
+/* what the source and the destination are multiplied with */
+#define BLENDC_SF_SHIFT 0
+#define BLENDC_DF_SHIFT 2
+#define BLEND_ONE       1
 
 #define ROP_EDIT        0x80
 #define ROP_NEW         0x03
@@ -254,6 +262,8 @@ typedef struct FFBDraw {
     uint8_t rop, xrop;
     bool pattern;
     bool transparent;
+    bool blend;
+    uint8_t sf, df;
 } FFBDraw;
 
 static inline uint32_t fbc_reg(FFBState *s, unsigned reg)
@@ -329,6 +339,9 @@ static void ffb_draw_start(FFBState *s, FFBDraw *d)
     d->xrop = (rop >> 8) & 0xf;
     d->pattern = (ppc & PPC_APE_MASK) == PPC_APE_ENABLE;
     d->transparent = (ppc & PPC_TBE_MASK) == PPC_TBE_TRANSP;
+    d->blend = (ppc & PPC_ABE_MASK) == PPC_ABE_ENABLE;
+    d->sf = extract32(fbc_reg(s, FBC_BLENDC), BLENDC_SF_SHIFT, 2);
+    d->df = extract32(fbc_reg(s, FBC_BLENDC), BLENDC_DF_SHIFT, 2);
 
     d->clip = (FFBClip) { 0, 0, FFB_STRIDE - 1, FFB_LINES - 1 };
     d->ace = PPC_ACE_DISABLE;
@@ -343,6 +356,22 @@ static void ffb_draw_start(FFBState *s, FFBDraw *d)
     }
 }
 
+/* The factors: 0, 1, and one each with the alpha of the source, 0xff being 1 */
+static uint32_t ffb_blend(const FFBDraw *d, uint32_t new, uint32_t old)
+{
+    uint32_t a = new >> 24;
+    uint32_t sf = d->sf <= BLEND_ONE ? d->sf * 255 : d->sf == 2 ? 255 - a : a;
+    uint32_t df = d->df <= BLEND_ONE ? d->df * 255 : d->df == 2 ? 255 - a : a;
+    uint32_t val = new & 0xff000000;
+
+    for (int i = 0; i < 24; i += 8) {
+        uint32_t c = extract32(new, i, 8) * sf + extract32(old, i, 8) * df;
+
+        val |= MIN((c + 127) / 255, 255) << i;
+    }
+    return val;
+}
+
 static inline void ffb_put(FFBState *s, const FFBDraw *d, uint32_t i,
                            uint32_t val)
 {
@@ -354,10 +383,10 @@ static inline void ffb_put(FFBState *s, const FFBDraw *d, uint32_t i,
             continue;
         }
         old = s->buf[b][i];
-        new = val;
+        new = d->blend ? ffb_blend(d, val, old) : val;
         if (d->rop != ROP_NEW || d->xrop != ROP_NEW) {
-            new = (ffb_rop(d->rop, val, old) & 0xffffff) |
-                  (ffb_rop(d->xrop, val, old) & 0xff000000);
+            new = (ffb_rop(d->rop, new, old) & 0xffffff) |
+                  (ffb_rop(d->xrop, new, old) & 0xff000000);
         }
         s->buf[b][i] = (old & ~mask) | (new & mask);
     }
@@ -464,6 +493,7 @@ static void ffb_copy(FFBState *s, int32_t sx, int32_t sy, int32_t dx,
     ffb_draw_start(s, &d);
     /* the ROP is "old": the source, which is the old pixel at (sx, sy) */
     d.rop = d.xrop = ROP_NEW;
+    d.blend = false;
     w = MIN(w, FFB_STRIDE);
     h = MIN(h, FFB_LINES);
     for (uint32_t n = 0; n < h; n++) {
@@ -946,6 +976,7 @@ static void ffb_ap_put(FFBAperture *ap, FFBDraw *d, uint32_t i, uint32_t val,
         uint32_t fbc = fbc_reg(s, FBC_FBC);
 
         p.rop = p.xrop = ROP_NEW;
+        p.blend = false;
         p.mask[0] = fbc & FBC_WB_A ? planes : 0;
         p.mask[1] = fbc & FBC_WB_B ? planes : 0;
     }
