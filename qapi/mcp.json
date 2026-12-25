@@ -2188,14 +2188,16 @@
 #     memory, as through an I/O window, the CPU stops right after the
 #     instruction that did it; elsewhere, as for x86's in and out, at
 #     the end of its block of code.  The CPU's own memory space is the
-#     same as @physical.
+#     same as @physical.  A device mapped at @address during the call,
+#     as when the guest sets a PCI BAR, is watched from then on.
 #
 # @devices: also stop when no CPU does it: when a device writes to it
 #     itself (DMA), or QEMU writes to it for a CPU, as some CPUs do
 #     for their page tables; and for a device's registers, when a
 #     device or QEMU reads or writes them.  Devices' reads of RAM are
 #     not seen.  The memory is watched where its pages were mapped as
-#     the call began (default: true)
+#     the call began, and a device mapped there later is watched too
+#     (default: true)
 #
 # Since: 11.2
 ##

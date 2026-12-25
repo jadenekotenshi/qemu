@@ -5269,8 +5269,8 @@ static void test_debug_dma(void)
                    " 'physical': true}, 'timeout-ms': 100}");
     debug_summary_has(ret, "no CPU wrote to physical 0xd0000000, and no"
                       " device wrote to physical 0xd0000000 in 0.1 s;");
-    debug_summary_has(ret, "\n\nNo device was at physical 0xd0000000 as the"
-                      " run began.");
+    debug_summary_has(ret, "\n\nNo device was at physical 0xd0000000 during"
+                      " the run.");
     g_assert(!strstr(qdict_get_str(ret, "summary"), "address spaces are"));
     qobject_unref(ret);
 
@@ -5361,7 +5361,7 @@ static void test_debug_ports(void)
     ret = debug_ok(qts, "debug-run", "{'watch': {'address': '0x2f8',"
                    " 'space': 'I/O'}, 'timeout-ms': 100}");
     g_assert(!qdict_get_bool(ret, "reached"));
-    debug_summary_has(ret, "\n\nNo device was at I/O 0x2f8 as the run began."
+    debug_summary_has(ret, "\n\nNo device was at I/O 0x2f8 during the run."
                       " The address spaces are: ");
     debug_summary_has(ret, "I/O, ");
     debug_summary_has(ret, "; hmp's \"info mtree\" shows what each holds.");
@@ -5390,6 +5390,135 @@ static void test_debug_ports(void)
     debug_summary_has(ret, "#1 CPU 0 at 0xf001c wrote 0x0 to I/O 0x514: 4"
                       " bytes at 0x0 in fwcfg.dma (fw_cfg_io) (in the block"
                       " of code that ended here)\n");
+    qobject_unref(ret);
+    qtest_quit(qts);
+    unlink(bios);
+}
+
+/*
+ * A BIOS that counts at DMA_COUNTER as it loops, and when the byte at
+ * DMA_GO is set, maps the bus master registers of the PIIX3's IDE
+ * (00:01.1, BAR 4) at I/O 0xc100, as a BIOS does, then writes to the
+ * first channel's PRD address at 0xc104.  At f000:0000, after a far
+ * jump:
+ *
+ *  0000  xor ax,ax / mov ds,ax
+ *  0004  inc word [8000]                 loop
+ *  0008  cmp byte [8002],0
+ *  000d  je 0004
+ *  000f  mov byte [8002],0
+ *  0014  mov dx,0cf8 / mov eax,80000920
+ *  001d  out dx,eax                      00:01.1, BAR 4
+ *  001f  mov dx,0cfc / mov eax,0000c100
+ *  0028  out dx,eax
+ *  002a  mov dx,0cf8 / mov eax,80000904
+ *  0033  out dx,eax                      its command register
+ *  0035  mov dx,0cfc / mov ax,0001
+ *  003b  out dx,ax                       I/O on: the BAR is mapped
+ *  003c  mov dx,c104 / mov eax,12345678
+ *  0045  out dx,eax
+ *  0047  jmp 0004
+ */
+#define BMDMA_PRD       0xc104
+#define PIIX_IDE_CMD    0x80000904      /* 00:01.1, PCI_COMMAND */
+
+static char *debug_bios_bar(void)
+{
+    static const uint8_t code[] = {
+        0x31, 0xc0, 0x8e, 0xd8,
+        0xff, 0x06, 0x00, 0x80,
+        0x80, 0x3e, 0x02, 0x80, 0x00,
+        0x74, 0xf5,
+        0xc6, 0x06, 0x02, 0x80, 0x00,
+        0xba, 0xf8, 0x0c, 0x66, 0xb8, 0x20, 0x09, 0x00, 0x80,
+        0x66, 0xef,
+        0xba, 0xfc, 0x0c, 0x66, 0xb8, 0x00, 0xc1, 0x00, 0x00,
+        0x66, 0xef,
+        0xba, 0xf8, 0x0c, 0x66, 0xb8, 0x04, 0x09, 0x00, 0x80,
+        0x66, 0xef,
+        0xba, 0xfc, 0x0c, 0xb8, 0x01, 0x00,
+        0xef,
+        0xba, 0x04, 0xc1, 0x66, 0xb8, 0x78, 0x56, 0x34, 0x12,
+        0x66, 0xef,
+        0xeb, 0xbb,
+    };
+
+    return debug_bios_code(code, sizeof(code));
+}
+
+/* Turn the I/O decoding of the PIIX3's IDE on or off, from qtest */
+static void debug_ide_io(QTestState *qts, bool on)
+{
+    qtest_outl(qts, 0xcf8, PIIX_IDE_CMD);
+    qtest_outw(qts, 0xcfc, on);
+}
+
+/*
+ * A watch follows the memory map during the run: a device mapped at the
+ * watched port after the run began is watched, as when the guest sets a
+ * PCI BAR; one taken away is not
+ */
+static void test_debug_ports_mapped(void)
+{
+    g_autofree char *bios = debug_bios_bar();
+    QTestState *qts;
+    QDict *ret, *watch, *dev;
+
+    qts = qtest_initf("-accel tcg -machine pc -nodefaults -vga none "
+                      "-bios %s -S", bios);
+
+    /* the guest maps the BAR, then writes there: in its vCPU's thread */
+    debug_dma_send(qts, "debug-run", "{'watch': {'address': '0xc104',"
+                   " 'space': 'I/O'}, 'timeout-ms': 20000}");
+    qtest_writeb(qts, DMA_GO, 1);
+    ret = debug_wait_ok(qts);
+    g_assert(qdict_get_bool(ret, "reached"));
+    watch = qdict_get_qdict(ret, "watch");
+    g_assert_cmpstr(qdict_get_str(watch, "address"), ==, "0xc104");
+    g_assert_cmpstr(qdict_get_str(watch, "value"), ==, "0x12345678");
+    g_assert_cmpstr(qdict_get_str(watch, "region"), ==, "bmdma (piix3-ide)");
+    g_assert(!qdict_haskey(watch, "device"));
+    g_assert_cmpstr(qdict_get_str(ret, "pc"), ==, "0xf0047");
+    debug_summary_has(ret, "CPU 0 wrote 0x12345678 to I/O 0xc104: 4 bytes"
+                      " at 0x0 in bmdma (piix3-ide); the VM is stopped");
+    debug_summary_has(ret, "\n\nNo device was at I/O 0xc104 as the run"
+                      " began; during the run, bmdma (piix3-ide) was mapped"
+                      " there, and the watch saw its accesses there.");
+    g_assert(!strstr(qdict_get_str(ret, "summary"), "address spaces are"));
+    qobject_unref(ret);
+
+    /* taken away from the main loop: a write there finds nothing */
+    debug_dma_send(qts, "debug-run", "{'watch': {'address': '0xc104',"
+                   " 'space': 'I/O'}, 'timeout-ms': 20000}");
+    debug_ide_io(qts, false);
+    qtest_outl(qts, BMDMA_PRD, 0x87654321);
+    ret = debug_wait_ok(qts);
+    g_assert(qdict_get_bool(ret, "reached"));
+    watch = qdict_get_qdict(ret, "watch");
+    dev = qdict_get_qdict(watch, "device");
+    g_assert(dev);
+    g_assert_cmpstr(qdict_get_str(dev, "from"), ==, "main-loop");
+    g_assert_cmpstr(qdict_get_str(watch, "value"), ==, "0x87654321");
+    debug_summary_has(ret, "a device wrote 0x87654321 to I/O 0xc104 from"
+                      " the main loop, where nothing is;");
+    debug_summary_has(ret, "\n\nDuring the run, bmdma (piix3-ide) was taken"
+                      " away from I/O 0xc104: the watch saw none of its"
+                      " accesses after that.");
+    g_assert(!strstr(qdict_get_str(ret, "summary"), "No device was"));
+    qobject_unref(ret);
+
+    /* mapped from the main loop, and nobody writes: the time runs out */
+    debug_dma_send(qts, "debug-run", "{'watch': {'address': '0xc104',"
+                   " 'space': 'I/O'}, 'timeout-ms': 1000}");
+    debug_ide_io(qts, true);
+    ret = debug_wait_ok(qts);
+    g_assert(!qdict_get_bool(ret, "reached"));
+    g_assert(qdict_get_bool(ret, "running"));
+    debug_summary_has(ret, "no CPU wrote to I/O 0xc104, and no device wrote"
+                      " to I/O 0xc104 in 1.0 s; the VM keeps running");
+    debug_summary_has(ret, "\n\nNo device was at I/O 0xc104 as the run"
+                      " began; during the run, bmdma (piix3-ide) was mapped"
+                      " there, and the watch saw its accesses there.");
     qobject_unref(ret);
     qtest_quit(qts);
     unlink(bios);
@@ -8644,6 +8773,7 @@ int main(int argc, char **argv)
         qtest_add_func("/mcp/debug/watch", test_debug_watch);
         qtest_add_func("/mcp/debug/dma", test_debug_dma);
         qtest_add_func("/mcp/debug/ports", test_debug_ports);
+        qtest_add_func("/mcp/debug/ports-mapped", test_debug_ports_mapped);
         qtest_add_func("/mcp/debug/mmio", test_debug_mmio);
         qtest_add_func("/mcp/debug/trace", test_debug_trace);
         qtest_add_func("/mcp/debug/history", test_debug_history);

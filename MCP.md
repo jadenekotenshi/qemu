@@ -313,8 +313,10 @@ Use these:
   Where a machine has its ports in the CPU's memory but in no address
   space of their own, watch them there with `physical: true`.
   Accesses that no CPU makes, by a device or by QEMU, stop it too,
-  unless `devices: false`. If no device is at the address, the
-  summary says so and lists the address spaces.
+  unless `devices: false`. A device mapped at the address during the
+  call, as when the guest sets a PCI BAR, is watched from then on.
+  The summary tells which device came or was taken away, and if no
+  device is there during the call, it lists the address spaces.
 - **Several at once:** `address` takes a list of up to 64 addresses,
   and `watch` a list of up to 16 areas. `debug-run` stops at whichever
   a CPU gets to or touches first; `debug-trace` logs them all and

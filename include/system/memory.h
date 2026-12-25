@@ -2449,6 +2449,16 @@ AddressSpace *address_space_find_by_name(const char *name);
 char *address_space_names(void);
 
 /**
+ * address_space_is_live: LEMU: whether @as is an address space still
+ *
+ * False once address_space_destroy() has begun on it: then @as must
+ * not be used any more.  The BQL is held.
+ *
+ * @as: an address space that was initialized
+ */
+bool address_space_is_live(AddressSpace *as);
+
+/**
  * memory_region_is_unassigned: LEMU: whether nothing is mapped there
  *
  * True for the region that address_space_translate() gives where no
