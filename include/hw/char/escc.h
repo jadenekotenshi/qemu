@@ -88,6 +88,8 @@ struct ESCCState {
     uint32_t frequency;
     uint32_t break_ms;
     bool txint_follows_ie;      /* clearing WR1 Tx IE drops a pending one */
+    bool master_ie;             /* no interrupts without WR9's MIE */
+    bool mie;                   /* that bit, the same for both channels */
     uint64_t tx_pace_ns;        /* serial Tx buffer busy this long, 0: never */
 };
 

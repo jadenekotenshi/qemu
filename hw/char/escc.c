@@ -126,6 +126,7 @@
 #define W_MINTR   9
 #define MINTR_VIS      0x01
 #define MINTR_NV       0x02
+#define MINTR_MIE      0x08
 #define MINTR_STATUSHI 0x10
 #define MINTR_SOFTIACK 0x20
 #define MINTR_RST_MASK 0xc0
@@ -398,11 +399,15 @@ static void escc_update_intr_regs(ESCCChannelState *s)
  */
 static void escc_update_irq(ESCCChannelState *s)
 {
+    /* channel B is the first of the two */
+    ESCCState *serial = s->chn == escc_chn_a ?
+                        container_of(s, ESCCState, chn[1]) :
+                        container_of(s, ESCCState, chn[0]);
     int irq;
 
     escc_update_intr_regs(s);
 
-    irq = escc_update_irq_chn(s);
+    irq = escc_update_irq_chn(s) && (serial->mie || !serial->master_ie);
 
     trace_escc_update_irq(irq);
     qemu_set_irq(s->irq, irq);
@@ -550,6 +555,8 @@ static void escc_reset(DeviceState *d)
 {
     ESCCState *s = ESCC(d);
     int i, j;
+
+    s->mie = false;
 
     for (i = 0; i < 2; i++) {
         ESCCChannelState *cs = &s->chn[i];
@@ -816,6 +823,12 @@ static void escc_mem_write(void *opaque, hwaddr addr,
             escc_update_parameters(s);
             break;
         case W_MINTR:
+            serial->mie = (val & MINTR_MIE) &&
+                          (val & MINTR_RST_MASK) != MINTR_RST_ALL;
+            if (serial->master_ie) {
+                escc_update_irq(&serial->chn[0]);
+                escc_update_irq(&serial->chn[1]);
+            }
             switch (val & MINTR_RST_MASK) {
             case 0:
             default:
@@ -1063,6 +1076,24 @@ static const VMStateDescription vmstate_escc_chn = {
     }
 };
 
+static bool escc_mie_needed(void *opaque)
+{
+    ESCCState *s = opaque;
+
+    return s->master_ie;
+}
+
+static const VMStateDescription vmstate_escc_mie = {
+    .name = "escc/mie",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = escc_mie_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BOOL(mie, ESCCState),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static const VMStateDescription vmstate_escc = {
     .name = "escc",
     .version_id = 2,
@@ -1071,6 +1102,10 @@ static const VMStateDescription vmstate_escc = {
         VMSTATE_STRUCT_ARRAY(chn, ESCCState, 2, 2, vmstate_escc_chn,
                              ESCCChannelState),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_escc_mie,
+        NULL
     }
 };
 
@@ -1424,6 +1459,7 @@ static const Property escc_properties[] = {
     DEFINE_PROP_BOOL("vector-readback", ESCCState, vector_readback, false),
     DEFINE_PROP_UINT32("disabled",  ESCCState, disabled,    0),
     DEFINE_PROP_BOOL("txint-follows-ie", ESCCState, txint_follows_ie, false),
+    DEFINE_PROP_BOOL("master-ie", ESCCState, master_ie, false),
     DEFINE_PROP_UINT64("tx-pace-ns", ESCCState, tx_pace_ns, 0),
     DEFINE_PROP_UINT32("break-ms",  ESCCState, break_ms, 0),
     DEFINE_PROP_UINT32("chnBtype",  ESCCState, chn[0].type, 0),
