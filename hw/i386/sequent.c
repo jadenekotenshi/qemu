@@ -110,6 +110,7 @@ struct SequentMachineState {
     uint32_t boot_flag;         /* c_boot_flag, the RB_* bits */
     char *boot_string;          /* the whole c_boot_name */
     char *console;
+    bool idle_hlt;
 };
 
 /* The UNIX file system on the disk */
@@ -279,6 +280,52 @@ static int sequent_find_root(SequentMachineState *sms, BlockBackend *blk,
         }
     }
     return -1;
+}
+
+/*
+ * The kernel's idle loop reads its flags again and again, with interrupts
+ * on, and never halts the CPU. On this machine only an interrupt changes
+ * them. Put a hlt in the copy in memory, so that an idle guest does not
+ * use a whole host CPU. The code is in every eisa_unix, also in one that
+ * was linked again in the guest.
+ */
+static void sequent_patch_idle(uint8_t *img, uint32_t size)
+{
+    static const uint8_t old[] = {
+        0x8b, 0x43, 0x3c,               /* mov eax, [ebx + 0x3c] */
+        0x83, 0xf8, 0xff,               /* cmp eax, -1 */
+        0x75, 0x12,                     /* jne out */
+        0x8b, 0x43, 0x08,               /* mov eax, [ebx + 0x08] */
+        0x85, 0xc6,                     /* test esi, eax */
+        0x75, 0x0b,                     /* jne out */
+        0x8a, 0x43, 0x0d,               /* mov al, [ebx + 0x0d] */
+        0x3c, 0x7f,                     /* cmp al, 0x7f */
+        0x0f, 0x84, 0x73, 0xff, 0xff, 0xff,     /* je loop */
+    };
+    static const uint8_t new[] = {
+        0xfa,                           /* cli */
+        0x83, 0x7b, 0x3c, 0xff,         /* cmp dword [ebx + 0x3c], -1 */
+        0x75, 0x12,                     /* jne 1f */
+        0x85, 0x73, 0x08,               /* test [ebx + 0x08], esi */
+        0x75, 0x0d,                     /* jne 1f */
+        0x80, 0x7b, 0x0d, 0x7f,         /* cmp byte [ebx + 0x0d], 0x7f */
+        0x75, 0x07,                     /* jne 1f */
+        0xfb,                           /* sti */
+        0xf4,                           /* hlt */
+        0xe9, 0x74, 0xff, 0xff, 0xff,   /* jmp loop */
+        0xfb,                           /* 1: sti */
+                                        /* out: */
+    };
+    uint32_t i;
+
+    QEMU_BUILD_BUG_ON(sizeof(old) != sizeof(new));
+    /* No memmem(): Windows does not have it. */
+    for (i = 0; i + sizeof(old) <= size; i++) {
+        if (img[i] == old[0] && !memcmp(img + i, old, sizeof(old))) {
+            memcpy(img + i, new, sizeof(new));
+            break;
+        }
+    }
 }
 
 /* The boot program */
@@ -542,6 +589,9 @@ static void sequent_boot(SequentMachineState *sms)
             why = "no /unix in the root file system";
         }
     }
+    if (kernel && sms->idle_hlt) {
+        sequent_patch_idle(kernel, size);
+    }
     if (kernel && !sequent_load_elf(kernel, size, ms->ram_size, &entry)) {
         why = "the kernel is not an i386 ELF file, or too large for the RAM";
     }
@@ -764,6 +814,16 @@ static void sequent_set_console(Object *obj, const char *value, Error **errp)
     sms->console = g_strdup(value);
 }
 
+static bool sequent_get_idle_hlt(Object *obj, Error **errp)
+{
+    return SEQUENT_MACHINE(obj)->idle_hlt;
+}
+
+static void sequent_set_idle_hlt(Object *obj, bool value, Error **errp)
+{
+    SEQUENT_MACHINE(obj)->idle_hlt = value;
+}
+
 static void sequent_get_slice(Object *obj, Visitor *v, const char *name,
                               void *opaque, Error **errp)
 {
@@ -790,9 +850,12 @@ static void sequent_instance_init(Object *obj)
     SequentMachineState *sms = SEQUENT_MACHINE(obj);
 
     sms->root_slice = -1;
+    sms->idle_hlt = true;
     sms->console = g_strdup("vga");
     object_property_add_uint32_ptr(obj, "boot-flag", &sms->boot_flag,
                                    OBJ_PROP_FLAG_READWRITE);
+    object_property_set_description(obj, "boot-flag",
+        "The kernel's boot flags: 1 asks for names, 2 is single user");
 }
 
 static void sequent_instance_finalize(Object *obj)
@@ -842,6 +905,10 @@ static void sequent_class_init(ObjectClass *oc, const void *data)
                                   sequent_set_console);
     object_class_property_set_description(oc, "console",
         "The kernel's console: vga (default), com1 or com2");
+    object_class_property_add_bool(oc, "idle-hlt", sequent_get_idle_hlt,
+                                   sequent_set_idle_hlt);
+    object_class_property_set_description(oc, "idle-hlt",
+        "Halt the CPU in the kernel's idle loop (default: on)");
     object_class_property_add(oc, "root-slice", "int32",
                               &int32_type_info, sequent_get_slice,
                               sequent_set_slice, NULL, NULL);

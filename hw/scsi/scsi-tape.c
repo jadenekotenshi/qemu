@@ -684,6 +684,22 @@ static SCSIRequest *tape_new_request(SCSIDevice *d, uint32_t tag,
     return scsi_req_alloc(&tape_req_ops, d, tag, lun, hba_private);
 }
 
+/* A tape that the host can write is not write protected, and may grow. */
+static bool tape_set_perm(SCSITapeState *s, Error **errp)
+{
+    BlockConf *conf = &s->qdev.conf;
+    uint64_t perm, shared;
+
+    if (!blkconf_apply_backend_options(conf,
+                                       !blk_supports_write_perm(conf->blk),
+                                       true, errp)) {
+        return false;
+    }
+    blk_get_perm(conf->blk, &perm, &shared);
+    return !(perm & BLK_PERM_WRITE) ||
+           blk_set_perm(conf->blk, perm | BLK_PERM_RESIZE, shared, errp) >= 0;
+}
+
 /* The monitor's change and eject commands */
 
 static void tape_change_media_cb(void *opaque, bool load, Error **errp)
@@ -694,7 +710,9 @@ static void tape_change_media_cb(void *opaque, bool load, Error **errp)
     s->tray_open = !load;
     s->locked = false;
     tape_rewind(s);
-    if (load) {
+    if (!load) {
+        blk_set_perm(s->qdev.conf.blk, 0, BLK_PERM_ALL, &error_abort);
+    } else if (tape_set_perm(s, errp)) {
         scsi_device_set_ua(&s->qdev, SENSE_CODE(MEDIUM_CHANGED));
     }
 }
@@ -739,7 +757,6 @@ static void tape_reset(DeviceState *dev)
 static void tape_realize(SCSIDevice *dev, Error **errp)
 {
     SCSITapeState *s = SCSI_TAPE(dev);
-    uint64_t perm, shared;
 
     if (!dev->conf.blk) {
         /* an empty drive */
@@ -749,16 +766,7 @@ static void tape_realize(SCSIDevice *dev, Error **errp)
             return;
         }
     }
-    if (!blkconf_blocksizes(&dev->conf, errp) ||
-        !blkconf_apply_backend_options(&dev->conf,
-                                       !blk_supports_write_perm(dev->conf.blk),
-                                       true, errp)) {
-        return;
-    }
-    blk_get_perm(dev->conf.blk, &perm, &shared);
-    if (perm & BLK_PERM_WRITE &&
-        blk_set_perm(dev->conf.blk, perm | BLK_PERM_RESIZE, shared,
-                     errp) < 0) {
+    if (!blkconf_blocksizes(&dev->conf, errp) || !tape_set_perm(s, errp)) {
         return;
     }
     if (!s->vendor) {
