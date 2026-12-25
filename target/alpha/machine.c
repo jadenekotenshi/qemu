@@ -150,11 +150,6 @@ static int cpu_pre_save(void *opaque)
     return 0;
 }
 
-static void cpu_post_save(void *opaque)
-{
-    g_assert_not_reached();
-}
-
 static int cpu_pre_load(void *opaque)
 {
     AlphaCPU *cpu = opaque;
@@ -207,7 +202,6 @@ const VMStateDescription vmstate_alpha_cpu = {
     .version_id = 2,
     .minimum_version_id = 2,
     .pre_save = cpu_pre_save,
-    .post_save = cpu_post_save,
     .pre_load = cpu_pre_load,
     .post_load = cpu_post_load,
     .fields = (const VMStateField[]) {
