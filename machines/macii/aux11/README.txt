@@ -1,4 +1,4 @@
-A/UX 1.1 on QEMU's Macintosh IIx (68030 and 68882, 32 MB, LEMU's NuBus video card at 1024x768 with 256 colours, SCSI disk)
+A/UX 1.1 on QEMU's Macintosh IIx (68030 and 68882, 32 MB, LEMU's NuBus video card at 1152x870 with 256 colours, SCSI disk)
 
 Run ./run.sh (macOS 26+ arm64 or 13+ x86_64, Linux x86_64/aarch64 with glibc 2.34+ and X11/XWayland) or run.cmd (Windows 10+ x64 or arm64).
 A/UX 1.1 is Apple's UNIX of February 1989: System V.2 with BSD parts and the Macintosh Toolbox. It has no Finder: the console is a text screen, and one Macintosh program at a time runs on it.
@@ -9,7 +9,7 @@ Web: Archaic (github.com/tenox7/archaic), a browser for WRP (github.com/tenox7/w
 Shells: telnet localhost 32125 (A/UX's telnetd, over the network), or telnet localhost 32025, the Mac's modem port with a login at 9600 baud. Log in as root, no password; at TERM = (vt100) press Return. Both ports listen on this computer only.
 Network: Apple's NuBus Ethernet card (A/UX's ae0) on QEMU's user mode NAT. A/UX is 10.0.2.15, this computer is 10.0.2.2, and the default route goes out to the Internet. There is no DNS: put names in /etc/hosts. The kernel has NFS: mount -t nfs HOST:/DIR /mnt, with HOST in /etc/hosts.
 Compilers: cc and f77.
-Screen: AUX_SCREEN sets its size: 1024x768 (default), 640x480, 832x624 or 1152x870. E.g. AUX_SCREEN=1152x870 ./run.sh, or set AUX_SCREEN=1152x870 before run.cmd.
+Screen: AUX_SCREEN sets its size: 1152x870 (default), 1024x768, 832x624 or 640x480. E.g. AUX_SCREEN=1024x768 ./run.sh, or set AUX_SCREEN=1024x768 before run.cmd.
 Click in the QEMU window to grab the mouse; Ctrl-Alt-G (Ctrl-Option-G on a Mac) lets it go.
 Extra QEMU options are passed through, e.g. ./run.sh -display vnc=127.0.0.1:1.
 The terminal holds the QEMU monitor. quit there stops QEMU at once.

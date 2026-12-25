@@ -17,8 +17,8 @@ esac
 #   telnet port 32125 on this host reaches A/UX's telnetd.
 # serial0 (the modem port) has a login: telnet port 32025 on this host.
 # The terminal holds the QEMU monitor.
-# Screen: AUX_SCREEN=1024x768 (default), 640x480, 832x624 or 1152x870 (1 MB at most).
-s=${AUX_SCREEN:-1024x768}
+# Screen: AUX_SCREEN=1152x870 (default), 1024x768, 832x624 or 640x480 (1 MB at most).
+s=${AUX_SCREEN:-1152x870}
 exec "$q" \
 	-name "A/UX 1.1 68030 Macintosh IIx" \
 	-M macii,video=lemufb -m 32 -bios 97221136.rom \
