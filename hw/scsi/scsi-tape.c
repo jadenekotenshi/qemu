@@ -47,6 +47,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(SCSITapeState, SCSI_TAPE)
 #define TAP_LEN_MASK    0x00ffffff
 
 #define TAPE_MAX_BLOCK  0xffffff
+#define TAPE_MAX_XFER   (32 * 1024 * 1024)
 #define TAPE_CACHE      (64 * 1024)
 
 /* Bits in byte 2 of the sense data, next to the sense key */
@@ -535,6 +536,10 @@ static int32_t tape_send_command(SCSIRequest *req, uint8_t *cdb)
         tape_set_sense(r, DATA_PROTECT, 0, 0, 0x27, 0x00);
         goto done;
     }
+    if (req->cmd.xfer > TAPE_MAX_XFER) {
+        tape_invalid(r, false);
+        goto done;
+    }
     if (req->cmd.xfer) {
         /* room for the replies that are longer than the host asked for */
         r->buf = g_malloc0(MAX(req->cmd.xfer, 64));
@@ -580,6 +585,10 @@ static int32_t tape_send_command(SCSIRequest *req, uint8_t *cdb)
         }
         break;
     case READ_POSITION:
+        if (cdb[1] & 0x1e) {
+            tape_invalid(r, false);     /* only the short form */
+            break;
+        }
         if (!s->pos) {
             r->buf[0] = 0x80;
         }

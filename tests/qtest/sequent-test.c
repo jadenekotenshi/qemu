@@ -258,6 +258,7 @@ static void test_tape(void)
     static const uint8_t write_var[6] = { 0x0a, 0, 0, 0, 101 };
     static const uint8_t read4[6] = { 0x08, 1, 0, 0, 4 };
     static const uint8_t read_var[6] = { 0x08, 0, 0, 2, 0 };
+    static const uint8_t huge[6] = { 0x08, 1, 0xff, 0xff, 0xff };
     static const uint8_t back_mark[6] = { 0x11, 1, 0xff, 0xff, 0xff };
     g_autofree char *file = make_file("", 0);
     uint8_t buf[2048], in[2048], sense[18];
@@ -305,6 +306,10 @@ static void test_tape(void)
     /* the end of the data */
     g_assert_cmphex(scsi(qts, read_var, 512, sense), ==, CHECK_COND);
     g_assert_cmphex(sense[2] & 0x0f, ==, 0x08);
+
+    /* more than any host can take: 8 GB in one command */
+    g_assert_cmphex(scsi(qts, huge, 512, sense), ==, CHECK_COND);
+    g_assert_cmphex(sense[2] & 0x0f, ==, 0x05);
 
     /* back over the filemark: a read sees it at once */
     g_assert_cmphex(scsi(qts, back_mark, 0, sense), ==, 0);
