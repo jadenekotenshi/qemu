@@ -737,6 +737,11 @@ static void pcnet_s_reset(PCNetState *s)
     /* part ID 0x2621 (Am79C970A) or 0x2623 (Am79C971), AMD */
     s->csr[88]  = s->fast ? 0x3003 : 0x1003;
     s->csr[89]  = 0x0262;
+    if (s->vl) {
+        /* part ID 0x2430 (Am79C965) */
+        s->csr[88] = 0x0003;
+        s->csr[89] = 0x0243;
+    }
     s->csr[94]  = 0x0000;
     s->csr[100] = 0x0200;
     s->csr[103] = 0x0105;
@@ -1742,6 +1747,10 @@ static void pcnet_bcr_writew(PCNetState *s, uint32_t rap, uint32_t val)
             return;
         }
     }
+    if (s->vl && rap == BCR_INTSEL) {
+        s->bcr[rap] = val & 0x0003;
+        return;
+    }
     switch (rap) {
     case BCR_SWS:
         if (!(CSR_STOP(s) || CSR_SPND(s)))
@@ -1836,6 +1845,7 @@ void pcnet_h_reset(void *opaque)
     s->bcr[BCR_BSBC ] = 0x9001;
     s->bcr[BCR_EECAS] = 0x8002; /* PVALID: APROM loaded from EEPROM */
     s->bcr[BCR_SWS  ] = 0x0200;
+    s->bcr[BCR_INTSEL] = 0x0000;
     s->bcr[BCR_PLAT ] = 0xff06;
     if (s->fast) {
         s->bcr[BCR_EECAS] = BCR19_PVALID | BCR19_EEDET;

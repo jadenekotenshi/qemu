@@ -28,6 +28,12 @@ config PCNET_PCI
     depends on PCI
     select PCNET_COMMON
 
+config PCNET_VL
+    bool
+    default y
+    depends on ISA_BUS
+    select PCNET_COMMON
+
 config PCNET_COMMON
     bool
     select NMC93XX_EEPROM

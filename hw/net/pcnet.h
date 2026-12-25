@@ -22,6 +22,7 @@
 #define BCR_BSBC     18
 #define BCR_EECAS    19
 #define BCR_SWS      20
+#define BCR_INTSEL   21      /* Am79C965: interrupt pin select */
 #define BCR_PLAT     22
 /* Am79C971 (PCnet-FAST): MII management port to the external PHY */
 #define BCR_MIICAS   32
@@ -91,6 +92,8 @@ struct PCNetState_st {
      * (phxentdd) needs all three.
      */
     bool fast;
+    /* Am79C965 (PCnet-32, VESA local bus): its part ID and BCR21 */
+    bool vl;
     struct _eeprom_t *eeprom;
     uint16_t mii_cas, mii_addr;
     uint16_t phy[32];
