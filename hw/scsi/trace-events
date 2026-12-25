@@ -468,3 +468,8 @@ wd33c93_dma(int in, int len) "dma %d %d bytes"
 wd33c93_read(uint8_t reg, uint8_t val) "read reg 0x%02x = 0x%02x"
 wd33c93_write(uint8_t reg, uint8_t val) "write reg 0x%02x = 0x%02x"
 wd33c93_cdb10(uint8_t op, uint32_t lba, uint32_t len) "  op 0x%02x lba %u len %u"
+
+# scsi-tape.c
+scsi_tape_command(uint8_t op, uint8_t flags, uint32_t count, uint64_t pos, uint32_t block) "op 0x%02x flags 0x%02x count %u, at %" PRIu64 " block %u"
+scsi_tape_blocksize(int size) "%d"
+scsi_tape_unknown(uint8_t op) "op 0x%02x"

@@ -478,3 +478,8 @@ restore_host_x86_igvm(void) ""
 # tt_atlantis_prcm.c
 tt_atlantis_prcm_read(uint32_t domain, uint64_t offset, uint64_t data) "domain 0x%02x offset 0x%" PRIx64 " data 0x%" PRIx64
 tt_atlantis_prcm_write(uint32_t domain, uint64_t offset, uint64_t data) "domain 0x%02x offset 0x%" PRIx64 " data 0x%" PRIx64
+
+# sequent_slic.c
+sequent_slic_read(unsigned reg, uint8_t val) "reg %u -> 0x%02x"
+sequent_slic_write(unsigned reg, uint8_t val) "reg %u <- 0x%02x"
+sequent_slic_command(uint8_t cmd, uint8_t dest, uint8_t msg, uint8_t status, uint8_t sdr) "cmd 0x%02x node 0x%02x message 0x%02x: status 0x%02x, sdr 0x%02x"
