@@ -55,6 +55,10 @@ config ESP
     bool
     select SCSI
 
+config SUN_FAS366
+    bool
+    select ESP
+
 config ESP_PCI
     bool
     default y if PCI_DEVICES

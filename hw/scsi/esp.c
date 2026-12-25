@@ -306,7 +306,7 @@ static int esp_select(ESPState *s)
 {
     int target;
 
-    target = s->wregs[ESP_WBUSID] & BUSID_DID;
+    target = s->wregs[ESP_WBUSID] & (s->fas366 ? BUSID_DID_WIDE : BUSID_DID);
 
     s->ti_size = 0;
     s->rregs[ESP_RSEQ] = SEQ_0;
@@ -1423,6 +1423,23 @@ uint64_t esp_reg_read(ESPState *s, uint32_t saddr)
      case ESP_RFLAGS:
         /* Bottom 5 bits indicate number of bytes in FIFO */
         val = fifo8_num_used(&s->fifo);
+        if (s->fas366 && (s->rregs[ESP_CFG3] & CFG3_WIDE)) {
+            /* 16-bit words; STAT2_ISHUTTLE tells of an odd byte */
+            val /= 2;
+        }
+        break;
+    case ESP_RRES1:
+        val = s->rregs[saddr];
+        if (s->fas366) {
+            uint32_t used = fifo8_num_used(&s->fifo);
+
+            if (s->rregs[ESP_CFG3] & CFG3_WIDE) {
+                val = (used < 2 ? STAT2_EMPTY : 0) |
+                      (used & 1 ? STAT2_ISHUTTLE : 0);
+            } else {
+                val = used ? 0 : STAT2_EMPTY;
+            }
+        }
         break;
     default:
         val = s->rregs[saddr];

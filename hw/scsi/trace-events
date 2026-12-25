@@ -468,3 +468,8 @@ wd33c93_dma(int in, int len) "dma %d %d bytes"
 wd33c93_read(uint8_t reg, uint8_t val) "read reg 0x%02x = 0x%02x"
 wd33c93_write(uint8_t reg, uint8_t val) "write reg 0x%02x = 0x%02x"
 wd33c93_cdb10(uint8_t op, uint32_t lba, uint32_t len) "  op 0x%02x lba %u len %u"
+
+# fas366.c
+sun_fas366_dma(uint32_t addr, int len, int to_memory) "addr 0x%08x len %d to memory %d"
+sun_fas366_dma_regs_read(uint64_t addr, uint32_t val) "reg 0x%"PRIx64" -> 0x%08x"
+sun_fas366_dma_regs_write(uint64_t addr, uint64_t val) "reg 0x%"PRIx64" <- 0x%08"PRIx64
