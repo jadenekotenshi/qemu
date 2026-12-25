@@ -551,6 +551,38 @@ static void test_pmi_chain(void)
     qtest_quit(qts);
 }
 
+/*
+ * FreeBSD turns the DMA off to stop, then waits for the codec's underrun flag
+ * and complains after half a second without it.
+ */
+static void test_underrun(void)
+{
+    QTestState *qts;
+    uint8_t buf[SHORT_LEN];
+
+    qts = qtest_init("-machine SS-5,audiodev=snd0 "
+                     "-audiodev none,id=snd0");
+    qtest_writel(qts, IOPTE_TABLE, (BUF_RAM >> 4) | 0x2);
+    qtest_writel(qts, IOMMU_BASE + 4, IOPTE_TABLE >> 4);
+    qtest_writel(qts, IOMMU_BASE, 0x1);
+    memset(buf, ULAW_POS, sizeof(buf));
+    qtest_memwrite(qts, BUF_RAM, buf, sizeof(buf));
+
+    codec_write(qts, CS_PFMT, CS_PFMT_ULAW_8K);
+    g_assert_cmphex(codec_read(qts, 11) & 0x40, ==, 0);
+    qtest_writel(qts, APC_PNVA, BUF_DVMA);
+    qtest_writel(qts, APC_PNC, SHORT_LEN);
+    qtest_writel(qts, APC_CSR, APC_PI | APC_PMI | APC_ENABLES);
+    codec_write(qts, CS_ICONF, CS_PEN);
+    wait_csr(qts, APC_PI, 100);
+    g_assert_cmphex(codec_read(qts, 11) & 0x40, ==, 0);
+    qtest_writel(qts, APC_CSR, 0);
+    g_assert_cmphex(codec_read(qts, 11) & 0x40, ==, 0x40);
+    codec_write(qts, CS_ICONF, 0);
+    g_assert_cmphex(codec_read(qts, 11) & 0x40, ==, 0);
+    qtest_quit(qts);
+}
+
 static void migrate_to_file(QTestState *qts, const char *uri)
 {
     QDict *rsp;
@@ -1125,6 +1157,7 @@ int main(int argc, char **argv)
     qtest_add_func("sun4m-cs4231/load-on-pd", test_load_on_pd);
     qtest_add_func("sun4m-cs4231/short-chain", test_short_chain);
     qtest_add_func("sun4m-cs4231/pmi-chain", test_pmi_chain);
+    qtest_add_func("sun4m-cs4231/underrun", test_underrun);
     qtest_add_func("sun4m-cs4231/migrate", test_migrate);
     qtest_add_func("sun4m-cs4231/codec-int", test_codec_int);
     qtest_add_func("sun4m-cs4231/mid-stop", test_mid_stop);

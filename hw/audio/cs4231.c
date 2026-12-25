@@ -116,6 +116,8 @@
 
 #define CS_SIZE 0x40
 #define CS_DRAIN_NS (200 * SCALE_MS)   /* well past the 50 ms taken ahead */
+#define CS_ERRSTAT 11
+#define CS_PUR 0x40                     /* the codec is out of samples */
 #define CS_LATE_NS  (5 * SCALE_MS)      /* a buffer this late leaves no gap */
 #define CS_LATE_PI_NS (2 * SCALE_MS)    /* its PI, after it is loaded */
 #define CS_FIFO 16384                   /* bytes: > 50 ms at 48 kHz stereo */
@@ -759,6 +761,11 @@ static uint64_t cs_mem_read(void *opaque, hwaddr addr,
     switch (saddr) {
     case CS_IDR:
         ret = s->dregs[CS_RAP(s)];
+        if (CS_RAP(s) == CS_ERRSTAT && (s->dregs[CS_ICONF] & CS_PEN) &&
+            qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) >= s->play_end) {
+            /* FreeBSD waits for this after it has stopped the DMA */
+            ret |= CS_PUR;
+        }
         trace_cs4231_mem_readl_dreg(CS_RAP(s), ret);
         break;
     case CS_CSR:
@@ -795,7 +802,7 @@ static void cs_mem_write(void *opaque, hwaddr addr,
     case CS_IDR:
         trace_cs4231_mem_writel_dreg(CS_RAP(s), s->dregs[CS_RAP(s)], val);
         switch(CS_RAP(s)) {
-        case 11:
+        case CS_ERRSTAT:
         case 25: // Read only
             break;
         case 12:
