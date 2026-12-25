@@ -61,6 +61,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(FFBState, SUN_FFB)
 /* the FBC's registers */
 #define FBC_DY          0x068
 #define FBC_DX          0x06c
+#define FBC_EBY         0x050
+#define FBC_EBX         0x054
 #define FBC_BY          0x060
 #define FBC_BX          0x064
 #define FBC_BH          0x070
@@ -121,6 +123,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(FFBState, SUN_FFB)
 #define DRAWOP_DOT          0x00
 #define DRAWOP_BRLINECAP    0x02
 #define DRAWOP_BRLINEOPEN   0x03
+#define DRAWOP_POLYGON      0x07
 #define DRAWOP_RECTANGLE    0x08
 #define DRAWOP_FASTFILL     0x09
 #define DRAWOP_BCOPY        0x0a
@@ -222,6 +225,8 @@ struct FFBState {
     uint32_t *yz;
 
     uint32_t fbc[FFB_FBC_SIZE / 4];
+    uint32_t poly_n;        /* a polygon's vertices so far */
+    int32_t poly[4];        /* ... the first and the last of them */
     uint32_t dac[DAC_REGS];
     uint32_t ovwlut[4];     /* the active overlay table */
     uint32_t cur_bits[2][CUR_SIZE * 2];
@@ -506,10 +511,73 @@ static void ffb_font(FFBState *s, uint32_t bits)
                              ((xy + inc) & 0xffff);
 }
 
+/* Where the edge from A to B crosses line Y: the first pixel at or after it */
+static int32_t ffb_edge(const int32_t *a, const int32_t *b, int32_t y)
+{
+    int64_t num, den;
+
+    if (a[1] > b[1]) {
+        const int32_t *t = a;
+        a = b;
+        b = t;
+    }
+    den = b[1] - a[1];
+    num = (int64_t)(b[0] - a[0]) * (y - a[1]);
+    return a[0] + (num >= 0 ? (num + den - 1) / den : -(-num / den));
+}
+
+/* Pixels on the left and top edges are in it, on the right and bottom not */
+static void ffb_triangle(FFBState *s, const int32_t *a, const int32_t *b,
+                         const int32_t *c)
+{
+    const int32_t *v[] = { a, b, c, a };
+    int32_t y0 = MAX(MIN(MIN(a[1], b[1]), c[1]), 0);
+    int32_t y1 = MIN(MAX(MAX(a[1], b[1]), c[1]), FFB_LINES);
+    FFBDraw d;
+
+    if (y0 >= y1) {
+        return;
+    }
+    ffb_draw_start(s, &d);
+    for (int32_t y = y0; y < y1; y++) {
+        int32_t x0 = INT32_MAX, x1 = INT32_MIN;
+
+        for (int i = 0; i < 3; i++) {
+            if ((v[i][1] <= y) != (v[i + 1][1] <= y)) {
+                int32_t x = ffb_edge(v[i], v[i + 1], y);
+
+                x0 = MIN(x0, x);
+                x1 = MAX(x1, x);
+            }
+        }
+        for (int32_t x = MAX(x0, 0); x < MIN(x1, FFB_STRIDE); x++) {
+            ffb_plot(s, &d, x, y);
+        }
+    }
+    ffb_dirty(s, y0, y1 - y0);
+}
+
+/* A polygon's next vertex: with the first and the last one, a triangle */
+static void ffb_vertex(FFBState *s, int32_t x, int32_t y)
+{
+    int32_t v[2] = { x, y };
+
+    if (ABS((int64_t)x) >= 0x8000 || ABS((int64_t)y) >= 0x8000) {
+        return;
+    }
+    if (s->poly_n == 0) {
+        memcpy(s->poly, v, sizeof(v));
+    } else if (s->poly_n > 1) {
+        ffb_triangle(s, s->poly, s->poly + 2, v);
+    }
+    memcpy(s->poly + 2, v, sizeof(v));
+    s->poly_n = MIN(s->poly_n + 1, 2);
+}
+
 /*
  * The write of the width starts the operation. For a fast fill that is BX, as
- * Solaris has it, counted from the start of the block of 8 pixels that DX is
- * in; BY has the kind of fill, one of which loads the colour only.
+ * Solaris has it. The size counts from the start of the block of 8 by 4 pixels
+ * that DX and DY are in; BY has the kind of fill, one of which loads the colour only.
  */
 static void ffb_draw(FFBState *s)
 {
@@ -529,12 +597,15 @@ static void ffb_draw(FFBState *s)
             ffb_line(s, bx, by, bw, bh, op == DRAWOP_BRLINECAP);
         }
         break;
+    case DRAWOP_POLYGON:
+        ffb_vertex(s, bw, bh);
+        break;
     case DRAWOP_RECTANGLE:
         ffb_rectangle(s, bx, by, bw, bh);
         break;
     case DRAWOP_FASTFILL:
         if (by != FASTFILL_COLOR_BLK) {
-            ffb_rectangle(s, dx, dy, bx - (dx & 7), bh);
+            ffb_rectangle(s, dx, dy, bx - (dx & 7), bh - (dy & 3));
         }
         break;
     case DRAWOP_BCOPY:
@@ -610,8 +681,22 @@ static void ffb_fbc_write(void *opaque, hwaddr addr, uint64_t val,
             }
         }
         break;
+    case FBC_DRAWOP:
+        *reg = val;
+        s->poly_n = 0;
+        break;
+    case FBC_EBX:
+        *reg = val;
+        if ((fbc_reg(s, FBC_DRAWOP) & 0xf) == DRAWOP_POLYGON) {
+            ffb_vertex(s, val, fbc_reg(s, FBC_EBY));
+            s->poly_n = 0;
+        }
+        break;
     case FBC_BX:
         *reg = val;
+        if ((fbc_reg(s, FBC_DRAWOP) & 0xf) == DRAWOP_POLYGON) {
+            ffb_vertex(s, val, fbc_reg(s, FBC_BY));
+        }
         if ((fbc_reg(s, FBC_DRAWOP) & 0xf) == DRAWOP_FASTFILL) {
             ffb_draw(s);
         }
@@ -1157,6 +1242,8 @@ static const VMStateDescription vmstate_sun_ffb = {
     .post_load = ffb_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32_ARRAY(fbc, FFBState, FFB_FBC_SIZE / 4),
+        VMSTATE_UINT32(poly_n, FFBState),
+        VMSTATE_INT32_ARRAY(poly, FFBState, 4),
         VMSTATE_UINT32_ARRAY(dac, FFBState, DAC_REGS),
         VMSTATE_UINT32_ARRAY(ovwlut, FFBState, 4),
         VMSTATE_UINT32_2DARRAY(cur_bits, FFBState, 2, CUR_SIZE * 2),

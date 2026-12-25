@@ -31,6 +31,10 @@
   0x253b0 (260476 bytes) and the POST image at 0x653d0 (259696 bytes),
   each padded with 0xff to 512 KiB, as in the flash.
 
+- QEMU,cgsix.bin and QEMU,ffb.bin are the FCode of the cg6 and the Creator,
+  our own. Their sources are machines/sun4m/cgsix/cgsix.fs and
+  machines/ultra2/ffb/ffb.fs, each with a build.sh.
+
 - ss20-obp-2.25.bin is Sun's OpenBoot 2.25 with POST VRV3.45, the boot PROM
   of the SPARCstation 10 and 20 (512 KiB). The SS-20 kits start it with
   "-M SS-20 -bios ss20-obp-2.25.bin"; without -bios the sun4m machines start
