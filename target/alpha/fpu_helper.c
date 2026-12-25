@@ -9,6 +9,8 @@
  */
 
 #include "qemu/osdep.h"
+#include <float.h>
+#include <math.h>
 #include "accel/tcg/cpu-loop.h"
 #include "exec/helper-proto.h"
 #include "fpu_helper.h"
@@ -479,6 +481,178 @@ GEN_HELPER_BINOP_T(ieee_subt, float64_sub)
 GEN_HELPER_BINOP_T(ieee_mult, float64_mul)
 GEN_HELPER_BINOP_T(ieee_divt, float64_div)
 GEN_HELPER_UNOP_T(ieee_sqrtt, float64_sqrt)
+
+/*
+ * Fast versions of the IEEE operations, for round to nearest without /I.
+ * They use the host's arithmetic and return IEEE_FAST_SLOW, for the full
+ * helper above to do the work, unless it is sure that only an inexact
+ * result could be reported: all operands are zero or normal, and so is
+ * the result, and a zero is exact.
+ */
+#if FLT_EVAL_METHOD == 0 && !defined(__FAST_MATH__)
+#define FAST_FP                 true
+#else
+#define FAST_FP                 false
+#endif
+
+typedef union {
+    uint64_t i;
+    double f;
+} FastT;
+
+typedef union {
+    uint32_t i;
+    float f;
+} FastS;
+
+/* Not a denormal. Infinities and NaNs show in the result. */
+static inline bool fast_in_t(uint64_t x)
+{
+    return (x << 1) == 0 || extract64(x, 52, 11) != 0;
+}
+
+static inline bool fast_in_s(uint32_t x)
+{
+    return (x << 1) == 0 || extract32(x, 23, 8) != 0;
+}
+
+/*
+ * A normal number. The smallest is not good enough: it may be a smaller one,
+ * rounded up.
+ */
+static inline bool fast_out_t(uint64_t x)
+{
+    return (x << 1) - UINT64_C(0x0020000000000001) <
+           UINT64_C(0xffe0000000000000) - UINT64_C(0x0020000000000001);
+}
+
+static inline bool fast_out_s(uint32_t x)
+{
+    return (x << 1) - 0x01000001u < 0xff000000u - 0x01000001u;
+}
+
+/* ZERO: whether a result of 0 is exact, for operands that are not NaN */
+#define GEN_FAST_BINOP(NAME, OP, ZERO)                              \
+uint64_t HELPER(fast_##NAME##t)(uint64_t a, uint64_t b)             \
+{                                                                   \
+    FastT x = { .i = a }, y = { .i = b }, r;                        \
+                                                                    \
+    if (FAST_FP && likely(fast_in_t(a) && fast_in_t(b))) {          \
+        r.f = x.f OP y.f;                                           \
+        if (likely(fast_out_t(r.i)) || (r.f == 0 && (ZERO))) {      \
+            return r.i;                                             \
+        }                                                           \
+    }                                                               \
+    return IEEE_FAST_SLOW;                                          \
+}                                                                   \
+                                                                    \
+uint64_t HELPER(fast_##NAME##s)(uint64_t a, uint64_t b)             \
+{                                                                   \
+    FastS x = { .i = ieee_register_to_single(a) };                  \
+    FastS y = { .i = ieee_register_to_single(b) }, r;               \
+                                                                    \
+    if (FAST_FP && likely(fast_in_t(a) && fast_in_t(b) &&           \
+                          fast_in_s(x.i) && fast_in_s(y.i))) {      \
+        r.f = x.f OP y.f;                                           \
+        if (likely(fast_out_s(r.i)) || (r.f == 0 && (ZERO))) {      \
+            return ieee_single_to_register(r.i);                    \
+        }                                                           \
+    }                                                               \
+    return IEEE_FAST_SLOW;                                          \
+}
+
+GEN_FAST_BINOP(add, +, true)
+GEN_FAST_BINOP(sub, -, true)
+GEN_FAST_BINOP(mul, *, x.f == 0 || y.f == 0)
+GEN_FAST_BINOP(div, /, x.f == 0)
+
+uint64_t HELPER(fast_sqrtt)(uint64_t a)
+{
+    FastT x = { .i = a }, r;
+
+    if (FAST_FP && likely(fast_out_t(a) && !(a >> 63))) {
+        r.f = sqrt(x.f);
+        return r.i;
+    }
+    return (a << 1) == 0 ? a : IEEE_FAST_SLOW;
+}
+
+uint64_t HELPER(fast_sqrts)(uint64_t a)
+{
+    FastS x = { .i = ieee_register_to_single(a) }, r;
+
+    if (FAST_FP && likely(fast_out_t(a) && fast_out_s(x.i) && !(a >> 63))) {
+        r.f = sqrtf(x.f);
+        return ieee_single_to_register(r.i);
+    }
+    return (a << 1) == 0 ? a : IEEE_FAST_SLOW;
+}
+
+#define GEN_FAST_FCMP(NAME, CMP)                                    \
+uint64_t HELPER(NAME)(uint64_t a, uint64_t b)                       \
+{                                                                   \
+    FastT x = { .i = a }, y = { .i = b };                           \
+                                                                    \
+    if (FAST_FP && likely(fast_in_t(a) && fast_in_t(b) &&           \
+                          !isunordered(x.f, y.f))) {                \
+        return (CMP) ? float64_two : 0;                             \
+    }                                                               \
+    return IEEE_FAST_SLOW;                                          \
+}
+
+GEN_FAST_FCMP(fast_cmptun, false)
+GEN_FAST_FCMP(fast_cmpteq, x.f == y.f)
+GEN_FAST_FCMP(fast_cmptlt, x.f < y.f)
+GEN_FAST_FCMP(fast_cmptle, x.f <= y.f)
+
+uint64_t HELPER(fast_cvtts)(uint64_t a)
+{
+    FastT x = { .i = a };
+    FastS r;
+
+    if (FAST_FP && likely(fast_in_t(a))) {
+        r.f = x.f;
+        if (likely(fast_out_s(r.i)) || (a << 1) == 0) {
+            return ieee_single_to_register(r.i);
+        }
+    }
+    return IEEE_FAST_SLOW;
+}
+
+uint64_t HELPER(fast_cvtst)(uint64_t a)
+{
+    uint32_t s = ieee_register_to_single(a);
+
+    if (likely(fast_out_t(a) && fast_out_s(s))) {
+        return ieee_single_to_register(s);
+    }
+    return (a << 1) == 0 ? a : IEEE_FAST_SLOW;
+}
+
+uint64_t HELPER(fast_cvtqt)(uint64_t a)
+{
+    FastT r = { .f = (int64_t)a };
+
+    return FAST_FP ? r.i : IEEE_FAST_SLOW;
+}
+
+uint64_t HELPER(fast_cvtqs)(uint64_t a)
+{
+    FastS r = { .f = (int64_t)a };
+
+    return FAST_FP ? ieee_single_to_register(r.i) : IEEE_FAST_SLOW;
+}
+
+/* CVTTQ/C, what compilers use for a cast. Its rounding is the host's too. */
+uint64_t HELPER(fast_cvttqc)(uint64_t a)
+{
+    FastT x = { .i = a };
+
+    if (likely(fast_in_t(a) && fabs(x.f) < 0x1p62)) {
+        return (int64_t)x.f;
+    }
+    return IEEE_FAST_SLOW;
+}
 
 void HELPER(check_float_exceptions)(CPUAlphaState *env, uint32_t qual)
 {
