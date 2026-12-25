@@ -99,6 +99,8 @@
 #define FBC_ALU             0x108
 #define FBC_PM              0x10c
 #define FBC_PIXELM          0x110
+#define FBC_PATALIGN        0x11c   /* added to X (top half) and Y */
+#define FBC_PATTERN0        0x120   /* 16 lines of 16 pixels */
 #define FBC_ARECTX          0x900
 #define FBC_ARECTY          0x904
 #define FBC_RRECTX          0x910
@@ -116,14 +118,24 @@
 /* ALU word */
 #define ALU_PLANE_SHIFT     30
 #define ALU_PIXEL_MASK      0x30000000
+#define ALU_PATTERN         0x0c000000
+#define ALU_PATTERN_ONES    0x08000000
+#define ALU_PATTERN_MASK    0x0c000000
 
 /* FBC mode word */
 #define FBC_MODE_MASK       0x00060000
 #define FBC_MODE_COLOR8     0x00020000
 #define FBC_MODE_COLOR1     0x00040000
 #define FBC_POLYG_NONOVERLAP 0x02000000 /* ALU: a rectangle excludes its far edges */
+enum {
+    SHAPE_NONE,
+    SHAPE_POINT,
+    SHAPE_LINE,
+    SHAPE_RECT,
+};
+
 #define FBC_DRAW_HARDWARE   0x10   /* draw status: the hardware drew it */
-#define FBC_DRAW_SOFTWARE   0x08   /* ... or software has to */
+#define FBC_DRAW_SOFTWARE   0x08   /* ... or software has to: never here */
 #define FBC_DRAW_HIDDEN     0x04
 #define FBC_DRAW_INTERSECT  0x02
 #define FBC_DRAW_VISIBLE    0x01
@@ -184,6 +196,10 @@ struct CG6State {
     bool vblank;                    /* FBC_MODE_VBLANK: a retrace since it was cleared */
     bool intr;                      /* vertical retrace interrupt pending */
     bool line_chain;                /* the last vertex starts the next line */
+    bool line_run;                  /* ... and so does the one after that */
+    uint32_t shape;                 /* SHAPE_*: what the vertices are */
+    int32_t vertex[4];
+    bool shape_loaded;              /* the next read of FBC_DRAW draws it */
 };
 
 /* ---- palette ---------------------------------------------------------- */
@@ -268,6 +284,28 @@ static inline void cg6_pixel(CG6State *s, uint8_t *vram, int x, int y,
     *p = (d & ~pm) | (n & pm);
 }
 
+/* A pixel of a shape: the pattern is the source */
+static inline void cg6_shape_pixel(CG6State *s, uint8_t *vram, int x, int y,
+                                   uint32_t rop, uint8_t pm)
+{
+    uint32_t align = s->fbc[FBC_PATALIGN / 4], line;
+    uint8_t z = 0;
+
+    switch (rop & ALU_PATTERN) {
+    case ALU_PATTERN_ONES:
+        z = 0xff;
+        break;
+    case ALU_PATTERN_MASK:
+        line = (y + align) & 15;
+        line = s->fbc[FBC_PATTERN0 / 4 + line / 2] >> (line & 1 ? 0 : 16);
+        z = (line >> (15 - ((x + (align >> 16)) & 15))) & 1 ? 0xff : 0;
+        break;
+    default:
+        break;
+    }
+    cg6_pixel(s, vram, x, y, z, rop, pm);
+}
+
 /* 0: entirely outside the clip rectangle, 1: partly, 2: entirely inside */
 static int cg6_clip_class(CG6State *s, int x0, int y0, int x1, int y1)
 {
@@ -280,11 +318,7 @@ static int cg6_clip_class(CG6State *s, int x0, int y0, int x1, int y1)
     return (x0 >= cx0 && y0 >= cy0 && x1 <= cx1 && y1 <= cy1) ? 2 : 1;
 }
 
-/*
- * Only a primitive that lies entirely inside the clip rectangle is drawn by
- * the hardware; one that crosses its edge is left to software, and the draw
- * status register says which case it was. Returns whether to draw.
- */
+/* The hardware clips, and tells what became of it. Returns whether to draw. */
 static bool cg6_set_draw_status(CG6State *s, int x0, int y0, int x1, int y1)
 {
     switch (cg6_clip_class(s, x0, y0, x1, y1)) {
@@ -292,8 +326,8 @@ static bool cg6_set_draw_status(CG6State *s, int x0, int y0, int x1, int y1)
         s->draw_status = FBC_DRAW_HARDWARE | FBC_DRAW_HIDDEN;
         return false;
     case 1:
-        s->draw_status = FBC_DRAW_SOFTWARE | FBC_DRAW_INTERSECT;
-        return false;
+        s->draw_status = FBC_DRAW_HARDWARE | FBC_DRAW_INTERSECT;
+        return true;
     default:
         s->draw_status = FBC_DRAW_HARDWARE | FBC_DRAW_VISIBLE;
         return true;
@@ -338,7 +372,7 @@ static void cg6_do_rect(CG6State *s, int x0, int y0, int x1, int y1)
     y1 = MIN(y1, (int)s->height - 1);
     for (y = y0; y <= y1; y++) {
         for (x = x0; x <= x1; x++) {
-            cg6_pixel(s, vram, x, y, 0, rop, pm);
+            cg6_shape_pixel(s, vram, x, y, rop, pm);
         }
     }
     memory_region_set_dirty(&s->vram_mem, 0, memory_region_size(&s->vram_mem));
@@ -355,9 +389,9 @@ static void cg6_do_point(CG6State *s, int x, int y)
         return;
     }
 
-    cg6_pixel(s, vram, x + (int32_t)s->fbc[FBC_OFFX / 4],
-              y + (int32_t)s->fbc[FBC_OFFY / 4], 0, s->fbc[FBC_ALU / 4],
-              cg6_planemask(s));
+    cg6_shape_pixel(s, vram, x + (int32_t)s->fbc[FBC_OFFX / 4],
+                    y + (int32_t)s->fbc[FBC_OFFY / 4], s->fbc[FBC_ALU / 4],
+                    cg6_planemask(s));
     memory_region_set_dirty(&s->vram_mem, 0, memory_region_size(&s->vram_mem));
 }
 
@@ -386,7 +420,7 @@ static void cg6_do_line(CG6State *s, int x0, int y0, int x1, int y1)
     for (;;) {
         int e2;
 
-        cg6_pixel(s, vram, x0 + offx, y0 + offy, 0, rop, pm);
+        cg6_shape_pixel(s, vram, x0 + offx, y0 + offy, rop, pm);
         if (x0 == x1 && y0 == y1) {
             break;
         }
@@ -494,6 +528,45 @@ static void cg6_do_font(CG6State *s, uint32_t bits)
                        (s->fbc[FBC_CLIPMAXX / 4] << 16) | (s->fbc[FBC_CLIPMAXY / 4] & 0xffff));
 }
 
+/*
+ * Vertices only load a shape, and a read of FBC_DRAW draws it. Solaris 8 sets
+ * the clip and reads it for every clip rectangle of a window, so not at all
+ * for a window that can't be seen.
+ */
+static void cg6_load(CG6State *s, uint32_t shape, int x0, int y0, int x1,
+                     int y1)
+{
+    s->shape = shape;
+    s->vertex[0] = x0;
+    s->vertex[1] = y0;
+    s->vertex[2] = x1;
+    s->vertex[3] = y1;
+    s->shape_loaded = true;
+}
+
+static void cg6_draw_shape(CG6State *s)
+{
+    const int32_t *v = s->vertex;
+
+    if (!s->shape_loaded) {
+        return;
+    }
+    s->shape_loaded = false;
+    switch (s->shape) {
+    case SHAPE_POINT:
+        cg6_do_point(s, v[0], v[1]);
+        break;
+    case SHAPE_LINE:
+        cg6_do_line(s, v[0], v[1], v[2], v[3]);
+        break;
+    case SHAPE_RECT:
+        cg6_do_rect(s, v[0], v[1], v[2], v[3]);
+        break;
+    default:
+        break;
+    }
+}
+
 static uint64_t cg6_fbc_read(void *opaque, hwaddr addr, unsigned size)
 {
     CG6State *s = opaque;
@@ -508,6 +581,7 @@ static uint64_t cg6_fbc_read(void *opaque, hwaddr addr, unsigned size)
         }
         return s->blit_status;
     case FBC_DRAW:
+        cg6_draw_shape(s);
         return s->draw_status;
     case FBC_S:
         return 0;               /* never busy */
@@ -529,9 +603,17 @@ static void cg6_fbc_write(void *opaque, hwaddr addr, uint64_t val,
     addr &= 0xfff;
     s->last_wr = addr;
     trace_sun_cg6_fbc_write(addr, v);
-    if (addr < FBC_APOINTX || addr > FBC_RLINEY) {
+    if (addr >= FBC_CLIPMINX && addr <= FBC_CLIPMAXY) {
+        /* it can be drawn again, in another clip rectangle */
+        s->shape_loaded = s->shape != SHAPE_NONE;
+    } else if (addr < FBC_APOINTX && !s->shape_loaded) {
+        s->shape = SHAPE_NONE;
+    }
+    if (addr < FBC_APOINTX || (addr > FBC_RLINEY && addr != FBC_ARECTX &&
+                               addr != FBC_ARECTY)) {
         /* any other write ends a run of connected vertices */
         s->line_chain = false;
+        s->line_run = false;
     }
     if (addr >= 0x880 && addr < 0x900) {
         trace_sun_cg6_poly(addr, v, (int32_t)s->fbc[FBC_OFFX / 4],
@@ -563,16 +645,27 @@ static void cg6_fbc_write(void *opaque, hwaddr addr, uint64_t val,
         break;
     case FBC_ARECTX:
         s->fbc[addr / 4] = v;
+        if (s->line_chain) {
+            /* a point was the first corner; with no Y, it is a span */
+            if (prev != FBC_ARECTY) {
+                s->fbc[FBC_ARECTY / 4] = s->cur_y;
+            }
+            s->rect_pts = 1;
+            s->rect_x0 = s->cur_x;
+            s->rect_y0 = s->cur_y;
+            s->line_chain = s->line_run = false;
+        }
         if (s->rect_pts++ == 0) {
             /* the first corner */
+            s->shape_loaded = false;
             s->rect_x0 = s->cur_x = v;
             s->rect_y0 = s->cur_y = s->fbc[FBC_ARECTY / 4];
         } else {
             s->rect_pts = 0;
             s->last_ry0 = s->rect_y0;
             s->last_ry1 = s->fbc[FBC_ARECTY / 4];
-            cg6_do_rect(s, s->rect_x0, s->rect_y0, v,
-                        s->fbc[FBC_ARECTY / 4]);
+            cg6_load(s, SHAPE_RECT, s->rect_x0, s->rect_y0, v,
+                     s->fbc[FBC_ARECTY / 4]);
             s->cur_x = v;
             s->cur_y = s->fbc[FBC_ARECTY / 4];
         }
@@ -589,7 +682,7 @@ static void cg6_fbc_write(void *opaque, hwaddr addr, uint64_t val,
         s->cur_y += (int32_t)s->fbc[FBC_RRECTY / 4];
         s->last_ry0 = s->rect_y0;
         s->last_ry1 = s->cur_y;
-        cg6_do_rect(s, s->rect_x0, s->rect_y0, s->cur_x, s->cur_y);
+        cg6_load(s, SHAPE_RECT, s->rect_x0, s->rect_y0, s->cur_x, s->cur_y);
         return;
     case 0x880:
         /*
@@ -600,7 +693,7 @@ static void cg6_fbc_write(void *opaque, hwaddr addr, uint64_t val,
         s->fbc[addr / 4] = v;
         if (s->pt_pending) {
             s->pt_pending = false;
-            cg6_do_rect(s, s->pt_x0, s->last_ry0, v, s->last_ry1);
+            cg6_load(s, SHAPE_RECT, s->pt_x0, s->last_ry0, v, s->last_ry1);
         }
         return;
     case FBC_APOINTX:
@@ -619,8 +712,14 @@ static void cg6_fbc_write(void *opaque, hwaddr addr, uint64_t val,
             s->cur_x += (int32_t)v;
             s->cur_y += (int32_t)s->fbc[FBC_RPOINTY / 4];
         }
-        cg6_do_point(s, s->cur_x, s->cur_y);
+        if (s->shape == SHAPE_POINT) {
+            /* one of several points */
+            cg6_draw_shape(s);
+        }
+        s->rect_pts = 0;
+        cg6_load(s, SHAPE_POINT, s->cur_x, s->cur_y, 0, 0);
         s->line_chain = true;
+        s->line_run = true;
         return;
     case FBC_ALINEX:
     case FBC_RLINEX: {
@@ -634,11 +733,19 @@ static void cg6_fbc_write(void *opaque, hwaddr addr, uint64_t val,
             nx = s->cur_x + (int32_t)v;
             ny = s->cur_y + (int32_t)s->fbc[FBC_RLINEY / 4];
         }
-        /* the first vertex of a run only sets the starting point */
-        if (s->line_chain) {
-            cg6_do_line(s, s->cur_x, s->cur_y, nx, ny);
+        /*
+         * The first vertex only sets the starting point. After a point the
+         * lines are connected; else every two vertices are a line.
+         */
+        if (s->line_run && s->shape == SHAPE_LINE) {
+            cg6_draw_shape(s);
         }
-        s->line_chain = true;
+        if (s->line_chain) {
+            cg6_load(s, SHAPE_LINE, s->cur_x, s->cur_y, nx, ny);
+        } else {
+            s->shape_loaded = false;
+        }
+        s->line_chain = s->line_run || !s->line_chain;
         s->cur_x = nx;
         s->cur_y = ny;
         return;
@@ -1107,7 +1214,9 @@ static void cg6_reset(DeviceState *dev)
     s->lut_dirty = true;
     s->redraw = true;
     s->intr = false;
-    s->line_chain = false;
+    s->line_chain = s->line_run = false;
+    s->shape = SHAPE_NONE;
+    s->shape_loaded = false;
     qemu_set_irq(s->irq, 0);
 }
 
@@ -1126,7 +1235,7 @@ static int cg6_post_load(void *opaque, int version_id)
 
 static const VMStateDescription vmstate_cg6 = {
     .name = "sun-cg6",
-    .version_id = 1,
+    .version_id = 2,
     .minimum_version_id = 1,
     .post_load = cg6_post_load,
     .fields = (const VMStateField[]) {
@@ -1148,6 +1257,10 @@ static const VMStateDescription vmstate_cg6 = {
         VMSTATE_INT32(cur_x, CG6State),
         VMSTATE_INT32(cur_y, CG6State),
         VMSTATE_BOOL(line_chain, CG6State),
+        VMSTATE_BOOL_V(line_run, CG6State, 2),
+        VMSTATE_UINT32_V(shape, CG6State, 2),
+        VMSTATE_INT32_ARRAY_V(vertex, CG6State, 4, 2),
+        VMSTATE_BOOL_V(shape_loaded, CG6State, 2),
         VMSTATE_END_OF_LIST()
     }
 };
