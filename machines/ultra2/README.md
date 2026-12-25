@@ -115,8 +115,16 @@ are faults of its own, found in its code:
 
 ## FreeBSD
 
-12.4 is the last release for sparc64, and its hardware notes list the Ultra 2
-as fully supported. The images are in the FreeBSD archive. Not tried here yet.
+12.4 is the last release for sparc64. The images are in the FreeBSD archive, under
+`old-releases/sparc64/sparc64/ISO-IMAGES/12.4`.
+
+- By hand from the CD's shell (Shell in the first menu): `gpart create -s VTOC8 da0`, a
+  `freebsd-ufs` and a `freebsd-swap` partition, `gpart bootcode -p /boot/boot1 da0`,
+  `newfs -U /dev/da0a`, then unpack `kernel.txz` and `base.txz` from `/usr/freebsd-dist`.
+- Sound: `snd_audiocs_load="YES"` in `/boot/loader.conf`. The volume starts at 75;
+  `mixer pcm 100` is full.
+- There is no X on the CD, and FreeBSD no longer has the sparc64 driver for the Creator
+  in its ports.
 
 ## Tested
 
@@ -150,6 +158,13 @@ On an Apple M-series Mac:
 - NetBSD 11.1: installs from its CD and boots from disk; disk, network, two CPUs
   (5 of 5 starts), the Creator's console and the Sun keyboard; accelerated X on
   the Creator, with keyboard and mouse; a tone with `audioplay`.
+- FreeBSD 12.4: installed by hand from its CD and boots from disk; disk, network, one
+  and two CPUs with four checksum jobs, the Creator's console and the Sun keyboard;
+  a tone with the right pitch, length and level.
+- FreeBSD runs its kernel at trap level 1 and lets two CPUs share a serial port. That
+  showed two faults, both fixed: interrupts held back for the type of an old trap,
+  and a reset of the serial port's Tx interrupt that also dropped the next one. With
+  either one most starts with `-smp 2` stood still.
 - The tones, 440 Hz for 3 s, were played to a WAV file: right pitch and length.
 - Debian sparc64 (13.0.0 netinst CD, kernel 7.0.12): installs from its CD and
   boots from disk; disk, network, two CPUs with four checksum jobs, the Creator's
