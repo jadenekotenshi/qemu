@@ -3346,6 +3346,131 @@ static void test_serial_run_cancel(void)
     rmdir(dir);
 }
 
+/* A serial-run over MCP on @fd as call @id: @args as JSON */
+static void mcp_serial_run(int fd, int id, const char *args)
+{
+    g_autofree char *msg = g_strdup_printf(
+        "{\"jsonrpc\": \"2.0\", \"id\": %d, \"method\": \"tools/call\", "
+        "\"params\": {\"name\": \"serial-run\", \"arguments\": %s}}",
+        id, args);
+
+    mcp_send(fd, msg);
+}
+
+/* serial-run's error after @args, with nothing typed */
+static void run_error(QTestState *qts, const char *args, const char *want)
+{
+    QDict *rsp = qtest_qmp(qts, "{'execute': 'serial-run', 'arguments': %p}",
+                           qobject_from_json(args, &error_abort));
+    const char *desc;
+
+    g_assert(qdict_haskey(rsp, "error"));
+    desc = qdict_get_str(qdict_get_qdict(rsp, "error"), "desc");
+    if (!strstr(desc, want)) {
+        g_test_message("error: %s", desc);
+        g_assert_not_reached();
+    }
+    qobject_unref(rsp);
+    g_assert(!(qtest_inb(qts, COM1 + UART_LSR) & UART_LSR_DR));
+}
+
+/*
+ * A command that hangs (an NFS mount), and a serial-write after it was
+ * typed: the caller took the terminal over, and the shell may have
+ * thrown the line away.  A call that still waits for its end gives up
+ * its turn to the next serial-run, and after its timeout the next one
+ * does not wait for that end either.  Without a serial-write the next
+ * one waits, and says what for.  A cancel ends the wait and the turn.
+ */
+static void test_serial_run_takeover(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("mcp-test-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "mcp.sock", NULL);
+    QTestState *qts;
+    QDict *rsp, *ret;
+    char *line;
+    gint64 t0;
+    int fd;
+
+    qts = qtest_initf("-machine pc -display none -serial null "
+                      "-mcp unix:%s,server=on,wait=off", path);
+    fd = mcp_connect(path);
+    mcp_send(fd, "{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": "
+             "\"initialize\", \"params\": {\"protocolVersion\": "
+             "\"2025-11-25\", \"capabilities\": {}, \"clientInfo\": "
+             "{\"name\": \"mcp-test\", \"version\": \"1\"}}}");
+    g_free(mcp_recv(fd));
+
+    /* the call times out after the serial-write */
+    mcp_serial_run(fd, 2, "{\"command\": \"mount h:/a /a\", "
+                   "\"timeout-ms\": 1500}");
+    line = uart_gets(qts);
+    g_assert(g_str_has_prefix(line, "mount h:/a /a; echo __lemu"));
+    g_free(line);
+    qtest_qmp_assert_success(qts, "{'execute': 'serial-write',"
+                             " 'arguments': {'text': '\\\\x7f'}}");
+    g_assert_cmpint(qtest_inb(qts, COM1), ==, 0x7f);
+    uart_puts(qts, "\r\n# ");
+    line = mcp_recv(fd);
+    g_assert(strstr(line, "still running after"));
+    g_assert(strstr(line, "the next serial-run does not wait for it"));
+    g_free(line);
+    t0 = g_get_monotonic_time();
+    rsp = run(qts, "{'command': 'true'}", "@0__\r\n# ", &line);
+    g_assert_cmpint(g_get_monotonic_time() - t0, <, 3 * G_USEC_PER_SEC);
+    g_assert(g_str_has_prefix(line, "true; echo __lemu"));
+    g_free(line);
+    g_assert_cmpint(qdict_get_int(qdict_get_qdict(rsp, "return"),
+                                  "exit-status"), ==, 0);
+    qobject_unref(rsp);
+
+    /* the call still waits: the next serial-run takes the port over */
+    mcp_serial_run(fd, 3, "{\"command\": \"mount h:/b /b\", "
+                   "\"timeout-ms\": 60000}");
+    g_free(uart_gets(qts));
+    qtest_qmp_assert_success(qts, "{'execute': 'serial-write',"
+                             " 'arguments': {'text': '\\\\x7f'}}");
+    g_assert_cmpint(qtest_inb(qts, COM1), ==, 0x7f);
+    uart_puts(qts, "\r\n# ");
+    t0 = g_get_monotonic_time();
+    rsp = run(qts, "{'command': 'echo hi'}", "hi\r\n@0__\r\n# ", NULL);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert_cmpint(qdict_get_int(ret, "exit-status"), ==, 0);
+    g_assert(g_str_has_suffix(qdict_get_str(ret, "summary"), ":\nhi"));
+    qobject_unref(rsp);
+    line = mcp_recv(fd);
+    g_assert_cmpint(g_get_monotonic_time() - t0, <, 10 * G_USEC_PER_SEC);
+    g_assert(strstr(line, "another serial-run took the port over"));
+    g_free(line);
+
+    /* no serial-write: the next waits for its turn, and says what for */
+    mcp_serial_run(fd, 4, "{\"command\": \"mount h:/c /c\", "
+                   "\"timeout-ms\": 60000}");
+    g_free(uart_gets(qts));
+    run_error(qts, "{'command': 'true', 'timeout-ms': 300}",
+              "another serial-run still waits on serial0 for the end of "
+              "the line it typed (pattern \"__lemu");
+
+    /* a cancel ends that wait; the command itself runs on */
+    mcp_send(fd, "{\"jsonrpc\": \"2.0\", \"method\": "
+             "\"notifications/cancelled\", \"params\": {\"requestId\": 4}}");
+    run_error(qts, "{'command': 'true', 'timeout-ms': 1000}",
+              "the command that serial-run typed before is still running");
+    qtest_qmp_assert_success(qts, "{'execute': 'serial-write',"
+                             " 'arguments': {'text': '\\\\x03'}}");
+    g_assert_cmpint(qtest_inb(qts, COM1), ==, 0x03);
+    uart_puts(qts, "^C\r\n# ");
+    rsp = run(qts, "{'command': 'true'}", "@0__\r\n# ", NULL);
+    g_assert_cmpint(qdict_get_int(qdict_get_qdict(rsp, "return"),
+                                  "exit-status"), ==, 0);
+    qobject_unref(rsp);
+
+    close(fd);
+    qtest_quit(qts);
+    unlink(path);
+    rmdir(dir);
+}
+
 #define TN_IAC     "\xff"
 #define TN_DONT    "\xfe"
 #define TN_DO      "\xfd"
@@ -8490,6 +8615,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/serial/expect", test_serial_expect);
     qtest_add_func("/mcp/serial/run", test_serial_run);
     qtest_add_func("/mcp/serial/run-cancel", test_serial_run_cancel);
+    qtest_add_func("/mcp/serial/run-takeover", test_serial_run_takeover);
     qtest_add_func("/mcp/serial/run-tty", test_serial_run_tty);
     qtest_add_func("/mcp/serial/telnet", test_serial_telnet);
     qtest_add_func("/mcp/serial/telnet-probe", test_serial_telnet_probe);

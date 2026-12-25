@@ -228,6 +228,13 @@ Use these:
    {"tool": "serial-expect", "args": {"pattern": "# $"}},
    {"tool": "serial-run", "args": {"command": "uname -a"}}]
   ```
+- **A command that hangs:** `serial-run` returns at its timeout with
+  the command's end pattern, and the command runs on. The next
+  `serial-run` on that port waits for that end, unless you used
+  `serial-write` after the command was typed (such as `\x03`, Ctrl-C,
+  to stop it). Then you have the terminal: the next `serial-run` types
+  at once, also while the earlier call still waits for its end (that
+  call then stops waiting).
 - **A boot prompt that shows for seconds,** such as NT's "Press
   spacebar NOW": start QEMU with `-S`, so that it waits before the
   first instruction, and `vm-wait` until it is up. Then one `steps`

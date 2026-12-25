@@ -1268,7 +1268,8 @@
 #     Send text to a serial port, as if typed on a terminal.  Old
 #     Unix consoles want "\r" to end a line.  The next serial-expect
 #     and serial-read look only at what the guest writes from now on;
-#     give them a cursor to look further back.
+#     give them a cursor to look further back.  serial-run no longer
+#     waits for the end of a command typed before this.
 #
 # @port: "serial0", "serial1", ..., a chardev id, or a telnet session
 #     from serial-connect (default: serial0)
@@ -1382,14 +1383,17 @@
 #     (Ctrl-C) with serial-write.  Calls on one port take turns, and
 #     wait for the end of a command that an earlier call left running
 #     (after its timeout or a cancel), unless serial-write was used
-#     since.  A line that a progress meter rewrites with carriage
-#     returns (pkg, wget, curl) shows once, as the terminal shows it
-#     at the end.  Old Unix ttys take # as the erase key and @ as the
-#     kill key until stty changes them, so for a command with # or @
-#     in a Unix shell lemu first types a test line, then puts a \
-#     before each # or @ that the tty would eat (the summary says
-#     so).  If a \ does not help there, it types nothing and says so:
-#     run stty erase '^h' kill '^u' first.
+#     after that command was typed.  Such a serial-write gives you the
+#     terminal: the next serial-run types at once, also while the
+#     earlier call still waits (that call then stops waiting).  A
+#     cancelled call gives up its turn.  A line that a progress meter
+#     rewrites with carriage returns (pkg, wget, curl) shows once, as
+#     the terminal shows it at the end.  Old Unix ttys take # as the
+#     erase key and @ as the kill key until stty changes them, so for
+#     a command with # or @ in a Unix shell lemu first types a test
+#     line, then puts a \ before each # or @ that the tty would eat
+#     (the summary says so).  If a \ does not help there, it types
+#     nothing and says so: run stty erase '^h' kill '^u' first.
 #
 # @port: "serial0", "serial1", ..., a chardev id, or a telnet session
 #     from serial-connect (default: serial0)
