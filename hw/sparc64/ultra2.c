@@ -76,6 +76,9 @@
 #define RAM_GROUP_SIZE      (512 * MiB)
 #define RAM_MAX             (4 * RAM_GROUP_SIZE)
 
+/* the UPA port of a Creator: the only one the board has a slot for */
+#define FFB_BASE            0x1fc00000000ULL
+
 #define CPU_CLOCK           300000000
 
 /*
@@ -102,6 +105,15 @@ OBJECT_DECLARE_SIMPLE_TYPE(Ultra2Board, ULTRA2_BOARD)
 #define SC_CTRL_WAKEUP      0x04000000U
 #define SC_CTRL_FATAL       0x02000000U
 #define SC_CTRL_REASONS     0xfe000000U
+
+#define TYPE_ULTRA2_MACHINE MACHINE_TYPE_NAME("ultra2")
+OBJECT_DECLARE_SIMPLE_TYPE(Ultra2Machine, ULTRA2_MACHINE)
+
+struct Ultra2Machine {
+    MachineState parent_obj;
+
+    bool creator;
+};
 
 struct Ultra2Board {
     SysBusDevice parent_obj;
@@ -579,7 +591,12 @@ static void ultra2_init(MachineState *machine)
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, BPP_BASE);
 
-    if (graphics && vga_interface_type == VGA_CG6) {
+    if (graphics && ULTRA2_MACHINE(machine)->creator) {
+        dev = qdev_new("sun-ffb");
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, FFB_BASE);
+        vga_interface_created = true;
+    } else if (graphics && vga_interface_type == VGA_CG6) {
         dev = qdev_new("sun-cg6");
         qdev_prop_set_uint16(dev, "width", graphic_width ?: 1152);
         qdev_prop_set_uint16(dev, "height", graphic_height ?: 900);
@@ -624,6 +641,16 @@ static GlobalProperty ultra2_props[] = {
     { "scsi-hd", "quirk_mode_page_format_device", "on" },
 };
 
+static bool ultra2_get_creator(Object *obj, Error **errp)
+{
+    return ULTRA2_MACHINE(obj)->creator;
+}
+
+static void ultra2_set_creator(Object *obj, bool value, Error **errp)
+{
+    ULTRA2_MACHINE(obj)->creator = value;
+}
+
 static void ultra2_class_init(ObjectClass *oc, const void *data)
 {
     static const char * const cpu_types[] = {
@@ -645,13 +672,18 @@ static void ultra2_class_init(ObjectClass *oc, const void *data)
     mc->no_parallel = 1;
     mc->default_display = "cg6";
     machine_add_audiodev_property(mc);
+    object_class_property_add_bool(oc, "creator", ultra2_get_creator,
+                                   ultra2_set_creator);
+    object_class_property_set_description(oc, "creator",
+        "a Creator3D (SUNW,ffb) in the UPA slot, in place of the cg6");
     compat_props_add(mc->compat_props, ultra2_props,
                      G_N_ELEMENTS(ultra2_props));
 }
 
 static const TypeInfo ultra2_type = {
-    .name = MACHINE_TYPE_NAME("ultra2"),
+    .name = TYPE_ULTRA2_MACHINE,
     .parent = TYPE_MACHINE,
+    .instance_size = sizeof(Ultra2Machine),
     .class_init = ultra2_class_init,
 };
 

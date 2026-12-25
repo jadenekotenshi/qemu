@@ -46,6 +46,7 @@ config ULTRA2
     select ESCC
     select FDC_SYSBUS
     select CG6
+    select SUN_FFB
     select CS4231
     select SUN_BPP
     select SUN_FAS366

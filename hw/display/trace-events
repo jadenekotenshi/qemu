@@ -335,3 +335,10 @@ sgi_newport_dcb_write(uint32_t mode, uint32_t val) "mode 0x%08x = 0x%08x"
 sgi_newport_rate(uint32_t h_total, uint32_t v_total, uint32_t fields, uint64_t clock, int64_t period) "%ux%u, %u fields, pixel clock %"PRIu64" Hz: retrace every %"PRId64" ns"
 sgi_newport_size(int width, int height, int adjust) "%dx%d, cursor adjustment %d"
 sgi_newport_not_rgb24(int x, int y, uint32_t mode) "pixel %d,%d has mode 0x%06x"
+
+# sun_ffb.c
+sun_ffb_fbc_read(uint64_t addr, uint32_t val) "0x%05"PRIx64" = 0x%08x"
+sun_ffb_fbc_write(uint64_t addr, uint64_t val) "0x%05"PRIx64" = 0x%08"PRIx64
+sun_ffb_dac_read(uint32_t reg, uint32_t val) "0x%04x = 0x%08x"
+sun_ffb_dac_write(uint32_t reg, uint64_t val) "0x%04x = 0x%08"PRIx64
+sun_ffb_draw(uint32_t op, int32_t bx, int32_t by, int32_t dx, int32_t dy, int32_t bw, int32_t bh) "op %u b %d,%d d %d,%d size %d,%d"
