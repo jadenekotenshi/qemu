@@ -2293,14 +2293,30 @@ void HELPER(st_asi)(CPUSPARCState *env, target_ulong addr, target_ulong val,
         case 0x70: /* send them, to the CPU at the UPA port in the address */
             {
                 CPUState *to = qemu_get_cpu(extract64(addr, 14, 5));
+                CPUState *cs = env_cpu(env);
+                int64_t end = g_get_monotonic_time() + 1000;
+                bool sent = false;
                 BQL_LOCK_GUARD();
 
-                /* it is never busy; NACK is for the guest to try again */
-                env->ivec_out_status =
-                    to && sparc64_cpu_send_ivec(SPARC_CPU(to),
-                                                env->ivec_out[0],
-                                                env->ivec_out[1],
-                                                env->ivec_out[2]) ? 0 : 2;
+                /*
+                 * It is never busy; NACK is for the guest to try again.
+                 * OpenBSD gives up after 10000 of them, which takes less
+                 * time than the host may keep the other CPU's thread
+                 * waiting. So give that a moment, unless something wants
+                 * this CPU to stop.
+                 */
+                while (to &&
+                       !(sent = sparc64_cpu_send_ivec(SPARC_CPU(to),
+                                                      env->ivec_out[0],
+                                                      env->ivec_out[1],
+                                                      env->ivec_out[2])) &&
+                       to != cs && g_get_monotonic_time() < end &&
+                       !qatomic_read(&cs->exit_request)) {
+                    bql_unlock();
+                    g_usleep(10);
+                    bql_lock();
+                }
+                env->ivec_out_status = sent ? 0 : 2;
             }
             break;
         default:
