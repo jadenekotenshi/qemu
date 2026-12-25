@@ -1963,6 +1963,7 @@ F: hw/sparc64/sun4u_iommu.c
 F: hw/sparc64/sun4u_sysio.c
 F: hw/sparc64/sun_obp_nvram.c
 F: hw/sparc64/ultra2.c
+F: tests/qtest/ultra2-test.c
 F: hw/net/sunhme-onboard.c
 F: hw/scsi/fas366.c
 F: include/hw/sparc/sun4u_iommu.h
