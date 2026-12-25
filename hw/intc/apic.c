@@ -1060,6 +1060,14 @@ static void apic_mem_write(void *opaque, hwaddr addr, uint64_t val,
     int index = (addr >> 4) & 0xff;
 
     if (size < 4) {
+        /*
+         * Registers want 32-bit accesses, but P5 and P6 take a narrow
+         * write to EOI too, whatever the value: NCR MP-RAS ends every
+         * interrupt with a byte XCHG there.
+         */
+        if (s && addr == 0xb0) {
+            apic_register_write(s, index, 0);
+        }
         return;
     }
 
