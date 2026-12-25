@@ -142,6 +142,18 @@ static const char *names[] = {
 
 #define LSI_CCNTL1_40BIT (LSI_CCNTL1_EN64TIBMV|LSI_CCNTL1_64TIMOD)
 
+#define LSI_SCRIPT_PAGE_SIZE    4096
+#define LSI_SCRIPT_PAGES        16
+
+typedef struct LSIScriptPage {
+    bool valid;
+    bool regs;          /* the registers of this controller */
+    uint32_t page;
+    uint32_t len;       /* bytes from the start of the page */
+    hwaddr offset;      /* of the page in the registers */
+    const uint8_t *ram; /* or RAM to read from, or NULL: no short cut */
+} LSIScriptPage;
+
 struct LSIState {
     /*< private >*/
     PCIDevice parent_obj;
@@ -277,6 +289,14 @@ struct LSIState {
     uint32_t adder;
 
     uint8_t script_ram[2048 * sizeof(uint32_t)];
+
+    /*
+     * Where the SCRIPTS that run now find their pages: one pass of the
+     * SCRIPTS engine reads the same few again and again, a dword at a time.
+     * Empty while no SCRIPTS run; see lsi_script_page().
+     */
+    LSIScriptPage script_pages[LSI_SCRIPT_PAGES];
+    int script_depth;
 };
 
 #define TYPE_LSI53C810  "lsi53c810"
@@ -485,6 +505,89 @@ static void lsi_reg_writeb(LSIState *s, int offset, uint8_t val);
 static void lsi_execute_script(LSIState *s);
 static void lsi_reselect(LSIState *s, lsi_request *p);
 
+static uint8_t lsi_reg_readb(LSIState *s, int offset);
+static void lsi_reg_writeb(LSIState *s, int offset, uint8_t val);
+
+/*
+ * Look up a PCI memory address for the SCRIPTS. The answer stays good until
+ * the SCRIPTS engine stops: it holds the BQL, so neither the memory map nor
+ * the IOMMU's registers can change. Called within an RCU critical section.
+ */
+static const LSIScriptPage *lsi_script_page(LSIState *s, uint32_t addr)
+{
+    uint32_t page = addr & -LSI_SCRIPT_PAGE_SIZE;
+    LSIScriptPage *p = &s->script_pages[(addr / LSI_SCRIPT_PAGE_SIZE) %
+                                        LSI_SCRIPT_PAGES];
+    MemTxAttrs attrs = MEMTXATTRS_UNSPECIFIED;
+    MemoryRegion *mr;
+    hwaddr xlat, len = LSI_SCRIPT_PAGE_SIZE;
+
+    if (p->valid && p->page == page) {
+        return p;
+    }
+
+    mr = address_space_translate(pci_get_address_space(PCI_DEVICE(s)), page,
+                                 &xlat, &len, false, attrs);
+    *p = (LSIScriptPage) {
+        .valid = true,
+        .page = page,
+        .len = len,
+    };
+    if (mr == &s->mmio_io) {
+        p->regs = true;
+        p->offset = xlat;
+    } else if (memory_access_is_direct(mr, false, attrs)) {
+        p->ram = (const uint8_t *)memory_region_get_ram_ptr(mr) + xlat;
+    }
+    return p;
+}
+
+/* Memory accesses of the SCRIPTS engine: a dword or so each */
+static void lsi_script_read(LSIState *s, uint32_t addr, void *buf,
+                            uint32_t len)
+{
+    uint32_t offset = addr % LSI_SCRIPT_PAGE_SIZE;
+
+    if (s->script_depth && len <= LSI_SCRIPT_PAGE_SIZE - offset) {
+        const LSIScriptPage *p = lsi_script_page(s, addr);
+
+        if (offset + len <= p->len) {
+            if (p->ram) {
+                memcpy(buf, p->ram + offset, len);
+                return;
+            }
+            if (p->regs) {
+                for (uint32_t i = 0; i < len; i++) {
+                    ((uint8_t *)buf)[i] =
+                        lsi_reg_readb(s, (p->offset + offset + i) & 0xff);
+                }
+                return;
+            }
+        }
+    }
+    pci_dma_read(PCI_DEVICE(s), addr, buf, len);
+}
+
+static void lsi_script_write(LSIState *s, uint32_t addr, const void *buf,
+                             uint32_t len)
+{
+    uint32_t offset = addr % LSI_SCRIPT_PAGE_SIZE;
+
+    if (s->script_depth && len <= LSI_SCRIPT_PAGE_SIZE - offset) {
+        const LSIScriptPage *p = lsi_script_page(s, addr);
+
+        if (p->regs && offset + len <= p->len) {
+            hwaddr reg = p->offset + offset;
+
+            for (uint32_t i = 0; i < len; i++) {
+                lsi_reg_writeb(s, (reg + i) & 0xff, ((const uint8_t *)buf)[i]);
+            }
+            return;
+        }
+    }
+    pci_dma_write(PCI_DEVICE(s), addr, buf, len);
+}
+
 static inline void lsi_mem_read(LSIState *s, dma_addr_t addr,
                                void *buf, dma_addr_t len)
 {
@@ -511,7 +614,7 @@ static inline uint32_t read_dword(LSIState *s, uint32_t addr)
 {
     uint32_t buf;
 
-    pci_dma_read(PCI_DEVICE(s), addr, &buf, 4);
+    lsi_script_read(s, addr, &buf, 4);
     return cpu_to_le32(buf);
 }
 
@@ -1474,6 +1577,11 @@ static void lsi_memcpy(LSIState *s, uint32_t dest, uint32_t src, int count)
     QEMU_UNINITIALIZED uint8_t buf[LSI_BUF_SIZE];
 
     trace_lsi_memcpy(dest, src, count);
+    if (count <= 8 && !(s->dmode & (LSI_DMODE_SIOM | LSI_DMODE_DIOM))) {
+        lsi_script_read(s, src, buf, count);
+        lsi_script_write(s, dest, buf, count);
+        return;
+    }
     while (count) {
         n = (count > LSI_BUF_SIZE) ? LSI_BUF_SIZE : count;
         lsi_mem_read(s, src, buf, n);
@@ -1509,6 +1617,26 @@ static void lsi_scripts_timer_start(LSIState *s, uint32_t delay_us)
               qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) + delay_us);
 }
 
+/* How often lsi_execute_script() is on the stack, for all controllers */
+static int lsi_script_reentrancy;
+
+static void lsi_script_enter(LSIState *s)
+{
+    object_ref(s);
+    rcu_read_lock();
+    memset(s->script_pages, 0, sizeof(s->script_pages));
+    s->script_depth++;
+    lsi_script_reentrancy++;
+}
+
+static void lsi_script_leave(LSIState *s)
+{
+    lsi_script_reentrancy--;
+    s->script_depth--;
+    rcu_read_unlock();
+    object_unref(s);
+}
+
 static void lsi_execute_script(LSIState *s)
 {
     PCIDevice *pci_dev = PCI_DEVICE(s);
@@ -1516,7 +1644,6 @@ static void lsi_execute_script(LSIState *s)
     uint32_t addr, addr_high;
     int opcode;
     int insn_processed = 0;
-    static int reentrancy_level;
 
     if (s->waiting == LSI_WAIT_SCRIPTS) {
         timer_del(s->scripts_timer);
@@ -1527,8 +1654,7 @@ static void lsi_execute_script(LSIState *s)
         lsi_bad_selection(s, s->sdid);
     }
 
-    object_ref(s);
-    reentrancy_level++;
+    lsi_script_enter(s);
 
     s->istat1 |= LSI_ISTAT1_SRUN;
 again:
@@ -1543,11 +1669,10 @@ again:
      * being called multiple times in a reentrant way (8 is an arbitrary value
      * which should be enough for all valid use cases).
      */
-    if (++insn_processed > LSI_MAX_INSN || reentrancy_level > 8) {
+    if (++insn_processed > LSI_MAX_INSN || lsi_script_reentrancy > 8) {
         s->waiting = LSI_WAIT_SCRIPTS;
         lsi_scripts_timer_start(s, 500);
-        reentrancy_level--;
-        object_unref(s);
+        lsi_script_leave(s);
         return;
     }
     insn = read_dword(s, s->dsp);
@@ -1583,7 +1708,7 @@ again:
             /* Table indirect addressing.  */
 
             /* 32-bit Table indirect */
-            pci_dma_read(pci_dev, lsi_table_addr(s, addr), buf, 8);
+            lsi_script_read(s, lsi_table_addr(s, addr), buf, 8);
             /* byte count is stored in bits 0:23 only */
             s->dbc = cpu_to_le32(buf[0]) & 0xffffff;
             s->rbc = s->dbc;
@@ -1727,8 +1852,7 @@ again:
                         s->sto_pending = true;
                         s->waiting = LSI_WAIT_SCRIPTS;
                         lsi_scripts_timer_start(s, timeout);
-                        reentrancy_level--;
-                        object_unref(s);
+                        lsi_script_leave(s);
                         return;
                     }
                     lsi_bad_selection(s, id);
@@ -1767,8 +1891,7 @@ again:
                      */
                     s->waiting = LSI_WAIT_SCRIPTS;
                     lsi_scripts_timer_start(s, s->select_latency_us);
-                    reentrancy_level--;
-                    object_unref(s);
+                    lsi_script_leave(s);
                     return;
                 }
                 break;
@@ -2040,7 +2163,7 @@ again:
             n = (insn & 7);
             reg = (insn >> 16) & 0xff;
             if (insn & (1 << 24)) {
-                pci_dma_read(pci_dev, addr, data, n);
+                lsi_script_read(s, addr, data, n);
                 trace_lsi_execute_script_mm_load(reg, n, addr, *(int *)data);
                 for (i = 0; i < n; i++) {
                     lsi_reg_writeb(s, reg + i, data[i]);
@@ -2063,8 +2186,7 @@ again:
     }
     trace_lsi_execute_script_stop();
 
-    reentrancy_level--;
-    object_unref(s);
+    lsi_script_leave(s);
 }
 
 static uint8_t lsi_reg_readb(LSIState *s, int offset)
