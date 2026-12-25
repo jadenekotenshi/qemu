@@ -156,7 +156,12 @@ headerless
   h# 8 encode-int " depth" property
   vm-size encode-int " vmsize" property
 
-  h# 39 encode-int 0 encode-int encode+ " intr" property
+  \ sun4u's SBus has a UPA port, and takes the SBus level; sun4m a vector
+  " upa-portid" get-inherited-property if
+    h# 39 encode-int 0 encode-int encode+ " intr" property
+  else
+    2drop h# 5 encode-int " interrupts" property
+  then
 
   " SUNW" encode-string " manufacturer" property
   " ISO8859-1" encode-string " character-set" property
