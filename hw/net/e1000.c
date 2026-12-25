@@ -634,6 +634,11 @@ flash_eerd_read(E1000State *s, int x)
     if ((s->mac_reg[EERD] & E1000_EEPROM_RW_REG_START) == 0)
         return (s->mac_reg[EERD]);
 
+    /*
+     * The data field (bits 31:16) is read-only: what the guest wrote there
+     * is no part of the address. NCR MP-RAS writes junk to it.
+     */
+    r &= 0xffff;
     if ((index = r >> E1000_EEPROM_RW_ADDR_SHIFT) > EEPROM_CHECKSUM_REG)
         return (E1000_EEPROM_RW_REG_DONE | r);
 
