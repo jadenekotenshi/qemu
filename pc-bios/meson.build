@@ -40,6 +40,7 @@ blobs = [
   'vgabios-ati.bin',
   'openbios-sparc32',
   'openbios-sparc64',
+  'ultra2-obp-3.25.bin',
   'ultra5-obp-3.31.bin',
   'ss20-obp-2.25.bin',
   'openbios-sun4v',

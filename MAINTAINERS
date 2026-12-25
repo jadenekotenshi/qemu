@@ -1960,7 +1960,15 @@ M: Mark Cave-Ayland <mark.cave-ayland@ilande.co.uk>
 S: Maintained
 F: hw/sparc64/sun4u.c
 F: hw/sparc64/sun4u_iommu.c
+F: hw/sparc64/sun4u_sysio.c
+F: hw/sparc64/sun_obp_nvram.c
+F: hw/sparc64/ultra2.c
+F: hw/net/sunhme-onboard.c
+F: hw/scsi/fas366.c
 F: include/hw/sparc/sun4u_iommu.h
+F: include/hw/sparc/sun4u_sysio.h
+F: include/hw/sparc/sun_obp_nvram.h
+F: include/hw/scsi/fas366.h
 F: hw/pci-host/sabre.c
 F: include/hw/pci-host/sabre.h
 F: hw/pci-bridge/simba.c

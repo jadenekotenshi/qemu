@@ -1,0 +1,620 @@
+/*
+ * Sun Ultra 2: the SBus workstation with one or two UltraSPARC-I or II CPUs
+ *
+ * The addresses and interrupts are those of the device trees of two real
+ * ones (git.kernel.org davem/prtconfs.git, ultra2 and ultra2_2).
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+#include "qemu/osdep.h"
+#include "qapi/error.h"
+#include "qemu/datadir.h"
+#include "qemu/error-report.h"
+#include "qemu/log.h"
+#include "qemu/units.h"
+#include "cpu.h"
+#include "exec/tb-flush.h"
+#include "hw/block/fdc.h"
+#include "hw/char/escc.h"
+#include "hw/core/boards.h"
+#include "hw/core/irq.h"
+#include "hw/core/loader.h"
+#include "hw/core/or-irq.h"
+#include "hw/core/qdev-properties.h"
+#include "hw/core/sysbus.h"
+#include "hw/misc/unimp.h"
+#include "hw/nvram/sun_nvram.h"
+#include "hw/rtc/m48t59.h"
+#include "hw/scsi/fas366.h"
+#include "hw/sparc/sparc64.h"
+#include "hw/sparc/sun4u_sysio.h"
+#include "hw/sparc/sun_obp_nvram.h"
+#include "migration/vmstate.h"
+#include "net/net.h"
+#include "system/address-spaces.h"
+#include "system/blockdev.h"
+#include "system/reset.h"
+#include "system/runstate.h"
+#include "system/system.h"
+#include "trace.h"
+
+#define ULTRA2_OBP          "ultra2-obp-3.25.bin"
+#define ULTRA2_PROM_HALF    (512 * KiB)
+
+#define SYSIO_BASE          0x1fe00000000ULL
+#define SBUS_BASE           0x1ff00000000ULL
+#define SBUS_SLOT(n)        (SBUS_BASE + (uint64_t)(n) * 0x10000000ULL)
+
+#define FAS_DMA_BASE        (SBUS_SLOT(0xe) + 0x8800000)
+#define FAS_BASE            (SBUS_SLOT(0xe) + 0x8810000)
+#define HME_BASE            (SBUS_SLOT(0xe) + 0x8c00000)
+
+#define OBP_BASE            (SBUS_SLOT(0xf) + 0x0000000)
+#define KBD_BASE            (SBUS_SLOT(0xf) + 0x1000000)
+#define ZS_BASE             (SBUS_SLOT(0xf) + 0x1100000)
+#define NVRAM_BASE          (SBUS_SLOT(0xf) + 0x1200000)
+#define SC_BASE             (SBUS_SLOT(0xf) + 0x1300000)
+#define PLL_BASE            (SBUS_SLOT(0xf) + 0x1304000)
+#define FD_BASE             (SBUS_SLOT(0xf) + 0x1400000)
+#define AUXIO_BASE          (SBUS_SLOT(0xf) + 0x1900000)
+#define AUXIO2_BASE         (SBUS_SLOT(0xf) + 0x1910000)
+#define LED_BASE            (SBUS_SLOT(0xf) + 0x1a00000)
+#define POST_BASE           (SBUS_SLOT(0xf) + 0x1380000)
+
+#define ESCC_CLOCK          4915200
+#define NVRAM_IDPROM        0x1fd8
+#define MACHTYPE_SUN4U      0x80
+
+/* Four groups of DIMMs, each with 512 MB of the address space */
+#define RAM_GROUP_SIZE      (512 * MiB)
+#define RAM_MAX             (4 * RAM_GROUP_SIZE)
+
+#define CPU_CLOCK           300000000
+
+/*
+ * The board's own registers in SBus slot f: the system controller (sc),
+ * which has an index byte at 0 and a 32-bit data register at 4, the clock
+ * synthesizer (SUNW,pll), auxio and the diagnostic LEDs.
+ */
+#define TYPE_ULTRA2_BOARD "ultra2-board"
+OBJECT_DECLARE_SIMPLE_TYPE(Ultra2Board, ULTRA2_BOARD)
+
+#define AUXIO_FDENS         0x20    /* read only: high density floppy */
+#define AUXIO_FTCNT         0x02    /* terminal count to the floppy */
+#define AUXIO2_CLR_PFAIL    0x02
+#define AUXIO2_POWER_OFF    0x01
+
+#define SC_CONTROL          0x00
+#define SC_ID               0x04
+
+#define SC_CTRL_POR         0x80000000U
+#define SC_CTRL_SOFT_POR    0x40000000U
+#define SC_CTRL_SOFT_XIR_P0 0x20000000U
+#define SC_CTRL_B_POR       0x10000000U
+#define SC_CTRL_B_XIR       0x08000000U
+#define SC_CTRL_WAKEUP      0x04000000U
+#define SC_CTRL_FATAL       0x02000000U
+#define SC_CTRL_REASONS     0xfe000000U
+
+struct Ultra2Board {
+    SysBusDevice parent_obj;
+
+    MemoryRegion sc_mr;
+    MemoryRegion pll_mr;
+    MemoryRegion auxio_mr;
+    MemoryRegion auxio2_mr;
+    MemoryRegion led_mr;
+    qemu_irq fd_tc;
+    uint8_t sc_index;
+    uint32_t sc[64];
+    uint8_t pll[3];
+    uint8_t auxio;
+    uint8_t led;
+    uint32_t reset_reason;  /* what SC_CONTROL says after the next reset */
+};
+
+static uint64_t ultra2_sc_read(void *opaque, hwaddr addr, unsigned size)
+{
+    Ultra2Board *s = opaque;
+    uint32_t val = s->sc[s->sc_index >> 2];
+
+    if (addr < 4) {
+        return addr ? 0 : s->sc_index;
+    }
+    if (addr == 7) {
+        trace_ultra2_sc_read(s->sc_index, val);
+    }
+    return extract32(val, (7 - addr) * 8, 8);
+}
+
+static void ultra2_sc_write(void *opaque, hwaddr addr, uint64_t val,
+                            unsigned size)
+{
+    Ultra2Board *s = opaque;
+    uint32_t *reg = &s->sc[s->sc_index >> 2];
+    uint32_t old = *reg;
+
+    if (addr < 4) {
+        if (!addr) {
+            s->sc_index = val & 0xfc;
+        }
+        return;
+    }
+    if (s->sc_index == SC_ID) {
+        return;
+    }
+    *reg = deposit32(old, (7 - addr) * 8, 8, val);
+    if (addr == 7) {
+        trace_ultra2_sc_write(s->sc_index, *reg);
+    }
+    if (s->sc_index == SC_CONTROL && addr == 4 &&
+        (val << 24) & (SC_CTRL_SOFT_POR | SC_CTRL_SOFT_XIR_P0)) {
+        s->reset_reason = (val << 24) & (SC_CTRL_SOFT_POR |
+                                         SC_CTRL_SOFT_XIR_P0);
+        qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+    }
+}
+
+static const MemoryRegionOps ultra2_sc_ops = {
+    .read = ultra2_sc_read,
+    .write = ultra2_sc_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid.min_access_size = 1,
+    .valid.max_access_size = 8,
+    .impl.min_access_size = 1,
+    .impl.max_access_size = 1,
+};
+
+/* registers that only keep what is written */
+static uint64_t ultra2_byte_read(void *opaque, hwaddr addr, unsigned size)
+{
+    uint8_t *p = opaque;
+
+    return p[addr];
+}
+
+static void ultra2_byte_write(void *opaque, hwaddr addr, uint64_t val,
+                              unsigned size)
+{
+    uint8_t *p = opaque;
+
+    trace_ultra2_byte_write(addr, val);
+    p[addr] = val;
+}
+
+/*
+ * The clock synthesizer: 14 bits go into it serially through byte 2, and a
+ * write to byte 0 loads them and resets the machine on the new clock.
+ * OpenBoot does this when SC_CONTROL says power-on, and waits for the reset.
+ */
+static void ultra2_pll_write(void *opaque, hwaddr addr, uint64_t val,
+                             unsigned size)
+{
+    Ultra2Board *s = opaque;
+
+    trace_ultra2_pll_write(addr, val);
+    s->pll[addr] = val;
+    if (addr == 0) {
+        s->reset_reason = SC_CTRL_B_POR;
+        qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+    }
+}
+
+static uint64_t ultra2_pll_read(void *opaque, hwaddr addr, unsigned size)
+{
+    Ultra2Board *s = opaque;
+
+    return s->pll[addr];
+}
+
+static const MemoryRegionOps ultra2_pll_ops = {
+    .read = ultra2_pll_read,
+    .write = ultra2_pll_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid.min_access_size = 1,
+    .valid.max_access_size = 1,
+};
+
+static const MemoryRegionOps ultra2_byte_ops = {
+    .read = ultra2_byte_read,
+    .write = ultra2_byte_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid.min_access_size = 1,
+    .valid.max_access_size = 8,
+    .impl.min_access_size = 1,
+    .impl.max_access_size = 1,
+};
+
+static uint64_t ultra2_auxio_read(void *opaque, hwaddr addr, unsigned size)
+{
+    Ultra2Board *s = opaque;
+
+    return s->auxio | AUXIO_FDENS;
+}
+
+static void ultra2_auxio_write(void *opaque, hwaddr addr, uint64_t val,
+                               unsigned size)
+{
+    Ultra2Board *s = opaque;
+
+    s->auxio = val & ~AUXIO_FDENS;
+    qemu_set_irq(s->fd_tc, !!(val & AUXIO_FTCNT));
+}
+
+static const MemoryRegionOps ultra2_auxio_ops = {
+    .read = ultra2_auxio_read,
+    .write = ultra2_auxio_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid.min_access_size = 1,
+    .valid.max_access_size = 1,
+};
+
+static uint64_t ultra2_auxio2_read(void *opaque, hwaddr addr, unsigned size)
+{
+    return 0;
+}
+
+static void ultra2_auxio2_write(void *opaque, hwaddr addr, uint64_t val,
+                                unsigned size)
+{
+    if (val & AUXIO2_POWER_OFF) {
+        qemu_system_shutdown_request(SHUTDOWN_CAUSE_GUEST_SHUTDOWN);
+    }
+}
+
+static const MemoryRegionOps ultra2_auxio2_ops = {
+    .read = ultra2_auxio2_read,
+    .write = ultra2_auxio2_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid.min_access_size = 1,
+    .valid.max_access_size = 1,
+};
+
+static void ultra2_board_reset_hold(Object *obj, ResetType type)
+{
+    Ultra2Board *s = ULTRA2_BOARD(obj);
+
+    memset(s->sc, 0, sizeof(s->sc));
+    s->sc_index = 0;
+    s->sc[SC_CONTROL >> 2] = s->reset_reason;
+    s->reset_reason = SC_CTRL_POR;
+    s->auxio = 0;
+    s->led = 0;
+}
+
+static void ultra2_board_init(Object *obj)
+{
+    Ultra2Board *s = ULTRA2_BOARD(obj);
+    SysBusDevice *sbd = SYS_BUS_DEVICE(obj);
+
+    s->reset_reason = SC_CTRL_POR;
+    memory_region_init_io(&s->sc_mr, obj, &ultra2_sc_ops, s, "ultra2.sc", 8);
+    sysbus_init_mmio(sbd, &s->sc_mr);
+    memory_region_init_io(&s->pll_mr, obj, &ultra2_pll_ops, s,
+                          "ultra2.pll", 3);
+    sysbus_init_mmio(sbd, &s->pll_mr);
+    memory_region_init_io(&s->auxio_mr, obj, &ultra2_auxio_ops, s,
+                          "ultra2.auxio", 1);
+    sysbus_init_mmio(sbd, &s->auxio_mr);
+    memory_region_init_io(&s->led_mr, obj, &ultra2_byte_ops, &s->led,
+                          "ultra2.led", 1);
+    sysbus_init_mmio(sbd, &s->led_mr);
+    memory_region_init_io(&s->auxio2_mr, obj, &ultra2_auxio2_ops, s,
+                          "ultra2.auxio2", 1);
+    sysbus_init_mmio(sbd, &s->auxio2_mr);
+    qdev_init_gpio_out_named(DEVICE(obj), &s->fd_tc, "fd-tc", 1);
+}
+
+static const VMStateDescription vmstate_ultra2_board = {
+    .name = "ultra2-board",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT8(sc_index, Ultra2Board),
+        VMSTATE_UINT32_ARRAY(sc, Ultra2Board, 64),
+        VMSTATE_UINT8_ARRAY(pll, Ultra2Board, 3),
+        VMSTATE_UINT8(auxio, Ultra2Board),
+        VMSTATE_UINT8(led, Ultra2Board),
+        VMSTATE_UINT32(reset_reason, Ultra2Board),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static void ultra2_board_class_init(ObjectClass *klass, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(klass);
+    ResettableClass *rc = RESETTABLE_CLASS(klass);
+
+    dc->vmsd = &vmstate_ultra2_board;
+    dc->user_creatable = false;
+    rc->phases.hold = ultra2_board_reset_hold;
+}
+
+static const TypeInfo ultra2_board_info = {
+    .name          = TYPE_ULTRA2_BOARD,
+    .parent        = TYPE_SYS_BUS_DEVICE,
+    .instance_size = sizeof(Ultra2Board),
+    .instance_init = ultra2_board_init,
+    .class_init    = ultra2_board_class_init,
+};
+
+static void ultra2_load_prom(const char *name)
+{
+    g_autofree char *filename = qemu_find_file(QEMU_FILE_TYPE_BIOS, name);
+    g_autofree uint8_t *data = NULL;
+    MemoryRegion *obp = g_new(MemoryRegion, 1);
+    MemoryRegion *post = g_new(MemoryRegion, 1);
+    gsize size;
+
+    memory_region_init_rom(obp, NULL, "ultra2.obp", ULTRA2_PROM_HALF,
+                           &error_fatal);
+    memory_region_init_rom(post, NULL, "ultra2.post", ULTRA2_PROM_HALF,
+                           &error_fatal);
+    memory_region_add_subregion(get_system_memory(), OBP_BASE, obp);
+    memory_region_add_subregion(get_system_memory(), POST_BASE, post);
+
+    if (!filename || !g_file_get_contents(filename, (char **)&data, &size,
+                                          NULL)) {
+        error_report("could not load the boot PROM '%s'", name);
+        exit(1);
+    }
+    if (size != 2 * ULTRA2_PROM_HALF || memcmp(data, "OBMD", 4)) {
+        error_report("'%s' is not a 1 MB Ultra 2 flash image: OpenBoot, "
+                     "then POST", name);
+        exit(1);
+    }
+    rom_add_blob_fixed("ultra2.obp", data, ULTRA2_PROM_HALF, OBP_BASE);
+    rom_add_blob_fixed("ultra2.post", data + ULTRA2_PROM_HALF,
+                       ULTRA2_PROM_HALF, POST_BASE);
+}
+
+static DeviceState *ultra2_zs(hwaddr base, qemu_irq irq, bool serial,
+                              bool disabled)
+{
+    DeviceState *dev = qdev_new(TYPE_ESCC);
+    DeviceState *orgate = qdev_new(TYPE_OR_IRQ);
+    SysBusDevice *s = SYS_BUS_DEVICE(dev);
+
+    qdev_prop_set_uint32(dev, "disabled", disabled);
+    qdev_prop_set_uint32(dev, "frequency", ESCC_CLOCK);
+    qdev_prop_set_uint32(dev, "it_shift", 1);
+    /* OpenBoot looks for a break every 10 ms */
+    qdev_prop_set_uint32(dev, "break-ms", 100);
+    qdev_prop_set_chr(dev, "chrB", serial ? serial_hd(1) : NULL);
+    qdev_prop_set_chr(dev, "chrA", serial ? serial_hd(0) : NULL);
+    qdev_prop_set_uint32(dev, "chnBtype", serial ? escc_serial : escc_mouse);
+    qdev_prop_set_uint32(dev, "chnAtype", serial ? escc_serial : escc_kbd);
+    sysbus_realize_and_unref(s, &error_fatal);
+    sysbus_mmio_map(s, 0, base);
+
+    object_property_set_int(OBJECT(orgate), "num-lines", 2, &error_fatal);
+    qdev_realize_and_unref(orgate, NULL, &error_fatal);
+    sysbus_connect_irq(s, 0, qdev_get_gpio_in(orgate, 0));
+    sysbus_connect_irq(s, 1, qdev_get_gpio_in(orgate, 1));
+    qdev_connect_gpio_out(orgate, 0, irq);
+    return dev;
+}
+
+/*
+ * OpenBoot sizes a DIMM group by writing and reading back patterns. Where
+ * there is none it reads something else, with no error.
+ */
+static uint64_t ultra2_no_memory_read(void *opaque, hwaddr addr,
+                                      unsigned size)
+{
+    return 0;
+}
+
+static void ultra2_no_memory_write(void *opaque, hwaddr addr, uint64_t val,
+                                   unsigned size)
+{
+}
+
+static const MemoryRegionOps ultra2_no_memory_ops = {
+    .read = ultra2_no_memory_read,
+    .write = ultra2_no_memory_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid.min_access_size = 1,
+    .valid.max_access_size = 8,
+};
+
+/*
+ * OpenBoot's variables as it saved them after "setenv diag-switch? false"
+ * on an NVRAM it had set to its defaults. Without them it sets diag-switch?
+ * to true and boots from the network.
+ */
+static const SunOBPNvramChunk ultra2_obp_nvram[] = {
+    { 0x000, 3, (const uint8_t[]) { 0x78, 0x00, 0x40 } },
+    { 0x00b, 1, (const uint8_t[]) { 0x01 } },
+    { 0x2c3, 16, (const uint8_t[]) {
+        0x22, 0x00, 0x00, 0x00, 0x50, 0xff, 0x00, 0x08, 0x64, 0x69, 0x73,
+        0x6b, 0x20, 0x6e, 0x65, 0x74 } },
+    { 0x44e, 4, (const uint8_t[]) { 0x03, 0x6e, 0x65, 0x74 } },
+    { 0x5d3, 6, (const uint8_t[]) {
+        0xff, 0x04, 0x62, 0x6f, 0x6f, 0x74 } },
+    { 0x618, 11, (const uint8_t[]) {
+        0x40, 0x00, 0x08, 0x6b, 0x65, 0x79, 0x62, 0x6f, 0x61, 0x72, 0x64 } },
+    { 0x63c, 7, (const uint8_t[]) {
+        0x06, 0x73, 0x63, 0x72, 0x65, 0x65, 0x6e } },
+    { 0x65f, 13, (const uint8_t[]) {
+        0x0c, 0x39, 0x36, 0x30, 0x30, 0x2c, 0x38, 0x2c, 0x6e, 0x2c, 0x31,
+        0x2c, 0x2d } },
+    { 0x671, 13, (const uint8_t[]) {
+        0x0c, 0x39, 0x36, 0x30, 0x30, 0x2c, 0x38, 0x2c, 0x6e, 0x2c, 0x31,
+        0x2c, 0x2d } },
+    { 0x683, 10, (const uint8_t[]) {
+        0xff, 0x00, 0xff, 0x00, 0x05, 0x65, 0x30, 0x31, 0x32, 0x33 } },
+    { 0x818, 2, (const uint8_t[]) { 0x07, 0xff } },
+};
+
+static void ultra2_cpu_reset(void *opaque)
+{
+    SPARCCPU *cpu = opaque;
+
+    /* every reset of the board is a power-on reset to the CPUs */
+    sparc64_cpu_reset_at(cpu, OBP_BASE + 0x20);
+    /* the PROM clears the RAM: drop the code translated from it */
+    queue_tb_flush(CPU(cpu));
+}
+
+static void ultra2_init(MachineState *machine)
+{
+    MemoryRegion *sysmem = get_system_memory();
+    MemoryRegion *no_memory;
+    SPARCCPU *cpu;
+    DeviceState *iommu, *sysio, *zs_or, *dev;
+    DriveInfo *fd[MAX_FD];
+    NICInfo *nd;
+    MemoryRegion *dma_mr;
+    qemu_irq fd_tc;
+    MACAddr macaddr = { };
+    struct Sun_nvram header;
+    Nvram *nvram;
+    NvramClass *k;
+
+    if (machine->ram_size > RAM_MAX ||
+        machine->ram_size % RAM_GROUP_SIZE) {
+        error_report("the Ultra 2 takes 512, 1024, 1536 or 2048 MB (-m)");
+        exit(1);
+    }
+    memory_region_add_subregion(sysmem, 0, machine->ram);
+    no_memory = g_new(MemoryRegion, 1);
+    memory_region_init_io(no_memory, NULL, &ultra2_no_memory_ops, NULL,
+                          "ultra2.no-memory", RAM_MAX);
+    memory_region_add_subregion_overlap(sysmem, 0, no_memory, -1);
+
+    cpu = sparc64_cpu_create(machine->cpu_type);
+    qemu_register_reset(ultra2_cpu_reset, cpu);
+    cpu->env.tick->frequency = CPU_CLOCK;
+
+    ultra2_load_prom(machine->firmware ?: ULTRA2_OBP);
+
+    iommu = qdev_new(TYPE_SUN4U_IOMMU);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(iommu), &error_fatal);
+
+    sysio = qdev_new(TYPE_SUN4U_SYSIO);
+    object_property_set_link(OBJECT(sysio), "iommu", OBJECT(iommu),
+                             &error_abort);
+    object_property_set_link(OBJECT(sysio), "cpu0", OBJECT(cpu), &error_abort);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(sysio), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(sysio), 0, SYSIO_BASE);
+    qdev_connect_gpio_out_named(DEVICE(cpu), "ivec-taken", 0,
+                        qdev_get_gpio_in_named(sysio, "ivec-taken", 0));
+
+    /* what has no model yet */
+    create_unimplemented_device("ultra2.audio", SBUS_SLOT(0xd) + 0xc000000,
+                                0x200);
+    create_unimplemented_device("ultra2.macio", SBUS_SLOT(0xe) + 0x8800000,
+                                0x4100000);
+    create_unimplemented_device("ultra2.slavio", SBUS_SLOT(0xf), 0x2000000);
+
+    dev = qdev_new(TYPE_ULTRA2_BOARD);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, SC_BASE);
+    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 1, PLL_BASE);
+    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 2, AUXIO_BASE);
+    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 3, LED_BASE);
+    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 4, AUXIO2_BASE);
+
+    for (int i = 0; i < MAX_FD; i++) {
+        fd[i] = drive_get(IF_FLOPPY, 0, i);
+    }
+    sun4m_fdctrl_init(qdev_get_gpio_in(sysio, SYSIO_INO_FLOPPY), FD_BASE, fd,
+                      &fd_tc);
+    qdev_connect_gpio_out_named(dev, "fd-tc", 0, fd_tc);
+
+    dma_mr = MEMORY_REGION(&SUN4U_IOMMU(iommu)->iommu);
+
+    dev = qdev_new(TYPE_SUN_FAS366);
+    object_property_set_link(OBJECT(dev), "dma-mr", OBJECT(dma_mr),
+                             &error_abort);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, FAS_DMA_BASE);
+    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 1, FAS_BASE);
+    sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
+                       qdev_get_gpio_in(sysio, SYSIO_INO_SCSI));
+    scsi_bus_legacy_handle_cmdline(&SUN_FAS366(dev)->esp.bus);
+
+    dev = qdev_new("sun-hme-onboard");
+    nd = qemu_find_nic_info("sun-hme-onboard", true, "hme");
+    if (nd) {
+        qdev_set_nic_properties(dev, nd);
+        macaddr = nd->macaddr;
+    }
+    qemu_macaddr_default_if_unset(&macaddr);
+    object_property_set_link(OBJECT(dev), "dma-mr", OBJECT(dma_mr),
+                             &error_abort);
+    qdev_prop_set_macaddr(dev, "mac", macaddr.a);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, HME_BASE);
+    sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
+                       qdev_get_gpio_in(sysio, SYSIO_INO_ETH));
+
+    dev = qdev_new("sysbus-m48t59");
+    qdev_prop_set_int32(dev, "base-year", 1968);
+    object_property_add_child(OBJECT(machine), "nvram", OBJECT(dev));
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, NVRAM_BASE);
+    nvram = NVRAM(dev);
+    k = NVRAM_GET_CLASS(nvram);
+    Sun_init_header(&header, macaddr.a, MACHTYPE_SUN4U);
+    if (!m48t59_nvram_restored(nvram)) {
+        sun_obp_nvram_init(nvram, ultra2_obp_nvram,
+                           ARRAY_SIZE(ultra2_obp_nvram));
+    }
+    sun_obp_nvram_env(nvram, machine->boot_config.order);
+    for (int i = 0; i < sizeof(header); i++) {
+        (k->write)(nvram, NVRAM_IDPROM + i, ((uint8_t *)&header)[i]);
+    }
+
+    zs_or = qdev_new(TYPE_OR_IRQ);
+    object_property_set_int(OBJECT(zs_or), "num-lines", 2, &error_fatal);
+    qdev_realize_and_unref(zs_or, NULL, &error_fatal);
+    qdev_connect_gpio_out(zs_or, 0, qdev_get_gpio_in(sysio, SYSIO_INO_ZS));
+    ultra2_zs(KBD_BASE, qdev_get_gpio_in(zs_or, 0), false,
+              !machine->enable_graphics);
+    ultra2_zs(ZS_BASE, qdev_get_gpio_in(zs_or, 1), true, false);
+}
+
+/* Solaris' format takes the geometry of an unlabelled disk from this page */
+static GlobalProperty ultra2_props[] = {
+    { "scsi-hd", "quirk_mode_page_format_device", "on" },
+};
+
+static void ultra2_class_init(ObjectClass *oc, const void *data)
+{
+    static const char * const cpu_types[] = {
+        SPARC_CPU_TYPE_NAME("TI-UltraSparc-I"),
+        SPARC_CPU_TYPE_NAME("TI-UltraSparc-II"),
+        NULL
+    };
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    mc->desc = "Sun Ultra 2 (sun4u, SBus)";
+    mc->init = ultra2_init;
+    mc->block_default_type = IF_SCSI;
+    mc->default_boot_order = "c";
+    mc->max_cpus = 1;
+    mc->default_cpu_type = SPARC_CPU_TYPE_NAME("TI-UltraSparc-II");
+    mc->valid_cpu_types = cpu_types;
+    mc->default_ram_size = 512 * MiB;
+    mc->default_ram_id = "ultra2.ram";
+    mc->no_parallel = 1;
+    compat_props_add(mc->compat_props, ultra2_props,
+                     G_N_ELEMENTS(ultra2_props));
+}
+
+static const TypeInfo ultra2_type = {
+    .name = MACHINE_TYPE_NAME("ultra2"),
+    .parent = TYPE_MACHINE,
+    .class_init = ultra2_class_init,
+};
+
+static void ultra2_register_types(void)
+{
+    type_register_static(&ultra2_board_info);
+    type_register_static(&ultra2_type);
+}
+
+type_init(ultra2_register_types)

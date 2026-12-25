@@ -25,6 +25,12 @@
   (356584 bytes), each padded with 0xff to 512 KiB, as in the flash.
   "-bios openbios-sparc64" gives OpenBIOS instead.
 
+- ultra2-obp-3.25.bin is Sun's OpenBoot 3.25 (with POST 3.3.8) for the
+  Ultra 2, the firmware of the ultra2 machine. It comes from Sun's patch
+  104169-08, file flash-update-Ultra2-09: the OpenBoot image at offset
+  0x253b0 (260476 bytes) and the POST image at 0x653d0 (259696 bytes),
+  each padded with 0xff to 512 KiB, as in the flash.
+
 - ss20-obp-2.25.bin is Sun's OpenBoot 2.25 with POST VRV3.45, the boot PROM
   of the SPARCstation 10 and 20 (512 KiB). The SS-20 kits start it with
   "-M SS-20 -bios ss20-obp-2.25.bin"; without -bios the sun4m machines start

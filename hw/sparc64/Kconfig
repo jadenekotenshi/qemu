@@ -1,3 +1,6 @@
+config SUN4U_IOMMU
+    bool
+
 config SUN4U
     bool
     default y
@@ -6,6 +9,7 @@ config SUN4U
     imply SUNHME
     imply TEST_DEVICES
     imply PARALLEL
+    select SUN4U_IOMMU
     select M48T59
     select ATI_RAGE_PRO
     select ISA_BUS
@@ -32,3 +36,17 @@ config SUN4V_LDOM
     default y
     depends on SPARC64
     select SUN4V_VDISK
+
+config ULTRA2
+    bool
+    default y
+    depends on SPARC64
+    select SUN4U_IOMMU
+    select M48T59
+    select ESCC
+    select FDC_SYSBUS
+    select SUN_FAS366
+    select SUNHME_ONBOARD
+    select OR_IRQ
+    select EMPTY_SLOT
+    select UNIMP
