@@ -6,9 +6,9 @@
 \ SPDX-License-Identifier: GPL-2.0-only
 \ build.sh makes pc-bios/QEMU,ffb.bin from it.
 \
-\ The console draws through the 8-bit aperture of the red planes, which the
-\ DAC shows through a colour table. The properties are those of a real card,
-\ a 501-4788 in an Ultra 60.
+\ The console is in 24-bit colour, as the drivers of NetBSD, OpenBSD and Linux
+\ expect to find it, and draws with the font, rectangle and scroll operations
+\ of the FBC. The properties are those of a real card, a 501-4788 in an Ultra 60.
 \
 
 fcode-version3
@@ -16,7 +16,6 @@ fcode-version3
 h# 400000 constant ffb-off-dac
 h# 600000 constant ffb-off-fbc
 h# 1000000 constant ffb-off-8r
-h# 800 constant ffb-stride
 
 -1 value ffb-dac
 -1 value ffb-fbc
@@ -65,9 +64,9 @@ external
 headerless
 
 : init-dac ( -- )
-  \ window 0: 8 bits of the red planes of buffer A, through colour table 0
-  h# 1100 h# 3200 dac!
-  h# 1100 h# 3240 dac!
+  \ window 0: the 24 bits of buffer A, not through a colour table
+  h# 4000 h# 3200 dac!
+  h# 4000 h# 3240 dac!
   h# 3f h# 3153 dac!
   \ one window ID for each pixel in the X planes, no overlay, not blanked
   h# 1001 dac@ h# f00 and h# 1001 dac!
@@ -77,20 +76,140 @@ headerless
   h# 23 h# 6000 dac!
 ;
 
-: init-fbc ( -- )
-  \ every plane of A and B to 0, the X planes with them
-  h# 60087aaa h# 254 fbc!
+h# ffffff constant white
+h# 0 constant black
+h# b44164 constant sun-blue
+
+\ What an operation needs, as a driver may have left it otherwise
+: fbc-setup ( fbc -- )
+  h# 254 fbc!
   h# 869aff h# 200 fbc!
   h# 838383 h# 258 fbc!
   h# ffffffff h# 290 fbc!
-  h# ff h# 294 fbc!
-  h# 0 h# 208 fbc!
-  h# 8 h# 300 fbc!
-  h# 0 h# 60 fbc! h# 0 h# 64 fbc!
-  h# 800 h# 70 fbc! h# 800 h# 74 fbc!
-  \ then buffer A alone, without the X planes
-  h# 2000706a h# 254 fbc!
 ;
+
+: fbc-start ( w h x y -- )
+  h# 60 fbc! h# 64 fbc! h# 70 fbc! h# 74 fbc!
+;
+
+: fill ( w h x y colour -- )
+  h# 208 fbc! h# 8 h# 300 fbc! fbc-start
+;
+
+: init-fbc ( -- )
+  \ every plane of A and B to 0, the X planes with them
+  h# 60087aaa fbc-setup
+  h# ff h# 294 fbc!
+  h# 800 h# 800 h# 0 h# 0 black fill
+;
+
+\ Buffer A alone, without the X planes
+: text-setup ( -- ) h# 2000706a fbc-setup ;
+
+: >x ( column -- x ) char-width * window-left + ;
+: >y ( line -- y ) char-height * window-top + ;
+
+: paper ( -- colour ) inverse-screen? if black else white then ;
+
+\ Lines or columns of the text window to the background
+: clear-lines ( n line -- )
+  >r #columns char-width * swap char-height * window-left r> >y paper fill
+;
+
+: clear-columns ( n column -- )
+  >r char-width * char-height r> >x line# >y paper fill
+;
+
+: at-xy ( x y -- ) h# 10 lshift or h# 314 fbc! ;
+
+: ffb-draw-character ( char -- )
+  text-setup
+  inverse? if white black else black white then
+  h# 20c fbc! h# 208 fbc!
+  char-width h# 318 fbc!
+  h# 10000 h# 31c fbc!
+  column# >x line# >y at-xy
+  >font char-height h# 0 do     ( addr )
+    dup c@ h# 18 lshift
+    fontbytes h# 1 > if over h# 1 + c@ h# 10 lshift or then
+    h# 320 fbc!
+    fontbytes +
+  loop drop
+;
+
+\ The logo is 1 bit per pixel, in lines of whole bytes
+: ffb-draw-logo ( line# addr width height -- )
+  text-setup
+  white h# 20c fbc! sun-blue h# 208 fbc!
+  h# 8 h# 318 fbc!
+  h# 8 h# 31c fbc!
+  h# 0 do                       ( line# addr width )
+    rot dup >y i + window-left swap at-xy
+    rot rot                     ( line# addr width )
+    dup h# 0 do                 ( line# addr width )
+      over c@ h# 18 lshift h# 320 fbc!
+      swap h# 1 + swap
+    h# 8 +loop
+  loop
+  drop drop drop
+;
+
+\ A copy: from line or column to the other, in the order that is safe
+: scroll-lines ( n from to -- )
+  h# b h# 300 fbc!
+  >y h# 68 fbc! window-left h# 6c fbc!
+  >r #columns char-width * swap char-height * window-left r> >y fbc-start
+;
+
+: scroll-columns ( n from to -- )
+  h# b h# 300 fbc!
+  >x h# 6c fbc! line# >y h# 68 fbc!
+  >r char-width * char-height r> >x line# >y fbc-start
+;
+
+: ffb-delete-lines ( n -- )
+  text-setup
+  #lines line# - min >r
+  #lines line# - r@ - dup if dup line# r@ + line# scroll-lines then drop
+  r@ #lines r> - clear-lines
+;
+
+: ffb-insert-lines ( n -- )
+  text-setup
+  #lines line# - min >r
+  #lines line# - r@ - dup if dup line# line# r@ + scroll-lines then drop
+  r> line# clear-lines
+;
+
+: ffb-delete-characters ( n -- )
+  text-setup
+  #columns column# - min >r
+  #columns column# - r@ - dup if dup column# r@ + column# scroll-columns then drop
+  r@ #columns r> - clear-columns
+;
+
+: ffb-insert-characters ( n -- )
+  text-setup
+  #columns column# - min >r
+  #columns column# - r@ - dup if dup column# column# r@ + scroll-columns then drop
+  r> column# clear-columns
+;
+
+: ffb-erase-screen ( -- )
+  text-setup ffb-w ffb-h h# 0 h# 0 paper fill
+;
+
+: invert ( w h x y -- )
+  text-setup h# 8a8a8a h# 258 fbc! h# 8 h# 300 fbc! fbc-start
+;
+
+: ffb-toggle-cursor ( -- )
+  char-width char-height column# >x line# >y invert
+;
+
+: ffb-invert-screen ( -- ) ffb-w ffb-h h# 0 h# 0 invert ;
+
+: ffb-blink-screen ( -- ) ffb-invert-screen ffb-invert-screen ;
 
 : map-regs ( -- )
   ffb-off-dac h# 2000 do-map-in to ffb-dac
@@ -108,19 +227,23 @@ headerless
     init-dac
     init-fbc
 
-    \ the palette of Sun's "Writing FCode Programs"
-    h# ff h# ff h# ff h# 0  color!    \ Background white
-    h# 0  h# 0  h# 0  h# ff color!    \ Foreground black
-    h# 64 h# 41 h# b4 h# 1  color!    \ SUN-blue logo
-
     fb-addr to frame-buffer-adr
     default-font set-font
     frame-buffer-adr encode-int " address" property
 
-    \ fb8 has the width for the length of a line: this puts the text in the
-    \ part of it that shows
-    ffb-stride ffb-h ffb-w char-width / over char-height / fb8-install
+    \ for the sizes of the text; what draws is replaced
+    ffb-w ffb-h ffb-w char-width / ffb-h char-height / fb8-install
     ffb-w #columns char-width * - 2 / to window-left
+    ['] ffb-draw-character to draw-character
+    ['] ffb-draw-logo to draw-logo
+    ['] ffb-delete-lines to delete-lines
+    ['] ffb-insert-lines to insert-lines
+    ['] ffb-delete-characters to delete-characters
+    ['] ffb-insert-characters to insert-characters
+    ['] ffb-erase-screen to erase-screen
+    ['] ffb-toggle-cursor to toggle-cursor
+    ['] ffb-invert-screen to invert-screen
+    ['] ffb-blink-screen to blink-screen
   then
 ;
 
