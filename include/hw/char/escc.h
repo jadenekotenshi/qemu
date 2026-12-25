@@ -41,6 +41,8 @@ typedef struct {
 typedef struct ESCCChannelState {
     qemu_irq irq;
     uint32_t rxint, txint, rxint_under_svc, txint_under_svc;
+    bool txint_seen;            /* the guest read RR3 or the vector with it */
+    bool txint_unseen;          /* and another character has gone out since */
     struct ESCCChannelState *otherchn;
     uint32_t reg;
     uint8_t wregs[ESCC_SERIAL_REGS], rregs[ESCC_SERIAL_REGS];

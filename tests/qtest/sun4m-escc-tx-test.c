@@ -9,7 +9,8 @@
  * then. A channel reset empties the buffer and drops the interrupt to come.
  * Every byte the guest writes reaches the backend at once, also one written
  * while the buffer is still full. The default (0) empties the buffer and
- * interrupts at once, as before.
+ * interrupts at once, as before. A reset of the Tx interrupt then leaves the
+ * one of a character written after the guest last read RR3.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -164,6 +165,39 @@ static void test_unpaced(void)
     qtest_quit(qts);
 }
 
+/*
+ * FreeBSD with two CPUs: one reads RR3 for the last character's interrupt, the
+ * other writes the next character, then the first resets the interrupt.
+ */
+static void test_reset_after_write(void)
+{
+    QTestState *qts = start("");
+
+    qtest_writeb(qts, TTYA_DATA, 'a');
+    g_assert_cmphex(rreg(qts, 3), ==, RR3_TXINTA);
+    qtest_writeb(qts, TTYA_DATA, 'b');
+    qtest_writeb(qts, TTYA_CTRL, WR0_RES_TXINT);
+    g_assert_true(irq(qts));
+
+    /* this one it has read */
+    g_assert_cmphex(rreg(qts, 3), ==, RR3_TXINTA);
+    qtest_writeb(qts, TTYA_CTRL, WR0_RES_TXINT);
+    g_assert_false(irq(qts));
+    g_assert_cmphex(rreg(qts, 3), ==, 0);
+
+    /* so it has when it waited for the buffer to empty, or never read RR3 */
+    qtest_writeb(qts, TTYA_DATA, 'c');
+    g_assert_cmphex(rreg(qts, 3), ==, RR3_TXINTA);
+    qtest_writeb(qts, TTYA_DATA, 'd');
+    g_assert_true(rreg(qts, 0) & RR0_TXEMPTY);
+    qtest_writeb(qts, TTYA_CTRL, WR0_RES_TXINT);
+    g_assert_false(irq(qts));
+    qtest_writeb(qts, TTYA_DATA, 'e');
+    qtest_writeb(qts, TTYA_CTRL, WR0_RES_TXINT);
+    g_assert_false(irq(qts));
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -172,6 +206,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sun4m/escc-tx/write-while-busy", test_write_while_busy);
     qtest_add_func("/sun4m/escc-tx/reset-while-busy", test_reset_while_busy);
     qtest_add_func("/sun4m/escc-tx/unpaced", test_unpaced);
+    qtest_add_func("/sun4m/escc-tx/reset-after-write", test_reset_after_write);
 
     return g_test_run();
 }

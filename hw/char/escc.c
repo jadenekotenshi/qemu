@@ -490,6 +490,7 @@ static void escc_reset_chn(ESCCChannelState *s)
     s->rx = s->tx = 0;
     s->rxint = s->txint = 0;
     s->rxint_under_svc = s->txint_under_svc = 0;
+    s->txint_seen = s->txint_unseen = false;
     s->e0_mode = s->led_mode = 0;
     bitmap_zero(s->sunkbd_down, ESCC_SUNKBD_KEYS);
     memset(s->sunkbd_count, 0, sizeof(s->sunkbd_count));
@@ -709,6 +710,31 @@ static int64_t escc_char_time_ns(ESCCChannelState *s)
 }
 
 /* The character has left the Tx buffer: it is empty, and asks for the next */
+/* The guest reads which interrupts are pending */
+static void escc_txint_read(ESCCChannelState *s)
+{
+    if (escc_tx_ip(s)) {
+        s->txint_seen = true;
+        s->txint_unseen = false;
+    }
+}
+
+/*
+ * Reset Tx Int Pending is for the interrupt the guest has read. With two
+ * CPUs one can write a character between the other's read and its reset. On
+ * the wire that takes a millisecond; here it is gone at once, and the reset
+ * would drop its interrupt, which FreeBSD then waits for forever.
+ */
+static void escc_reset_txint(ESCCChannelState *s)
+{
+    bool keep = s->txint_seen && s->txint_unseen;
+
+    s->txint_seen = s->txint_unseen = false;
+    if (!keep) {
+        clr_txint(s);
+    }
+}
+
 static void escc_tx_done(ESCCChannelState *s)
 {
     s->rregs[R_STATUS] |= STATUS_TXEMPTY;
@@ -749,7 +775,7 @@ static void escc_mem_write(void *opaque, hwaddr addr,
                 escc_reset_ext(s);
                 break;
             case CMD_CLR_TXINT:
-                clr_txint(s);
+                escc_reset_txint(s);
                 break;
             case CMD_CLR_IUS:
                 if (s->rxint_under_svc) {
@@ -865,6 +891,7 @@ static void escc_mem_write(void *opaque, hwaddr addr,
          * the Tx buffer becomes empty below.
          */
         s->txint = 0;
+        s->txint_unseen = s->txint_seen;
         escc_update_irq(s);
         s->tx = val;
         if (s->wregs[W_TXCTRL2] & TXCTRL2_TXEN) { /* tx enabled */
@@ -924,6 +951,12 @@ static uint64_t escc_mem_read(void *opaque, hwaddr addr,
         if (s->reg == R_IVEC || s->reg == R_INTR) {
             /* The guest may have changed which interrupts are enabled */
             escc_update_intr_regs(s);
+            escc_txint_read(s);
+            escc_txint_read(s->otherchn);
+        } else if (s->reg == R_STATUS &&
+                   (s->rregs[R_STATUS] & STATUS_TXEMPTY)) {
+            /* it has seen that the last character is out */
+            s->txint_unseen = false;
         }
         trace_escc_mem_readb_ctrl(CHN_C(s), s->reg, s->rregs[s->reg]);
         ret = s->rregs[s->reg];
