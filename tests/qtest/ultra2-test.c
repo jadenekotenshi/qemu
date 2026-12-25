@@ -34,6 +34,13 @@
 #define SC_DATA         SBUS(0xf, 0x1300004)
 #define PLL             SBUS(0xf, 0x1304000)
 
+#define FFB             0x1fc00000000ULL
+#define FFB_FBC(r)      (FFB + 0x600000 + (r))
+#define FFB_DFB24(x, y) (FFB + 0x2000000 + (y) * 8192 + (x) * 4)
+
+#define CG6_FBC(r)      SBUS(2, 0x700000 + (r))
+#define CG6_RAM(x, y)   SBUS(2, 0x800000 + (y) * 1152 + (x))
+
 #define SC_CTRL_POR     0x80000000U
 #define SC_CTRL_B_POR   0x10000000U
 
@@ -273,6 +280,141 @@ static void test_fas366_dma_error(void)
     qtest_quit(qts);
 }
 
+static void ffb_fbc(QTestState *qts, unsigned reg, uint32_t val)
+{
+    qtest_writel(qts, FFB_FBC(reg), val);
+}
+
+static uint32_t ffb_red(QTestState *qts, unsigned x, unsigned y)
+{
+    return qtest_readl(qts, FFB_DFB24(x, y)) & 0xff;
+}
+
+/* Fill as Solaris' X server does: X1 and Y1 are the first ones outside */
+static void ffb_fill(QTestState *qts, unsigned x, unsigned y, unsigned x1,
+                     unsigned y1, uint32_t colour)
+{
+    ffb_fbc(qts, 0x208, colour);
+    ffb_fbc(qts, 0x300, 9);
+    ffb_fbc(qts, 0x060, 2);
+    ffb_fbc(qts, 0x068, y);
+    ffb_fbc(qts, 0x06c, x);
+    ffb_fbc(qts, 0x070, y1 - (y & ~3));
+    ffb_fbc(qts, 0x064, x1 - (x & ~7));
+}
+
+static void test_creator(void)
+{
+    QTestState *qts = qtest_init("-M ultra2,creator=on");
+
+    /* the planes of buffer A, one colour, no clip */
+    ffb_fbc(qts, 0x200, 0x0080180f);
+    ffb_fbc(qts, 0x254, 0x201c7057);
+    ffb_fbc(qts, 0x258, 0x00000083);
+    ffb_fbc(qts, 0x290, 0xffffffff);
+
+    ffb_fill(qts, 0, 0, 64, 64, 1);
+    ffb_fill(qts, 13, 7, 21, 9, 2);
+    g_assert_cmphex(ffb_red(qts, 13, 7), ==, 2);
+    g_assert_cmphex(ffb_red(qts, 20, 8), ==, 2);
+    g_assert_cmphex(ffb_red(qts, 12, 7), ==, 1);
+    g_assert_cmphex(ffb_red(qts, 21, 8), ==, 1);
+    g_assert_cmphex(ffb_red(qts, 20, 9), ==, 1);
+
+    /* a clip rectangle, and another one added to it */
+    ffb_fbc(qts, 0x220, 0x00100010);
+    ffb_fbc(qts, 0x224, 0x00130013);
+    ffb_fbc(qts, 0x2a0, 0x00200020);
+    ffb_fbc(qts, 0x2a4, 0x00230023);
+    for (unsigned r = 0x2a8; r < 0x2c0; r += 8) {
+        ffb_fbc(qts, r, 0x00010001);
+        ffb_fbc(qts, r + 4, 0);
+    }
+    ffb_fbc(qts, 0x200, 0x000c2000);
+    ffb_fill(qts, 0, 0, 64, 64, 3);
+    g_assert_cmphex(ffb_red(qts, 0x10, 0x13), ==, 3);
+    g_assert_cmphex(ffb_red(qts, 0x23, 0x20), ==, 3);
+    g_assert_cmphex(ffb_red(qts, 0x14, 0x13), ==, 1);
+    g_assert_cmphex(ffb_red(qts, 0x1f, 0x20), ==, 1);
+    ffb_fbc(qts, 0x200, 0x00041000);
+
+    /* the diamond of a CDE toggle: the last vertex has registers of its own */
+    ffb_fbc(qts, 0x208, 4);
+    ffb_fbc(qts, 0x300, 7);
+    ffb_fbc(qts, 0x060, 40);
+    ffb_fbc(qts, 0x064, 47);
+    ffb_fbc(qts, 0x070, 47);
+    ffb_fbc(qts, 0x074, 54);
+    ffb_fbc(qts, 0x060, 54);
+    ffb_fbc(qts, 0x064, 47);
+    ffb_fbc(qts, 0x050, 47);
+    ffb_fbc(qts, 0x054, 40);
+    g_assert_cmphex(ffb_red(qts, 47, 41), ==, 4);
+    g_assert_cmphex(ffb_red(qts, 40, 47), ==, 4);
+    g_assert_cmphex(ffb_red(qts, 53, 47), ==, 4);
+    g_assert_cmphex(ffb_red(qts, 54, 47), ==, 1);
+    g_assert_cmphex(ffb_red(qts, 47, 54), ==, 1);
+    g_assert_cmphex(ffb_red(qts, 41, 41), ==, 1);
+
+    qtest_quit(qts);
+}
+
+static void cg6_fbc(QTestState *qts, unsigned reg, uint32_t val)
+{
+    qtest_writel(qts, CG6_FBC(reg), val);
+}
+
+/* A shape is drawn by a read, once for every clip rectangle */
+static void test_cg6(void)
+{
+    QTestState *qts = qtest_init("-M ultra2 -vga cg6");
+
+    cg6_fbc(qts, 0x004, 0x00220000);
+    cg6_fbc(qts, 0x100, 5);
+    cg6_fbc(qts, 0x108, 0xea80ff00);
+    cg6_fbc(qts, 0x10c, ~0);
+    cg6_fbc(qts, 0x110, ~0);
+
+    cg6_fbc(qts, 0x904, 10);
+    cg6_fbc(qts, 0x900, 10);
+    cg6_fbc(qts, 0x904, 20);
+    cg6_fbc(qts, 0x900, 20);
+    for (int y = 10; y < 20; y += 6) {
+        cg6_fbc(qts, 0x0e0, 0);
+        cg6_fbc(qts, 0x0e4, y);
+        cg6_fbc(qts, 0x0f0, 1151);
+        cg6_fbc(qts, 0x0f4, y + 1);
+        g_assert_cmphex(qtest_readb(qts, CG6_RAM(12, y)), ==, 0);
+        qtest_readl(qts, CG6_FBC(0x014));
+        g_assert_cmphex(qtest_readb(qts, CG6_RAM(12, y)), ==, 5);
+        g_assert_cmphex(qtest_readb(qts, CG6_RAM(12, y + 2)), ==, 0);
+    }
+
+    /* loaded, but never drawn */
+    cg6_fbc(qts, 0x0e4, 0);
+    cg6_fbc(qts, 0x0f4, 899);
+    cg6_fbc(qts, 0x844, 30);
+    cg6_fbc(qts, 0x840, 10);
+    cg6_fbc(qts, 0x844, 30);
+    cg6_fbc(qts, 0x840, 20);
+    cg6_fbc(qts, 0x100, 6);
+    g_assert_cmphex(qtest_readb(qts, CG6_RAM(15, 30)), ==, 0);
+
+    /* a point and an X are a span */
+    cg6_fbc(qts, 0x108, 0xe980ff00);
+    cg6_fbc(qts, 0x804, 40);
+    cg6_fbc(qts, 0x800, 10);
+    cg6_fbc(qts, 0x900, 13);
+    qtest_readl(qts, CG6_FBC(0x014));
+    g_assert_cmphex(qtest_readb(qts, CG6_RAM(10, 40)), ==, 6);
+    g_assert_cmphex(qtest_readb(qts, CG6_RAM(13, 40)), ==, 6);
+    g_assert_cmphex(qtest_readb(qts, CG6_RAM(14, 40)), ==, 0);
+    g_assert_cmphex(qtest_readb(qts, CG6_RAM(10, 39)), ==, 0);
+    g_assert_cmphex(qtest_readb(qts, CG6_RAM(15, 30)), ==, 0);
+
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -285,6 +427,8 @@ int main(int argc, char **argv)
     qtest_add_func("/ultra2/sysio/timer", test_timer);
     qtest_add_func("/ultra2/fas366/inquiry", test_fas366_inquiry);
     qtest_add_func("/ultra2/fas366/dma-error", test_fas366_dma_error);
+    qtest_add_func("/ultra2/creator", test_creator);
+    qtest_add_func("/ultra2/cg6", test_cg6);
 
     return g_test_run();
 }
