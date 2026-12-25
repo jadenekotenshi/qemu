@@ -137,6 +137,8 @@ struct Ultra2Board {
     uint8_t auxio;
     uint8_t led;
     uint8_t led_cpus;           /* those that wrote LED_FREE this time */
+    uint8_t led_runs;           /* what CPU 1 has to run on for CPU 0 to go on */
+    bool led_asked;
     uint32_t reset_reason;  /* what SC_CONTROL says after the next reset */
 };
 
@@ -206,6 +208,7 @@ static const MemoryRegionOps ultra2_sc_ops = {
  */
 #define LED_FREE        0xff
 #define LED_DONE        0x80
+#define LED_RUNS        4
 
 static void ultra2_led_wait(Ultra2Board *s, int us)
 {
@@ -217,6 +220,41 @@ static void ultra2_led_wait(Ultra2Board *s, int us)
            !qatomic_read(&current_cpu->exit_request)) {
         bql_unlock();
         g_usleep(20);
+        bql_lock();
+    }
+}
+
+static void ultra2_led_ran(CPUState *cs, run_on_cpu_data data)
+{
+    Ultra2Board *s = data.host_ptr;
+
+    BQL_LOCK_GUARD();
+    s->led_asked = false;
+    if (s->led_runs) {
+        s->led_runs--;
+    }
+}
+
+/*
+ * After the last write here OpenBoot's CPU 1 sets a flag in memory, and CPU 0
+ * looks at it once, some instructions later. If the host kept CPU 1 waiting
+ * just then, both wait for each other forever. So CPU 0 does not see what CPU 1
+ * wrote until CPU 1's thread has been seen running a few times since.
+ */
+static void ultra2_led_hold(Ultra2Board *s)
+{
+    int64_t end = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+
+    /* all in one read: CPU 0 does not read often before it gives up */
+    while (s->led_runs && g_get_monotonic_time() < end &&
+           !qatomic_read(&current_cpu->exit_request)) {
+        if (!s->led_asked) {
+            s->led_asked = true;
+            async_run_on_cpu(qemu_get_cpu(1), ultra2_led_ran,
+                             RUN_ON_CPU_HOST_PTR(s));
+        }
+        bql_unlock();
+        g_usleep(1000);
         bql_lock();
     }
 }
@@ -234,6 +272,11 @@ static uint64_t ultra2_led_read(void *opaque, hwaddr addr, unsigned size)
         ultra2_led_wait(s, 1000);
     }
     val = cpu && s->led == LED_FREE ? 0 : s->led;
+    if (cpu == 0 && s->led_runs) {
+        ultra2_led_hold(s);
+        /* it can only have stopped early: then CPU 0 has to read again */
+        val = s->led_runs ? val & ~LED_DONE : val;
+    }
     trace_ultra2_led_read(cpu, val);
     return val;
 }
@@ -254,6 +297,7 @@ static void ultra2_led_write(void *opaque, hwaddr addr, uint64_t val,
         s->led_cpus = cpu;
     }
     s->led = val;
+    s->led_runs = cpu == 2 ? LED_RUNS : 0;
 }
 
 static const MemoryRegionOps ultra2_led_ops = {
@@ -353,6 +397,7 @@ static void ultra2_board_reset_hold(Object *obj, ResetType type)
     s->auxio = 0;
     s->led = 0;
     s->led_cpus = 0;
+    s->led_runs = 0;
 }
 
 static void ultra2_board_init(Object *obj)
