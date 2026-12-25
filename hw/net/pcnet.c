@@ -1549,7 +1549,8 @@ static void pcnet_csr_writew(PCNetState *s, uint32_t rap, uint32_t new_value)
         break;
     case 76: /* RCVRL */
     case 78: /* XMTRL */
-        val = (val > 0) ? val : 512;
+        /* the register holds the two's complement of the ring length */
+        val = (val > 0) ? -val : 512;
         break;
     case 112:
         if (CSR_STOP(s) || CSR_SPND(s)) {
@@ -1596,6 +1597,10 @@ static uint32_t pcnet_csr_readw(PCNetState *s, uint32_t rap)
         return pcnet_csr_readw(s,2);
     case 58:
         return pcnet_bcr_readw(s,BCR_SWS);
+    case 76: /* RCVRL */
+    case 78: /* XMTRL */
+        val = (uint16_t)-s->csr[rap];
+        break;
     case 88:
         val = s->csr[89];
         val <<= 16;
