@@ -1338,6 +1338,22 @@ static void sunmouse_handle_event(DeviceState *dev, QemuConsole *src,
  * get_queue() sends what waited, and what did not fit in one packet, once
  * the guest has read everything.
  */
+/*
+ * As much of a movement as goes in one byte. NetBSD takes 0x80 to 0x8f and
+ * 0xc0 to 0xcf for the first byte of a packet wherever they come, and is
+ * then out of step: send less instead, and the rest with the next packet.
+ */
+static int sunmouse_delta(int d)
+{
+    if (d <= -112) {
+        return -112;
+    }
+    if (d <= -49 && d >= -64) {
+        return -48;
+    }
+    return MIN(127, d);
+}
+
 static void sunmouse_send(ESCCChannelState *s)
 {
     int ch;
@@ -1364,11 +1380,11 @@ static void sunmouse_send(ESCCChannelState *s)
     ch ^= s->sunmouse_buttons;
     put_queue(s, ch);
 
-    ch = MAX(-127, MIN(127, s->sunmouse_dx));
+    ch = sunmouse_delta(s->sunmouse_dx);
     put_queue(s, ch & 0xff);
     s->sunmouse_dx -= ch;
 
-    ch = MAX(-127, MIN(127, s->sunmouse_dy));
+    ch = sunmouse_delta(s->sunmouse_dy);
     put_queue(s, ch & 0xff);
     s->sunmouse_dy -= ch;
 

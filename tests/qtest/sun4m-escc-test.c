@@ -237,6 +237,35 @@ static void test_mouse_packets(void)
     qtest_quit(qts);
 }
 
+/*
+ * NetBSD takes 0x80 to 0x8f and 0xc0 to 0xcf for the start of a packet also
+ * where a movement is due. None of that size may be sent, and none of the
+ * motion may be lost.
+ */
+static void test_mouse_start_bytes(void)
+{
+    QTestState *qts = start();
+    int dx, sum;
+
+    for (dx = -130; dx <= 130; dx++) {
+        move(qts, dx);
+        for (sum = 0; rreg(qts, MS_CTRL, 0) & 1;) {
+            uint8_t x;
+
+            g_assert_cmphex(qtest_readb(qts, MS_DATA), ==, MS_START);
+            x = qtest_readb(qts, MS_DATA);
+            g_assert_cmphex(x & 0xb0, !=, 0x80);
+            sum += (int8_t)x;
+            g_assert_cmphex(qtest_readb(qts, MS_DATA), ==, 0);
+            g_assert_cmphex(qtest_readb(qts, MS_DATA), ==, 0);
+            g_assert_cmphex(qtest_readb(qts, MS_DATA), ==, 0);
+        }
+        g_assert_cmpint(sum, ==, dx);
+    }
+
+    qtest_quit(qts);
+}
+
 static void test_channel_reset(void)
 {
     QTestState *qts = start();
@@ -261,6 +290,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sun4m/escc/kbd-and-mouse", test_kbd_and_mouse);
     qtest_add_func("/sun4m/escc/keys", test_keys);
     qtest_add_func("/sun4m/escc/mouse-packets", test_mouse_packets);
+    qtest_add_func("/sun4m/escc/mouse-start-bytes", test_mouse_start_bytes);
     qtest_add_func("/sun4m/escc/channel-reset", test_channel_reset);
 
     return g_test_run();
