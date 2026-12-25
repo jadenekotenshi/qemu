@@ -93,6 +93,9 @@
 
 /* How long the controller takes to pick up a byte the host wrote */
 #define KBD_IBF_NS             (50 * SCALE_US)
+
+/* The longest that mouse-irq-hold keeps back the IRQ of a reply */
+#define KBD_HOLD_US            20000
 /* Self test successful */
 #define KBD_STAT_SELFTEST      0x04
 /* Last write was a command write (0=data) */
@@ -164,7 +167,7 @@ static void kbd_update_irq_lines(KBDState *s)
 
     if (s->status & KBD_STAT_OBF) {
         if (s->status & KBD_STAT_MOUSE_OBF) {
-            if (s->mode & KBD_MODE_MOUSE_INT) {
+            if ((s->mode & KBD_MODE_MOUSE_INT) && !s->aux_held) {
                 irq_mouse_level = 1;
             }
         } else {
@@ -176,6 +179,34 @@ static void kbd_update_irq_lines(KBDState *s)
     }
     qemu_set_irq(s->irqs[I8042_KBD_IRQ], irq_kbd_level);
     qemu_set_irq(s->irqs[I8042_MOUSE_IRQ], irq_mouse_level);
+}
+
+/*
+ * A controller fills the output buffer first and raises IRQ12 a little later.
+ * A guest that polls for the mouse's reply with the interrupt enabled sees the
+ * byte before its interrupt handler takes it. With both at the same moment the
+ * handler can win, and the poll waits forever (NeXTSTEP 3.1). So keep back the
+ * IRQ of the first reply byte until the status port has shown the byte, but
+ * not for longer than KBD_HOLD_US.
+ */
+static void kbd_hold_aux_irq(KBDState *s)
+{
+    if (s->mouse_irq_hold && !(s->status & KBD_STAT_MOUSE_OBF)) {
+        s->aux_held = true;
+        timer_mod(s->hold_timer,
+                  qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) + KBD_HOLD_US);
+    }
+}
+
+static void kbd_release_aux_irq(void *opaque)
+{
+    KBDState *s = opaque;
+
+    if (s->aux_held) {
+        s->aux_held = false;
+        timer_del(s->hold_timer);
+        kbd_update_irq_lines(s);
+    }
 }
 
 static void kbd_deassert_irq(KBDState *s)
@@ -320,6 +351,9 @@ static uint64_t kbd_read_status(void *opaque, hwaddr addr,
         val |= KBD_STAT_IBF;
     }
     trace_pckbd_kbd_read_status(val);
+    if (val & KBD_STAT_MOUSE_OBF) {
+        kbd_release_aux_irq(s);
+    }
     return val;
 }
 
@@ -481,7 +515,12 @@ static uint64_t kbd_read_data(void *opaque, hwaddr addr,
     KBDState *s = opaque;
 
     if (s->status & KBD_STAT_OBF) {
+        bool aux = s->status & KBD_STAT_MOUSE_OBF;
+
         kbd_deassert_irq(s);
+        if (aux) {
+            kbd_release_aux_irq(s);
+        }
         if (s->obsrc & KBD_OBSRC_KBD) {
             if (s->throttle_timer) {
                 timer_mod(s->throttle_timer,
@@ -561,6 +600,7 @@ static void kbd_write_data(void *opaque, hwaddr addr,
         outport_write(s, val);
         break;
     case KBD_CCMD_WRITE_MOUSE:
+        kbd_hold_aux_irq(s);
         ps2_write_mouse(&s->ps2mouse, val);
         /* sending data to the mouse reenables PS/2 communication */
         s->mode &= ~KBD_MODE_DISABLE_MOUSE;
@@ -581,12 +621,16 @@ static void kbd_reset(void *opaque)
     s->outport = KBD_OUT_RESET | KBD_OUT_A20 | KBD_OUT_ONES;
     s->pending = 0;
     s->ibf_seen = true;
+    s->aux_held = false;
     kbd_deassert_irq(s);
     if (s->throttle_timer) {
         timer_del(s->throttle_timer);
     }
     if (s->reply_timer) {
         timer_del(s->reply_timer);
+    }
+    if (s->hold_timer) {
+        timer_del(s->hold_timer);
     }
 }
 
@@ -628,7 +672,8 @@ static int kbd_extended_state_pre_save(void *opaque)
 
     s->migration_flags = 0;
     if ((s->throttle_timer && timer_pending(s->throttle_timer)) ||
-        (s->reply_timer && timer_pending(s->reply_timer))) {
+        (s->reply_timer && timer_pending(s->reply_timer)) ||
+        s->aux_held) {
         s->migration_flags |= KBD_MIGR_TIMER_PENDING;
     }
 
@@ -692,6 +737,10 @@ static int kbd_pre_load(void *opaque)
 
     s->outport_present = false;
     s->extended_state_loaded = false;
+    s->aux_held = false;
+    if (s->hold_timer) {
+        timer_del(s->hold_timer);
+    }
     return 0;
 }
 
@@ -1019,6 +1068,10 @@ static void i8042_realizefn(DeviceState *dev, Error **errp)
         s->reply_timer = timer_new_us(QEMU_CLOCK_VIRTUAL,
                                       kbd_reply_timeout, s);
     }
+    if (s->mouse_irq_hold) {
+        s->hold_timer = timer_new_us(QEMU_CLOCK_VIRTUAL,
+                                     kbd_release_aux_irq, s);
+    }
 }
 
 static void i8042_build_aml(AcpiDevAmlIf *adev, Aml *scope)
@@ -1064,6 +1117,7 @@ static const Property i8042_properties[] = {
     DEFINE_PROP_UINT8("reset-mode", ISAKBDState, kbd.reset_mode,
                       KBD_MODE_KBD_INT | KBD_MODE_MOUSE_INT),
     DEFINE_PROP_BOOL("mouse-throttle", ISAKBDState, mouse_throttle, false),
+    DEFINE_PROP_BOOL("mouse-irq-hold", ISAKBDState, kbd.mouse_irq_hold, false),
     DEFINE_PROP_UINT8("kbd-irq", ISAKBDState, kbd_irq, 1),
     DEFINE_PROP_UINT8("mouse-irq", ISAKBDState, mouse_irq, 12),
 };

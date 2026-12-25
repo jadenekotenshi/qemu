@@ -39,6 +39,9 @@ typedef struct KBDState {
     int64_t ibf_until;
     /* the keyboard's reply to a byte the host wrote waits this long (us) */
     uint32_t reply_us;
+    /* the mouse's IRQ for a reply waits until the guest has seen the byte */
+    bool mouse_irq_hold;
+    bool aux_held;
     /* Bitmask of devices with data available.  */
     uint8_t pending;
     uint8_t obdata;
@@ -48,6 +51,7 @@ typedef struct KBDState {
     PS2MouseState ps2mouse;
     QEMUTimer *throttle_timer;
     QEMUTimer *reply_timer;
+    QEMUTimer *hold_timer;
     bool mouse_throttle;       /* also pace the aux (mouse) bytes */
 
     qemu_irq irqs[2];
