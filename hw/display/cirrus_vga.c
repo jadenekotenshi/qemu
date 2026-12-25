@@ -1152,6 +1152,13 @@ static void cirrus_get_params(VGACommonState *s1,
     }
     params->line_offset = line_offset;
 
+    /*
+     * CR1B bit 1: planar and mode 13h addresses do not wrap at 64 KB per
+     * plane. 1024x768 in 16 colours needs this.
+     */
+    s->vga.plane_addr_mask = s->vga.cr[0x1b] & 0x02 ? s->cirrus_addr_mask
+                                                    : 256 * KiB - 1;
+
     params->start_addr = (s->vga.cr[0x0c] << 8)
         | s->vga.cr[0x0d]
         | ((s->vga.cr[0x1b] & 0x01) << 16)
@@ -2084,6 +2091,28 @@ static void cirrus_mem_writeb_mode4and5_16bpp(CirrusVGAState * s,
  *
  ***************************************/
 
+/*
+ * The offset registers GR9 and GRA also apply in the standard VGA modes, to
+ * the 64 KB window at 0xa0000: 1024x768 in 16 colours needs 96 KB per plane.
+ * Set *offset to what the VGA core has to add to this address. Returns false
+ * past the end of the video memory.
+ */
+static bool cirrus_vga_bank(CirrusVGAState *s, hwaddr addr, int32_t *offset)
+{
+    unsigned bank_index = (addr >> 15) & 1;
+
+    *offset = 0;
+    if (((s->vga.gr[0x06] >> 2) & 3) != 1 || addr >= 0x10000) {
+        return true;
+    }
+    if ((addr & 0x7fff) >= s->cirrus_bank_limit[bank_index]) {
+        return false;
+    }
+    *offset = (int32_t)s->cirrus_bank_base[bank_index] -
+              (int32_t)(bank_index << 15);
+    return true;
+}
+
 static uint64_t cirrus_vga_mem_read(void *opaque,
                                     hwaddr addr,
                                     uint32_t size)
@@ -2092,9 +2121,16 @@ static uint64_t cirrus_vga_mem_read(void *opaque,
     unsigned bank_index;
     unsigned bank_offset;
     uint32_t val;
+    int32_t vga_bank;
 
     if ((s->vga.sr[0x07] & 0x01) == 0) {
-        return vga_mem_readb(&s->vga, addr);
+        if (!cirrus_vga_bank(s, addr, &vga_bank)) {
+            return 0xff;
+        }
+        s->vga.bank_offset = vga_bank;
+        val = vga_mem_readb(&s->vga, addr);
+        s->vga.bank_offset = 0;
+        return val;
     }
 
     if (addr < 0x10000) {
@@ -2136,9 +2172,14 @@ static void cirrus_vga_mem_write(void *opaque,
     unsigned bank_index;
     unsigned bank_offset;
     unsigned mode;
+    int32_t vga_bank;
 
     if ((s->vga.sr[0x07] & 0x01) == 0) {
-        vga_mem_writeb(&s->vga, addr, mem_value);
+        if (cirrus_vga_bank(s, addr, &vga_bank)) {
+            s->vga.bank_offset = vga_bank;
+            vga_mem_writeb(&s->vga, addr, mem_value);
+            s->vga.bank_offset = 0;
+        }
         return;
     }
 
