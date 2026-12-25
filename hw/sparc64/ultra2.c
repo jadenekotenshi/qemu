@@ -119,6 +119,7 @@ struct Ultra2Machine {
     MachineState parent_obj;
 
     bool creator;
+    bool idle_halt;
 };
 
 struct Ultra2Board {
@@ -595,6 +596,12 @@ static void ultra2_init(MachineState *machine)
     for (int i = 0; i < machine->smp.cpus; i++) {
         cpu[i] = sparc64_cpu_create(machine->cpu_type);
         qemu_register_reset(ultra2_cpu_reset, cpu[i]);
+        /*
+         * target/sparc/sparc64_idle.c: with two CPUs one could halt just
+         * as the other finds it work
+         */
+        cpu[i]->env.idle_halt = machine->smp.cpus == 1 &&
+                                ULTRA2_MACHINE(machine)->idle_halt;
         cpu[i]->env.tick->frequency = CPU_CLOCK;
         ultra2_upa_port(sysmem, i);
     }
@@ -738,6 +745,21 @@ static GlobalProperty ultra2_props[] = {
     { "scsi-hd", "quirk_mode_page_format_device", "on" },
 };
 
+static bool ultra2_get_idle_halt(Object *obj, Error **errp)
+{
+    return ULTRA2_MACHINE(obj)->idle_halt;
+}
+
+static void ultra2_set_idle_halt(Object *obj, bool value, Error **errp)
+{
+    ULTRA2_MACHINE(obj)->idle_halt = value;
+}
+
+static void ultra2_machine_instance_init(Object *obj)
+{
+    ULTRA2_MACHINE(obj)->idle_halt = true;
+}
+
 static bool ultra2_get_creator(Object *obj, Error **errp)
 {
     return ULTRA2_MACHINE(obj)->creator;
@@ -769,6 +791,11 @@ static void ultra2_class_init(ObjectClass *oc, const void *data)
     mc->no_parallel = 1;
     mc->default_display = "cg6";
     machine_add_audiodev_property(mc);
+    object_class_property_add_bool(oc, "idle-halt", ultra2_get_idle_halt,
+                                   ultra2_set_idle_halt);
+    object_class_property_set_description(oc, "idle-halt",
+        "With one CPU, halt it while a known guest kernel (NetBSD, OpenBSD, "
+        "Solaris, illumos, Linux 3.2 and later) is idle (default: on)");
     object_class_property_add_bool(oc, "creator", ultra2_get_creator,
                                    ultra2_set_creator);
     object_class_property_set_description(oc, "creator",
@@ -781,6 +808,7 @@ static const TypeInfo ultra2_type = {
     .name = TYPE_ULTRA2_MACHINE,
     .parent = TYPE_MACHINE,
     .instance_size = sizeof(Ultra2Machine),
+    .instance_init = ultra2_machine_instance_init,
     .class_init = ultra2_class_init,
 };
 
