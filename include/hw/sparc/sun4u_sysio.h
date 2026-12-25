@@ -43,6 +43,7 @@ typedef struct SysioTimer {
     QEMUTimer *timer;
     uint32_t limit;     /* with its flags, as written */
     int64_t epoch;      /* the virtual time the count was 0 */
+    int64_t due;        /* when the interrupt is */
 } SysioTimer;
 
 struct SysioState {

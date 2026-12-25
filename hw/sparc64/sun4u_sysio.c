@@ -191,6 +191,15 @@ static uint32_t sysio_timer_count(SysioTimer *t)
     return us % sysio_timer_period(t);
 }
 
+/*
+ * OpenBoot has the CPU's clock from %tick over a wait of 64 ms, and Solaris
+ * takes it from there. The main loop wakes up one or two ms late, some
+ * percent of that. So wake up early from a long wait, and pass through the
+ * main loop without sleeping for the last few ms.
+ */
+#define TIMER_LONG_WAIT_NS  (15 * SCALE_MS)
+#define TIMER_EARLY_NS      (4 * SCALE_MS)
+
 static void sysio_timer_arm(SysioTimer *t)
 {
     uint32_t limit = t->limit & TIMER_COUNT_MASK;
@@ -206,7 +215,12 @@ static void sysio_timer_arm(SysioTimer *t)
     if (next <= us) {
         next += period;
     }
-    timer_mod(t->timer, t->epoch + next * 1000);
+    t->due = t->epoch + next * 1000;
+    if (t->due - qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) > TIMER_LONG_WAIT_NS) {
+        timer_mod(t->timer, t->due - TIMER_EARLY_NS);
+    } else {
+        timer_mod(t->timer, t->due);
+    }
 }
 
 static void sysio_timer_cb(void *opaque)
@@ -214,6 +228,12 @@ static void sysio_timer_cb(void *opaque)
     SysioTimer *t = opaque;
     SysioState *s = t->sysio;
 
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    if (now < t->due) {
+        timer_mod(t->timer, now);
+        return;
+    }
     s->latched |= 1ULL << (SYSIO_INO_TIMER0 + (t - s->timer));
     sysio_timer_arm(t);
     sysio_update_irqs(s);
