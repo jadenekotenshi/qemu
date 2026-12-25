@@ -458,6 +458,8 @@ static DeviceState *ultra2_zs(hwaddr base, qemu_irq irq, bool serial,
     qdev_prop_set_uint32(dev, "break-ms", 100);
     /* NetBSD enables the interrupt at the SYSIO before it has a handler */
     qdev_prop_set_bit(dev, "master-ie", true);
+    /* OpenBSD turns the Tx interrupt off with one pending */
+    qdev_prop_set_bit(dev, "txint-follows-ie", true);
     qdev_prop_set_chr(dev, "chrB", serial ? serial_hd(1) : NULL);
     qdev_prop_set_chr(dev, "chrA", serial ? serial_hd(0) : NULL);
     qdev_prop_set_uint32(dev, "chnBtype", serial ? escc_serial : escc_mouse);
