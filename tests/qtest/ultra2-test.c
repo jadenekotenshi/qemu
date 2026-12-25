@@ -121,6 +121,19 @@ static void test_reset_reason(void)
 }
 
 /* OpenBoot's variables: the defaults, and what -prom-env sets */
+/* RR1 of ttya: OpenBoot waits for "all sent" when a guest restarts */
+static void test_zs_all_sent(void)
+{
+    QTestState *qts = start("");
+
+    qtest_writeb(qts, ZS_CTRL_A, 1);
+    g_assert_cmphex(qtest_readb(qts, ZS_CTRL_A), ==, 0x07);
+    qtest_system_reset(qts);
+    qtest_writeb(qts, ZS_CTRL_A, 1);
+    g_assert_cmphex(qtest_readb(qts, ZS_CTRL_A), ==, 0x07);
+    qtest_quit(qts);
+}
+
 static void test_nvram(void)
 {
     QTestState *qts = start("-prom-env auto-boot?=false "
@@ -591,6 +604,7 @@ int main(int argc, char **argv)
     qtest_add_func("/ultra2/fas366/inquiry", test_fas366_inquiry);
     qtest_add_func("/ultra2/fas366/fifo", test_fas366_fifo);
     qtest_add_func("/ultra2/fas366/dma-error", test_fas366_dma_error);
+    qtest_add_func("/ultra2/zs-all-sent", test_zs_all_sent);
     qtest_add_func("/ultra2/zs-master-ie", test_zs_master_ie);
     qtest_add_func("/ultra2/two-cpus", test_two_cpus);
     if (qtest_has_accel("tcg")) {

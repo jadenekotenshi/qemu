@@ -584,6 +584,13 @@ static void escc_reset(DeviceState *d)
          */
         cs->rregs[R_STATUS] |= STATUS_TXEMPTY;
 
+        /*
+         * RR1 is 0x07 after a reset: nothing is left to send. The OpenBoot of
+         * the Ultra 2 waits for "all sent" when a guest restarts the machine,
+         * before it sets the port up.
+         */
+        cs->rregs[R_SPEC] |= SPEC_ALLSENT | SPEC_BITS8;
+
         cs->brk = cs->brk_wait = cs->ext_ip = false;
         timer_del(cs->brk_timer);
 
