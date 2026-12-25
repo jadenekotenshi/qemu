@@ -729,6 +729,11 @@ struct CPUArchState {
     /* ... and the ones to send to another CPU, with the dispatch status */
     uint64_t ivec_out[3];
     uint64_t ivec_out_status;
+    int64_t ivec_out_since;     /* when the CPU started to wait to send it */
+    /* ... and the ones from other CPUs that wait for ivec_data */
+#define SPARC64_IVEC_QUEUE 16
+    uint64_t ivec_queue[SPARC64_IVEC_QUEUE * 3];
+    uint32_t ivec_queued;
 #if !defined(CONFIG_USER_ONLY)
     /* Halt in the idle loop of a sun4u guest, see sparc64_idle.c */
     bool idle_halt;

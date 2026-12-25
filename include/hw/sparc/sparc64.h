@@ -20,6 +20,9 @@ void sparc64_cpu_stop_timers(SPARCCPU *cpu);
 int64_t sparc64_cpu_tick_irq_due(void *opaque);
 
 void sparc64_cpu_set_ivec_irq(void *opaque, int irq, int level);
+bool sparc64_cpu_queue_ivec(SPARCCPU *cpu, uint64_t data0, uint64_t data1,
+                            uint64_t data2);
+void sparc64_cpu_next_ivec(SPARCCPU *cpu);
 bool sparc64_cpu_send_ivec(SPARCCPU *cpu, uint64_t data0, uint64_t data1,
                            uint64_t data2);
 

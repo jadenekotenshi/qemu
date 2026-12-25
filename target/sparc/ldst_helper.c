@@ -28,6 +28,7 @@
 #endif
 #include "cpu.h"
 #include "tcg/tcg.h"
+#include "accel/tcg/cpu-loop.h"
 #include "exec/helper-proto.h"
 #include "exec/cputlb.h"
 #include "exec/page-protection.h"
@@ -2272,6 +2273,9 @@ void HELPER(st_asi)(CPUSPARCState *env, target_ulong addr, target_ulong val,
             bool taken = (env->ivec_status & 0x20) && !(val & 0x20);
 
             env->ivec_status = val & 0x20;
+            if (taken) {
+                sparc64_cpu_next_ivec(env_archcpu(env));
+            }
             if (taken && env->ivec_taken) {
                 qemu_irq_pulse(env->ivec_taken);
             }
@@ -2294,28 +2298,48 @@ void HELPER(st_asi)(CPUSPARCState *env, target_ulong addr, target_ulong val,
             {
                 CPUState *to = qemu_get_cpu(extract64(addr, 14, 5));
                 CPUState *cs = env_cpu(env);
-                int64_t end = g_get_monotonic_time() + 1000;
+                uint64_t *data = env->ivec_out;
+                int64_t now = g_get_monotonic_time();
                 bool sent = false;
-                BQL_LOCK_GUARD();
 
+                if (!env->ivec_out_since) {
+                    env->ivec_out_since = now;
+                }
+                bql_lock();
                 /*
-                 * It is never busy; NACK is for the guest to try again.
-                 * OpenBSD gives up after 10000 of them, which takes less
-                 * time than the host may keep the other CPU's thread
-                 * waiting. So give that a moment, unless something wants
-                 * this CPU to stop.
+                 * Give the other CPU a moment to take the vector it holds,
+                 * so that the guest does not get far ahead of the vectors
+                 * it sent. Then the vector waits in the other CPU's queue.
+                 * With that full, wait on. If something wants this CPU to
+                 * stop meanwhile, do so, and run this instruction again.
+                 *
+                 * It is never busy. NACK, for the guest to try again, is
+                 * only for a CPU that isn't there or that has taken nothing
+                 * for a second, such as one that waits for this one here.
                  */
-                while (to &&
-                       !(sent = sparc64_cpu_send_ivec(SPARC_CPU(to),
-                                                      env->ivec_out[0],
-                                                      env->ivec_out[1],
-                                                      env->ivec_out[2])) &&
-                       to != cs && g_get_monotonic_time() < end &&
-                       !qatomic_read(&cs->exit_request)) {
+                while (to && !(sent = sparc64_cpu_send_ivec(SPARC_CPU(to),
+                                                            data[0], data[1],
+                                                            data[2]))) {
+                    int64_t waited = now - env->ivec_out_since;
+                    bool stop = qatomic_read(&cs->exit_request);
+
+                    if (to == cs || stop || waited >= 1000) {
+                        sent = sparc64_cpu_queue_ivec(SPARC_CPU(to), data[0],
+                                                      data[1], data[2]);
+                    }
+                    if (sent || to == cs || waited >= G_USEC_PER_SEC) {
+                        break;
+                    }
                     bql_unlock();
+                    if (stop) {
+                        cpu_loop_exit_restore(cs, GETPC());
+                    }
                     g_usleep(10);
+                    now = g_get_monotonic_time();
                     bql_lock();
                 }
+                bql_unlock();
+                env->ivec_out_since = 0;
                 env->ivec_out_status = sent ? 0 : 2;
             }
             break;

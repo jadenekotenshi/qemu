@@ -2,13 +2,16 @@
  * QTest: the Sun Ultra 2 machine's own devices
  *
  * Nothing runs on the CPU: the test drives the registers of the SYSIO
- * bridge, the system controller and the FAS366 itself.
+ * bridge, the system controller and the FAS366 itself. Only the test of
+ * the interrupt vectors runs a small PROM of its own.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
 #include "qemu/osdep.h"
 #include "libqtest.h"
+#include "qemu/bswap.h"
+#include "qemu/units.h"
 
 #define SYSIO           0x1fe00000000ULL
 #define IOMMU_CTRL      (SYSIO + 0x2400)
@@ -328,6 +331,105 @@ static void test_zs_master_ie(void)
 }
 
 /* OpenBoot looks for the CPUs at their UPA ports, and chooses with the LED */
+/*
+ * A CPU keeps the vectors sent to it while it still holds one: a sender
+ * must not get a NACK just because the other CPU is slow, as OpenBSD can
+ * miss it. The PROM sends the CPU's own port more vectors than it can hold,
+ * without taking any, and then takes them all.
+ */
+#define IVEC_HELD       17              /* the receive register and the queue */
+#define IVEC_SENT       (IVEC_HELD + 1)
+#define IVEC_RAM        0x800
+#define IVEC_DONE       0x7f8
+#define PROM_SIZE       (1 * MiB)
+
+#define G(n)            (n)
+#define O(n)            (8 + (n))
+#define OP3(op3, rd, rs1)       ((3U << 30) | ((rd) << 25) | ((op3) << 19) | \
+                                 ((rs1) << 14))
+#define LDXA(rs1, asi, rd)      (OP3(0x1b, rd, rs1) | ((asi) << 5))
+#define STXA(rd, rs1, asi)      (OP3(0x1e, rd, rs1) | ((asi) << 5))
+#define STX(rd, rs1, imm)       (OP3(0x0e, rd, rs1) | (1 << 13) | (imm))
+#define ADD(rs1, imm, rd)       ((2U << 30) | ((rd) << 25) | ((rs1) << 14) | \
+                                 (1 << 13) | (imm))
+#define CMP(rs1, imm)           (ADD(rs1, imm, 0) | (0x14 << 19))
+#define BICC(cond, disp)        (((cond) << 25) | (2 << 22) | \
+                                 ((disp) & 0x3fffff))
+#define NOP                     0x01000000
+
+static void test_ivec_queue(void)
+{
+    static const uint32_t code[] = {
+        ADD(G(0), 0x40, G(1)),
+        ADD(G(0), 0x50, G(2)),
+        ADD(G(0), 0x60, G(3)),
+        ADD(G(0), 0x70, G(4)),
+        ADD(G(0), IVEC_RAM, O(1)),
+        ADD(G(0), 1, O(2)),
+        /* send: the number of the vector as its data, note the status */
+        STXA(O(2), G(1), 0x77),
+        STXA(O(2), G(2), 0x77),
+        STXA(O(2), G(3), 0x77),
+        STXA(G(0), G(4), 0x77),
+        LDXA(G(0), 0x48, O(3)),
+        STX(O(3), O(1), 0),
+        ADD(O(1), 8, O(1)),
+        ADD(O(2), 1, O(2)),
+        CMP(O(2), IVEC_SENT + 1),
+        BICC(9, -9),
+        NOP,
+        /* take: note the receive status and the last data word */
+        ADD(G(0), 1, O(2)),
+        LDXA(G(0), 0x49, O(3)),
+        STX(O(3), O(1), 0),
+        LDXA(G(3), 0x7f, O(3)),
+        STX(O(3), O(1), 8),
+        STXA(G(0), G(0), 0x49),
+        ADD(O(1), 16, O(1)),
+        ADD(O(2), 1, O(2)),
+        CMP(O(2), IVEC_SENT + 1),
+        BICC(9, -8),
+        NOP,
+        STX(O(2), G(0), IVEC_DONE),
+        BICC(8, 0),
+        NOP,
+    };
+    g_autofree uint8_t *prom = g_malloc0(PROM_SIZE);
+    g_autofree char *path = NULL;
+    uint64_t addr = IVEC_RAM;
+    QTestState *qts;
+    int fd;
+
+    memcpy(prom, "OBMD", 4);
+    for (int i = 0; i < ARRAY_SIZE(code); i++) {
+        stl_be_p(prom + 0x20 + i * 4, code[i]);
+    }
+    fd = g_file_open_tmp("ultra2-prom-XXXXXX", &path, NULL);
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(write(fd, prom, PROM_SIZE), ==, PROM_SIZE);
+    close(fd);
+
+    qts = qtest_initf("-M ultra2 -accel tcg -nographic -serial null -bios %s",
+                      path);
+    for (int i = 0; i < 1000 && !qtest_readq(qts, IVEC_DONE); i++) {
+        g_usleep(10000);
+    }
+    g_assert_cmphex(qtest_readq(qts, IVEC_DONE), ==, IVEC_SENT + 1);
+
+    for (int i = 1; i <= IVEC_SENT; i++, addr += 8) {
+        /* NACK only for the one that does not fit */
+        g_assert_cmphex(qtest_readq(qts, addr), ==, i > IVEC_HELD ? 2 : 0);
+    }
+    for (int i = 1; i <= IVEC_SENT; i++, addr += 16) {
+        g_assert_cmphex(qtest_readq(qts, addr), ==, i > IVEC_HELD ? 0 : 0x20);
+        if (i <= IVEC_HELD) {
+            g_assert_cmphex(qtest_readq(qts, addr + 8), ==, i);
+        }
+    }
+    qtest_quit(qts);
+    unlink(path);
+}
+
 static void test_two_cpus(void)
 {
     QTestState *qts = qtest_init("-M ultra2 -nographic -serial null -smp 2");
@@ -491,6 +593,9 @@ int main(int argc, char **argv)
     qtest_add_func("/ultra2/fas366/dma-error", test_fas366_dma_error);
     qtest_add_func("/ultra2/zs-master-ie", test_zs_master_ie);
     qtest_add_func("/ultra2/two-cpus", test_two_cpus);
+    if (qtest_has_accel("tcg")) {
+        qtest_add_func("/ultra2/ivec-queue", test_ivec_queue);
+    }
     qtest_add_func("/ultra2/creator", test_creator);
     qtest_add_func("/ultra2/cg6", test_cg6);
 

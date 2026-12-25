@@ -105,6 +105,10 @@ On an Apple M-series Mac:
   the first 26 or so stopped in OpenBoot: CPU 0 looked for CPU 1's mark before
   CPU 1 had made it. The LED register now holds CPU 0 back; with CPU 1 slowed
   down on purpose 5 of 5 starts stopped without that and none of 7 with it.
+- Interrupt vectors between two CPUs, which carry the TLB flushes: a CPU that is
+  slow to take one keeps up to 16 more, and then the sender waits. It used to be
+  told NACK, which OpenBSD can miss, so a flush was lost and CPU 1 used a kernel
+  stack after it was freed: a panic in about 1 of 13 starts on a busy host.
 - OpenBSD 8.0: installs from its CD and boots from disk; disk, network, two CPUs
   (`bsd.mp`), the Creator's console.
 - NetBSD 11.1: installs from its CD and boots from disk; disk, network, two CPUs
@@ -118,12 +122,6 @@ On an Apple M-series Mac:
 
 ## Not there, or not tested
 
-- OpenBSD with two CPUs panicked once in 13 starts, on a busy host, late in
-  `/etc/rc`: `kernel text_access_fault: pc=0` on CPU 1, then `smashed stack` in
-  the debugger. A stack slot read back as 0. The cause is not known; it did not
-  come back in long runs of short processes, nor with the CPU threads paused for
-  5 ms at random. Interrupt vectors were not seen to arrive empty or half
-  written. With one CPU it was not seen (2 starts).
 - X and playing sound on NetBSD, OpenBSD and Linux: not tried.
 - Creator: 2D only. No 3D pipeline (OpenGL), no vertical retrace interrupt.
 - Sound: recording is not tested.

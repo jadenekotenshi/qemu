@@ -108,6 +108,49 @@ bool sparc64_cpu_send_ivec(SPARCCPU *cpu, uint64_t data0, uint64_t data1,
     return true;
 }
 
+/*
+ * The same from another CPU, but behind the vector the CPU still holds.
+ *
+ * A CPU takes a vector within nanoseconds, so a sender hardly ever sees a
+ * NACK. Here the host may keep the CPU's thread waiting for milliseconds,
+ * and a guest that isn't used to a NACK can miss it: OpenBSD enables
+ * interrupts before it looks at the dispatch status, and an interrupt
+ * handler that sends a vector itself overwrites that. The vector it lost
+ * was a TLB flush, and the other CPU went on with a kernel stack that had
+ * been freed. False if the queue is full.
+ */
+bool sparc64_cpu_queue_ivec(SPARCCPU *cpu, uint64_t data0, uint64_t data1,
+                            uint64_t data2)
+{
+    CPUSPARCState *env = &cpu->env;
+    uint64_t *data = &env->ivec_queue[env->ivec_queued * 3];
+
+    if (sparc64_cpu_send_ivec(cpu, data0, data1, data2)) {
+        return true;
+    }
+    if (env->ivec_queued == SPARC64_IVEC_QUEUE) {
+        return false;
+    }
+    data[0] = data0;
+    data[1] = data1;
+    data[2] = data2;
+    env->ivec_queued++;
+    return true;
+}
+
+/* The guest has taken the vector in the receive register: give it the next */
+void sparc64_cpu_next_ivec(SPARCCPU *cpu)
+{
+    CPUSPARCState *env = &cpu->env;
+    uint64_t *data = env->ivec_queue;
+
+    if (env->ivec_queued &&
+        sparc64_cpu_send_ivec(cpu, data[0], data[1], data[2])) {
+        env->ivec_queued--;
+        memmove(data, data + 3, env->ivec_queued * 3 * sizeof(*data));
+    }
+}
+
 typedef struct ResetData {
     SPARCCPU *cpu;
     uint64_t prom_addr;
@@ -198,6 +241,7 @@ void sparc64_cpu_reset_at(SPARCCPU *cpu, uint64_t pc)
     env->softint = 0;
     env->ivec_status = 0;
     memset(env->ivec_data, 0, sizeof(env->ivec_data));
+    env->ivec_queued = 0;
 
     env->pc = pc;
     env->npc = pc + 4;
