@@ -1,5 +1,5 @@
 sparc64_ss = ss.source_set()
-sparc64_ss.add(files('sparc64.c'))
+sparc64_ss.add(files('sparc64.c', 'sun_obp_nvram.c'))
 sparc64_ss.add(when: 'CONFIG_NIAGARA', if_true: files('niagara.c'))
 sparc64_ss.add(when: 'CONFIG_SUN4V_LDOM', if_true: files('sun4v_ldom.c', 'sun4v_ldom_md.c',
                                                                  'sun4v_md.c', 'sun4v_hv.c',

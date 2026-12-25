@@ -53,6 +53,7 @@
 #include "system/system.h"
 #include "hw/core/boards.h"
 #include "hw/nvram/sun_nvram.h"
+#include "hw/sparc/sun_obp_nvram.h"
 #include "hw/nvram/chrp_nvram.h"
 #include "hw/sparc/sparc64.h"
 #include "hw/nvram/fw_cfg.h"
@@ -961,21 +962,12 @@ static uint64_t translate_prom_address(void *opaque, uint64_t addr)
 }
 
 /*
- * Sun's own OpenBoot for the Ultra 5/10 comes as the image of its 1 MB
- * flash: OBP in the first half, POST in the second, each with an "OBMD"
- * header at its start. OpenBIOS is an ELF file.
- */
-/*
  * OpenBoot's variables as it saved them after "setenv diag-switch? false"
  * on an NVRAM it had set to its defaults: auto-boot? true, boot-device
  * "disk net". Without them (no NVRAM file, or a new empty one) it sets
  * diag-switch? to true and boots from the network.
  */
-static const struct {
-    uint16_t offset;
-    uint8_t len;
-    const uint8_t *data;
-} sun4u_obp_nvram[] = {
+static const SunOBPNvramChunk sun4u_obp_nvram[] = {
     { 0x000, 3, (const uint8_t[]) { 0xe4, 0x00, 0x40 } },
     { 0x00b, 1, (const uint8_t[]) { 0x01 } },
     { 0x2c3, 16, (const uint8_t[]) {
@@ -998,114 +990,11 @@ static const struct {
     { 0x832, 2, (const uint8_t[]) { 0x07, 0xff } },
 };
 
-static void sun4u_obp_nvram_init(Nvram *nvram)
-{
-    NvramClass *k = NVRAM_GET_CLASS(nvram);
-    int i, j;
-
-    for (i = 0; i < ARRAY_SIZE(sun4u_obp_nvram); i++) {
-        for (j = 0; j < sun4u_obp_nvram[i].len; j++) {
-            (k->write)(nvram, sun4u_obp_nvram[i].offset + j,
-                       sun4u_obp_nvram[i].data[j]);
-        }
-    }
-}
-
 /*
- * OpenBoot's variables that -prom-env and -boot set, where OpenBoot 3.31
- * keeps them: a string is a length byte, its text and a zero; max is its
- * longest text, 0 for a boolean (0xff true). Byte 0 is a checksum, 0x17
- * XOR every byte from 0x10 on; diag-switch? (byte 1) is outside it.
+ * Sun's own OpenBoot for the Ultra 5/10 comes as the image of its 1 MB
+ * flash: OBP in the first half, POST in the second, each with an "OBMD"
+ * header at its start. OpenBIOS is an ELF file.
  */
-#define SUN4U_OBP_NVRAM_SUM_START 0x10
-
-static const struct {
-    const char *name;
-    uint16_t offset;
-    uint16_t max;
-} sun4u_obp_vars[] = {
-    { "diag-switch?", 0x001, 0 },
-    { "boot-device", 0x2ca, 256 },
-    { "boot-file", 0x3cc, 128 },
-    { "auto-boot?", 0x5d3, 0 },
-    { "input-device", 0x61a, 32 },
-    { "output-device", 0x63c, 32 },
-};
-
-static void sun4u_obp_set_var(Nvram *nvram, const char *name,
-                              const char *value)
-{
-    NvramClass *k = NVRAM_GET_CLASS(nvram);
-    uint8_t field[1 + 256 + 1] = { 0 };
-    size_t len = strlen(value);
-    int i, j, size;
-    uint8_t sum;
-
-    for (i = 0; i < ARRAY_SIZE(sun4u_obp_vars); i++) {
-        if (!strcmp(sun4u_obp_vars[i].name, name)) {
-            break;
-        }
-    }
-    if (i == ARRAY_SIZE(sun4u_obp_vars)) {
-        warn_report("OpenBoot: -prom-env %s is not supported; it takes "
-                    "diag-switch?, auto-boot?, boot-device, boot-file, "
-                    "input-device and output-device", name);
-        return;
-    }
-    if (!sun4u_obp_vars[i].max) {
-        if (strcmp(value, "true") && strcmp(value, "false")) {
-            warn_report("OpenBoot: %s is true or false", name);
-            return;
-        }
-        field[0] = strcmp(value, "true") ? 0 : 0xff;
-        size = 1;
-    } else {
-        if (len > sun4u_obp_vars[i].max) {
-            warn_report("OpenBoot: %s takes at most %d characters", name,
-                        sun4u_obp_vars[i].max);
-            return;
-        }
-        field[0] = len;
-        memcpy(field + 1, value, len);
-        size = sun4u_obp_vars[i].max + 2;
-    }
-
-    /* the checksum changes by what the field changes */
-    sum = (k->read)(nvram, 0);
-    for (j = 0; j < size; j++) {
-        uint32_t addr = sun4u_obp_vars[i].offset + j;
-
-        if (addr >= SUN4U_OBP_NVRAM_SUM_START) {
-            sum ^= (k->read)(nvram, addr) ^ field[j];
-        }
-        (k->write)(nvram, addr, field[j]);
-    }
-    (k->write)(nvram, 0, sum);
-}
-
-/* -prom-env, and -boot d (cdrom) or n (net) as the boot-device */
-static void sun4u_obp_nvram_env(Nvram *nvram, const char *boot_order)
-{
-    int i;
-
-    for (i = 0; i < nb_prom_envs; i++) {
-        g_autofree char *name = g_strdup(prom_envs[i]);
-        char *value = strchr(name, '=');
-
-        if (!value) {
-            warn_report("OpenBoot: -prom-env %s has no value", name);
-            continue;
-        }
-        *value++ = 0;
-        sun4u_obp_set_var(nvram, name, value);
-    }
-    if (boot_order[0] == 'd') {
-        sun4u_obp_set_var(nvram, "boot-device", "cdrom");
-    } else if (boot_order[0] == 'n') {
-        sun4u_obp_set_var(nvram, "boot-device", "net");
-    }
-}
-
 static bool prom_is_sun_obp(const char *filename)
 {
     FILE *f = fopen(filename, "rb");
@@ -1628,9 +1517,10 @@ static void sun4uv_init(MemoryRegion *address_space_mem,
         struct Sun_nvram header;
 
         if (!m48t59_nvram_restored(nvram)) {
-            sun4u_obp_nvram_init(nvram);
+            sun_obp_nvram_init(nvram, sun4u_obp_nvram,
+                               ARRAY_SIZE(sun4u_obp_nvram));
         }
-        sun4u_obp_nvram_env(nvram, machine->boot_config.order);
+        sun_obp_nvram_env(nvram, machine->boot_config.order);
         Sun_init_header(&header, (uint8_t *)&macaddr, 0x80);
         for (i = 0; i < sizeof(header); i++) {
             (k->write)(nvram, 0x1fd8 + i, ((uint8_t *)&header)[i]);
