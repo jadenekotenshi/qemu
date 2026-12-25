@@ -421,7 +421,6 @@ bool alpha_cpu_tlb_fill(CPUState *cs, vaddr address, int size,
 ObjectClass *alpha_cpu_class_by_name(const char *name);
 void alpha_cpu_list(void);
 
-void cpu_interrupt_exittb(CPUState *cs);
 void cpu_get_tb_cpu_state(CPUAlphaState *env, vaddr *pc,
                           uint64_t *cs_base, uint32_t *flags);
 #define cpu_list alpha_cpu_list

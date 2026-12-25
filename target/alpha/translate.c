@@ -244,21 +244,6 @@ static void gen_exception_insn(DisasContext *s, target_long pc_diff,
     s->base.is_jmp = DISAS_NORETURN;
 }
 
-static void gen_exception_internal(int excp, uint32_t syndrome)
-{
-    assert(excp_is_internal(excp));
-    gen_helper_raise_exception_internal(tcg_env, tcg_constant_i32(excp),
-                                        tcg_constant_i32(syndrome));
-}
-
-static void gen_exception_internal_insn(DisasContext *s, int excp,
-                                        uint32_t syndrome)
-{
-    gen_update_pc(s, 0);
-    gen_exception_internal(excp, syndrome);
-    s->base.is_jmp = DISAS_NORETURN;
-}
-
 static void unallocated_encoding(DisasContext *s)
 {
     gen_exception_insn(s, 0, EXCP_OPCDEC, syn_uncategorized());
@@ -1416,10 +1401,10 @@ static void gen_hw_rei(DisasContext *s, TCGv_i64 addr)
     tcg_gen_andi_i64(tmp, addr, 1);
     tcg_gen_brcondi_i64(TCG_COND_EQ, tmp, s->pal_mode, skip_exc.label);
 
-    /* Failure case, mode mismatch: generate exception. */
-    tcg_gen_st_i64(addr, tcg_env,
-                   offsetof(CPUAlphaState, exception.vaddress));
-    gen_exception_internal_insn(s, EXCP_HW_REI, syn_uncategorized());
+    /* Mode mismatch: the helper switches, or generates an exception. */
+    gen_update_pc(s, 0);
+    gen_helper_hw_rei(tcg_env, addr);
+    gen_goto_ptr(s);
 
     /*
      * Success case, mode unchanged: allow for TB linkage.
@@ -1695,13 +1680,6 @@ static void gen_rx(DisasContext *s, int ra, bool set)
     tcg_gen_movi_i64(cpu_rc, set);
 }
 
-static TCGv_ptr gen_lookup_ip_reg(uint32_t key)
-{
-    TCGv_ptr ret = tcg_temp_new_ptr();
-    gen_helper_lookup_ip_reg(ret, tcg_env, tcg_constant_i32(key));
-    return ret;
-}
-
 static void gen_ipreg_insn(DisasContext *s, int rt, uint32_t iprn, bool isread)
 {
     const AlphaIPRegInfo *ri = get_alpha_ipreg_info(s->ipregs, iprn);
@@ -1741,7 +1719,7 @@ static void gen_ipreg_insn(DisasContext *s, int rt, uint32_t iprn, bool isread)
         if (ri->type & ALPHA_IP_CONST) {
             tcg_gen_movi_i64(tcg_rt, ri->resetvalue);
         } else if (ri->readfn) {
-            gen_helper_get_ip_reg(tcg_rt, tcg_env, gen_lookup_ip_reg(iprn));
+            gen_helper_get_ip_reg(tcg_rt, tcg_env, tcg_constant_ptr(ri));
         } else {
             tcg_gen_ld_i64(tcg_rt, tcg_env, ri->fieldoffset);
         }
@@ -1750,13 +1728,14 @@ static void gen_ipreg_insn(DisasContext *s, int rt, uint32_t iprn, bool isread)
             /* If not forbidden by access permissions, treat as WI */
             return;
         } else if (ri->writefn) {
-            gen_helper_set_ip_reg(tcg_env, gen_lookup_ip_reg(iprn), tcg_rt);
+            gen_helper_set_ip_reg(tcg_env, tcg_constant_ptr(ri), tcg_rt);
         } else {
             tcg_gen_st_i64(tcg_rt, tcg_env, ri->fieldoffset);
         }
     }
 
-    if (!isread && !(ri->type & ALPHA_IP_SUPPRESS_TB_END)) {
+    if (!isread && !(ri->type & ALPHA_IP_SUPPRESS_TB_END) &&
+        !(s->pal_mode && (ri->type & ALPHA_IP_PAL_NO_TB_END))) {
         /*
          * A write to any IPR that ends a TB must rebuild the hflags for
          * the next TB.
@@ -1767,8 +1746,15 @@ static void gen_ipreg_insn(DisasContext *s, int rt, uint32_t iprn, bool isread)
          * We default to ending the TB on an IPR write, but allow this to
          * be suppressed by the register definition
          * (usually only necessary to work around guest bugs).
+         *
+         * PALmode has no interrupts, so the write cannot let one in: the
+         * next TB follows without a look at them. HW_REI does look.
          */
-        need_exit_tb = true;
+        if (s->pal_mode && !(tb_cflags(s->base.tb) & CF_USE_ICOUNT)) {
+            s->base.is_jmp = DISAS_CHAIN_UPDATE;
+        } else {
+            need_exit_tb = true;
+        }
     }
 
     if (need_exit_tb) {
@@ -1851,7 +1837,10 @@ static bool trans_call_pal(DisasContext *s, arg_call_pal *a)
     default:
         g_assert_not_reached();
     }
-    gen_exception_internal_insn(s, EXCP_CALL_PAL, syn_call_pal(a->func));
+    gen_update_pc(s, 0);
+    gen_helper_call_pal(tcg_env, tcg_constant_i32(syn_call_pal(a->func)));
+    gen_goto_ptr(s);
+    s->base.is_jmp = DISAS_NORETURN;
     return true;
 }
 

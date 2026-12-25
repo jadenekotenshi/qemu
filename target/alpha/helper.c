@@ -515,9 +515,30 @@ static void alpha_cpu_update_sirq(CPUState *cs)
 
 static void alpha_cpu_update_irq(CPUState *cs)
 {
-    g_assert(bql_locked());
-    alpha_cpu_update_sirq(cs);
-    alpha_cpu_update_astirq(cs);
+    CPUAlphaState *env = cpu_env(cs);
+    uint32_t old, new = 0;
+
+    /* Only this CPU changes these two, so look without the lock first */
+    old = qatomic_read(&cs->interrupt_request) &
+          (CPU_INTERRUPT_SIRQ | CPU_INTERRUPT_ASTIRQ);
+    if (alpha_cpu_sirq_pending(env)) {
+        new |= CPU_INTERRUPT_SIRQ;
+    }
+    if (alpha_cpu_astirq_pending(env)) {
+        new |= CPU_INTERRUPT_ASTIRQ;
+    }
+    if (likely(old == new)) {
+        return;
+    }
+
+    if (bql_locked()) {
+        alpha_cpu_update_sirq(cs);
+        alpha_cpu_update_astirq(cs);
+    } else {
+        BQL_LOCK_GUARD();
+        alpha_cpu_update_sirq(cs);
+        alpha_cpu_update_astirq(cs);
+    }
 }
 
 void alpha_cpu_do_system_reset(CPUState *cs)
@@ -898,6 +919,22 @@ static inline int map_exception_type(int excp)
     }
 }
 
+void alpha_cpu_do_pal_switch(CPUState *cs)
+{
+    CPUAlphaState *env = cpu_env(cs);
+
+    alpha_log_exception(cs);
+    alpha_clear_llsc_addr(env);
+    if (cs->exception_index == EXCP_CALL_PAL) {
+        do_call_pal(env);
+    } else {
+        do_hw_rei(env);
+    }
+    cs->exception_index = EXCP_NONE;
+    qatomic_set(&cs->exceptions_taken, cs->exceptions_taken + 1);
+    alpha_rebuild_hflags(env);
+}
+
 void alpha_cpu_do_interrupt(CPUState *cs)
 {
     CPUAlphaState *env = cpu_env(cs);
@@ -1094,8 +1131,8 @@ void alpha_cpu_do_interrupt(CPUState *cs)
     cs->exception_index = EXCP_NONE;
 
 out:
+    /* cpu_exec_loop() does not chain the block before to the one after */
     alpha_rebuild_hflags(env);
-    cpu_interrupt_exittb(cs);
 }
 
 /*
@@ -2436,15 +2473,17 @@ static void ev6_va_ctl_write(CPUAlphaState *env, const AlphaIPRegInfo *ri,
 
 static const AlphaIPRegInfo ev6_ebox_ip_reginfo[] = {
     { .name = "CC", .ipr = EV6_IPR_CC,
-      .type = ALPHA_IP_NO_RAW | ALPHA_IP_IO, .access = IPR_RW,
+      .type = ALPHA_IP_NO_RAW | ALPHA_IP_IO |
+              ALPHA_IP_PAL_NO_TB_END, .access = IPR_RW,
       .readfn = cc_read, .writefn = cc_write },
     { .name = "CC_CTL", .ipr = EV6_IPR_CC_CTL,
-      .type = ALPHA_IP_IO, .access = IPR_RW,
+      .type = ALPHA_IP_IO |
+              ALPHA_IP_PAL_NO_TB_END, .access = IPR_RW,
       .resetvalue = 0,
       .fieldoffset = offsetof(CPUAlphaState, ipr.cc_ctl),
       .writefn = cc_ctl_write, .raw_writefn = raw_write },
     { .name = "VA", .ipr = EV6_IPR_VA,
-      .access = IPR_RW, .resetvalue = 0,
+      .type = ALPHA_IP_PAL_NO_TB_END, .access = IPR_RW, .resetvalue = 0,
       .fieldoffset = offsetof(CPUAlphaState, ipr.va) },
     { .name = "VA_FORM", .ipr = EV6_IPR_VA_FORM,
       .type = ALPHA_IP_NO_RAW, .access = IPR_R,
@@ -2659,27 +2698,31 @@ static void ev6_pctr_write(CPUAlphaState *env, const AlphaIPRegInfo *ri,
 
 static const AlphaIPRegInfo ev6_ibox_ip_reginfo[] = {
     { .name = "ITB_TAG", .ipr = EV6_IPR_ITB_TAG,
-      .access = IPR_W,
+      .type = ALPHA_IP_PAL_NO_TB_END, .access = IPR_W,
       .resetvalue = 0,
       .fieldoffset = offsetof(CPUAlphaState, ipr.itb_tag),
       .writefn = ev6_itb_tag_write, .raw_writefn = raw_write },
     { .name = "ITB_PTE", .ipr = EV6_IPR_ITB_PTE,
-      .type = ALPHA_IP_NO_RAW, .access = IPR_W,
+      .type = ALPHA_IP_NO_RAW |
+              ALPHA_IP_PAL_NO_TB_END, .access = IPR_W,
       .writefn = ev6_itb_pte_write },
     { .name = "ITB_IAP", .ipr = EV6_IPR_ITB_IAP,
-      .type = ALPHA_IP_NO_RAW, .access = IPR_W,
+      .type = ALPHA_IP_NO_RAW |
+              ALPHA_IP_PAL_NO_TB_END, .access = IPR_W,
       .writefn = ev6_itb_iap_write },
     { .name = "ITB_IA", .ipr = EV6_IPR_ITB_IA,
-      .type = ALPHA_IP_NO_RAW, .access = IPR_W,
+      .type = ALPHA_IP_NO_RAW |
+              ALPHA_IP_PAL_NO_TB_END, .access = IPR_W,
       .writefn = ev6_itb_ia_write },
     { .name = "ITB_IS", .ipr = EV6_IPR_ITB_IS,
-      .type = ALPHA_IP_NO_RAW, .access = IPR_W,
+      .type = ALPHA_IP_NO_RAW |
+              ALPHA_IP_PAL_NO_TB_END, .access = IPR_W,
       .writefn = ev6_itb_is_write },
     { .name = "PMPC", .ipr = EV6_IPR_PMPC,
       .type = ALPHA_IP_CONST, .access = IPR_R,
       .resetvalue = 0 },
     { .name = "EXC_ADDR", .ipr = EV6_IPR_EXC_ADDR,
-      .access = IPR_RW,
+      .type = ALPHA_IP_PAL_NO_TB_END, .access = IPR_RW,
       .resetvalue = 0,
       .fieldoffset = offsetof(CPUAlphaState, ipr.exc_addr) },
     { .name = "IVA_FORM", .ipr = EV6_IPR_IVA_FORM,
@@ -2699,7 +2742,7 @@ static const AlphaIPRegInfo ev6_ibox_ip_reginfo[] = {
       .fieldoffset = offsetof(CPUAlphaState, ipr.ier_cm),
       .writefn = ev6_ier_cm_write, .raw_writefn = raw_write },
     { .name = "SIRR", .ipr = EV6_IPR_SIRR,
-      .access = IPR_RW,
+      .type = ALPHA_IP_PAL_NO_TB_END, .access = IPR_RW,
       .resetvalue = 0,
       .fieldoffset = offsetof(CPUAlphaState, ipr.sirr),
       .writefn = ev6_sirr_write, .raw_writefn = raw_write },
@@ -2707,10 +2750,11 @@ static const AlphaIPRegInfo ev6_ibox_ip_reginfo[] = {
       .type = ALPHA_IP_IO | ALPHA_IP_NO_RAW, .access = IPR_R,
       .readfn = ev6_isum_read },
     { .name = "HW_INT_CLR", .ipr = EV6_IPR_HW_INT_CLR,
-      .type = ALPHA_IP_IO | ALPHA_IP_NO_RAW, .access = IPR_W,
+      .type = ALPHA_IP_IO | ALPHA_IP_NO_RAW |
+              ALPHA_IP_PAL_NO_TB_END, .access = IPR_W,
       .writefn = ev6_hw_int_clr_write },
     { .name = "EXC_SUM", .ipr = EV6_IPR_EXC_SUM,
-      .access = IPR_RW,
+      .type = ALPHA_IP_PAL_NO_TB_END, .access = IPR_RW,
       .resetvalue = 0,
       .fieldoffset = offsetof(CPUAlphaState, ipr.exc_sum) },
     { .name = "PAL_BASE", .ipr = EV6_IPR_PAL_BASE,
@@ -2727,13 +2771,16 @@ static const AlphaIPRegInfo ev6_ibox_ip_reginfo[] = {
       .type = ALPHA_IP_CONST, .access = IPR_RW,
       .resetvalue = 0 },
     { .name = "IC_FLUSH", .ipr = EV6_IPR_IC_FLUSH,
-      .type = ALPHA_IP_NO_RAW, .access = IPR_W,
+      .type = ALPHA_IP_NO_RAW |
+              ALPHA_IP_PAL_NO_TB_END, .access = IPR_W,
       .writefn = alpha_ip_write_ignore },
     { .name = "IC_FLUSH_ASM", .ipr = EV6_IPR_IC_FLUSH_ASM,
-      .type = ALPHA_IP_NO_RAW, .access = IPR_W,
+      .type = ALPHA_IP_NO_RAW |
+              ALPHA_IP_PAL_NO_TB_END, .access = IPR_W,
       .writefn = alpha_ip_write_ignore },
     { .name = "CLR_MAP", .ipr = EV6_IPR_CLR_MAP,
-      .type = ALPHA_IP_NO_RAW, .access = IPR_W,
+      .type = ALPHA_IP_NO_RAW |
+              ALPHA_IP_PAL_NO_TB_END, .access = IPR_W,
       .writefn = alpha_ip_write_ignore },
     { .name = "SLEEP", .ipr = EV6_IPR_SLEEP,
       .type = ALPHA_IP_NOP, .access = IPR_W },
@@ -2747,7 +2794,7 @@ static const AlphaIPRegInfo ev6_ibox_ip_reginfo[] = {
       .fieldoffset = offsetof(CPUAlphaState, ipr.pctx),
       .writefn = ev6_pctx_write, .raw_writefn = raw_write },
     { .name = "PCTR_CTL", .ipr = EV6_IPR_PCTR_CTL,
-      .access = IPR_RW,
+      .type = ALPHA_IP_PAL_NO_TB_END, .access = IPR_RW,
       .resetvalue = 0,
       .fieldoffset = offsetof(CPUAlphaState, ipr.pctr_ctl),
       .writefn = ev6_pctr_write, .raw_writefn = raw_write },
@@ -2853,20 +2900,22 @@ static void ev6_dcctl_reset(CPUAlphaState *env, const AlphaIPRegInfo *ri)
 
 static const AlphaIPRegInfo ev6_mbox_ip_reginfo[] = {
     { .name = "DTB_TAG0", .ipr = EV6_IPR_DTB_TAG0,
-      .access = IPR_W,
+      .type = ALPHA_IP_PAL_NO_TB_END, .access = IPR_W,
       .resetvalue = 0,
       .fieldoffset = offsetof(CPUAlphaState, ipr.dtb_tag[0]),
       .writefn = ev6_dtb_tag_write, .raw_writefn = raw_write },
     { .name = "DTB_TAG1", .ipr = EV6_IPR_DTB_TAG1,
-      .access = IPR_W,
+      .type = ALPHA_IP_PAL_NO_TB_END, .access = IPR_W,
       .resetvalue = 0,
       .fieldoffset = offsetof(CPUAlphaState, ipr.dtb_tag[1]),
       .writefn = ev6_dtb_tag_write, .raw_writefn = raw_write },
     { .name = "DTB_PTE0", .ipr = EV6_IPR_DTB_PTE0,
-      .type = ALPHA_IP_NO_RAW, .access = IPR_W,
+      .type = ALPHA_IP_NO_RAW |
+              ALPHA_IP_PAL_NO_TB_END, .access = IPR_W,
       .writefn = ev6_dtb_pte_write },
     { .name = "DTB_PTE1", .ipr = EV6_IPR_DTB_PTE1,
-      .type = ALPHA_IP_NO_RAW, .access = IPR_W,
+      .type = ALPHA_IP_NO_RAW |
+              ALPHA_IP_PAL_NO_TB_END, .access = IPR_W,
       .writefn = ev6_dtb_pte_write },
     { .name = "DTB_ALTMODE", .ipr = EV6_IPR_DTB_ALTMODE,
       .access = IPR_W,
@@ -2874,29 +2923,33 @@ static const AlphaIPRegInfo ev6_mbox_ip_reginfo[] = {
       .fieldoffset = offsetof(CPUAlphaState, ipr.dtb_altmode),
       .writefn = ev6_dtb_altmode_write, .raw_writefn = raw_write },
     { .name = "DTB_IAP", .ipr = EV6_IPR_DTB_IAP,
-      .type = ALPHA_IP_NO_RAW, .access = IPR_W,
+      .type = ALPHA_IP_NO_RAW |
+              ALPHA_IP_PAL_NO_TB_END, .access = IPR_W,
       .writefn = ev6_dtb_iap_write },
     { .name = "DTB_IA", .ipr = EV6_IPR_DTB_IA,
-      .type = ALPHA_IP_NO_RAW, .access = IPR_W,
+      .type = ALPHA_IP_NO_RAW |
+              ALPHA_IP_PAL_NO_TB_END, .access = IPR_W,
       .writefn = ev6_dtb_ia_write },
     { .name = "DTB_IS0", .ipr = EV6_IPR_DTB_IS0,
-      .type = ALPHA_IP_NO_RAW, .access = IPR_W,
+      .type = ALPHA_IP_NO_RAW |
+              ALPHA_IP_PAL_NO_TB_END, .access = IPR_W,
       .writefn = ev6_dtb_is_write },
     { .name = "DTB_IS1", .ipr = EV6_IPR_DTB_IS1,
-      .type = ALPHA_IP_NO_RAW, .access = IPR_W,
+      .type = ALPHA_IP_NO_RAW |
+              ALPHA_IP_PAL_NO_TB_END, .access = IPR_W,
       .writefn = ev6_dtb_is_write },
     { .name = "DTB_ASN0", .ipr = EV6_IPR_DTB_ASN0,
-      .access = IPR_W,
+      .type = ALPHA_IP_PAL_NO_TB_END, .access = IPR_W,
       .resetvalue = 0,
       .fieldoffset = offsetof(CPUAlphaState, ipr.dtb_asn[0]),
       .writefn = ev6_dtb_asn_write, .raw_writefn = raw_write },
     { .name = "DTB_ASN1", .ipr = EV6_IPR_DTB_ASN1,
-      .access = IPR_W,
+      .type = ALPHA_IP_PAL_NO_TB_END, .access = IPR_W,
       .resetvalue = 0,
       .fieldoffset = offsetof(CPUAlphaState, ipr.dtb_asn[1]),
       .writefn = ev6_dtb_asn_write, .raw_writefn = raw_write },
     { .name = "MM_STAT", .ipr = EV6_IPR_MM_STAT,
-      .access = IPR_RW,
+      .type = ALPHA_IP_PAL_NO_TB_END, .access = IPR_RW,
       .resetvalue = 0,
       .fieldoffset = offsetof(CPUAlphaState, ipr.mm_stat),
       .writefn = alpha_ip_write_ignore, .raw_writefn = raw_write },
@@ -2906,7 +2959,7 @@ static const AlphaIPRegInfo ev6_mbox_ip_reginfo[] = {
       .fieldoffset = offsetof(CPUAlphaState, ipr.m_ctl),
       .writefn = ev6_mctl_write, .raw_writefn = raw_write },
     { .name = "DC_CTL", .ipr = EV6_IPR_DC_CTL,
-      .access = IPR_RW,
+      .type = ALPHA_IP_PAL_NO_TB_END, .access = IPR_RW,
       .resetvalue = 0,
       .fieldoffset = offsetof(CPUAlphaState, ipr.dc_ctl),
       .writefn = ev6_dcctl_write, .raw_writefn = raw_write,

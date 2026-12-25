@@ -40,12 +40,6 @@ const char *const alpha_fregnames[32] = {
     "f23", "f24", "f25", "f26", "f27", "f29", "f30", "f31",
 };
 
-void cpu_interrupt_exittb(CPUState *cs)
-{
-    BQL_LOCK_GUARD();
-    cpu_interrupt(cs, CPU_INTERRUPT_EXITTB);
-}
-
 uint32_t alpha_ldl_phys(CPUState *cs, hwaddr addr)
 {
     MemTxAttrs attrs = MEMTXATTRS_UNSPECIFIED;
@@ -804,6 +798,7 @@ static const TCGCPUOps alpha_tcg_ops = {
     .cpu_exec_reset = cpu_reset,
     .cpu_exec_interrupt = alpha_cpu_exec_interrupt,
     .do_interrupt = alpha_cpu_do_interrupt,
+    .do_interrupt_no_bql = true,
     .do_transaction_failed = alpha_cpu_do_transaction_failed,
     .do_unaligned_access = alpha_cpu_do_unaligned_access,
 };

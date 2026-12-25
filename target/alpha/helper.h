@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 DEF_HELPER_3(raise_exception_internal, noreturn, env, i32, i32)
 DEF_HELPER_3(raise_exception, noreturn, env, i32, i32)
+DEF_HELPER_2(call_pal, void, env, i32)
+DEF_HELPER_2(hw_rei, void, env, i64)
 DEF_HELPER_FLAGS_3(check_overflow, TCG_CALL_NO_WG, void, env, i64, i64)
 DEF_HELPER_FLAGS_1(rebuild_hflags, TCG_CALL_NO_RWG, void, env)
 DEF_HELPER_FLAGS_1(rpcc, TCG_CALL_NO_RWG_SE, i64, env)
 
-DEF_HELPER_FLAGS_2(lookup_ip_reg, TCG_CALL_NO_RWG_SE, cptr, env, i32)
 DEF_HELPER_3(set_ip_reg, void, env, cptr, i64)
 DEF_HELPER_2(get_ip_reg, i64, env, cptr)
 
