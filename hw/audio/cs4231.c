@@ -190,7 +190,9 @@ struct CSState {
 
     MemoryRegion iomem;
     qemu_irq irq;
-    IOMMUState *iommu;
+    IOMMUState *iommu;      /* sun4m: what DMA addresses refer to */
+    MemoryRegion *dma_mr;   /* the same as a memory region, elsewhere */
+    AddressSpace dma_as;
     AudioBackend *audio_be;
     SWVoiceOut *voice;
     uint32_t regs[CS_REGS];
@@ -218,6 +220,9 @@ struct CSState {
 
 static AddressSpace *cs_dma_as(CSState *s)
 {
+    if (s->dma_mr) {
+        return &s->dma_as;
+    }
     return s->iommu ? &s->iommu->iommu_as : &address_space_memory;
 }
 
@@ -1034,6 +1039,10 @@ static void cs4231_realize(DeviceState *dev, Error **errp)
     CSState *s = CS4231(dev);
     Error *err = NULL;
 
+    if (s->dma_mr) {
+        address_space_init(&s->dma_as, s->dma_mr, "cs4231-dma");
+    }
+
     /*
      * Without an audiodev the codec takes the default backend. The codec
      * is on the board, so if there is none the machine still starts: the
@@ -1051,6 +1060,8 @@ static const Property cs4231_properties[] = {
     DEFINE_AUDIO_PROPERTIES(CSState, audio_be),
     DEFINE_PROP_LINK("iommu", CSState, iommu, TYPE_SUN4M_IOMMU,
                      IOMMUState *),
+    DEFINE_PROP_LINK("dma-mr", CSState, dma_mr, TYPE_MEMORY_REGION,
+                     MemoryRegion *),
 };
 
 static void cs4231_class_init(ObjectClass *klass, const void *data)
