@@ -266,6 +266,8 @@ static const VMStateDescription vmstate_fas366 = {
         VMSTATE_UINT32(addr, SunFAS366State),
         VMSTATE_UINT32(count, SunFAS366State),
         VMSTATE_UINT32(test, SunFAS366State),
+        VMSTATE_BOOL(esp.fifo_wr_half, SunFAS366State),
+        VMSTATE_BOOL(esp.fifo_rd_half, SunFAS366State),
         VMSTATE_UINT8(esp.mig_version_id, SunFAS366State),
         VMSTATE_STRUCT(esp, SunFAS366State, 0, vmstate_esp, ESPState),
         VMSTATE_END_OF_LIST()

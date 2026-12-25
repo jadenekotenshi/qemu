@@ -252,12 +252,35 @@ static void test_fas366_inquiry(void)
     qtest_writeb(qts, FAS_REG(FAS_CMD), CMD_ICCS);
     fas_wait_irq(qts);
     g_assert_cmphex(qtest_readb(qts, FAS_REG(FAS_INTR)), ==, 0x08);
-    g_assert_cmpint(qtest_readb(qts, FAS_REG(FAS_FLAGS)), ==, 2);
+    /* status and message are one word of the FIFO, also when half read */
+    g_assert_cmpint(qtest_readb(qts, FAS_REG(FAS_FLAGS)), ==, 1);
     g_assert_cmphex(qtest_readb(qts, FAS_REG(FAS_STAT2)), ==, 0);
     g_assert_cmphex(qtest_readb(qts, FAS_REG(FAS_FIFO)), ==, 0);
+    g_assert_cmpint(qtest_readb(qts, FAS_REG(FAS_FLAGS)), ==, 1);
     g_assert_cmphex(qtest_readb(qts, FAS_REG(FAS_FIFO)), ==, 0);
     qtest_writeb(qts, FAS_REG(FAS_CMD), CMD_MSGACC);
     g_assert_cmphex(qtest_readb(qts, FAS_REG(FAS_INTR)), ==, 0x20);
+    qtest_quit(qts);
+}
+
+/* the CPU writes the command to the FIFO, a pad byte after each byte */
+static void test_fas366_fifo(void)
+{
+    static const uint8_t cmd[] = { 0x80, 0x12, 0, 0, 0, 36, 0 };
+    QTestState *qts = start("-blockdev null-co,node-name=d0,size=1048576,"
+                            "read-zeroes=on -device scsi-hd,drive=d0,"
+                            "scsi-id=9");
+
+    qtest_writeb(qts, FAS_REG(FAS_STAT), 9);
+    for (int i = 0; i < sizeof(cmd); i++) {
+        qtest_writeb(qts, FAS_REG(FAS_FIFO), cmd[i]);
+        qtest_writeb(qts, FAS_REG(FAS_FIFO), 0xff);
+    }
+    qtest_writeb(qts, FAS_REG(FAS_CMD), CMD_SELATN);
+    fas_wait_irq(qts);
+    /* data in: the INQUIRY was understood */
+    g_assert_cmphex(qtest_readb(qts, FAS_REG(FAS_STAT)) & 7, ==, 1);
+    g_assert_cmphex(qtest_readb(qts, FAS_REG(FAS_INTR)), ==, 0x18);
     qtest_quit(qts);
 }
 
@@ -443,6 +466,7 @@ int main(int argc, char **argv)
     qtest_add_func("/ultra2/sysio/strbuf-flush", test_strbuf_flush);
     qtest_add_func("/ultra2/sysio/timer", test_timer);
     qtest_add_func("/ultra2/fas366/inquiry", test_fas366_inquiry);
+    qtest_add_func("/ultra2/fas366/fifo", test_fas366_fifo);
     qtest_add_func("/ultra2/fas366/dma-error", test_fas366_dma_error);
     qtest_add_func("/ultra2/two-cpus", test_two_cpus);
     qtest_add_func("/ultra2/creator", test_creator);
