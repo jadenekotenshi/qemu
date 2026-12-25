@@ -94,8 +94,13 @@
 /* How long the controller takes to pick up a byte the host wrote */
 #define KBD_IBF_NS             (50 * SCALE_US)
 
-/* The longest that mouse-irq-hold keeps back the IRQ of a reply */
-#define KBD_HOLD_US            20000
+/*
+ * The longest that mouse-irq-hold keeps back the IRQ of a reply, and how long
+ * if the guest has polled for it. Time also passes while a busy host does not
+ * run the guest, so the second is long.
+ */
+#define KBD_HOLD_US            50000
+#define KBD_HOLD_POLLED_US     500000
 /* Self test successful */
 #define KBD_STAT_SELFTEST      0x04
 /* Last write was a command write (0=data) */
@@ -186,13 +191,14 @@ static void kbd_update_irq_lines(KBDState *s)
  * A guest that polls for the mouse's reply with the interrupt enabled sees the
  * byte before its interrupt handler takes it. With both at the same moment the
  * handler can win, and the poll waits forever (NeXTSTEP 3.1). So keep back the
- * IRQ of the first reply byte until the status port has shown the byte, but
- * not for longer than KBD_HOLD_US.
+ * IRQ of the first reply byte until the status port has shown the byte. A
+ * guest that does not poll gets the IRQ after KBD_HOLD_US.
  */
 static void kbd_hold_aux_irq(KBDState *s)
 {
     if (s->mouse_irq_hold && !(s->status & KBD_STAT_MOUSE_OBF)) {
         s->aux_held = true;
+        s->aux_polled = false;
         timer_mod(s->hold_timer,
                   qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) + KBD_HOLD_US);
     }
@@ -353,6 +359,10 @@ static uint64_t kbd_read_status(void *opaque, hwaddr addr,
     trace_pckbd_kbd_read_status(val);
     if (val & KBD_STAT_MOUSE_OBF) {
         kbd_release_aux_irq(s);
+    } else if (s->aux_held && !s->aux_polled) {
+        s->aux_polled = true;
+        timer_mod(s->hold_timer,
+                  qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) + KBD_HOLD_POLLED_US);
     }
     return val;
 }

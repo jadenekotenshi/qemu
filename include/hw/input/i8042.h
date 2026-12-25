@@ -42,6 +42,7 @@ typedef struct KBDState {
     /* the mouse's IRQ for a reply waits until the guest has seen the byte */
     bool mouse_irq_hold;
     bool aux_held;
+    bool aux_polled;
     /* Bitmask of devices with data available.  */
     uint8_t pending;
     uint8_t obdata;
