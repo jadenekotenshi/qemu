@@ -118,6 +118,12 @@ On an Apple M-series Mac:
 
 ## Not there, or not tested
 
+- OpenBSD with two CPUs panicked once in 13 starts, on a busy host, late in
+  `/etc/rc`: `kernel text_access_fault: pc=0` on CPU 1, then `smashed stack` in
+  the debugger. A stack slot read back as 0. The cause is not known; it did not
+  come back in long runs of short processes, nor with the CPU threads paused for
+  5 ms at random. Interrupt vectors were not seen to arrive empty or half
+  written. With one CPU it was not seen (2 starts).
 - X and playing sound on NetBSD, OpenBSD and Linux: not tried.
 - Creator: 2D only. No 3D pipeline (OpenGL), no vertical retrace interrupt.
 - Sound: recording is not tested.
