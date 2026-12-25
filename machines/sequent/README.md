@@ -74,7 +74,7 @@ LAN and a bridged guest: `Xephyr :1 -screen 1152x900 -query GUEST`. Through QEMU
 NAT, forward the port and tell the server its own address:
 
     -nic user,model=wd8003,hostfwd=udp:127.0.0.1:10177-:177
-    Xephyr :1 -screen 1152x900 -ac -listen tcp -from HOST_IP -port 10177 -query 127.0.0.1
+    Xephyr :1 -screen 1152x900 -listen tcp -from HOST_IP -port 10177 -query 127.0.0.1
 
 The root menu is on the middle mouse button.
 
@@ -89,4 +89,5 @@ The root menu is on the middle mouse button.
   at a time. The xterms of an `xdm` session start only while nobody is logged in
   on the console.
 - `root` can log in on the console only.
-- "Halted." after `init 0`: quit QEMU. Two keys on the console restart it.
+- "Halted." after `init 0`: quit QEMU, or press Enter twice to start again.
+- `ftpd` fails in passive mode ("Can't open passive connection"). Use active mode.
