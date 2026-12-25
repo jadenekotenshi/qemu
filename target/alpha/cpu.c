@@ -650,6 +650,7 @@ static void alpha_cpu_reset_hold(Object *obj, ResetType type)
     }
 
     memset(env, 0, offsetof(CPUAlphaState, end_reset_fields));
+    alpha_tlb2_reset(env);
     alpha_cpu_do_reset(cs);
     alpha_rebuild_hflags(env);
 }
@@ -776,9 +777,16 @@ static const struct SysemuCPUOps alpha_sysemu_ops = {
 
 static TCGTBCPUState alpha_get_tb_cpu_state(CPUState *cs)
 {
+    CPUAlphaState *env = cpu_env(cs);
     TCGTBCPUState state = {};
 
-    cpu_get_tb_cpu_state(cpu_env(cs), &state.pc, &state.cs_base, &state.flags);
+    cpu_get_tb_cpu_state(env, &state.pc, &state.cs_base, &state.flags);
+    /* All ways into the lower half come here: TBs chain within a page only */
+    if (unlikely(env_archcpu(env)->jmp_cache_stale) &&
+        (int64_t)state.pc >= 0 &&
+        !FIELD_EX32(state.flags, TBFLAG, PAL_MODE)) {
+        alpha_flush_stale_jmp_cache(env);
+    }
     return state;
 }
 

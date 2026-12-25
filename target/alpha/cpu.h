@@ -104,6 +104,28 @@ typedef struct CPUAlphaTLBContext {
     CPUAlphaTLBEntry entries[MAX_TLB_ENTRIES];
 } CPUAlphaTLBContext;
 
+/*
+ * A second level behind the 128 entries of a 21264's TB, which the chip does
+ * not have. A miss in the TB runs PALcode, and that costs an emulator much
+ * more than the chip; a program that uses more than 1 MB of memory at random
+ * would do little else. The architecture lets a TB keep a translation until
+ * software invalidates it, so a larger one is allowed. See tlb2_usable() for
+ * what stays out of it.
+ */
+#define ALPHA_TLB2_BITS         13
+
+typedef struct CPUAlphaTLB2Entry {
+    uint64_t tag;       /* VA of the page | ASN, or | ALPHA_TLB2_ASM */
+    uint64_t paddr;
+    uint32_t gen;       /* valid if it is gen[ASM] of the CPUAlphaTLB2 */
+    uint16_t flags;     /* as in CPUAlphaTLBEntry */
+} CPUAlphaTLB2Entry;
+
+typedef struct CPUAlphaTLB2 {
+    uint32_t gen[2];    /* counted up to invalidate all entries, by ASM */
+    CPUAlphaTLB2Entry entries[1 << ALPHA_TLB2_BITS];
+} CPUAlphaTLB2;
+
 FIELD(PTE, VALID, 0, 1)
 FIELD(PTE, FOR, 1, 1)
 FIELD(PTE, FOW, 2, 1)
@@ -323,6 +345,20 @@ struct ArchCPU {
 
     /* Current power state, access guarded by BQL */
     AlphaCPUPowerState power_state;
+
+    /* Second level of env.tlb: a cache, so neither reset nor migrated */
+    CPUAlphaTLB2 tlb2[2];
+    /* The ITB had a page of the upper half that belongs to one process */
+    bool itb_upper_private;
+    /*
+     * Whose lower half the jump cache and the TLB for user mode hold: they
+     * stay over a switch to another address space, such as the idle
+     * thread's, until that one runs code there. Stale: not the current one.
+     */
+    uint16_t jmp_cache_asn;
+    uint16_t user_tlb_asn;
+    bool jmp_cache_stale;
+    bool user_tlb_stale;
 
     /* Halt in the Windows NT idle loop, set by the board (nt_idle.c) */
     bool nt_idle;

@@ -738,6 +738,38 @@ static inline uint16_t all_tlbmask(void)
     return altmode_tlbmask() | kesu_tlbmask();
 }
 
+/**
+ * alpha_tlb2_reset:
+ * Forget all entries of the second level TLBs.
+ */
+void alpha_tlb2_reset(CPUAlphaState *env);
+
+/**
+ * alpha_tlb_asn_changed:
+ * Forget what QEMU knows of the pages of the old address space, after a
+ * change of an ASN.
+ */
+void alpha_tlb_asn_changed(CPUAlphaState *env);
+
+/**
+ * alpha_flush_stale_jmp_cache:
+ * The rest of that for the jump cache, before code in the lower half runs.
+ */
+void alpha_flush_stale_jmp_cache(CPUAlphaState *env);
+
+/**
+ * alpha_flush_stale_user_tlb:
+ * The rest of that for the TLB of user mode, after a switch to user mode.
+ */
+void alpha_flush_stale_user_tlb(CPUAlphaState *env);
+
+/**
+ * alpha_cpu_do_pal_switch:
+ * Do the CALL_PAL or HW_REI in exception_index from a helper. Does not need
+ * the BQL.
+ */
+void alpha_cpu_do_pal_switch(CPUState *cs);
+
 /*
  * Accessors for GP and FP registers.
  */

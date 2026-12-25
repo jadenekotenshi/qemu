@@ -4,6 +4,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/units.h"
 #include "qemu/guest-random.h"
 #include "qemu/qemu-print.h"
 #include "cpu.h"
@@ -14,6 +15,8 @@
 #include "accel/tcg/cpu-loop.h"
 #include "accel/tcg/cpu-ldst.h"
 #include "exec/target_page.h"
+#include "exec/tb-flush.h"
+#include "exec/translation-block.h"
 #include "exec/log.h"
 
 QEMU_BUILD_BUG_ON(PAGE_READ != BIT(MMU_DATA_LOAD));
@@ -209,6 +212,205 @@ static inline uint32_t get_next_tlbe(CPUAlphaState *env, AlphaTLBType type,
     return val;
 }
 
+/*
+ * The second level TLB. QEMU's own TLB holds only translations that the
+ * first or the second level has too: whatever leaves both is dropped there.
+ */
+#define ALPHA_TLB2_ASM          BIT(8)      /* in the tag, in place of an ASN */
+
+QEMU_BUILD_BUG_ON(ALPHA_TLB2_ASM >= TARGET_PAGE_SIZE);
+
+static inline CPUAlphaTLB2 *get_tlb2(CPUAlphaState *env, AlphaTLBType type)
+{
+    return &env_archcpu(env)->tlb2[type];
+}
+
+static inline CPUAlphaTLB2Entry *tlb2_slot(CPUAlphaTLB2 *tlb2, uint64_t tag)
+{
+    uint64_t vpn = tag >> TARGET_PAGE_BITS;
+    uint64_t asn = tag & ~TARGET_PAGE_MASK;
+
+    /* Processes use the same addresses: keep their pages apart */
+    return &tlb2->entries[(vpn ^ (asn * 397)) &
+                          MAKE_64BIT_MASK(0, ALPHA_TLB2_BITS)];
+}
+
+static inline uint64_t tlb2_tag(vaddr addr, uint32_t asn)
+{
+    return (sextract64(addr, 0, 48) & TARGET_PAGE_MASK) | asn;
+}
+
+static inline CPUAlphaTLB2Entry *tlb2_find_tag(CPUAlphaTLB2 *tlb2,
+                                               uint64_t tag)
+{
+    CPUAlphaTLB2Entry *entry = tlb2_slot(tlb2, tag);
+
+    if (entry->tag == tag &&
+        entry->gen == tlb2->gen[!!(tag & ALPHA_TLB2_ASM)]) {
+        return entry;
+    }
+    return NULL;
+}
+
+static CPUAlphaTLB2Entry *tlb2_find(CPUAlphaState *env, AlphaTLBType type,
+                                    vaddr addr, uint8_t asn)
+{
+    CPUAlphaTLB2 *tlb2 = get_tlb2(env, type);
+
+    if (env->implver != IMPLVER_21264) {
+        return NULL;
+    }
+    return tlb2_find_tag(tlb2, tlb2_tag(addr, asn)) ?:
+           tlb2_find_tag(tlb2, tlb2_tag(addr, ALPHA_TLB2_ASM));
+}
+
+/*
+ * Whether a page may go to the second level.
+ *
+ * The virtual page table does not: when OpenVMS deletes a page table page,
+ * it invalidates the page's system space address but not the one in the
+ * virtual page table (see tlb_size()). The chip soon replaces that entry.
+ */
+static bool tlb2_usable(CPUAlphaState *env, AlphaTLBType type, vaddr addr,
+                        int granule)
+{
+    int vpt_bits;
+
+    if (env->implver != IMPLVER_21264 || granule != 0) {
+        return false;
+    }
+    if (type == AlphaTLBType_Instruction) {
+        return true;
+    }
+    vpt_bits = regime_address_bits(alpha_va48_enabled(env, false)) -
+               TARGET_PAGE_BITS + 3;
+    return (sextract64(addr, 0, 48) ^ alpha_cur_vptb(env, false)) >> vpt_bits;
+}
+
+static void tlb2_invalidate(CPUAlphaState *env, AlphaTLBType type,
+                            vaddr addr, uint8_t asn)
+{
+    CPUAlphaTLB2Entry *entry;
+
+    while ((entry = tlb2_find(env, type, addr, asn)) != NULL) {
+        entry->gen = 0;
+    }
+}
+
+/*
+ * The upper half of the address space is the system's, and all processes
+ * share its code. alpha_tlb_asn_changed() counts on that until a page shows
+ * that it is not so.
+ */
+static bool is_upper_private(uint64_t vaddr, uint16_t flags)
+{
+    return extract64(vaddr, 47, 1) && !(flags & R_PTE_ASM_MASK);
+}
+
+static bool keep_in_jmp_cache(CPUState *cs, vaddr pc,
+                              const TranslationBlock *tb)
+{
+    if ((int64_t)pc < 0) {
+        return true;
+    }
+    /* PALcode; look at the block only where that is likely, it is slow */
+    return pc - cpu_env(cs)->ipr.pal_base < 64 * KiB &&
+           FIELD_EX32(tb->flags, TBFLAG, PAL_MODE);
+}
+
+static uint16_t user_tlb_asn(CPUAlphaState *env)
+{
+    return alpha_dtb_asn(env, 0) | alpha_itb_asn(env) << 8;
+}
+
+void alpha_flush_stale_jmp_cache(CPUAlphaState *env)
+{
+    AlphaCPU *cpu = env_archcpu(env);
+
+    tcg_flush_jmp_cache_unless(env_cpu(env), keep_in_jmp_cache);
+    cpu->jmp_cache_asn = alpha_itb_asn(env);
+    cpu->jmp_cache_stale = false;
+}
+
+void alpha_flush_stale_user_tlb(CPUAlphaState *env)
+{
+    AlphaCPU *cpu = env_archcpu(env);
+
+    tlb_flush_private_by_mmuidx(env_cpu(env), AlphaMMUIdxBit_User);
+    cpu->user_tlb_asn = user_tlb_asn(env);
+    cpu->user_tlb_stale = false;
+}
+
+void alpha_tlb_asn_changed(CPUAlphaState *env)
+{
+    AlphaCPU *cpu = env_archcpu(env);
+
+    tlb_flush_private_by_mmuidx(env_cpu(env),
+                                all_tlbmask() & ~AlphaMMUIdxBit_User);
+    cpu->user_tlb_stale = user_tlb_asn(env) != cpu->user_tlb_asn;
+    if (cpu->user_tlb_stale &&
+        alpha_mmu_index(env, false) == AlphaMMUIdx_User) {
+        alpha_flush_stale_user_tlb(env);
+    }
+
+    cpu->jmp_cache_stale = alpha_itb_asn(env) != cpu->jmp_cache_asn;
+    if (cpu->itb_upper_private) {
+        tcg_flush_jmp_cache(env_cpu(env));
+    }
+}
+
+static void tlb2_invalidate_all(CPUAlphaTLB2 *tlb2, bool keep_asm)
+{
+    /* No valid entry has generation 0 */
+    if (++tlb2->gen[0] == 0 || (!keep_asm && ++tlb2->gen[1] == 0)) {
+        memset(tlb2->entries, 0, sizeof(tlb2->entries));
+        tlb2->gen[0] = tlb2->gen[1] = 1;
+    }
+}
+
+void alpha_tlb2_reset(CPUAlphaState *env)
+{
+    AlphaCPU *cpu = env_archcpu(env);
+    CPUAlphaTLBContext *ctx = get_tlb_context(env, AlphaTLBType_Instruction);
+    bool upper_private = false;
+
+    for (int i = 0; i < ARRAY_SIZE(ctx->entries); i++) {
+        CPUAlphaTLBEntry *entry = &ctx->entries[i];
+
+        upper_private |= (entry->flags & R_PTE_VALID_MASK) &&
+                         is_upper_private(entry->vaddr, entry->flags);
+    }
+    cpu->itb_upper_private = upper_private;
+
+    /* The caller flushes QEMU's TLB and jump cache */
+    cpu->jmp_cache_asn = alpha_itb_asn(env);
+    cpu->jmp_cache_stale = false;
+    cpu->user_tlb_asn = user_tlb_asn(env);
+    cpu->user_tlb_stale = false;
+
+    tlb2_invalidate_all(get_tlb2(env, AlphaTLBType_Data), false);
+    tlb2_invalidate_all(get_tlb2(env, AlphaTLBType_Instruction), false);
+}
+
+static void tlb2_fill(CPUAlphaState *env, AlphaTLBType type, vaddr addr,
+                      uint64_t paddr, uint16_t flags, uint8_t asn)
+{
+    CPUAlphaTLB2 *tlb2 = get_tlb2(env, type);
+    bool global = flags & R_PTE_ASM_MASK;
+    uint64_t tag = tlb2_tag(addr, global ? ALPHA_TLB2_ASM : asn);
+    CPUAlphaTLB2Entry *entry = tlb2_slot(tlb2, tag);
+
+    if (entry->tag != tag &&
+        entry->gen == tlb2->gen[!!(entry->tag & ALPHA_TLB2_ASM)]) {
+        tlb_flush_page_by_mmuidx(env_cpu(env), entry->tag & TARGET_PAGE_MASK,
+                                 all_tlbmask());
+    }
+    entry->tag = tag;
+    entry->paddr = paddr;
+    entry->flags = flags;
+    entry->gen = tlb2->gen[global];
+}
+
 /**
  * Forget QEMU's copy of a TLB entry that is about to be replaced.
  *
@@ -357,11 +559,16 @@ static bool get_phys_addr(CPUAlphaState *env, vaddr address,
                           AlphaMMUFaultInfo *fi)
 {
     CPUAlphaTLBEntry *entry;
+    CPUAlphaTLB2Entry *entry2;
     AlphaTLBType type;
+    uint64_t paddr;
+    uint16_t flags;
     bool va48;
     int spe, prot;
 
     type = map_tlb_type(access_type);
+    /* Physical addresses and superpages are; pages of the TLB may not be */
+    result->f.global = true;
     fi->fault_read = false;
     fi->fault_write = false;
     fi->ifetch = access_type == MMU_INST_FETCH;
@@ -520,7 +727,15 @@ static bool get_phys_addr(CPUAlphaState *env, vaddr address,
     /*
      * Check for a TLB hit.
      */
-    if ((entry = find_tlb_entry(env, type, address)) == NULL) {
+    entry2 = tlb2_find(env, type, address, alpha_cur_asn(env, type, 0));
+    entry = entry2 ? NULL : find_tlb_entry(env, type, address);
+    if (entry2 != NULL) {
+        paddr = entry2->paddr;
+        flags = entry2->flags;
+    } else if (entry != NULL) {
+        paddr = entry->paddr | (address & entry->keep_mask);
+        flags = entry->flags;
+    } else {
         if (env->implver == IMPLVER_2106x) {
             fi->type = alpha_is_pal(env) ? AlphaFault_Double
                                          : AlphaFault_Translation;
@@ -532,7 +747,7 @@ static bool get_phys_addr(CPUAlphaState *env, vaddr address,
     }
 
     /* Handle access violations. */
-    prot = pte_flags_to_prot(env, access_type, mmu_idx, fi, entry->flags);
+    prot = pte_flags_to_prot(env, access_type, mmu_idx, fi, flags);
     if (unlikely((prot & BIT(access_type)) == 0)) {
         fi->type = AlphaFault_Permission;
         goto exit_fault;
@@ -560,7 +775,8 @@ static bool get_phys_addr(CPUAlphaState *env, vaddr address,
         goto exit_fault;
     }
 
-    result->f.phys_addr = entry->paddr | (address & entry->keep_mask);
+    result->f.global = flags & R_PTE_ASM_MASK;
+    result->f.phys_addr = paddr | (address & ~TARGET_PAGE_MASK);
     result->f.attrs = MEMTXATTRS_UNSPECIFIED;
     result->f.prot = prot;
     result->f.lg_page_size = TARGET_PAGE_BITS;
@@ -593,6 +809,7 @@ void alpha_tlb_flush_all(CPUAlphaState *env, AlphaTLBType type)
         entry = &ctx->entries[i];
         entry->flags = 0;
     }
+    tlb2_invalidate_all(get_tlb2(env, type), false);
 
     /* Flush qemu's TLB and discard all shadowed entries. */
     qemu_log_mask(CPU_LOG_MMU, "%s: %s TLB invalidate all\n",
@@ -613,6 +830,7 @@ void alpha_tlb_flush_process(CPUAlphaState *env, AlphaTLBType type)
             entry->flags = 0;
         }
     }
+    tlb2_invalidate_all(get_tlb2(env, type), true);
 
     /* Flush qemu's TLB and discard all shadowed entries. */
     qemu_log_mask(CPU_LOG_MMU, "%s: %s TLB invalidate process\n",
@@ -625,11 +843,15 @@ void alpha_tlb_flush_single(CPUAlphaState *env, AlphaTLBType type, vaddr addr,
 {
     CPUAlphaTLBEntry *entry = find_tlb_entry_asn(env, type, addr, asn);
 
+    tlb2_invalidate(env, type, addr, asn);
+
     if (entry != NULL) {
-        entry->flags = 0;
         qemu_log_mask(CPU_LOG_MMU, "%s: %s TLB invalidate single hit: "
                       "addr=0x" TARGET_FMT_lx " asn=0x%02x\n",
                       __func__, tlb_str(type), (target_ulong)addr, asn);
+        /* The entry may map more than one page */
+        drop_tlb_entry(env, entry);
+        entry->flags = 0;
     }
 
     /*
@@ -637,7 +859,13 @@ void alpha_tlb_flush_single(CPUAlphaState *env, AlphaTLBType type, vaddr addr,
      * been replaced. Invalidate that shadow even if the hardware lookup
      * misses, or a subsequent remap can keep accessing the old page.
      */
-    tlb_flush_by_mmuidx(env_cpu(env), all_tlbmask());
+    if (env->implver == IMPLVER_21264) {
+        addr = sextract64(addr, 0, alpha_vamax(env->implver));
+        tlb_flush_page_by_mmuidx(env_cpu(env), addr & TARGET_PAGE_MASK,
+                                 all_tlbmask());
+    } else {
+        tlb_flush_by_mmuidx(env_cpu(env), all_tlbmask());
+    }
 }
 
 static inline uint64_t pte_pfn_ev4(CPUAlphaState *env, AlphaTLBType type,
@@ -700,6 +928,7 @@ void alpha_tlb_fill(CPUAlphaState *env, AlphaTLBType type, vaddr address,
     CPUAlphaTLBContext *ctx;
     CPUAlphaTLBEntry *entry;
     uint64_t paddr, keep_mask, match_mask, phys_mask;
+    uint16_t flags;
     int granule, end_bit;
 
     switch (type) {
@@ -720,23 +949,48 @@ void alpha_tlb_fill(CPUAlphaState *env, AlphaTLBType type, vaddr address,
     phys_mask = pte_gh_phys(granule, env->implver);
     paddr = pte_pfn(env, type, pte);
 
+    flags = extract64(pte, 0, end_bit) | R_PTE_VALID_MASK;
+    if (type == AlphaTLBType_Instruction && is_upper_private(address, flags)) {
+        env_archcpu(env)->itb_upper_private = true;
+    }
+
     /*
      * Get a TLB entry, if possible.
      */
     entry = find_tlb_entry_asn(env, type, address, asn);
-    if (entry == NULL) {
-        entry = &ctx->entries[get_next_tlbe(env, type, ctx)];
-    }
-    if (entry->flags & R_PTE_VALID_MASK) {
+    if (entry != NULL) {
+        /*
+         * PALcode fills both copies of the 21264's DTB, which are one here:
+         * the second time there is nothing to do.
+         */
+        if (entry->vaddr == (address & match_mask) &&
+            entry->paddr == (paddr & phys_mask) &&
+            entry->keep_mask == keep_mask && entry->flags == flags &&
+            entry->asn == asn) {
+            return;
+        }
+        tlb2_invalidate(env, type, address, asn);
         drop_tlb_entry(env, entry);
+    } else {
+        tlb2_invalidate(env, type, address, asn);
+        entry = &ctx->entries[get_next_tlbe(env, type, ctx)];
+        /* QEMU may keep the old translation if the second level has it */
+        if ((entry->flags & R_PTE_VALID_MASK) &&
+            !tlb2_find(env, type, entry->vaddr, entry->asn)) {
+            drop_tlb_entry(env, entry);
+        }
     }
 
     entry->vaddr = address & match_mask;
     entry->paddr = paddr & phys_mask;
     entry->match_mask = match_mask;
     entry->keep_mask = keep_mask;
-    entry->flags = extract64(pte, 0, end_bit) | R_PTE_VALID_MASK;
+    entry->flags = flags;
     entry->asn = asn;
+
+    if (tlb2_usable(env, type, address, granule)) {
+        tlb2_fill(env, type, address, paddr & phys_mask, flags, asn);
+    }
 }
 
 static int compute_exception_code(CPUAlphaState *env,

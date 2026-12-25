@@ -2524,6 +2524,10 @@ static void ev6_ier_cm_write(CPUAlphaState *env, const AlphaIPRegInfo *ri,
          */
         MERGE_FIELD(env->ipr.ier_cm, value, R_EV6_IER_CM_CM_MASK);
         tlb_flush_by_mmuidx_no_jmp_cache(env_cpu(env), curmode_tlbmask());
+        if (env_archcpu(env)->user_tlb_stale &&
+            alpha_mmu_index(env, false) == AlphaMMUIdx_User) {
+            alpha_flush_stale_user_tlb(env);
+        }
     }
 
     alpha_rebuild_hflags(env);
@@ -2631,9 +2635,9 @@ static void ev6_pctx_write(CPUAlphaState *env, const AlphaIPRegInfo *ri,
     if (ri->ipr & EV6_IPR_PCTX_ASN) {
         /* Only flush TLBs if we're switching ASIDs. */
         if (alpha_itb_asn(env) != asn) {
-            tlb_flush_by_mmuidx(env_cpu(env), all_tlbmask());
+            SET_FIELD(env->ipr.pctx, EV6_PCTX, ASN, asn);
+            alpha_tlb_asn_changed(env);
         }
-        SET_FIELD(env->ipr.pctx, EV6_PCTX, ASN, asn);
     }
 }
 
@@ -2806,15 +2810,15 @@ static void ev6_dtb_is_write(CPUAlphaState *env, const AlphaIPRegInfo *ri,
 static void ev6_dtb_asn_write(CPUAlphaState *env, const AlphaIPRegInfo *ri,
                               uint64_t value)
 {
-    int index = !!(ri->ipr == EV6_IPR_DTB_ASN1);
-    int asn = FIELD_EX64(value, EV6_DTB_ASN, ASN);
-
-    /* Only flush TLBs if we're switching ASIDs. */
-    if (alpha_dtb_asn(env, index) != asn) {
-        tlb_flush_by_mmuidx(env_cpu(env), all_tlbmask());
-    }
+    /* PALcode writes both copies. Translations use only this one. */
+    uint8_t old = alpha_dtb_asn(env, 0);
 
     raw_write(env, ri, value & R_EV6_DTB_ASN_ASN_MASK);
+
+    /* Only flush TLBs if we're switching ASIDs. */
+    if (alpha_dtb_asn(env, 0) != old) {
+        alpha_tlb_asn_changed(env);
+    }
 }
 
 static void ev6_mctl_write(CPUAlphaState *env, const AlphaIPRegInfo *ri,
