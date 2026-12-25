@@ -156,7 +156,6 @@ headerless
   ffb-h encode-int " height" property
   ffb-w encode-int " linebytes" property
   ffb-w encode-int " awidth" property
-  h# 8 encode-int " depth" property
   h# 4c encode-int " v_freq" property
   h# 0 encode-int " monitor_mode" property
   h# 1e encode-int " upa-portid" property
