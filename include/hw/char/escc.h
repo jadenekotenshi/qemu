@@ -65,6 +65,7 @@ typedef struct ESCCChannelState {
     /* a break on the line, and the latched external/status interrupt */
     bool brk;
     bool brk_wait;
+    uint32_t brk_ms;        /* how long a break lasts, 0: one character */
     bool ext_ip;
     QEMUTimer *brk_timer;
     QEMUTimer *kbd_timer;
@@ -85,6 +86,7 @@ struct ESCCState {
     MemoryRegion mmio;
     uint32_t disabled;
     uint32_t frequency;
+    uint32_t break_ms;
     bool txint_follows_ie;      /* clearing WR1 Tx IE drops a pending one */
     uint64_t tx_pace_ns;        /* serial Tx buffer busy this long, 0: never */
 };

@@ -432,10 +432,11 @@ static void escc_update_ext(ESCCChannelState *s)
 
 /*
  * A break ends one character time after it began (the chardev gives no
- * length), but not before the guest has reset the interrupt that showed
- * its start: the guest must see the bit go to 1 and back to 0. The line
- * back at mark leaves a NUL character in the receiver, as on a real SCC;
- * the drivers take it as part of the break.
+ * length), or the time the property break-ms says for a guest that polls
+ * for it now and then, but not before the guest has reset the interrupt
+ * that showed its start: the guest must see the bit go to 1 and back to 0.
+ * The line back at mark leaves a NUL character in the receiver, as on a
+ * real SCC; the drivers take it as part of the break.
  */
 static void escc_break_end(ESCCChannelState *s)
 {
@@ -981,7 +982,8 @@ static void serial_receive_break(ESCCChannelState *s)
         escc_update_ext(s);
     }
     timer_mod(s->brk_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-                            escc_char_time_ns(s));
+                            (s->brk_ms ? s->brk_ms * (int64_t)SCALE_MS :
+                                         escc_char_time_ns(s)));
 }
 
 static void serial_receive1(void *opaque, const uint8_t *buf, int size)
@@ -1378,6 +1380,8 @@ static void escc_realize(DeviceState *dev, Error **errp)
 
     s->chn[0].disabled = s->disabled;
     s->chn[1].disabled = s->disabled;
+    s->chn[0].brk_ms = s->break_ms;
+    s->chn[1].brk_ms = s->break_ms;
     s->chn[0].vector_readback = s->vector_readback;
     s->chn[1].vector_readback = s->vector_readback;
 
@@ -1421,6 +1425,7 @@ static const Property escc_properties[] = {
     DEFINE_PROP_UINT32("disabled",  ESCCState, disabled,    0),
     DEFINE_PROP_BOOL("txint-follows-ie", ESCCState, txint_follows_ie, false),
     DEFINE_PROP_UINT64("tx-pace-ns", ESCCState, tx_pace_ns, 0),
+    DEFINE_PROP_UINT32("break-ms",  ESCCState, break_ms, 0),
     DEFINE_PROP_UINT32("chnBtype",  ESCCState, chn[0].type, 0),
     DEFINE_PROP_UINT32("chnAtype",  ESCCState, chn[1].type, 0),
     DEFINE_PROP_CHR("chrB", ESCCState, chn[0].chr),
