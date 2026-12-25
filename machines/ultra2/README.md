@@ -1,7 +1,7 @@
 # Ultra 2 (sun4u with SBus)
 
 **TL;DR** `-M ultra2` is a Sun Ultra 2: one or two UltraSPARC-II, SBus, no
-PCI, and Sun's own OpenBoot 3.25. Solaris 8, 9 and 10 install from their DVDs
+PCI, and Sun's own OpenBoot 3.25. Solaris 2.6 to 10 install from their CDs or DVDs
 and boot from disk, on a cg6, a Creator3D (`-M ultra2,creator=on`) or ttya
 (`-nographic`), with network and sound.
 
@@ -12,7 +12,8 @@ qemu-system-sparc64 -M ultra2,creator=on -m 1024 \
     -nic user
 ```
 
-`sol8/run.sh`, `sol9/run.sh` and `sol10/run.sh` start an installed disk.
+`sol26/run.sh`, `sol7/run.sh`, `sol8/run.sh`, `sol9/run.sh` and `sol10/run.sh` start
+an installed disk.
 
 ## Options
 
@@ -66,6 +67,25 @@ qemu-system-sparc64 -M ultra2,creator=on -m 1024 \
   right.
 - While root is logged in on the console Solaris 10 holds the desktop login
   back.
+
+### 24-bit color on the Creator
+
+- Solaris 10 starts X in 24 bits. The others have the 24-bit visuals but start
+  with an 8-bit root window, which is Sun's default. Copy
+  `/usr/dt/config/Xservers` to `/etc/dt/config/Xservers` and let its last line be
+
+  ```
+  :0   Local local_uid@console root /usr/openwin/bin/Xsun :0 -dev /dev/fb defdepth 24 -nobanner
+  ```
+
+- With the console on ttya Solaris 8 and 9 make no `/dev/fb` and X does not
+  start: leave the console on the screen.
+- Solaris 2.6 needs Sun's patch 105703-29 (in the Recommended cluster). Without
+  it `dtlogin` takes the X server for dead when the server is ready too soon
+  (bug 4239275), and there is no login screen. Patch 106242-03 gives the CDE help
+  viewer its colors in 24 bits; without it the pictures are black and white.
+- The session (CDE, OpenWindows, GNOME, Java Desktop) is under Options in the
+  login screen. 9 and 10 have no `olwm`.
 
 ## Debian
 
@@ -130,17 +150,31 @@ are faults of its own, found in its code:
 
 On an Apple M-series Mac:
 
-| | Solaris 8 2/04 | Solaris 9 | Solaris 10 1/13 |
-|---|---|---|---|
-| Install from DVD, boot from disk | yes | yes | yes |
-| Two CPUs | yes, with four tar and compress jobs | boot, login | boot, login |
-| Creator: login and desktop | yes | yes | yes (Java Desktop) |
-| cg6: login and desktop | yes | no | no |
-| Network (`hme`, user mode) | yes | yes | yes |
-| Sound | yes (played to a WAV file) | device found | device found |
+| | 2.6 5/98 | 7 11/99 | 8 2/04 | 9 | 10 1/13 |
+|---|---|---|---|---|---|
+| Install from CD or DVD, boot from disk | yes | yes | yes | yes | yes |
+| Two CPUs | login screen | login screen | yes, with four tar and compress jobs | login | login |
+| Creator in 24 bits: CDE | yes | yes | yes | yes | yes |
+| Creator in 24 bits: other desktop | OpenWindows | OpenWindows | OpenWindows | GNOME 2.0 | Java Desktop |
+| cg6: login and desktop | no | no | yes | no | no |
+| Network (`hme`, user mode) | yes | yes | yes | yes | yes |
+| Sound | not tried | not tried | yes (played to a WAV file) | device found | device found |
+
+"no" for the cg6 is not tried.
 
 - The disks were installed by hand from the DVD's shell, as above; the
   installer's own screens were not gone through.
+- 24-bit color, on each desktop in the table: a picture with 65,536 colors has no
+  wrong pixel, and the screen is the same before and after a full redraw but for
+  the pointer, clocks, meters and animations. An 8-bit window with its own 256
+  colors is right too; in OpenWindows it has them only with the pointer in it, as
+  `olwm` does it. In CDE also menus and moving windows.
+- Once, in OpenWindows on 2.6, the window of a killed `ico` stayed, in the X
+  server's list too. 11 more tries did not show it. Not explained.
+- Solaris 2.6 and 7 wait for the Creator's vertical retrace interrupt when X
+  starts. Without it the screen stayed dark.
+- A restart from Solaris on the Creator used to stop in OpenBoot with a dark
+  screen: it waits for "all sent" in the serial port's RR1, which a reset cleared.
 - Floppy: a 1.44 MB image read on Solaris 9 matches. Not written to.
 - NVRAM file: a variable set in Solaris is there at the next start.
 - `migrate` to a file and back, with Solaris 9 on two CPUs and ttya.
@@ -177,7 +211,7 @@ On an Apple M-series Mac:
 
 - X and playing sound on Linux: not tried. X on NetBSD with the cg6: only tried
   with the console on ttya, where it does not start.
-- Creator: 2D only. No 3D pipeline (OpenGL), no vertical retrace interrupt.
+- Creator: 2D only. No 3D pipeline (OpenGL).
 - Sound: recording is not tested.
 - Parallel port: Solaris finds it, nothing was printed.
 - Other SBus cards: there is no way to add one.
