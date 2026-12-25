@@ -1,6 +1,7 @@
 # Programs that run with SGI's own GL library, not the host's OpenGL.
 # One name a line. The library reads this file when a program starts.
 Alias
+LW
 fastrender
 fblast
 flipbook

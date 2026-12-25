@@ -1534,6 +1534,8 @@
 #     screen's edge for a pointer it cuts off, else its top-left
 #     corner, the tip of an arrow, or its top-right corner for X's own
 #     arrow, which points up and to the right, as in X's menus.
+#     What changes in place as the mouse moves, as the size mwm shows
+#     while it resizes a window, is not taken for the pointer.
 #     When it sees only a part of the pointer, it fits the image it
 #     last saw whole to the screen.  Where the nudge changes the
 #     pointer's shape (an I-beam that goes onto a window's frame), it

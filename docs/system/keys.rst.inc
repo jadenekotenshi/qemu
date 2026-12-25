@@ -24,6 +24,11 @@ while ``-display sdl,grab-mod=rctrl`` changes it to the right :kbd:`Ctrl` key.
   * - :kbd:`Ctrl+Alt+0`
     - Restore the screen's un-scaled dimensions
 
+  * - :kbd:`Ctrl+Alt+s`
+    - Save the screen as a PNG file on the desktop (SDL display): in the
+      user's Desktop folder on macOS, Windows and Linux, or the home folder
+      if there is none, named after the VM's ``-name`` and the time
+
   * - :kbd:`Ctrl+Alt+n`
     - Switch to virtual console 'n'. Standard console mappings are:
 

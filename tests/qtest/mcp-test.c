@@ -628,6 +628,9 @@ typedef struct FakeGuest {
     int menu_flips;             /* ... how often it changed */
     bool eyes;                  /* xeyes: pupils that look at the pointer */
     int ex, ey;                 /* ... where they look */
+    bool resize;                /* mwm's resize: an outline to the
+                                   pointer, and a label with its size */
+    int rx, ry;                 /* ... the outline's corner */
     bool anim;                  /* a box that changes by itself, as ico */
     int anim_frame;
     int64_t anim_next;          /* us: when it changes next */
@@ -810,6 +813,13 @@ static const char *const ibeam_img[] = {
 static const char *const *fake_image(const FakeGuest *g, int x, int y,
                                      int *w, int *h, int *hx, int *hy)
 {
+    if (g->resize) {
+        *w = CORNER_W;
+        *h = CORNER_H;
+        *hx = CORNER_HX;
+        *hy = CORNER_HY;
+        return corner_img;
+    }
     if (g->frame) {
         if (x < FRAME_X) {
             *w = *h = XCUR_SIZE;
@@ -878,6 +888,69 @@ static const char *const *fake_image(const FakeGuest *g, int x, int y,
 #define EYE_R   13
 #define PUPIL_R 5
 
+/*
+ * mwm resizing a window: the outline from RESIZE_X0,RESIZE_Y0 to the
+ * pointer, and in the middle of the screen a label with the outline's
+ * size ("160x110"), in a 5x7 font drawn twice as big, that changes in
+ * place as the pointer moves
+ */
+#define RESIZE_X0 40
+#define RESIZE_Y0 40
+#define LABEL_X 290             /* the label's box */
+#define LABEL_Y 300
+#define LABEL_K 2               /* each dot of the font this many px */
+#define LABEL_W (8 + 42 * LABEL_K)
+#define LABEL_H (8 + 7 * LABEL_K)
+
+/* 0 to 9, then x */
+static const char *const digits_5x7[11][7] = {
+    { ".###.", "#...#", "#..##", "#.#.#", "##..#", "#...#", ".###." },
+    { "..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###." },
+    { ".###.", "#...#", "....#", "...#.", "..#..", ".#...", "#####" },
+    { "#####", "...#.", "..#..", "...#.", "....#", "#...#", ".###." },
+    { "...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#." },
+    { "#####", "#....", "####.", "....#", "....#", "#...#", ".###." },
+    { "..##.", ".#...", "#....", "####.", "#...#", "#...#", ".###." },
+    { "#####", "....#", "...#.", "..#..", ".#...", ".#...", ".#..." },
+    { ".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###." },
+    { ".###.", "#...#", "#...#", ".####", "....#", "...#.", ".##.." },
+    { ".....", ".....", "#...#", ".#.#.", "..#..", ".#.#.", "#...#" },
+};
+
+static bool fake_resize_ink(const FakeGuest *g, int x, int y)
+{
+    char text[16];
+    int i, c, tx, ty;
+
+    if ((x == RESIZE_X0 || x == g->rx) &&
+        y >= RESIZE_Y0 && y <= g->ry) {
+        return true;
+    }
+    if ((y == RESIZE_Y0 || y == g->ry) &&
+        x >= RESIZE_X0 && x <= g->rx) {
+        return true;
+    }
+    if (x < LABEL_X || x >= LABEL_X + LABEL_W || y < LABEL_Y ||
+        y >= LABEL_Y + LABEL_H) {
+        return false;
+    }
+    if (x == LABEL_X || x == LABEL_X + LABEL_W - 1 || y == LABEL_Y ||
+        y == LABEL_Y + LABEL_H - 1) {
+        return true;
+    }
+    snprintf(text, sizeof(text), "%dx%d", g->rx - RESIZE_X0,
+             g->ry - RESIZE_Y0);
+    tx = (x - LABEL_X - 4) / LABEL_K;
+    ty = (y - LABEL_Y - 4) / LABEL_K;
+    i = tx / 6;
+    if (x < LABEL_X + 4 || i >= strlen(text) || tx % 6 == 5 ||
+        y < LABEL_Y + 4 || ty >= 7) {
+        return false;
+    }
+    c = text[i] == 'x' ? 10 : text[i] - '0';
+    return digits_5x7[c][ty][tx % 6] == '#';
+}
+
 #define MENU_X0 420             /* a menu: rows of MENU_ROW px */
 #define MENU_X1 580
 #define MENU_Y0 40
@@ -908,6 +981,9 @@ static uint32_t fake_desktop(const FakeGuest *g, int x, int y)
         return ink == (row == g->menu_row) ? cpu_to_le32(0xffffff) : 0;
     }
 
+    if (g->resize) {
+        return fake_resize_ink(g, x, y) ? cpu_to_le32(0xffffff) : 0;
+    }
     for (i = -1; g->eyes && i <= 1; i += 2) {
         double cx = EYES_X + i * EYE_GAP, cy = EYES_Y;
         double ux = g->ex - cx, uy = g->ey - cy, d = hypot(ux, uy);
@@ -1023,6 +1099,12 @@ static void fake_draw(FakeGuest *g, int nx, int ny)
         g->ey = ny;
         top = MIN(top, EYES_Y - EYE_R);
         bottom = MAX(bottom, EYES_Y + EYE_R + 1);
+    }
+    if (g->resize) {
+        g->rx = nx;
+        g->ry = ny;
+        top = 0;
+        bottom = SCR_H;
     }
     if (g->menu && fake_menu_row(nx, ny) != g->menu_row) {
         /* the row it leaves, and the one it comes to, are drawn again */
@@ -1902,6 +1984,53 @@ static void test_pointer_turn(void)
     fake_move(&g, 120, 110, 0, NULL);
     fake_locate_at(&g, FRAME_X - 4, 250, "the middle of the pointer image",
                    1, 1);
+    screen_free(&g.s);
+}
+
+/*
+ * mwm resizing a window (Alt+F8): the outline's corner follows the
+ * pointer, so the pointer is part of a change too big to be one, and a
+ * label in the middle of the screen shows the size, its text changing
+ * in place with every move.  pointer-locate must not take the label for
+ * the pointer: it finds the pointer, or says it cannot.
+ */
+static void test_pointer_label(void)
+{
+    static const int at[][2] = {
+        { 200, 150 }, { 230, 190 }, { 260, 170 }, { 190, 210 },
+    };
+    FakeGuest g;
+    int i;
+
+    fake_init(&g, 1, 0);
+    g.resize = true;
+    for (i = 0; i < ARRAY_SIZE(at); i++) {
+        QDict *rsp, *ret;
+
+        fake_draw(&g, at[i][0], at[i][1]);
+        g.fx = g.x;
+        g.fy = g.y;
+        rsp = fake_run(&g, "{'execute': 'pointer-locate'}");
+        ret = qdict_get_qdict(rsp, "return");
+        if (ret) {
+            QDict *ptr = qdict_get_qdict(ret, "pointer");
+
+            g_test_message("locate: %s at %d,%d; the guest has %d,%d",
+                           qdict_get_str(ret, "summary"),
+                           (int)qdict_get_int(ptr, "x"),
+                           (int)qdict_get_int(ptr, "y"), g.x, g.y);
+            g_assert_cmpint(abs((int)qdict_get_int(ptr, "x") - g.x), <=, 3);
+            g_assert_cmpint(abs((int)qdict_get_int(ptr, "y") - g.y), <=, 3);
+        } else {
+            const char *desc = qdict_get_str(qdict_get_qdict(rsp, "error"),
+                                             "desc");
+
+            g_test_message("locate: %s; the guest has %d,%d", desc, g.x,
+                           g.y);
+            g_assert(strstr(desc, "give pointer-locate its x and y"));
+        }
+        qobject_unref(rsp);
+    }
     screen_free(&g.s);
 }
 
@@ -7921,6 +8050,165 @@ static void test_bridge_wait_telnet(void)
 }
 
 /*
+ * A VM that runs an older build than the bridge, played by the test: it
+ * does not know pointer-locate's x and y, which the bridge's tool list
+ * offers, nor the tool screen-layout.  Old VMs answer as the QAPI
+ * visitor does, "Parameter 'y' is unexpected", for the first argument.
+ */
+static gpointer old_vm_serve(gpointer opaque)
+{
+    int lfd = GPOINTER_TO_INT(opaque);
+    int fd = accept(lfd, NULL, NULL);
+    FILE *f = fd >= 0 ? fdopen(fd, "r+") : NULL;
+    g_autofree char *line = NULL;
+    size_t cap = 0;
+
+    while (f && getline(&line, &cap, f) > 0) {
+        g_autoptr(QDict) msg = qobject_to(QDict, qobject_from_json(line,
+                                                                   NULL));
+        const char *method = msg ? qdict_get_try_str(msg, "method") : NULL;
+        QDict *params = msg ? qdict_get_qdict(msg, "params") : NULL;
+        g_autoptr(QDict) reply = qdict_new();
+        g_autoptr(GString) out = NULL;
+
+        if (!method || !qdict_haskey(msg, "id")) {
+            continue;           /* notifications */
+        }
+        qdict_put_str(reply, "jsonrpc", "2.0");
+        qdict_put_obj(reply, "id", qobject_ref(qdict_get(msg, "id")));
+        if (!strcmp(method, "initialize")) {
+            QDict *r = qdict_new(), *info = qdict_new();
+
+            qdict_put_str(r, "protocolVersion", "2025-06-18");
+            qdict_put(r, "capabilities", qdict_new());
+            qdict_put_str(info, "name", "lemu");
+            qdict_put_str(info, "version", "11.1.92-mcp");
+            qdict_put(r, "serverInfo", info);
+            qdict_put(reply, "result", r);
+        } else if (!strcmp(qdict_get_try_str(params, "name"),
+                           "screen-layout")) {
+            QDict *e = qdict_new();
+
+            qdict_put_int(e, "code", -32602);
+            qdict_put_str(e, "message", "unknown tool 'screen-layout'");
+            qdict_put(reply, "error", e);
+        } else {
+            QDict *args = qdict_get_qdict(params, "arguments");
+            QDict *r = qdict_new(), *b = qdict_new();
+            QList *content = qlist_new();
+            g_autofree char *text = g_strdup_printf(
+                "Parameter '%s' is unexpected",
+                qdict_entry_key(qdict_first(args)));
+
+            qdict_put_str(b, "type", "text");
+            qdict_put_str(b, "text", text);
+            qlist_append(content, b);
+            qdict_put(r, "content", content);
+            qdict_put_bool(r, "isError", true);
+            qdict_put(reply, "result", r);
+        }
+        out = qobject_to_json(QOBJECT(reply));
+        g_string_append_c(out, '\n');
+        fputs(out->str, f);
+        fflush(f);
+    }
+    if (f) {
+        fclose(f);
+    }
+    return NULL;
+}
+
+/* The text of the reply to tools/call @tool with @args on the old VM */
+static char *old_vm_call(Bridge *b, int id, const char *tool,
+                         const char *args, bool *is_error)
+{
+    g_autofree char *call = g_strdup_printf(
+        "{\"jsonrpc\": \"2.0\", \"id\": %d, \"method\": \"tools/call\","
+        " \"params\": {\"name\": \"%s\", \"arguments\": {\"vm\":"
+        " \"mcp-test-old\", %s}}}", id, tool, args);
+    g_autofree char *buf = NULL;
+    size_t cap = 0;
+    g_autoptr(QDict) reply = NULL;
+    QDict *result, *err;
+    char *text;
+
+    g_assert(write(b->in, call, strlen(call)) == strlen(call));
+    g_assert(write(b->in, "\n", 1) == 1);
+    g_assert(getline(&buf, &cap, b->out) > 0);
+    reply = qobject_to(QDict, qobject_from_json(buf, &error_abort));
+    result = qdict_get_qdict(reply, "result");
+    err = qdict_get_qdict(reply, "error");
+    if (err) {
+        *is_error = true;
+        text = g_strdup(qdict_get_str(err, "message"));
+    } else {
+        *is_error = qdict_get_bool(result, "isError");
+        text = g_strdup(bridge_text(result, 0));
+    }
+    g_test_message("%s %s: %s", tool, args, text);
+    return text;
+}
+
+static void test_bridge_older_vm(void)
+{
+    g_autofree char *dir = g_strdup_printf("/tmp/lemu-%u",
+                                           (unsigned)getuid());
+    g_autofree char *reg = NULL;
+    g_autofree char *json = NULL;
+    g_autofree char *t1 = NULL, *t2 = NULL, *t3 = NULL;
+    char *argv[] = { (char *)"sleep", (char *)"60", NULL };
+    g_autoptr(GError) err = NULL;
+    GThread *thread;
+    GPid pid;
+    Bridge b;
+    bool is_error;
+    int lfd, port;
+
+    /* a live process for the registry entry, as a VM's own PID */
+    g_assert(g_spawn_async(NULL, argv, NULL,
+                           G_SPAWN_SEARCH_PATH | G_SPAWN_DO_NOT_REAP_CHILD,
+                           NULL, NULL, &pid, &err));
+    g_assert_no_error(err);
+    lfd = telnet_listen(&port, true);
+    thread = g_thread_new("old-vm", old_vm_serve, GINT_TO_POINTER(lfd));
+    g_assert(!g_mkdir_with_parents(dir, 0700));
+    reg = g_strdup_printf("%s/%d.json", dir, (int)pid);
+    json = g_strdup_printf("{\"name\": \"mcp-test-old\", \"socket\": null,"
+                           " \"endpoints\": {\"mcp\":"
+                           " [\"tcp:127.0.0.1:%d\"]}, \"cwd\": \"/\","
+                           " \"machine\": \"none\", \"started\":"
+                           " \"2000-01-01T00:00:00Z\", \"by-agent\": false}",
+                           port);
+    g_assert(g_file_set_contents(reg, json, -1, NULL));
+    bridge_start(&b);
+
+    /* offered by the bridge: the VM is older */
+    t1 = old_vm_call(&b, 1, "pointer-locate", "\"x\": 497, \"y\": 288",
+                     &is_error);
+    g_assert(is_error);
+    g_assert(strstr(t1, "is unexpected"));
+    g_assert(strstr(t1, "older lemu build"));
+    /* not offered: the agent's own slip, said as the VM says it */
+    t2 = old_vm_call(&b, 2, "pointer-locate", "\"z\": 1", &is_error);
+    g_assert(is_error);
+    g_assert_cmpstr(t2, ==, "Parameter 'z' is unexpected");
+    /* a tool the VM does not have yet */
+    t3 = old_vm_call(&b, 3, "screen-layout", "\"console\": 0", &is_error);
+    g_assert(is_error);
+    g_assert(strstr(t3, "unknown tool"));
+    g_assert(strstr(t3, "older lemu build"));
+
+    bridge_stop(&b);
+    unlink(reg);
+    kill(pid, SIGTERM);
+    g_assert(waitpid(pid, NULL, 0) == pid);
+    g_spawn_close_pid(pid);
+    shutdown(lfd, SHUT_RDWR);
+    close(lfd);
+    g_thread_join(thread);
+}
+
+/*
  * A script that starts QEMU without exec: "run.sh &" gives the shell's
  * PID, and the VM is its child. vm-wait must find the VM by that PID.
  */
@@ -7987,6 +8275,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/bridge/wait-telnet-greet",
                    test_bridge_wait_telnet_greet);
     qtest_add_func("/mcp/bridge/wrapper-pid", test_bridge_wrapper_pid);
+    qtest_add_func("/mcp/bridge/older-vm", test_bridge_older_vm);
 
     qtest_add_func("/mcp/keys", test_keys);
     qtest_add_func("/mcp/screen/change", test_screen_change);
@@ -8039,6 +8328,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/pointer/natural-held", test_pointer_natural_held);
     qtest_add_func("/mcp/pointer/look-stirred", test_pointer_look_stirred);
     qtest_add_func("/mcp/pointer/told", test_pointer_told);
+    qtest_add_func("/mcp/pointer/label", test_pointer_label);
     qtest_add_func("/mcp/pointer/look-anim", test_pointer_look_anim);
     qtest_add_func("/mcp/pointer/look-on-way", test_pointer_look_on_way);
     if (qtest_has_device("ati-vga")) {

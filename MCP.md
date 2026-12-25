@@ -62,7 +62,7 @@ only when exactly one VM is running and you started it.
 | `key` | Press keys and key combinations |
 | `type-text` | Type a string, in the guest's keyboard layout |
 | `mouse-move`, `mouse-click`, `mouse-drag`, `mouse-button`, `mouse-wheel` | Use the mouse, also in guests with a relative mouse |
-| `pointer-locate` | Find where the guest's mouse pointer really is, or, with `x` and `y`, tell lemu where you see it. Clicks on a relative mouse look by themselves after long moves; after calibration, moves look too, until a look agrees with how far a count was measured to go. On a guest that speeds up bigger steps (Mac OS), long moves go most of the way in those and look where they got to, also with a button held, as down a menu; there a look nudges sideways along the row |
+| `pointer-locate` | Find where the guest's mouse pointer really is, or, with `x` and `y`, tell lemu where you see it. A label that changes in place as the mouse moves (the size mwm shows while it resizes a window) is not taken for the pointer. Clicks on a relative mouse look by themselves after long moves; after calibration, moves look too, until a look agrees with how far a count was measured to go. On a guest that speeds up bigger steps (Mac OS), long moves go most of the way in those and look where they got to, also with a button held, as down a menu; there a look nudges sideways along the row |
 | `serial-read`, `serial-write`, `serial-expect` | Read, write and wait for serial port text |
 | `serial-run` | Run a command in a shell on a serial port: get its output and exit status in one call |
 | `serial-connect` | Open a telnet session to the guest and use it like a serial port |
@@ -493,7 +493,9 @@ paused VM records nothing. Two options leave the waiting out:
   starts `lemu-mcp`: the tools that `lemu-mcp` was built with, plus any
   other tools of the first VM it finds. After you rebuild, start a new
   agent session. A VM that still runs an older build answers newer tools
-  and options with an error until you restart it.
+  and options with an error until you restart it; `lemu-mcp` adds to
+  that error that the VM is older, as its own text ("Parameter 'y' is
+  unexpected") reads like a wrong call.
 - **Your own socket.** `-mcp unix:vm.mcp,server=on,wait=off` gives a VM its
   own socket instead of the default one. `lemu-mcp` still finds it. On
   macOS, Unix socket paths must stay under about 104 bytes, and on

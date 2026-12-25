@@ -52,6 +52,8 @@ server.
   ImageVision.
 - Colour-map programs draw in true colour. When a program changes the shared
   colour map, what is on the screen already keeps its colours.
+- On a Mac, what is behind a spot light turns black: a fault of the OpenGL of
+  macOS. LightWave has such lights in its scenes, so `LW` is in `sgi.list`.
 - A program that asks for a bigger SGI board (VGX, RealityEngine) still finds
   an Indy.
 

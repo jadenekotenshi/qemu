@@ -4,21 +4,25 @@
 # README.txt and qemu-system-m68k for macOS, Linux and Windows.
 # aux20: A/UX 2.0. VMDIR holds the disk root.img, the PRAM pram.img, Apple's ROM of the
 # IIx 97221136.rom and the ROM of the 8*24 card 341-0868.bin.
+# aux11: A/UX 1.1. VMDIR holds the disk aux11.img, the PRAM pram.img and Apple's ROM of the
+# IIx 97221136.rom.
 # aux07: A/UX 0.7. VMDIR holds the disk aux07.img, the PRAM pram.img and the kernel unix
 # (the disk's /unix, for -kernel).
 # VMDIR is only read. The pack converts the disk to qcow2, which leaves out the zeroed
 # free space: zero it first (A/UX 2.0: ../../q800/release/ffszero.py on the A/UX root;
+# A/UX 1.1: s5zero.py here, on the A/UX root, and zero the swap partition;
 # A/UX 0.7: in the guest, a file of zeros that fills the disk, then rm).
 # BINDIR is STAGE/m68k from ../../release/stage.sh.
 # OUT names the kit: the folder inside is its file name without .tar.lz.
-# usage: mkrelease.sh aux20|aux07 VMDIR BINDIR OUT.tar.lz
+# usage: mkrelease.sh aux20|aux11|aux07 VMDIR BINDIR OUT.tar.lz
 set -e
-[ $# -eq 4 ] || { echo "usage: $0 aux20|aux07 VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
+[ $# -eq 4 ] || { echo "usage: $0 aux20|aux11|aux07 VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 top=$(cd "$here/../../.." && pwd)
 os=$1 vm=$2 bin=$3
 case $os in
 aux20) disk=root.img files="pram.img 97221136.rom 341-0868.bin" ;;
+aux11) disk=aux11.img files="pram.img 97221136.rom" ;;
 aux07) disk=aux07.img files="pram.img unix" ;;
 *) echo "unknown OS: $os" >&2; exit 1 ;;
 esac

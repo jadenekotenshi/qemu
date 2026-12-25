@@ -21,6 +21,7 @@
 #include "qapi/qmp/qerror.h"
 #include "qemu/coroutine.h"
 #include "qemu/cutils.h"
+#include "system/system.h"
 #include "trace.h"
 #include "ui/console.h"
 #include "ui/dbus-display.h"
@@ -307,6 +308,69 @@ qemu_console_co_capture(QemuConsole *con, const ScreenRegion *region,
      * it should be otherwise safe.
      */
     return qemu_pixman_crop_scale(image, x, y, w, h, scale);
+}
+
+/*
+ * A new file name for a screenshot: in the user's Desktop folder (glib
+ * finds it on macOS, Windows and Linux), or the home folder if there is
+ * none.  The name is the VM's -name, or LEMU, and the local time.
+ * Characters that some file systems refuse become '-'.
+ */
+static char *screenshot_path(void)
+{
+    const char *dir = g_get_user_special_dir(G_USER_DIRECTORY_DESKTOP);
+    g_autoptr(GDateTime) now = g_date_time_new_now_local();
+    g_autofree char *stamp = g_date_time_format(now, "%Y-%m-%d %H.%M.%S");
+    g_autofree char *name = g_strdup(qemu_name && *qemu_name ? qemu_name
+                                                              : "LEMU");
+    int i;
+
+    if (!dir || !g_file_test(dir, G_FILE_TEST_IS_DIR)) {
+        dir = g_get_home_dir();
+    }
+    g_strdelimit(name, "/\\:*?\"<>|\t\r\n", '-');
+    for (i = 1; ; i++) {
+        g_autofree char *file = i == 1 ?
+            g_strdup_printf("%s %s.png", name, stamp) :
+            g_strdup_printf("%s %s (%d).png", name, stamp, i);
+        char *path = g_build_filename(dir, file, NULL);
+
+        if (!g_file_test(path, G_FILE_TEST_EXISTS)) {
+            return path;
+        }
+        g_free(path);
+    }
+}
+
+/*
+ * Save @con's screen as it is now as a PNG file (see screenshot_path),
+ * for a display's screenshot key.  Returns the file's path, or NULL
+ * with @errp set.
+ *
+ * Main thread only, with the BQL held.
+ */
+char *qemu_console_save_screenshot(QemuConsole *con, Error **errp)
+{
+    DisplaySurface *surface = con ? qemu_console_surface(con) : NULL;
+    g_autoptr(GByteArray) png = NULL;
+    g_autoptr(GError) gerr = NULL;
+    g_autofree char *path = NULL;
+
+    if (!surface) {
+        error_setg(errp, "no screen to save");
+        return NULL;
+    }
+    png = qemu_png_encode(surface->image, errp);
+    if (!png) {
+        return NULL;
+    }
+    path = screenshot_path();
+    if (!g_file_set_contents(path, (const char *)png->data, png->len,
+                             &gerr)) {
+        error_setg(errp, "%s", gerr->message);
+        return NULL;
+    }
+    return g_steal_pointer(&path);
 }
 
 /* Safety: coroutine-only, concurrent-coroutine safe, main thread only */

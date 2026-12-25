@@ -26,6 +26,11 @@ screen follows the size of the QEMU window. For Mac OS 7.5 and later
   until it is smaller again), and LEMU Resize sets the screen's globals,
   ports, menu bar and A/UX's kernel cursor to the new size. The card is
   back at its start size after a reset.
+- A/UX's Toolbox starts the card in grays when the System file's 'scrn'
+  resource (Monitors writes it) doesn't describe it at its start size: no
+  entry for the card, or Monitors saved it at another size. Then LEMU
+  Resize switches it to colour. Grays chosen in Monitors at the start size
+  stay.
 - On a card without `resize=on`, or another card, it does nothing.
 - Build: `sh build.sh` (Docker, the Retro68 image). It writes
   `LemuResize.bin` and `LemuResizeAUX.bin`.

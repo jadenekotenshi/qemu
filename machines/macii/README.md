@@ -14,8 +14,7 @@ Macintosh model").
 Kit: aux20macii-lemu.tar.lz (aux20/: run.sh, run.cmd, README.txt; pack with
 release/mkrelease.sh). It has a 1152x870 screen, serial0 on telnet
 port 32023, the Ethernet card on slirp (A/UX's telnetd on port 32123),
-and Archaic (a browser for WRP) in /usr/local/bin. A/UX 0.7: aux07macii-lemu.tar.lz (aux07/), see below.
-A/UX 1.1 has its own section too.
+and Archaic (a browser for WRP) in /usr/local/bin. A/UX 1.1: aux11macii-lemu.tar.lz (aux11/). A/UX 0.7: aux07macii-lemu.tar.lz (aux07/). See below.
 
 ## Files
 
@@ -99,7 +98,9 @@ A/UX 1.1 has its own section too.
 ## A/UX 1.1
 
 A/UX 1.1 (February 1989) starts from System 6.0.2 with sash, its
-standalone shell, on the same disk.
+standalone shell, on the same disk. The kit aux11macii-lemu.tar.lz has
+the disk with the changes below, serial0 on telnet port 32025, A/UX's
+telnetd on port 32125, and Archaic in /usr/toolboxbin.
 
     qemu-system-m68k -M macii,video=lemufb -m 32 -bios 97221136.rom \
         -rtc base=localtime \

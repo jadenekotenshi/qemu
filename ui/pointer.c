@@ -1208,6 +1208,10 @@ static bool coroutine_fn pointer_co_absolute(QemuPointer *p,
 #define POINTER_CELL_GAP        1       /* cells between changes of a group */
 #define POINTER_SHIFT_MAX       96      /* px the wiggle may move the pointer */
 #define POINTER_MOVED_MIN       4       /* pixels that must move with it */
+#define POINTER_MOVED_PART      4       /* a change that a move fits in less
+                                           than 1/this of its pixels ... */
+#define POINTER_UNFIT_PART      20      /* ... and leaves more than 1/this
+                                           unfit, changed in place */
 #define POINTER_DRAW_MAX_MS     1000    /* a busy guest may draw this late */
 #define POINTER_DRAWN_AROUND_PX 32      /* a look waits for a change this far
                                            past where the pointer may be */
@@ -1409,6 +1413,40 @@ static int pointer_moved_away(const PointerDiff *d, int x0, int y0, int x1,
         }
     }
     return n;
+}
+
+/*
+ * Did @x0,@y0-@x1,@y1 change in place, as a label that shows a window's
+ * size while mwm resizes it, rather than move by @dx, @dy, the move that
+ * fits it best with @score?  A pointer image that moved fits that move
+ * in every changed pixel: where it was, its pixels show up moved; where
+ * it went, they came from there.  A label that changes in place fits
+ * some move by chance, but in few of its pixels (a small @score), and
+ * leaves many it does not fit either way.
+ */
+static bool pointer_in_place(const PointerDiff *d, int x0, int y0, int x1,
+                             int y1, int score, int dx, int dy)
+{
+    int changed = 0, unfit = 0, x, y;
+
+    for (y = y0; y <= y1; y++) {
+        for (x = x0; x <= x1; x++) {
+            uint32_t old = pointer_old(d, x, y), now = pointer_new(d, x, y);
+            bool fwd, rev;
+
+            if (old == now) {
+                continue;
+            }
+            changed++;
+            fwd = x + dx < 0 || x + dx >= d->w || y + dy < 0 ||
+                  y + dy >= d->h || old == pointer_new(d, x + dx, y + dy);
+            rev = x - dx < 0 || x - dx >= d->w || y - dy < 0 ||
+                  y - dy >= d->h || now == pointer_old(d, x - dx, y - dy);
+            unfit += !fwd && !rev;
+        }
+    }
+    return score * POINTER_MOVED_PART < changed &&
+           unfit * POINTER_UNFIT_PART > changed;
 }
 
 /*
@@ -2512,6 +2550,7 @@ static bool pointer_find_moved(pixman_image_t *a, pixman_image_t *b,
     g_autofree int *cell = NULL;        /* 0: same, -1: changed, n: group */
     g_autofree int *queue = NULL;
     int groups = 0, big = 0, moved_wrong = 0, far_off = 0, busy = 0, best = -1;
+    int in_place = 0;
     int bx0 = 0, by0 = 0, bx1 = 0, by1 = 0, bdx = 0, bdy = 0, x, y, i;
     int bdist = INT_MAX, bg = 0, cands = 0, part, np;
     PointerPart parts[POINTER_PARTS];
@@ -2669,6 +2708,14 @@ static bool pointer_find_moved(pixman_image_t *a, pixman_image_t *b,
                 trace_pointer_group(x0, y0, x1, y1, score, dx, dy, "not away");
                 continue;           /* where it went, not where it was */
             }
+            if (score >= POINTER_MOVED_MIN &&
+                pointer_in_place(&d, x0, y0, x1, y1, score, dx, dy)) {
+                trace_pointer_group(x0, y0, x1, y1, score, dx, dy,
+                                    "in place");
+                in_place += !part;
+                score = 0;
+                dx = dy = 0;
+            }
             if (r->near_r > 0 &&
                 (r->near_x < x0 - r->near_r || r->near_x > x1 + r->near_r ||
                  r->near_y < y0 - r->near_r || r->near_y > y1 + r->near_r)) {
@@ -2767,8 +2814,10 @@ static bool pointer_find_moved(pixman_image_t *a, pixman_image_t *b,
         g_strlcpy(why, "nothing on the screen moved with the mouse",
                   why_size);
     } else if (big) {
-        g_strlcpy(why, "the screen changed too much while the mouse moved to"
-                  " find the pointer; try again when it is still", why_size);
+        g_strlcpy(why, "too much of the screen changed with the mouse to"
+                  " find the pointer, as when a window's outline follows it"
+                  " (a move or resize) or the screen was not still",
+                  why_size);
     } else if (moved_wrong) {
         g_strlcpy(why, "what moved with the mouse moved another way than"
                   " the pointer would, or the pointer changed its shape"
@@ -2780,6 +2829,10 @@ static bool pointer_find_moved(pixman_image_t *a, pixman_image_t *b,
     } else if (busy == groups) {
         g_strlcpy(why, "all that changed also moves by itself, as an"
                   " animation", why_size);
+    } else if (in_place) {
+        g_strlcpy(why, "what changed with the mouse changed in place, as a"
+                  " label that shows a size or a position, and did not"
+                  " move as the pointer would", why_size);
     } else {
         snprintf(why, why_size, "%d place%s on the screen changed while"
                  " the mouse moved, and none moved with it; the pointer may"
@@ -3352,7 +3405,8 @@ back_again:
         return true;
     }
     error_setg(errp, "%s; the guest may draw no pointer here, or be too"
-               " busy to move it", why);
+               " busy to move it; if a screenshot shows the pointer, give"
+               " pointer-locate its x and y", why);
     return false;
 }
 
