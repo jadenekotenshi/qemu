@@ -637,3 +637,18 @@ void tcg_flush_jmp_cache(CPUState *cpu)
         qatomic_set(&jc->array[i].tb, NULL);
     }
 }
+
+void tcg_flush_jmp_cache_unless(CPUState *cpu,
+                                bool (*keep)(CPUState *cpu, vaddr pc,
+                                             const TranslationBlock *tb))
+{
+    CPUJumpCache *jc = cpu->tb_jmp_cache;
+
+    for (int i = 0; i < TB_JMP_CACHE_SIZE; i++) {
+        TranslationBlock *tb = qatomic_read(&jc->array[i].tb);
+
+        if (tb && !keep(cpu, jc->array[i].pc, tb)) {
+            qatomic_set(&jc->array[i].tb, NULL);
+        }
+    }
+}
