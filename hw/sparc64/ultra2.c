@@ -748,6 +748,8 @@ static void ultra2_init(MachineState *machine)
         dev = qdev_new("sun-ffb");
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, FFB_BASE);
+        sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
+                           qdev_get_gpio_in(sysio, SYSIO_INO_GFX));
         vga_interface_created = true;
     } else if (graphics && vga_interface_type == VGA_CG6) {
         dev = qdev_new("sun-cg6");

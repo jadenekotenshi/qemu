@@ -37,6 +37,11 @@ OBJECT_DECLARE_SIMPLE_TYPE(SysioState, SUN4U_SYSIO)
 #define SYSIO_INO_CE        0x35
 #define SYSIO_INO_SBERR     0x36
 #define SYSIO_INO_PM        0x37
+/*
+ * Not a number of the chip's: the line of the graphics card in the UPA slot.
+ * It is a pulse, and the guest sets the whole vector that it sends.
+ */
+#define SYSIO_INO_GFX       0x3f
 
 typedef struct SysioTimer {
     SysioState *sysio;

@@ -12,7 +12,7 @@
  * and B's the window ID.
  *
  * Not modelled: 3D (triangles, lines with fractions, depth, blending, fog),
- * the 4:2:2 apertures, stereo and the retrace interrupt.
+ * the 4:2:2 apertures and stereo.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -25,6 +25,7 @@
 #include "qemu/log.h"
 #include "qemu/timer.h"
 #include "qemu/units.h"
+#include "hw/core/irq.h"
 #include "hw/core/loader.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
@@ -57,6 +58,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(FFBState, SUN_FFB)
 #define FFB_FBC_ID      0x3241906d
 #define FFB_DAC_ID      0x1236e1ad      /* a Bt498 */
 #define FFB_FIFO_FREE   0x80
+#define FFB_VFREQ       76              /* Hz: as v_freq in the FCode */
 
 /* the FBC's registers */
 #define FBC_DY          0x068
@@ -90,6 +92,16 @@ OBJECT_DECLARE_SIMPLE_TYPE(FFBState, SUN_FFB)
 #define FBC_DEVID       0x800
 #define FBC_UCSR        0x900
 #define FBC_KREGS       0x10000
+
+/*
+ * The retrace interrupt in the UCSR. Written, two bits are an order: 01
+ * turns it off and forgets a pending one, 10 turns it on, anything else
+ * leaves it alone. Read, one says that it is on and one that it is pending.
+ */
+#define UCSR_VINT_MASK  0x0000000c
+#define UCSR_VINT_OFF   0x00000004
+#define UCSR_VINT_ON    0x00000008
+#define UCSR_VINT_PEND  0x00000004
 
 #define FBC_WB_A        0x20000000
 #define FBC_WB_B        0x40000000
@@ -227,6 +239,8 @@ struct FFBState {
     MemoryRegion fbc_mr;
     FFBAperture ap[ARRAY_SIZE(ffb_apertures)];
     QemuConsole *con;
+    QEMUTimer *vtimer;
+    qemu_irq irq;
 
     /* A and B with their X planes in the top byte, and the Y and Z planes */
     uint32_t *buf[2];
@@ -241,6 +255,7 @@ struct FFBState {
     uint32_t cur[DAC_CUR_REGS - DAC_CUR_CTRL];
     uint32_t dac_addr;
     uint32_t cur_addr;
+    uint32_t vint;          /* UCSR_VINT_ON and UCSR_VINT_PEND */
 
     DECLARE_BITMAP(dirty, FFB_LINES);
 
@@ -680,7 +695,8 @@ static uint64_t ffb_fbc_read(void *opaque, hwaddr addr, unsigned size)
         break;
     case FBC_UCSR:
     case FBC_KREGS + FBC_UCSR:
-        val = FFB_FIFO_FREE;    /* never busy, and no error */
+        /* never busy, and no error */
+        val = FFB_FIFO_FREE | s->vint;
         break;
     default:
         val = s->fbc[addr / 4];
@@ -688,6 +704,45 @@ static uint64_t ffb_fbc_read(void *opaque, hwaddr addr, unsigned size)
     }
     trace_sun_ffb_fbc_read(addr, val);
     return val;
+}
+
+/* Wake up at the next retrace, but only while the guest wants to know of it */
+static void ffb_vtimer_arm(FFBState *s)
+{
+    int64_t period = NANOSECONDS_PER_SECOND / FFB_VFREQ;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    timer_mod(s->vtimer, now - now % period + period);
+}
+
+static void ffb_vtimer_cb(void *opaque)
+{
+    FFBState *s = opaque;
+
+    if (s->vint & UCSR_VINT_ON) {
+        trace_sun_ffb_retrace();
+        s->vint |= UCSR_VINT_PEND;
+        qemu_irq_pulse(s->irq);
+        ffb_vtimer_arm(s);
+    }
+}
+
+static void ffb_ucsr_write(FFBState *s, uint32_t val)
+{
+    switch (val & UCSR_VINT_MASK) {
+    case UCSR_VINT_OFF:
+        s->vint = 0;
+        timer_del(s->vtimer);
+        break;
+    case UCSR_VINT_ON:
+        if (!(s->vint & UCSR_VINT_ON)) {
+            s->vint = UCSR_VINT_ON;
+            ffb_vtimer_arm(s);
+        }
+        break;
+    default:
+        break;
+    }
 }
 
 static void ffb_fbc_write(void *opaque, hwaddr addr, uint64_t val,
@@ -740,6 +795,10 @@ static void ffb_fbc_write(void *opaque, hwaddr addr, uint64_t val,
     case FBC_FONT:
         *reg = val;
         ffb_font(s, val);
+        break;
+    case FBC_UCSR:
+    case FBC_KREGS + FBC_UCSR:
+        ffb_ucsr_write(s, val);
         break;
     default:
         *reg = val;
@@ -1186,6 +1245,8 @@ static void ffb_reset(DeviceState *dev)
     memset(s->cur_bits, 0, sizeof(s->cur_bits));
     s->dac_addr = 0;
     s->cur_addr = 0;
+    s->vint = 0;
+    timer_del(s->vtimer);
     s->cur[0] = CUR_CTRL_OFF;
     s->dac[DAC_WAMASK] = 0x3f;
     s->dac[DAC_UCTRL] = 0x300;      /* the manufacturing revision */
@@ -1255,6 +1316,8 @@ static void ffb_realize(DeviceState *dev, Error **errp)
         memory_region_add_subregion(&s->card, ffb_apertures[i].base, &ap->mr);
     }
     sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->card);
+    sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->irq);
+    s->vtimer = timer_new_ns(QEMU_CLOCK_VIRTUAL, ffb_vtimer_cb, s);
 
     s->con = qemu_graphic_console_create(dev, 0, &ffb_gfx_ops, s);
     qemu_console_resize(s->con, s->width, s->height);
@@ -1268,8 +1331,8 @@ static int ffb_post_load(void *opaque, int version_id)
 
 static const VMStateDescription vmstate_sun_ffb = {
     .name = "sun-ffb",
-    .version_id = 1,
-    .minimum_version_id = 1,
+    .version_id = 2,
+    .minimum_version_id = 2,
     .post_load = ffb_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32_ARRAY(fbc, FFBState, FFB_FBC_SIZE / 4),
@@ -1281,6 +1344,8 @@ static const VMStateDescription vmstate_sun_ffb = {
         VMSTATE_UINT32_ARRAY(cur, FFBState, DAC_CUR_REGS - DAC_CUR_CTRL),
         VMSTATE_UINT32(dac_addr, FFBState),
         VMSTATE_UINT32(cur_addr, FFBState),
+        VMSTATE_UINT32(vint, FFBState),
+        VMSTATE_TIMER_PTR(vtimer, FFBState),
         VMSTATE_END_OF_LIST()
     }
 };

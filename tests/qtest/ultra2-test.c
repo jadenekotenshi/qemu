@@ -19,6 +19,7 @@
 #define STRBUF_FSYNC    (SYSIO + 0x2810)
 #define SCSI_IMAP       (SYSIO + 0x3000)
 #define TIMER0_IMAP     (SYSIO + 0x3060)
+#define GFX_IMAP        (SYSIO + 0x3090)
 #define TIMER0_ICLR     (SYSIO + 0x3860)
 #define TIMER0_COUNT    (SYSIO + 0x3c00)
 #define TIMER0_LIMIT    (SYSIO + 0x3c08)
@@ -541,6 +542,38 @@ static void cg6_fbc(QTestState *qts, unsigned reg, uint32_t val)
 }
 
 /* A shape is drawn by a read, once for every clip rectangle */
+/*
+ * The vertical retrace interrupt: the X servers of Solaris 2.6 and 7 wait for
+ * it without a limit when they load the window ID table.
+ */
+static void test_creator_retrace(void)
+{
+    QTestState *qts = qtest_init("-M ultra2,creator=on");
+    const uint64_t ucsr = FFB_FBC(0x900);
+
+    /* Solaris 2.6 sets the low half of the mapping register by itself */
+    qtest_writel(qts, GFX_IMAP + 4, 0x80000785);
+    g_assert_cmphex(qtest_readq(qts, GFX_IMAP), ==, 0x80000785);
+    g_assert_cmphex(qtest_readl(qts, GFX_IMAP + 4), ==, 0x80000785);
+    g_assert_cmphex(qtest_readl(qts, GFX_IMAP), ==, 0);
+
+    qtest_clock_step(qts, 20 * 1000 * 1000);
+    g_assert_cmphex(qtest_readl(qts, ucsr) & 0xf, ==, 0);
+
+    /* on, and pending after the next retrace: 76 of them a second */
+    qtest_writel(qts, ucsr, qtest_readl(qts, ucsr) | 8);
+    g_assert_cmphex(qtest_readl(qts, ucsr) & 0xf, ==, 8);
+    qtest_clock_step(qts, 14 * 1000 * 1000);
+    g_assert_cmphex(qtest_readl(qts, ucsr) & 0xf, ==, 0xc);
+
+    /* the handler turns it off, and no more come */
+    qtest_writel(qts, ucsr, 5);
+    g_assert_cmphex(qtest_readl(qts, ucsr) & 0xf, ==, 0);
+    qtest_clock_step(qts, 14 * 1000 * 1000);
+    g_assert_cmphex(qtest_readl(qts, ucsr) & 0xf, ==, 0);
+    qtest_quit(qts);
+}
+
 static void test_cg6(void)
 {
     QTestState *qts = qtest_init("-M ultra2 -vga cg6");
@@ -611,6 +644,7 @@ int main(int argc, char **argv)
         qtest_add_func("/ultra2/ivec-queue", test_ivec_queue);
     }
     qtest_add_func("/ultra2/creator", test_creator);
+    qtest_add_func("/ultra2/creator-retrace", test_creator_retrace);
     qtest_add_func("/ultra2/cg6", test_cg6);
 
     return g_test_run();

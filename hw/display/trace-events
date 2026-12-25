@@ -341,4 +341,5 @@ sun_ffb_fbc_read(uint64_t addr, uint32_t val) "0x%05"PRIx64" = 0x%08x"
 sun_ffb_fbc_write(uint64_t addr, uint64_t val) "0x%05"PRIx64" = 0x%08"PRIx64
 sun_ffb_dac_read(uint32_t reg, uint32_t val) "0x%04x = 0x%08x"
 sun_ffb_dac_write(uint32_t reg, uint64_t val) "0x%04x = 0x%08"PRIx64
+sun_ffb_retrace(void) ""
 sun_ffb_draw(uint32_t op, int32_t bx, int32_t by, int32_t dx, int32_t dy, int32_t bw, int32_t bh) "op %u b %d,%d d %d,%d size %d,%d"

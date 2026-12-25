@@ -44,6 +44,7 @@
 #define SLOT_IMAP           0x2c00  /* to 0x2c18 */
 #define INTR_RETRY          0x2c20
 #define OBIO_IMAP           0x3000  /* to 0x3098 */
+#define GFX_IMAP            0x3090
 #define SLOT_ICLR           0x3400  /* to 0x34f8 */
 #define OBIO_ICLR           0x3800  /* to 0x3888 */
 #define TIMER_REGS          0x3c00  /* to 0x3c18 */
@@ -57,6 +58,7 @@
 #define IMAP_TID_SHIFT      26
 #define IMAP_TID_MASK       0x7c000000U
 #define IMAP_WMASK          (IMAP_VALID | IMAP_TID_MASK)
+#define IMAP_VECTOR_MASK    0x7ff
 
 #define TIMER_IEN           0x80000000U
 #define TIMER_RELOAD        0x40000000U
@@ -97,6 +99,9 @@ static uint32_t sysio_imap(SysioState *s, unsigned ino)
     if (ino < 0x20) {
         return s->regs[(SLOT_IMAP >> 3) + (ino >> 3)];
     }
+    if (ino == SYSIO_INO_GFX) {
+        return s->regs[GFX_IMAP >> 3];
+    }
     i = sysio_obio_index(ino);
     return i < 0 ? 0 : s->regs[(OBIO_IMAP >> 3) + i];
 }
@@ -106,7 +111,8 @@ static uint32_t sysio_imap(SysioState *s, unsigned ino)
  * sends its vector to the CPU its mapping register names. A CPU that still
  * has a vector in its receive register refuses it, and the SYSIO tries
  * again once the CPU has taken that one. The ino then stays pending until
- * the guest writes its clear register.
+ * the guest writes its clear register. The UPA graphics card has no clear
+ * register: each of its pulses is one vector.
  */
 static void sysio_update_irqs(SysioState *s)
 {
@@ -115,7 +121,7 @@ static void sysio_update_irqs(SysioState *s)
     for (unsigned n = 1; ready && n <= SYSIO_NUM_INO; n++) {
         unsigned ino = (s->last + n) % SYSIO_NUM_INO;
         uint32_t imap;
-        unsigned tid;
+        unsigned tid, vector;
 
         if (!(ready & (1ULL << ino))) {
             continue;
@@ -126,10 +132,13 @@ static void sysio_update_irqs(SysioState *s)
         if (!(imap & IMAP_VALID) || tid >= SYSIO_MAX_CPUS || !s->cpu[tid]) {
             continue;
         }
-        if (sparc64_cpu_send_ivec(s->cpu[tid], (SYSIO_PORT << 6) | ino,
-                                  0, 0)) {
+        vector = ino == SYSIO_INO_GFX ? imap & IMAP_VECTOR_MASK :
+                                        (SYSIO_PORT << 6) | ino;
+        if (sparc64_cpu_send_ivec(s->cpu[tid], vector, 0, 0)) {
             trace_sun4u_sysio_ivec(ino, tid);
-            s->pending |= 1ULL << ino;
+            if (ino != SYSIO_INO_GFX) {
+                s->pending |= 1ULL << ino;
+            }
             s->latched &= ~(1ULL << ino);
             s->last = ino;
         }
@@ -140,7 +149,11 @@ static void sysio_set_irq(void *opaque, int ino, int level)
 {
     SysioState *s = opaque;
 
-    s->irq_in = deposit64(s->irq_in, ino, 1, !!level);
+    if (ino != SYSIO_INO_GFX) {
+        s->irq_in = deposit64(s->irq_in, ino, 1, !!level);
+    } else if (level) {
+        s->latched |= 1ULL << ino;
+    }
     if (level) {
         sysio_update_irqs(s);
     }
@@ -239,9 +252,8 @@ static void sysio_timer_cb(void *opaque)
     sysio_update_irqs(s);
 }
 
-static uint64_t sysio_read(void *opaque, hwaddr addr, unsigned size)
+static uint64_t sysio_read_reg(SysioState *s, hwaddr addr)
 {
-    SysioState *s = opaque;
     uint64_t val = s->regs[addr >> 3];
     unsigned ino;
 
@@ -273,6 +285,20 @@ static uint64_t sysio_read(void *opaque, hwaddr addr, unsigned size)
     default:
         break;
     }
+    return val;
+}
+
+/*
+ * The registers have 64 bits. OpenBoot and Solaris 2.6 use some of them a
+ * half at a time: the low half, which has all that matters, is at 4.
+ */
+static uint64_t sysio_read(void *opaque, hwaddr addr, unsigned size)
+{
+    uint64_t val = sysio_read_reg(opaque, addr & ~7ULL);
+
+    if (size == 4) {
+        val = addr & 4 ? (uint32_t)val : val >> 32;
+    }
     trace_sun4u_sysio_read(addr, val, size);
     return val;
 }
@@ -283,6 +309,10 @@ static void sysio_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
     uint64_t *reg = &s->regs[addr >> 3];
 
     trace_sun4u_sysio_write(addr, val, size);
+    if (size == 4) {
+        val = addr & 4 ? val : val << 32;
+        addr &= ~7ULL;
+    }
 
     switch (addr) {
     case UPA_PORTID:
@@ -324,7 +354,8 @@ static void sysio_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
     case OBIO_IMAP + 0x90:
     case OBIO_IMAP + 0x98:
         /* the UPA slaves' own vectors: the guest sets all of them */
-        *reg = val & (IMAP_WMASK | 0x7ff);
+        *reg = val & (IMAP_WMASK | IMAP_VECTOR_MASK);
+        sysio_update_irqs(s);
         break;
     case SLOT_ICLR ... SLOT_ICLR + 0xf8:
         sysio_clear_ino(s, (addr - SLOT_ICLR) >> 3, val);
@@ -375,7 +406,7 @@ static const MemoryRegionOps sysio_ops = {
         .max_access_size = 8,
     },
     .impl = {
-        .min_access_size = 8,
+        .min_access_size = 4,
         .max_access_size = 8,
     },
 };
