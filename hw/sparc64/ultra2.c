@@ -468,6 +468,9 @@ static void ultra2_init(MachineState *machine)
 {
     MemoryRegion *sysmem = get_system_memory();
     MemoryRegion *no_memory;
+    /* without a display there is no keyboard: OpenBoot takes ttya */
+    bool graphics = machine->enable_graphics &&
+                    vga_interface_type != VGA_NONE;
     SPARCCPU *cpu;
     DeviceState *iommu, *sysio, *zs_or, *dev;
     DriveInfo *fd[MAX_FD];
@@ -566,9 +569,17 @@ static void ultra2_init(MachineState *machine)
     sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
                        qdev_get_gpio_in(sysio, SYSIO_INO_AUDIO));
 
-    sysbus_create_simple("sun-bpp", BPP_BASE, NULL);
+    /*
+     * OpenBoot takes the revision of the FEPS chip, which has the SCSI, the
+     * Ethernet and this port, from here: 2.2, as in the two real machines.
+     * Solaris 10 refuses the SCSI of a 1.0.
+     */
+    dev = qdev_new("sun-bpp");
+    qdev_prop_set_uint32(dev, "dev-id", 0x20010000);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, BPP_BASE);
 
-    if (vga_interface_type == VGA_CG6) {
+    if (graphics && vga_interface_type == VGA_CG6) {
         dev = qdev_new("sun-cg6");
         qdev_prop_set_uint16(dev, "width", graphic_width ?: 1152);
         qdev_prop_set_uint16(dev, "height", graphic_height ?: 900);
@@ -577,7 +588,7 @@ static void ultra2_init(MachineState *machine)
         sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
                            qdev_get_gpio_in(sysio, GFX_INO));
         vga_interface_created = true;
-    } else if (vga_interface_type != VGA_NONE) {
+    } else if (graphics) {
         error_report("the Ultra 2 has -vga cg6 or none");
         exit(1);
     }
@@ -604,7 +615,7 @@ static void ultra2_init(MachineState *machine)
     qdev_realize_and_unref(zs_or, NULL, &error_fatal);
     qdev_connect_gpio_out(zs_or, 0, qdev_get_gpio_in(sysio, SYSIO_INO_ZS));
     ultra2_zs(KBD_BASE, qdev_get_gpio_in(zs_or, 0), false,
-              vga_interface_type == VGA_NONE);
+              !graphics);
     ultra2_zs(ZS_BASE, qdev_get_gpio_in(zs_or, 1), true, false);
 }
 
