@@ -83,6 +83,41 @@ The installed system does not boot as the installer leaves it:
   get past an empty CD drive for many minutes. To have no drive, give the disk as
   `-drive if=none,id=disk0,... -device scsi-hd,drive=disk0,scsi-id=0`.
 
+## NetBSD and OpenBSD
+
+The X sets are on the install CDs (`xbase`, `xfont`, `xserver` and `xetc`;
+`xbase`, `xfont`, `xserv` and `xshare`). Unpacked by hand on OpenBSD they need
+`ldconfig /usr/lib /usr/X11R6/lib /usr/local/lib` once. Log in on the screen and
+start X there: with the console on ttya the Creator stays dark, and NetBSD's X
+finds no console.
+
+NetBSD 11.1 needs nothing else, for X or for sound. OpenBSD 8.0 does; these
+are faults of its own, found in its code:
+
+- X hangs on the Creator with its `sunffb` driver: `xf86MapSbusMem()` in the
+  Xorg of the CD passes the offset to `mmap()` as the address, and all windows of
+  the card are then the same one. Use the plain driver, in `/etc/X11/xorg.conf`:
+
+  ```
+  Section "Device"
+      Identifier "creator"
+      Driver "wsfb"
+  EndSection
+  ```
+- `xeyes` crashes the X server in every second start or so: `proc_present_pixmap`
+  loads 64 bits from an address that is a multiple of 4 only.
+- `sndiod` hangs: it opens the chip to play and record, and when the driver
+  starts recording it turns the playback DMA off. Turn it off (`rcctl disable
+  sndiod`, restart) and write to `/dev/audio0`, 16-bit big endian, 48 kHz, stereo.
+- After a program asked for a format the chip has not, such as `aucat -f rsnd/0`,
+  opening the device gives `Invalid argument`: `audioctl encoding=s16be rate=48000
+  play.channels=2`.
+
+## FreeBSD
+
+12.4 is the last release for sparc64, and its hardware notes list the Ultra 2
+as fully supported. The images are in the FreeBSD archive. Not tried here yet.
+
 ## Tested
 
 On an Apple M-series Mac:
@@ -110,9 +145,12 @@ On an Apple M-series Mac:
   told NACK, which OpenBSD can miss, so a flush was lost and CPU 1 used a kernel
   stack after it was freed: a panic in about 1 of 13 starts on a busy host.
 - OpenBSD 8.0: installs from its CD and boots from disk; disk, network, two CPUs
-  (`bsd.mp`), the Creator's console.
+  (`bsd.mp`), the Creator's console; X on the cg6 and, with `wsfb`, on the
+  Creator, with keyboard and mouse; a tone through `/dev/audio0` (see above).
 - NetBSD 11.1: installs from its CD and boots from disk; disk, network, two CPUs
-  (5 of 5 starts), the Creator's console and the Sun keyboard.
+  (5 of 5 starts), the Creator's console and the Sun keyboard; accelerated X on
+  the Creator, with keyboard and mouse; a tone with `audioplay`.
+- The tones, 440 Hz for 3 s, were played to a WAV file: right pitch and length.
 - Debian sparc64 (13.0.0 netinst CD, kernel 7.0.12): installs from its CD and
   boots from disk; disk, network, two CPUs with four checksum jobs, the Creator's
   console and the Sun keyboard; the sound driver loads.
@@ -122,7 +160,8 @@ On an Apple M-series Mac:
 
 ## Not there, or not tested
 
-- X and playing sound on NetBSD, OpenBSD and Linux: not tried.
+- X and playing sound on Linux: not tried. X on NetBSD with the cg6: only tried
+  with the console on ttya, where it does not start.
 - Creator: 2D only. No 3D pipeline (OpenGL), no vertical retrace interrupt.
 - Sound: recording is not tested.
 - Parallel port: Solaris finds it, nothing was printed.

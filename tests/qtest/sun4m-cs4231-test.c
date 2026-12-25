@@ -497,6 +497,60 @@ static void test_short_chain(void)
     qtest_quit(qts);
 }
 
+/*
+ * The same stream from a driver that loads each buffer only on the PMI of
+ * the one before, as OpenBSD's does. It comes a moment after the pipe ran
+ * empty, and must follow without a gap: the codec asks for samples all the
+ * time. Taken only at the next audio callback, each left some ms of nothing.
+ */
+static void test_pmi_chain(void)
+{
+    QTestState *qts;
+    uint8_t buf[SHORT_LEN];
+    uint32_t csr;
+    int64_t ms;
+    int loaded = 1, npi = 0;
+
+    qts = qtest_init("-machine SS-5,audiodev=snd0 "
+                     "-audiodev none,id=snd0");
+    qtest_writel(qts, IOPTE_TABLE, (BUF_RAM >> 4) | 0x2);
+    qtest_writel(qts, IOMMU_BASE + 4, IOPTE_TABLE >> 4);
+    qtest_writel(qts, IOMMU_BASE, 0x1);
+    memset(buf, ULAW_POS, sizeof(buf));
+    qtest_memwrite(qts, BUF_RAM, buf, sizeof(buf));
+
+    codec_write(qts, CS_PFMT, CS_PFMT_ULAW_8K);
+    qtest_writel(qts, APC_PNVA, BUF_DVMA);
+    qtest_writel(qts, APC_PNC, SHORT_LEN);
+    qtest_writel(qts, APC_CSR, APC_PI | APC_PMI | APC_ENABLES);
+    codec_write(qts, CS_ICONF, CS_PEN);
+    wait_csr(qts, APC_PI, 100);
+
+    for (ms = 0; ms < 600; ms++) {
+        csr = qtest_readl(qts, APC_CSR);
+        qtest_writel(qts, APC_CSR, (csr & (APC_PI | APC_PMI)) | APC_ENABLES);
+        if (csr & APC_PI) {
+            npi++;
+        }
+        if (csr & APC_PMI) {
+            if (loaded == CHAIN_BUFS) {
+                break;
+            }
+            qtest_writel(qts, APC_PNVA, BUF_DVMA);
+            qtest_writel(qts, APC_PNC, SHORT_LEN);
+            loaded++;
+            /* no PI yet: the driver is still in its interrupt handler */
+            g_assert_false(qtest_readl(qts, APC_CSR) & APC_PI);
+        }
+        qtest_clock_step(qts, 1000 * 1000);
+    }
+    g_assert_cmpint(loaded, ==, CHAIN_BUFS);
+    g_assert_cmpint(npi, ==, CHAIN_BUFS);
+    g_assert_cmpint(ms, >=, 95);
+    g_assert_cmpint(ms, <=, 125);
+    qtest_quit(qts);
+}
+
 static void migrate_to_file(QTestState *qts, const char *uri)
 {
     QDict *rsp;
@@ -1070,6 +1124,7 @@ int main(int argc, char **argv)
     qtest_add_func("sun4m-cs4231/short-tail", test_short_tail);
     qtest_add_func("sun4m-cs4231/load-on-pd", test_load_on_pd);
     qtest_add_func("sun4m-cs4231/short-chain", test_short_chain);
+    qtest_add_func("sun4m-cs4231/pmi-chain", test_pmi_chain);
     qtest_add_func("sun4m-cs4231/migrate", test_migrate);
     qtest_add_func("sun4m-cs4231/codec-int", test_codec_int);
     qtest_add_func("sun4m-cs4231/mid-stop", test_mid_stop);
