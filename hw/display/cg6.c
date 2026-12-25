@@ -481,8 +481,12 @@ static void cg6_do_font(CG6State *s, uint32_t bits)
         }
     }
     memory_region_set_dirty(&s->vram_mem, 0, memory_region_size(&s->vram_mem));
-    /* the position advances by the increment registers */
+    /*
+     * Both ends of the row advance by the increment registers: NetBSD and
+     * Solaris 8 write images four pixels at a time, with X1 set once.
+     */
     s->fbc[FBC_X0 / 4] += s->fbc[FBC_INCX / 4];
+    s->fbc[FBC_X1 / 4] += s->fbc[FBC_INCX / 4];
     s->fbc[FBC_Y0 / 4] += s->fbc[FBC_INCY / 4];
     trace_sun_cg6_font(x0, y, n, bits, rop, s->fbc[FBC_FG / 4], s->fbc[FBC_BG / 4],
                        (s->fbc[FBC_OFFX / 4] << 16) | (s->fbc[FBC_OFFY / 4] & 0xffff),
