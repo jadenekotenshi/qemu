@@ -20,6 +20,7 @@
 #define TIMER0_COUNT    (SYSIO + 0x3c00)
 #define TIMER0_LIMIT    (SYSIO + 0x3c08)
 #define OBIO_INT_DIAG   (SYSIO + 0x4808)
+#define ZS_STATE_SHIFT  10
 
 #define IMAP_VALID      0x80000000U
 #define TIMER_IEN       0x80000000U
@@ -27,6 +28,7 @@
 
 #define UPA_PORT(n)     (0x1c000000000ULL + (n) * 0x200000000ULL)
 #define SBUS(slot, off) (0x1ff00000000ULL + (slot) * 0x10000000ULL + (off))
+#define ZS_CTRL_A       SBUS(0xf, 0x1100004)
 #define FAS_DMA         SBUS(0xe, 0x8800000)
 #define FAS_REG(r)      (SBUS(0xe, 0x8810000) + (r) * 4)
 #define BPP_CSR         SBUS(0xe, 0xc800000)
@@ -306,6 +308,25 @@ static void test_fas366_dma_error(void)
     qtest_quit(qts);
 }
 
+/* the serial chip is quiet until WR9 has the master interrupt enable */
+static void test_zs_master_ie(void)
+{
+    QTestState *qts = start("");
+
+    qtest_writeb(qts, ZS_CTRL_A, 9);
+    qtest_writeb(qts, ZS_CTRL_A, 0xc0);
+    qtest_writeb(qts, ZS_CTRL_A, 5);
+    qtest_writeb(qts, ZS_CTRL_A, 0x68);
+    qtest_writeb(qts, ZS_CTRL_A, 1);
+    qtest_writeb(qts, ZS_CTRL_A, 0x02);
+    qtest_writeb(qts, ZS_CTRL_A + 2, 'a');
+    g_assert_cmphex(qtest_readq(qts, OBIO_INT_DIAG) >> ZS_STATE_SHIFT & 3, ==, 0);
+    qtest_writeb(qts, ZS_CTRL_A, 9);
+    qtest_writeb(qts, ZS_CTRL_A, 0x08);
+    g_assert_cmphex(qtest_readq(qts, OBIO_INT_DIAG) >> ZS_STATE_SHIFT & 3, ==, 1);
+    qtest_quit(qts);
+}
+
 /* OpenBoot looks for the CPUs at their UPA ports, and chooses with the LED */
 static void test_two_cpus(void)
 {
@@ -468,6 +489,7 @@ int main(int argc, char **argv)
     qtest_add_func("/ultra2/fas366/inquiry", test_fas366_inquiry);
     qtest_add_func("/ultra2/fas366/fifo", test_fas366_fifo);
     qtest_add_func("/ultra2/fas366/dma-error", test_fas366_dma_error);
+    qtest_add_func("/ultra2/zs-master-ie", test_zs_master_ie);
     qtest_add_func("/ultra2/two-cpus", test_two_cpus);
     qtest_add_func("/ultra2/creator", test_creator);
     qtest_add_func("/ultra2/cg6", test_cg6);

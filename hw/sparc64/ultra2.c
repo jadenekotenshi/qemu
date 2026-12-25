@@ -456,6 +456,8 @@ static DeviceState *ultra2_zs(hwaddr base, qemu_irq irq, bool serial,
     qdev_prop_set_uint32(dev, "it_shift", 1);
     /* OpenBoot looks for a break every 10 ms */
     qdev_prop_set_uint32(dev, "break-ms", 100);
+    /* NetBSD enables the interrupt at the SYSIO before it has a handler */
+    qdev_prop_set_bit(dev, "master-ie", true);
     qdev_prop_set_chr(dev, "chrB", serial ? serial_hd(1) : NULL);
     qdev_prop_set_chr(dev, "chrA", serial ? serial_hd(0) : NULL);
     qdev_prop_set_uint32(dev, "chnBtype", serial ? escc_serial : escc_mouse);
