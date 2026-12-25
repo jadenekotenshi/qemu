@@ -140,6 +140,10 @@ config SUNHME
     bool
     select SUNHME_CORE
 
+config SUNHME_ONBOARD
+    bool
+    select SUNHME_CORE
+
 config SUNHME_SBUS
     bool
     select SUNHME_CORE
