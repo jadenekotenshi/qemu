@@ -35,5 +35,6 @@ sun4u_sysio_ivec(unsigned ino, unsigned cpu) "ino 0x%x to cpu %u"
 # ultra2.c
 ultra2_sc_read(uint8_t index, uint32_t val) "0x%02x = 0x%08x"
 ultra2_sc_write(uint8_t index, uint32_t val) "0x%02x <- 0x%08x"
-ultra2_byte_write(uint64_t addr, uint64_t val) "0x%"PRIx64" <- 0x%"PRIx64
+ultra2_led_read(int cpu, uint32_t val) "CPU %d: 0x%02x"
+ultra2_led_write(int cpu, uint32_t val) "CPU %d: 0x%02x"
 ultra2_pll_write(uint64_t addr, uint64_t val) "0x%"PRIx64" <- 0x%"PRIx64

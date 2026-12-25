@@ -25,6 +25,7 @@
 #define TIMER_IEN       0x80000000U
 #define TIMER_RELOAD    0x40000000U
 
+#define UPA_PORT(n)     (0x1c000000000ULL + (n) * 0x200000000ULL)
 #define SBUS(slot, off) (0x1ff00000000ULL + (slot) * 0x10000000ULL + (off))
 #define FAS_DMA         SBUS(0xe, 0x8800000)
 #define FAS_REG(r)      (SBUS(0xe, 0x8810000) + (r) * 4)
@@ -40,6 +41,8 @@
 
 #define CG6_FBC(r)      SBUS(2, 0x700000 + (r))
 #define CG6_RAM(x, y)   SBUS(2, 0x800000 + (y) * 1152 + (x))
+
+#define LED             SBUS(0xf, 0x1a00000)
 
 #define SC_CTRL_POR     0x80000000U
 #define SC_CTRL_B_POR   0x10000000U
@@ -280,6 +283,20 @@ static void test_fas366_dma_error(void)
     qtest_quit(qts);
 }
 
+/* OpenBoot looks for the CPUs at their UPA ports, and chooses with the LED */
+static void test_two_cpus(void)
+{
+    QTestState *qts = qtest_init("-M ultra2 -nographic -serial null -smp 2");
+
+    g_assert_cmphex(qtest_readq(qts, UPA_PORT(0)) >> 56, ==, 0xfc);
+    g_assert_cmphex(qtest_readq(qts, UPA_PORT(1)) >> 56, ==, 0xfc);
+    qtest_writeb(qts, LED, 0xff);
+    g_assert_cmphex(qtest_readb(qts, LED), ==, 0xff);
+    qtest_writeb(qts, LED, 0);
+    g_assert_cmphex(qtest_readb(qts, LED), ==, 0);
+    qtest_quit(qts);
+}
+
 static void ffb_fbc(QTestState *qts, unsigned reg, uint32_t val)
 {
     qtest_writel(qts, FFB_FBC(reg), val);
@@ -427,6 +444,7 @@ int main(int argc, char **argv)
     qtest_add_func("/ultra2/sysio/timer", test_timer);
     qtest_add_func("/ultra2/fas366/inquiry", test_fas366_inquiry);
     qtest_add_func("/ultra2/fas366/dma-error", test_fas366_dma_error);
+    qtest_add_func("/ultra2/two-cpus", test_two_cpus);
     qtest_add_func("/ultra2/creator", test_creator);
     qtest_add_func("/ultra2/cg6", test_cg6);
 

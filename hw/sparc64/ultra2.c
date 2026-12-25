@@ -12,6 +12,7 @@
 #include "qemu/datadir.h"
 #include "qemu/error-report.h"
 #include "qemu/log.h"
+#include "qemu/main-loop.h"
 #include "qemu/units.h"
 #include "cpu.h"
 #include "exec/tb-flush.h"
@@ -44,6 +45,11 @@
 
 #define SYSIO_BASE          0x1fe00000000ULL
 #define SBUS_BASE           0x1ff00000000ULL
+#define MAX_CPUS            2
+#define UPA_PORT(n)         (0x1c000000000ULL + (uint64_t)(n) * 0x200000000ULL)
+/* PINT_RDQ 1, PREQ_RQ 1, UPACAP 0x1b */
+#define UPA_PORTID_CPU      0xfc000000803b0000ULL
+
 #define SBUS_SLOT(n)        (SBUS_BASE + (uint64_t)(n) * 0x10000000ULL)
 
 #define AUDIO_BASE          (SBUS_SLOT(0xd) + 0xc000000)
@@ -129,6 +135,7 @@ struct Ultra2Board {
     uint8_t pll[3];
     uint8_t auxio;
     uint8_t led;
+    uint8_t led_cpus;           /* those that wrote LED_FREE this time */
     uint32_t reset_reason;  /* what SC_CONTROL says after the next reset */
 };
 
@@ -184,22 +191,77 @@ static const MemoryRegionOps ultra2_sc_ops = {
     .impl.max_access_size = 1,
 };
 
-/* registers that only keep what is written */
-static uint64_t ultra2_byte_read(void *opaque, hwaddr addr, unsigned size)
-{
-    uint8_t *p = opaque;
+/*
+ * The LED register keeps what is written, and OpenBoot's CPUs talk through
+ * it. To choose the master both write 0xff, CPU n waits n * 32 loops, and
+ * the first to find 0xff there writes its number. The master then sends its
+ * commands to CPU 1, which sets bit 7 when it is done, and gives up on a CPU
+ * that does not answer the first one within 32 reads.
+ *
+ * On the board the CPUs leave the reset together, here they are threads of
+ * the host. So the register sees to the order: CPU 1 never finds 0xff, but
+ * the number of CPU 0, which always takes it; an 0xff that comes late does
+ * not undo the choice; and a read waits a little for the other CPU's move.
+ */
+#define LED_FREE        0xff
+#define LED_DONE        0x80
 
-    return p[addr];
+static void ultra2_led_wait(Ultra2Board *s, int us)
+{
+    int64_t end = g_get_monotonic_time() + us;
+    uint8_t val = s->led;
+
+    /* the other CPU may be waiting for this one to stop */
+    while (s->led == val && g_get_monotonic_time() < end &&
+           !qatomic_read(&current_cpu->exit_request)) {
+        bql_unlock();
+        g_usleep(20);
+        bql_lock();
+    }
 }
 
-static void ultra2_byte_write(void *opaque, hwaddr addr, uint64_t val,
-                              unsigned size)
+static uint64_t ultra2_led_read(void *opaque, hwaddr addr, unsigned size)
 {
-    uint8_t *p = opaque;
+    Ultra2Board *s = opaque;
+    int cpu = current_cpu ? current_cpu->cpu_index : 0;
+    uint8_t val;
 
-    trace_ultra2_byte_write(addr, val);
-    p[addr] = val;
+    if (cpu == 0 && !(s->led & LED_DONE) && current_cpu &&
+        current_machine->smp.cpus > 1) {
+        ultra2_led_wait(s, 20000);
+    } else if (cpu && s->led != LED_FREE && (s->led & LED_DONE)) {
+        ultra2_led_wait(s, 1000);
+    }
+    val = cpu && s->led == LED_FREE ? 0 : s->led;
+    trace_ultra2_led_read(cpu, val);
+    return val;
 }
+
+static void ultra2_led_write(void *opaque, hwaddr addr, uint64_t val,
+                             unsigned size)
+{
+    Ultra2Board *s = opaque;
+    uint8_t cpu = 1 << (current_cpu ? current_cpu->cpu_index : 0);
+
+    trace_ultra2_led_write(cpu >> 1, val);
+    if (val == LED_FREE) {
+        if (s->led_cpus && !(s->led_cpus & cpu)) {
+            /* the other CPU has begun this choice */
+            s->led_cpus |= cpu;
+            return;
+        }
+        s->led_cpus = cpu;
+    }
+    s->led = val;
+}
+
+static const MemoryRegionOps ultra2_led_ops = {
+    .read = ultra2_led_read,
+    .write = ultra2_led_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid.min_access_size = 1,
+    .valid.max_access_size = 1,
+};
 
 /*
  * The clock synthesizer: 14 bits go into it serially through byte 2, and a
@@ -232,16 +294,6 @@ static const MemoryRegionOps ultra2_pll_ops = {
     .endianness = DEVICE_BIG_ENDIAN,
     .valid.min_access_size = 1,
     .valid.max_access_size = 1,
-};
-
-static const MemoryRegionOps ultra2_byte_ops = {
-    .read = ultra2_byte_read,
-    .write = ultra2_byte_write,
-    .endianness = DEVICE_BIG_ENDIAN,
-    .valid.min_access_size = 1,
-    .valid.max_access_size = 8,
-    .impl.min_access_size = 1,
-    .impl.max_access_size = 1,
 };
 
 static uint64_t ultra2_auxio_read(void *opaque, hwaddr addr, unsigned size)
@@ -299,6 +351,7 @@ static void ultra2_board_reset_hold(Object *obj, ResetType type)
     s->reset_reason = SC_CTRL_POR;
     s->auxio = 0;
     s->led = 0;
+    s->led_cpus = 0;
 }
 
 static void ultra2_board_init(Object *obj)
@@ -315,8 +368,10 @@ static void ultra2_board_init(Object *obj)
     memory_region_init_io(&s->auxio_mr, obj, &ultra2_auxio_ops, s,
                           "ultra2.auxio", 1);
     sysbus_init_mmio(sbd, &s->auxio_mr);
-    memory_region_init_io(&s->led_mr, obj, &ultra2_byte_ops, &s->led,
+    memory_region_init_io(&s->led_mr, obj, &ultra2_led_ops, s,
                           "ultra2.led", 1);
+    /* one CPU can wait in it for the other one's write */
+    s->led_mr.disable_reentrancy_guard = true;
     sysbus_init_mmio(sbd, &s->led_mr);
     memory_region_init_io(&s->auxio2_mr, obj, &ultra2_auxio2_ops, s,
                           "ultra2.auxio2", 1);
@@ -334,6 +389,7 @@ static const VMStateDescription vmstate_ultra2_board = {
         VMSTATE_UINT8_ARRAY(pll, Ultra2Board, 3),
         VMSTATE_UINT8(auxio, Ultra2Board),
         VMSTATE_UINT8(led, Ultra2Board),
+        VMSTATE_UINT8(led_cpus, Ultra2Board),
         VMSTATE_UINT32(reset_reason, Ultra2Board),
         VMSTATE_END_OF_LIST()
     }
@@ -476,6 +532,37 @@ static void ultra2_cpu_reset(void *opaque)
     queue_tb_flush(CPU(cpu));
 }
 
+/*
+ * What a CPU answers to the others at its UPA port: only the ID, whose top
+ * byte OpenBoot looks at. An empty port gives a bus error.
+ */
+static uint64_t ultra2_upa_port_read(void *opaque, hwaddr addr, unsigned size)
+{
+    return addr ? 0 : UPA_PORTID_CPU;
+}
+
+static void ultra2_upa_port_write(void *opaque, hwaddr addr, uint64_t val,
+                                  unsigned size)
+{
+}
+
+static const MemoryRegionOps ultra2_upa_port_ops = {
+    .read = ultra2_upa_port_read,
+    .write = ultra2_upa_port_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .impl = { .min_access_size = 8, .max_access_size = 8 },
+    .valid = { .min_access_size = 1, .max_access_size = 8 },
+};
+
+static void ultra2_upa_port(MemoryRegion *sysmem, int port)
+{
+    MemoryRegion *mr = g_new(MemoryRegion, 1);
+
+    memory_region_init_io(mr, NULL, &ultra2_upa_port_ops, NULL,
+                          "ultra2.cpu-port", 8 * KiB);
+    memory_region_add_subregion(sysmem, UPA_PORT(port), mr);
+}
+
 static void ultra2_init(MachineState *machine)
 {
     MemoryRegion *sysmem = get_system_memory();
@@ -483,7 +570,7 @@ static void ultra2_init(MachineState *machine)
     /* without a display there is no keyboard: OpenBoot takes ttya */
     bool graphics = machine->enable_graphics &&
                     vga_interface_type != VGA_NONE;
-    SPARCCPU *cpu;
+    SPARCCPU *cpu[MAX_CPUS] = { };
     DeviceState *iommu, *sysio, *zs_or, *dev;
     DriveInfo *fd[MAX_FD];
     NICInfo *nd;
@@ -505,9 +592,12 @@ static void ultra2_init(MachineState *machine)
                           "ultra2.no-memory", RAM_MAX);
     memory_region_add_subregion_overlap(sysmem, 0, no_memory, -1);
 
-    cpu = sparc64_cpu_create(machine->cpu_type);
-    qemu_register_reset(ultra2_cpu_reset, cpu);
-    cpu->env.tick->frequency = CPU_CLOCK;
+    for (int i = 0; i < machine->smp.cpus; i++) {
+        cpu[i] = sparc64_cpu_create(machine->cpu_type);
+        qemu_register_reset(ultra2_cpu_reset, cpu[i]);
+        cpu[i]->env.tick->frequency = CPU_CLOCK;
+        ultra2_upa_port(sysmem, i);
+    }
 
     ultra2_load_prom(machine->firmware ?: ULTRA2_OBP);
 
@@ -517,11 +607,18 @@ static void ultra2_init(MachineState *machine)
     sysio = qdev_new(TYPE_SUN4U_SYSIO);
     object_property_set_link(OBJECT(sysio), "iommu", OBJECT(iommu),
                              &error_abort);
-    object_property_set_link(OBJECT(sysio), "cpu0", OBJECT(cpu), &error_abort);
+    for (int i = 0; i < machine->smp.cpus; i++) {
+        g_autofree char *name = g_strdup_printf("cpu%d", i);
+
+        object_property_set_link(OBJECT(sysio), name, OBJECT(cpu[i]),
+                                 &error_abort);
+    }
     sysbus_realize_and_unref(SYS_BUS_DEVICE(sysio), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(sysio), 0, SYSIO_BASE);
-    qdev_connect_gpio_out_named(DEVICE(cpu), "ivec-taken", 0,
-                        qdev_get_gpio_in_named(sysio, "ivec-taken", 0));
+    for (int i = 0; i < machine->smp.cpus; i++) {
+        qdev_connect_gpio_out_named(DEVICE(cpu[i]), "ivec-taken", 0,
+                        qdev_get_gpio_in_named(sysio, "ivec-taken", i));
+    }
 
     /* what has no model yet */
     create_unimplemented_device("ultra2.macio", SBUS_SLOT(0xe) + 0x8800000,
@@ -664,7 +761,7 @@ static void ultra2_class_init(ObjectClass *oc, const void *data)
     mc->init = ultra2_init;
     mc->block_default_type = IF_SCSI;
     mc->default_boot_order = "c";
-    mc->max_cpus = 1;
+    mc->max_cpus = MAX_CPUS;
     mc->default_cpu_type = SPARC_CPU_TYPE_NAME("TI-UltraSparc-II");
     mc->valid_cpu_types = cpu_types;
     mc->default_ram_size = 512 * MiB;
