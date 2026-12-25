@@ -2110,6 +2110,8 @@ static void gen_far_call(DisasContext *s)
     TCGv_i32 new_cs = tcg_temp_new_i32();
     tcg_gen_trunc_tl_i32(new_cs, s->T1);
     if (PE(s) && !VM86(s)) {
+        /* A task switch saves and replaces the flags. */
+        gen_update_cc_op(s);
         gen_helper_lcall_protected(tcg_env, new_cs, s->T0,
                                    tcg_constant_i32(s->dflag - 1),
                                    eip_next_tl(s));
@@ -2129,6 +2131,8 @@ static void gen_far_jmp(DisasContext *s)
     if (PE(s) && !VM86(s)) {
         TCGv_i32 new_cs = tcg_temp_new_i32();
         tcg_gen_trunc_tl_i32(new_cs, s->T1);
+        /* A task switch saves and replaces the flags. */
+        gen_update_cc_op(s);
         gen_helper_ljmp_protected(tcg_env, new_cs, s->T0,
                                   eip_next_tl(s));
     } else {
