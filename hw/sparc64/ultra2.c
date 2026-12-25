@@ -46,6 +46,8 @@
 #define SBUS_BASE           0x1ff00000000ULL
 #define SBUS_SLOT(n)        (SBUS_BASE + (uint64_t)(n) * 0x10000000ULL)
 
+#define AUDIO_BASE          (SBUS_SLOT(0xd) + 0xc000000)
+#define BPP_BASE            (SBUS_SLOT(0xe) + 0xc800000)
 #define FAS_DMA_BASE        (SBUS_SLOT(0xe) + 0x8800000)
 #define FAS_BASE            (SBUS_SLOT(0xe) + 0x8810000)
 #define HME_BASE            (SBUS_SLOT(0xe) + 0x8c00000)
@@ -65,6 +67,10 @@
 #define ESCC_CLOCK          4915200
 #define NVRAM_IDPROM        0x1fd8
 #define MACHTYPE_SUN4U      0x80
+
+/* the SBus slot of the graphics card, and its interrupt: SBus level 5 */
+#define GFX_SLOT            2
+#define GFX_INO             (GFX_SLOT * 8 + 5)
 
 /* Four groups of DIMMs, each with 512 MB of the address space */
 #define RAM_GROUP_SIZE      (512 * MiB)
@@ -503,8 +509,6 @@ static void ultra2_init(MachineState *machine)
                         qdev_get_gpio_in_named(sysio, "ivec-taken", 0));
 
     /* what has no model yet */
-    create_unimplemented_device("ultra2.audio", SBUS_SLOT(0xd) + 0xc000000,
-                                0x200);
     create_unimplemented_device("ultra2.macio", SBUS_SLOT(0xe) + 0x8800000,
                                 0x4100000);
     create_unimplemented_device("ultra2.slavio", SBUS_SLOT(0xf), 0x2000000);
@@ -551,6 +555,33 @@ static void ultra2_init(MachineState *machine)
     sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
                        qdev_get_gpio_in(sysio, SYSIO_INO_ETH));
 
+    dev = qdev_new("sun-CS4231");
+    if (machine->audiodev) {
+        qdev_prop_set_string(dev, "audiodev", machine->audiodev);
+    }
+    object_property_set_link(OBJECT(dev), "dma-mr", OBJECT(dma_mr),
+                             &error_abort);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, AUDIO_BASE);
+    sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
+                       qdev_get_gpio_in(sysio, SYSIO_INO_AUDIO));
+
+    sysbus_create_simple("sun-bpp", BPP_BASE, NULL);
+
+    if (vga_interface_type == VGA_CG6) {
+        dev = qdev_new("sun-cg6");
+        qdev_prop_set_uint16(dev, "width", graphic_width ?: 1152);
+        qdev_prop_set_uint16(dev, "height", graphic_height ?: 900);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, SBUS_SLOT(GFX_SLOT));
+        sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
+                           qdev_get_gpio_in(sysio, GFX_INO));
+        vga_interface_created = true;
+    } else if (vga_interface_type != VGA_NONE) {
+        error_report("the Ultra 2 has -vga cg6 or none");
+        exit(1);
+    }
+
     dev = qdev_new("sysbus-m48t59");
     qdev_prop_set_int32(dev, "base-year", 1968);
     object_property_add_child(OBJECT(machine), "nvram", OBJECT(dev));
@@ -573,7 +604,7 @@ static void ultra2_init(MachineState *machine)
     qdev_realize_and_unref(zs_or, NULL, &error_fatal);
     qdev_connect_gpio_out(zs_or, 0, qdev_get_gpio_in(sysio, SYSIO_INO_ZS));
     ultra2_zs(KBD_BASE, qdev_get_gpio_in(zs_or, 0), false,
-              !machine->enable_graphics);
+              vga_interface_type == VGA_NONE);
     ultra2_zs(ZS_BASE, qdev_get_gpio_in(zs_or, 1), true, false);
 }
 
@@ -601,6 +632,8 @@ static void ultra2_class_init(ObjectClass *oc, const void *data)
     mc->default_ram_size = 512 * MiB;
     mc->default_ram_id = "ultra2.ram";
     mc->no_parallel = 1;
+    mc->default_display = "cg6";
+    machine_add_audiodev_property(mc);
     compat_props_add(mc->compat_props, ultra2_props,
                      G_N_ELEMENTS(ultra2_props));
 }

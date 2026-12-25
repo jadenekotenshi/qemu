@@ -45,6 +45,9 @@ config ULTRA2
     select M48T59
     select ESCC
     select FDC_SYSBUS
+    select CG6
+    select CS4231
+    select SUN_BPP
     select SUN_FAS366
     select SUNHME_ONBOARD
     select OR_IRQ
