@@ -695,10 +695,12 @@
 
 ##
 # @type-text:
-#     Type a string on the guest keyboard.  "\n" presses Enter, "\t"
-#     Tab.  Every character is checked first; if one cannot be typed,
-#     nothing is typed.  Check that the right field has the focus
-#     first.
+#     Type a string on the guest keyboard.  A line break in @text
+#     presses Enter, a tab character Tab.  There are no escapes,
+#     unlike serial-write: a backslash followed by n types those two
+#     characters.  Every character is checked first; if one cannot
+#     be typed, nothing is typed.  Check that the right field has the
+#     focus first.
 #
 # @text: the text to type
 #
