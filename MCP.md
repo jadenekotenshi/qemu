@@ -262,8 +262,10 @@ Use these:
   `0x657500000000+r26` when the register holds only the offset in a
   space or segment (take the base from the register dump). Names are
   GDB's; CPUs without names there (alpha, hppa, mips) take `rN`, which
-  is the general register N on most CPUs. On the 680x0, `usp`, `isp`
-  and `msp` are the stack pointers that are not in `sp` now (a7), as
+  is the general register N on most CPUs. `pc` and `sp` work on every
+  CPU: `sp` is the stack pointer (`esp` on x86, `rsp` on x86-64, `r1`
+  on PowerPC, `r29` on MIPS). On the 680x0, `usp`, `isp` and `msp`
+  are the stack pointers that are not in `sp` now (a7), as
   `usp` in a trap handler, and `vbr`, `cacr`, `sfc` and `dfc` the
   control registers. `string: true` shows the C string there. To follow
   a pointer, write the address as in a `condition`: `u32[sp+4]` with

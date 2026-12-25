@@ -4569,10 +4569,18 @@ static void test_debug_registers(void)
     debug_summary_has(ret, "Memory at 0x1000:\n");
     qobject_unref(ret);
 
+    /* sp is the stack pointer on every CPU, as pc is the pc: esp here */
+    ret = debug_ok(qts, "debug-step", "{'memory': ["
+                   " {'address': 'sp-4', 'words': 1},"
+                   " {'address': 'u32(SP) + 4', 'words': 1}]}");
+    debug_summary_has(ret, "Memory at sp-4 = 0x7bfc:\n");
+    debug_summary_has(ret, "Memory at u32(SP) + 4 = 0x7c04:\n");
+    qobject_unref(ret);
+
     debug_check_error(qts, "debug-step", "{'memory': [{'address': 'foo'}]}",
                       "'foo' is not a number, a register or a symbol"
                       " (debug-symbols loads them); the registers are pc,"
-                      " eax, ecx");
+                      " sp (esp), eax, ecx");
     debug_check_error(qts, "debug-step",
                       "{'memory': [{'address': 'esp+0xzz'}]}",
                       "'0xzz' is not a number");
@@ -5740,9 +5748,16 @@ static void test_debug_register(void)
     qobject_unref(debug_ok(qts, "register-write", "{'register': 'cs',"
                            " 'value': '0xf000'}"));
 
+    /* sp is the stack pointer, esp */
+    ret = debug_ok(qts, "register-write", "{'register': 'sp',"
+                   " 'value': '0x7000'}");
+    g_assert_cmpstr(qdict_get_str(ret, "after"), ==, "0x7000");
+    debug_summary_has(ret, "set esp of CPU 0 to 0x7000");
+    qobject_unref(ret);
+
     debug_check_error(qts, "register-write", "{'register': 'nope',"
                       " 'value': '0'}", "'nope' is not a register; the"
-                      " registers are pc, eax");
+                      " registers are pc, sp (esp), eax");
     debug_check_error(qts, "register-write", "{'register': 'eax',"
                       " 'value': '0x100000000'}",
                       "value 0x100000000 does not fit in 4 bytes");
@@ -6211,7 +6226,7 @@ static void test_debug_condition(void)
     debug_cond_error(qts, "eax == 1 )", "')' does not fit there");
     debug_cond_error(qts, "foo == 1", "'foo' is not a register or a symbol"
                      " (debug-symbols loads them); the registers are pc,"
-                     " eax,");
+                     " sp (esp), eax,");
     debug_cond_error(qts, "u24[0] == 1", "'u24[' is no memory read");
     debug_cond_error(qts, "(eax == 1", "a ')' is missing");
     debug_cond_error(qts, "u8[0 == 1", "a ']' is missing");

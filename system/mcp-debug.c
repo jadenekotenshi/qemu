@@ -3274,9 +3274,49 @@ static void mcp_debug_remove_running(void *opaque)
 }
 
 /*
+ * The stack pointer of the CPUs whose GDB registers have no sp, by
+ * GDB's name, so that sp works on every CPU, as pc does
+ */
+static const struct {
+    const char *type;           /* a CPU class, with its subclasses */
+    const char *reg;
+} mcp_sp_regs[] = {
+    { "x86_64-cpu", "rsp" },
+    { "i386-cpu", "esp" },
+    { "powerpc64-cpu", "r1" },
+    { "powerpc-cpu", "r1" },
+    { "mips64-cpu", "r29" },
+    { "mips-cpu", "r29" },
+    { "alpha-cpu", "r30" },
+    { "hppa-cpu", "r30" },
+    { "ia64-cpu", "r12" },
+    { "s390x-cpu", "r15" },
+    { "superh-cpu", "r15" },
+    { "loongarch-cpu", "r3" },
+    { "or1k-cpu", "r1" },
+    { "microblaze-cpu", "r1" },
+    { "rx-cpu", "r0" },
+    { "tricore-cpu", "r26" },   /* a10 */
+};
+
+static const char *mcp_sp_reg(CPUState *cpu)
+{
+    size_t i;
+
+    for (i = 0; i < ARRAY_SIZE(mcp_sp_regs); i++) {
+        if (object_class_dynamic_cast(OBJECT_CLASS(cpu->cc),
+                                      mcp_sp_regs[i].type)) {
+            return mcp_sp_regs[i].reg;
+        }
+    }
+    return NULL;
+}
+
+/*
  * The GDB register number of @name on @cpu: a name from its GDB target
  * description, or rN for register N when the description has no names
- * for its core registers (alpha, hppa, mips).  -1 when it has none.
+ * for its core registers (alpha, hppa, mips), or sp for the stack
+ * pointer.  -1 when it has none.
  */
 static int mcp_reg_number(CPUState *cpu, const char *name)
 {
@@ -3295,6 +3335,11 @@ static int mcp_reg_number(CPUState *cpu, const char *name)
         qemu_isdigit(name[1]) && !qemu_strtoui(name + 1, &end, 10, &n) &&
         !*end && n < cpu->cc->gdb_num_core_regs) {
         return n;
+    }
+    if (!g_ascii_strcasecmp(name, "sp")) {
+        const char *sp = mcp_sp_reg(cpu);
+
+        return sp ? mcp_reg_number(cpu, sp) : -1;
     }
     return -1;
 }
@@ -3360,8 +3405,12 @@ static char *mcp_reg_names(CPUState *cpu)
 {
     g_autoptr(GArray) regs = gdb_get_register_list(cpu);
     GString *s = g_string_new("pc");
+    const char *sp = mcp_sp_reg(cpu);
     unsigned int i;
 
+    if (sp) {
+        g_string_append_printf(s, ", sp (%s)", sp);
+    }
     for (i = 0; i < regs->len && i < 64; i++) {
         GDBRegDesc *r = &g_array_index(regs, GDBRegDesc, i);
 
