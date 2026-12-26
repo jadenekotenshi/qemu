@@ -1137,7 +1137,7 @@ static void wd33c93_class_init(ObjectClass *oc, const void *data)
 
 static const TypeInfo wd33c93_info = {
     .name = TYPE_WD33C93,
-    .parent = TYPE_DEVICE,
+    .parent = TYPE_SYS_BUS_DEVICE,
     .instance_size = sizeof(WD33C93State),
     .class_init = wd33c93_class_init,
 };

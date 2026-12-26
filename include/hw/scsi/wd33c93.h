@@ -11,6 +11,7 @@
 
 #include "hw/core/qdev.h"
 #include "qemu/timer.h"
+#include "hw/core/sysbus.h"
 #include "hw/scsi/scsi.h"
 #include "qom/object.h"
 
@@ -29,7 +30,7 @@ typedef int (*WD33C93DMAFunc)(void *opaque, uint8_t *buf, int len,
 #define WD33C93_FIFO    12
 
 struct WD33C93State {
-    DeviceState parent_obj;
+    SysBusDevice parent_obj;
 
     SCSIBus bus;
     qemu_irq irq;
