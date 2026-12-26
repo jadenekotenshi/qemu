@@ -8,6 +8,8 @@
 #ifndef _TB_FLUSH_H_
 #define _TB_FLUSH_H_
 
+#include "exec/vaddr.h"
+
 /**
  * tb_flush__exclusive_or_serial()
  *
