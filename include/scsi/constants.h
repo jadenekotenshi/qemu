@@ -32,6 +32,7 @@
 #define REZERO_UNIT           0x01
 #define REQUEST_SENSE         0x03
 #define FORMAT_UNIT           0x04
+#define FORMAT_TRACK          0x06      /* of some disks before SCSI-2 */
 #define READ_BLOCK_LIMITS     0x05
 #define INITIALIZE_ELEMENT_STATUS 0x07
 #define REASSIGN_BLOCKS       0x07
