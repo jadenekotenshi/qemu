@@ -389,6 +389,12 @@ static void escc_update_intr_regs(ESCCChannelState *s)
     b->rregs[R_IVEC] = (a->wregs[W_IVEC] & ~(hi ? 0x70 : 0x0e)) | ivec;
 }
 
+uint8_t escc_iack(ESCCState *s)
+{
+    escc_update_intr_regs(&s->chn[0]);
+    return s->chn[0].rregs[R_IVEC];
+}
+
 /*
  * Each channel has an interrupt line of its own, and the boards with one
  * line for the chip OR the two. So a channel's line shows only what that
@@ -513,7 +519,7 @@ static void escc_soft_reset_chn(ESCCChannelState *s)
 
     s->rregs[R_STATUS] &= STATUS_DCD | STATUS_SYNC | STATUS_CTS | STATUS_BRK;
     s->rregs[R_STATUS] |= STATUS_TXEMPTY | STATUS_TXUNDRN;
-    if (s->disabled) {
+    if (s->disabled || s->lines_on) {
         s->rregs[R_STATUS] |= STATUS_DCD | STATUS_SYNC | STATUS_CTS;
     }
     s->rregs[R_SPEC] &= SPEC_ALLSENT;
@@ -1390,6 +1396,7 @@ static void escc_realize(DeviceState *dev, Error **errp)
         s->chn[i].tx_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
                                           escc_tx_timer, &s->chn[i]);
         if (qemu_chr_fe_backend_connected(&s->chn[i].chr)) {
+            s->chn[i].lines_on = s->modem_lines;
             s->chn[i].clock = s->frequency / 2;
             qemu_chr_fe_set_handlers(&s->chn[i].chr, serial_can_receive,
                                      serial_receive1, serial_event, NULL,
@@ -1419,6 +1426,8 @@ static const Property escc_properties[] = {
      */
     DEFINE_PROP_BOOL("vector-readback", ESCCState, vector_readback, false),
     DEFINE_PROP_UINT32("disabled",  ESCCState, disabled,    0),
+    /* a port with a character device has a terminal: DCD, SYNC and CTS on */
+    DEFINE_PROP_BOOL("modem-lines", ESCCState, modem_lines, false),
     DEFINE_PROP_BOOL("txint-follows-ie", ESCCState, txint_follows_ie, false),
     DEFINE_PROP_UINT64("tx-pace-ns", ESCCState, tx_pace_ns, 0),
     DEFINE_PROP_UINT32("chnBtype",  ESCCState, chn[0].type, 0),
