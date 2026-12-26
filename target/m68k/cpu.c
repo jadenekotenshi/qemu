@@ -763,6 +763,30 @@ const VMStateDescription vmstate_68040_spregs = {
     }
 };
 
+/* The same registers of the 68010, 68020 and 68030, and the 68020's CAAR */
+static bool cpu_68010_spregs_needed(void *opaque)
+{
+    M68kCPU *s = opaque;
+
+    return m68k_feature(&s->env, M68K_FEATURE_MOVEC) &&
+           !m68k_feature(&s->env, M68K_FEATURE_M68040);
+}
+
+static const VMStateDescription vmstate_68010_spregs = {
+    .name = "cpu/68010_spregs",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = cpu_68010_spregs_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32(env.vbr, M68kCPU),
+        VMSTATE_UINT32(env.cacr, M68kCPU),
+        VMSTATE_UINT32(env.sfc, M68kCPU),
+        VMSTATE_UINT32(env.dfc, M68kCPU),
+        VMSTATE_UINT32(env.mmu.ar, M68kCPU),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static const VMStateDescription vmstate_m68k_cpu = {
     .name = "cpu",
     .version_id = 1,
@@ -790,6 +814,7 @@ static const VMStateDescription vmstate_m68k_cpu = {
         &vmstate_68040_mmu,
         &vmstate_68030_mmu,
         &vmstate_68040_spregs,
+        &vmstate_68010_spregs,
         &vmstate_m68000_g0,
         NULL
     },
