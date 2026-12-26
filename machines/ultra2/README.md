@@ -103,6 +103,34 @@ The installed system does not boot as the installer leaves it:
   get past an empty CD drive for many minutes. To have no drive, give the disk as
   `-drive if=none,id=disk0,... -device scsi-hd,drive=disk0,scsi-id=0`.
 
+Neither X nor the sound tools are in the default install:
+
+- Sound: `alsa-utils` and the packages it needs are on the CD. The volume starts
+  at 0 and muted: `amixer sset PCM 100% unmute`. Then `aplay file.wav`.
+- X: the packages come from the network (`xserver-xorg-core`,
+  `xserver-xorg-input-libinput`, `xinit`, `xterm`, a desktop). Debian has no
+  driver for the Creator, and `fbdev` can't take its place: the kernel gives it
+  the size 0 for the screen, and the start of `/dev/fb0` is the card's window for
+  red only. Build X.Org's driver, which needs no changes, with `gcc`, `make`,
+  `pkgconf`, `xserver-xorg-dev` and `x11proto-dev`:
+
+  ```
+  tar xf xf86-video-sunffb-1.2.3.tar.xz && cd xf86-video-sunffb-1.2.3
+  ./configure --prefix=/usr --disable-xaa && make
+  install -m755 src/.libs/sunffb_drv.so /usr/lib/xorg/modules/drivers/
+  ```
+
+  X then finds the card by itself, in 24-bit. Start it with the console on the
+  screen: with the console on ttya the Creator stays dark.
+- `xeyes` crashes the X server in about every second start, as on OpenBSD and for
+  the same reason. A real SPARC would stop there too.
+- Xfce ends right after it starts: `libXpresent` stores 64 bits at an address
+  that is a multiple of 4 only, which ends `xfwm4`, and `xfce4-session` crashes
+  when it restarts it. Turn that use off once, as the user who runs Xfce:
+  `xfconf-query -c xfwm4 -p /general/vblank_mode -n -t string -s off`.
+- An `apt-get install` may bring a newer kernel for one CPU, and GRUB starts that
+  one. For two CPUs install the `-smp` package of the same version too.
+
 ## NetBSD and OpenBSD
 
 The X sets are on the install CDs (`xbase`, `xfont`, `xserver` and `xetc`;
@@ -202,15 +230,18 @@ On an Apple M-series Mac:
 - The tones, 440 Hz for 3 s, were played to a WAV file: right pitch and length.
 - Debian sparc64 (13.0.0 netinst CD, kernel 7.0.12): installs from its CD and
   boots from disk; disk, network, two CPUs with four checksum jobs, the Creator's
-  console and the Sun keyboard; the sound driver loads.
+  console and the Sun keyboard. In X with the `sunffb` driver: twm and Xfce, a
+  picture with 65,536 colors without a wrong pixel, Sun keyboard and mouse. Test
+  tones at 8 to 48 kHz have the right pitch and length, also while X draws. X was
+  tried with both kernels, 7.0.12 for two CPUs and 7.3.11 for one.
 - cg6 is shared with sun4m: Solaris 8's installer on `-M SS-20 -vga cg6`.
 - qtests: `tests/qtest/ultra2-test.c`, `QTEST_QEMU_BINARY=./qemu-system-sparc64
   tests/qtest/ultra2-test`.
 
 ## Not there, or not tested
 
-- X and playing sound on Linux: not tried. X on NetBSD with the cg6: only tried
-  with the console on ttya, where it does not start.
+- X on NetBSD with the cg6: only tried with the console on ttya, where it does
+  not start.
 - Creator: 2D only. No 3D pipeline (OpenGL).
 - Sound: recording is not tested.
 - Parallel port: Solaris finds it, nothing was printed.
