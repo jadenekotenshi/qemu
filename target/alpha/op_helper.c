@@ -44,7 +44,7 @@ uint64_t HELPER(get_ip_reg)(CPUAlphaState *env, const void *rip)
     const AlphaIPRegInfo *ri = rip;
     uint64_t res;
 
-    if (ri->type & ALPHA_IP_IO) {
+    if ((ri->type & (ALPHA_IP_IO | ALPHA_IP_NO_BQL)) == ALPHA_IP_IO) {
         BQL_LOCK_GUARD();
         res = (*ri->readfn)(env, ri);
     } else {
@@ -57,7 +57,7 @@ void HELPER(set_ip_reg)(CPUAlphaState *env, const void *rip, uint64_t value)
 {
     const AlphaIPRegInfo *ri = rip;
 
-    if (ri->type & ALPHA_IP_IO) {
+    if ((ri->type & (ALPHA_IP_IO | ALPHA_IP_NO_BQL)) == ALPHA_IP_IO) {
         BQL_LOCK_GUARD();
         (*ri->writefn)(env, ri, value);
     } else {
