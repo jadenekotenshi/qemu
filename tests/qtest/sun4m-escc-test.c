@@ -100,6 +100,23 @@ static int kbd_read(QTestState *qts, uint8_t *buf, int len)
     return n;
 }
 
+/* Read a packet of the mouse, with motion in x only, and return the motion */
+static int packet(QTestState *qts, int *first, int *second)
+{
+    int x1, x2;
+
+    g_assert_cmphex(qtest_readb(qts, MS_DATA), ==, MS_START);
+    x1 = (int8_t)qtest_readb(qts, MS_DATA);
+    g_assert_cmphex(qtest_readb(qts, MS_DATA), ==, 0);
+    x2 = (int8_t)qtest_readb(qts, MS_DATA);
+    g_assert_cmphex(qtest_readb(qts, MS_DATA), ==, 0);
+    if (first) {
+        *first = x1;
+        *second = x2;
+    }
+    return x1 + x2;
+}
+
 static void test_kbd_and_mouse(void)
 {
     QTestState *qts = start();
@@ -223,11 +240,7 @@ static void test_mouse_packets(void)
     move(qts, 300);
 
     for (n = 0; n < 100 && (rreg(qts, MS_CTRL, 0) & 1); n++) {
-        g_assert_cmphex(qtest_readb(qts, MS_DATA), ==, MS_START);
-        sum += (int8_t)qtest_readb(qts, MS_DATA);
-        g_assert_cmphex(qtest_readb(qts, MS_DATA), ==, 0);
-        g_assert_cmphex(qtest_readb(qts, MS_DATA), ==, 0);
-        g_assert_cmphex(qtest_readb(qts, MS_DATA), ==, 0);
+        sum += packet(qts, NULL, NULL);
     }
     g_assert_cmpint(sum, ==, 400);
     /* 2 packets waited, then the rest came 127 at a time */
@@ -241,24 +254,25 @@ static void test_mouse_packets(void)
  * NetBSD takes 0x80 to 0x8f and 0xc0 to 0xcf for the start of a packet also
  * where a movement is due. None of that size may be sent, and none of the
  * motion may be lost.
+ *
+ * Linux moves the pointer by half of the first pair too far and back again
+ * when nothing follows in the second: that must be half as much or more,
+ * but for the rounding, and go the same way.
  */
-static void test_mouse_start_bytes(void)
+static void test_mouse_pairs(void)
 {
     QTestState *qts = start();
-    int dx, sum;
+    int dx, sum, x1, x2;
 
     for (dx = -130; dx <= 130; dx++) {
         move(qts, dx);
         for (sum = 0; rreg(qts, MS_CTRL, 0) & 1;) {
-            uint8_t x;
-
-            g_assert_cmphex(qtest_readb(qts, MS_DATA), ==, MS_START);
-            x = qtest_readb(qts, MS_DATA);
-            g_assert_cmphex(x & 0xb0, !=, 0x80);
-            sum += (int8_t)x;
-            g_assert_cmphex(qtest_readb(qts, MS_DATA), ==, 0);
-            g_assert_cmphex(qtest_readb(qts, MS_DATA), ==, 0);
-            g_assert_cmphex(qtest_readb(qts, MS_DATA), ==, 0);
+            sum += packet(qts, &x1, &x2);
+            g_assert_cmphex(x1 & 0xb0, !=, 0x80);
+            g_assert_cmphex(x2 & 0xb0, !=, 0x80);
+            g_assert_cmpint(x1 * x2, >=, 0);
+            g_assert_cmpint(abs(x2), >=, abs(x1) / 2 - 1);
+            g_assert_cmpint(abs(x2), <=, abs(x1));
         }
         g_assert_cmpint(sum, ==, dx);
     }
@@ -290,7 +304,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sun4m/escc/kbd-and-mouse", test_kbd_and_mouse);
     qtest_add_func("/sun4m/escc/keys", test_keys);
     qtest_add_func("/sun4m/escc/mouse-packets", test_mouse_packets);
-    qtest_add_func("/sun4m/escc/mouse-start-bytes", test_mouse_start_bytes);
+    qtest_add_func("/sun4m/escc/mouse-pairs", test_mouse_pairs);
     qtest_add_func("/sun4m/escc/channel-reset", test_channel_reset);
 
     return g_test_run();

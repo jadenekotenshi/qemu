@@ -1379,24 +1379,25 @@ static void sunmouse_handle_event(DeviceState *dev, QemuConsole *src,
  * the guest has read everything.
  */
 /*
- * As much of a movement as goes in one byte. NetBSD takes 0x80 to 0x8f and
- * 0xc0 to 0xcf for the first byte of a packet wherever they come, and is
- * then out of step: send less instead, and the rest with the next packet.
+ * Split a movement of -127 to 127 over the two pairs of a packet. Linux
+ * expects the second pair to go on like the first: if it is empty, the
+ * pointer goes half as far again and then back, and where the screen ends
+ * only the way back is seen. Two thirds and one third avoid that, and leave
+ * little for Linux to correct with the next packet.
+ *
+ * NetBSD takes 0x80 to 0x8f and 0xc0 to 0xcf for the first byte of a packet
+ * wherever they come, and is then out of step: neither part is one of them.
  */
-static int sunmouse_delta(int d)
+static int sunmouse_first(int d)
 {
-    if (d <= -112) {
-        return -112;
-    }
-    if (d <= -49 && d >= -64) {
-        return -48;
-    }
-    return MIN(127, d);
+    int first = d - d / 3;
+
+    return first <= -49 && first >= -64 ? -48 : first;
 }
 
 static void sunmouse_send(ESCCChannelState *s)
 {
-    int ch;
+    int ch, dx, dy;
 
     if (s->sunmouse_dx == 0 && s->sunmouse_dy == 0 &&
         (s->sunmouse_buttons & 0x80) == 0) {
@@ -1420,20 +1421,16 @@ static void sunmouse_send(ESCCChannelState *s)
     ch ^= s->sunmouse_buttons;
     put_queue(s, ch);
 
-    ch = sunmouse_delta(s->sunmouse_dx);
-    put_queue(s, ch & 0xff);
-    s->sunmouse_dx -= ch;
+    /* SunOS adds both pairs in one signed byte: 127 is the most it takes */
+    dx = MAX(-127, MIN(127, s->sunmouse_dx));
+    dy = MAX(-127, MIN(127, s->sunmouse_dy));
+    s->sunmouse_dx -= dx;
+    s->sunmouse_dy -= dy;
 
-    ch = sunmouse_delta(s->sunmouse_dy);
-    put_queue(s, ch & 0xff);
-    s->sunmouse_dy -= ch;
-
-    /*
-     * The second pair stays empty: SunOS adds both pairs of a packet in
-     * one signed byte and stops at 127, so it would lose what is more.
-     */
-    put_queue(s, 0);
-    put_queue(s, 0);
+    put_queue(s, sunmouse_first(dx) & 0xff);
+    put_queue(s, sunmouse_first(dy) & 0xff);
+    put_queue(s, (dx - sunmouse_first(dx)) & 0xff);
+    put_queue(s, (dy - sunmouse_first(dy)) & 0xff);
 }
 
 static void sunmouse_sync(DeviceState *dev)
