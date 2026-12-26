@@ -68,6 +68,7 @@ their `run.sh` is an example.
 | HP Integrity rx2660 (Itanium 2) | [HP-UX 11i v3](machines/ia64/hpux1131/run.sh), [OpenVMS 8.4](machines/ia64/vms84/run.sh) |
 | Itanium 2 virtual PC (itanium2-vpc) | [Windows Server 2003](machines/ia64/w2k3/run.sh), [Windows Server 2008](machines/ia64/w2k8/run.sh) |
 | NCR Tower 1632 (68010) | [NCR UNIX 3.01](machines/ncr-tower/ncrunix301/run.sh) |
+| NCR Tower 32/200 (68020) | [NCR UNIX System V.3](machines/ncr-tower32/README.md) |
 | Atari TT030 (68030) | [Atari System V 1.1-06](machines/ataritt/asv/run.sh) |
 | Apple Macintosh IIx (68030) | [A/UX 2.0](machines/macii/aux20/run.sh) |
 | Apple Quadra 800 (68040) | [A/UX 3.1.1](machines/q800/aux311/run.sh), [MachTen 2.3](machines/q800/machten23/run.sh) |
