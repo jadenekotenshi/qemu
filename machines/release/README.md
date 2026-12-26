@@ -37,7 +37,7 @@ compiles the same code 15 times, with slightly different features.
 | qemu-system-m68k | lisaos-1.0-lisa, lisaos-1.2-lisa, lisaos-2.0-lisa2, lisaos-3.1-lisa2, lisaos-3.0-lisa210, lisabasic-2.0-lisa2, lisaworkshop-2.0-lisa210, lisaworkshop-3.0-lisa210, uniplus-1.4-lisa210, xenix-3.0-lisa210, macworksxl-3.0-macxl | `../lisa/release/mkrelease.sh` |
 | qemu-system-ia64 | hpux11v3rx2660, openvms84rx2660, w2k3ia64, w2k8ia64, aix51i2000, hpux1120i2000 | `../ia64/release/mkrelease.sh` |
 | qemu-system-arm | ar120a420, ro200a3000, riscix121r140, riscix121a540, ro310a5000, ro350rpc600, ro360rpc700, ro371rpcsa | `../acorn/release/mkrelease.sh` |
-| qemu-system-x86_64 | vms923x86 (private: not for osarchive), sol10-x86, sol11-x86 | `../pc/release/pack.sh` |
+| qemu-system-x86_64 | vms923x86 (private: not for osarchive), sol10-x86, sol11-x86, serenityos-x86_64 | `../pc/release/pack.sh` |
 
 Run them on an Apple Silicon Mac with Homebrew, Rosetta and Docker. The
 Linux and Windows builds run in Docker. The Intel Mac build is
@@ -173,6 +173,7 @@ these folders in place of their own build, for example:
     sh ../pc/release/pack.sh sol10 VMDIR STAGE/x86_64 sol10-x86-lemu.tar.lz
     sh ../pc/release/pack.sh sol11 VMDIR STAGE/x86_64 sol11-x86-lemu.tar.lz
     sh ../pc/release/pack.sh ptx413 VMDIR STAGE/i386 dynixptx413x86-lemu.tar.lz
+    sh ../pc/release/pack.sh serenity VMDIR STAGE/x86_64 serenityos-x86_64-lemu.tar.lz
     sh ../rm200/release/pack.sh KITDIR qemu-system-mips64el STAGE/mips nt4-rm200-lemu.tar.lz
     sh ../indy/release/mkrelease.sh irix53 VMDIR STAGE/mips indy-irix53-lemu.tar.lz
     sh ../indy/release/mkrelease.sh irix65 VMDIR STAGE/mips indy-irix65-lemu.tar.lz
