@@ -31,6 +31,15 @@ config NCR_TOWER
     select MM58167
     select UPD7201
 
+config NCR_TOWER32
+    bool
+    default y
+    depends on M68K
+    select ESCC
+    select MSM6242
+    select SCSI
+    select WD33C93
+
 config LISA
     bool
     default y
