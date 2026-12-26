@@ -200,6 +200,13 @@ struct TCGCPUOps {
     void (*leaving_halt)(CPUState *cpu);
     /** @do_interrupt: Callback for interrupt handling.  */
     void (*do_interrupt)(CPUState *cpu);
+    /**
+     * @do_interrupt_no_bql: @do_interrupt works without the BQL
+     *
+     * Exceptions of the CPU itself, such as a TLB miss, then never wait for
+     * a device that has the lock. Interrupts still come with it held.
+     */
+    bool do_interrupt_no_bql;
     /** @cpu_exec_interrupt: Callback for processing interrupts in cpu_exec */
     bool (*cpu_exec_interrupt)(CPUState *cpu, int interrupt_request);
     /** @cpu_exec_reset: Callback for reset in cpu_exec.  */

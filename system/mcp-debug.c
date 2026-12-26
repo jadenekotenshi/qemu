@@ -2126,10 +2126,13 @@ typedef struct McpWatchArea {
     AddressSpace *as;
     char space[SPACE_NAME_MAX];
     bool devices;               /* devices' accesses too */
-    /* what it was as the run began */
+    /* what it was during the run */
     bool has_ram;               /* RAM that devices' writes are seen to */
     bool has_regs;              /* devices' registers */
-    bool anything;              /* RAM, ROM or a device */
+    bool anything;              /* RAM, ROM or a device, as the run began */
+    /* the first device mapped there during it, the first taken away */
+    char came[DEV_REGION_MAX];
+    char left[DEV_REGION_MAX];
 } McpWatchArea;
 
 /*
@@ -2377,11 +2380,13 @@ static void mcp_debug_append_addrs(GString *s, McpBreak *b, const char *conj)
  * memory.c calls mcp_io_hook for each access to memory that is not RAM.
  * The watched areas become RAM addresses and pieces of devices' regions
  * as a run begins, with the VM stopped, so an access that reaches them
- * through an alias, a bus window or an IOMMU counts too.  The hooks run
- * in the thread that made the access: they note it and ask the VM to
- * stop, and the run takes what they noted.  An access that a CPU's
- * watchpoint caught stops the VM anyway: the hook only keeps what it
- * did for that hit.
+ * through an alias, a bus window or an IOMMU counts too.  They follow
+ * the memory map during the run: when a device is mapped there or taken
+ * away, as when the guest sets a PCI BAR, they become what is there now
+ * (mcp_follow_commit).  The hooks run in the thread that made the
+ * access: they note it and ask the VM to stop, and the run takes what
+ * they noted.  An access that a CPU's watchpoint caught stops the VM
+ * anyway: the hook only keeps what it did for that hit.
  */
 #define DEV_RANGES_MAX          (RUN_WATCHES_MAX * 8)
 #define DEV_PIECES_MAX          (RUN_WATCHES_MAX * 8)
@@ -2411,6 +2416,14 @@ typedef struct McpIoPiece {
     char region[DEV_REGION_MAX];
 } McpIoPiece;
 
+/* What the watched memory is in the memory map */
+typedef struct McpDevSet {
+    int n_ranges;
+    McpDmaRange ranges[DEV_RANGES_MAX];
+    int n_pieces;
+    McpIoPiece pieces[DEV_PIECES_MAX];
+} McpDevSet;
+
 /*
  * What a CPU's watchpoint does not see: the last register read ([0])
  * and write ([1]) of the instruction it caught
@@ -2423,10 +2436,13 @@ typedef struct McpIoSeen {
 static struct {
     bool ready;
     QemuMutex lock;             /* for what follows */
-    int n_ranges;
-    McpDmaRange ranges[DEV_RANGES_MAX];
-    int n_pieces;
-    McpIoPiece pieces[DEV_PIECES_MAX];
+    /*
+     * The one of @sets the hooks look at.  Only the BQL's holder
+     * changes the sets, and this one or what is in it only with the
+     * lock too: so it reads them without the lock.
+     */
+    McpDevSet *set;
+    McpDevSet sets[2];
     int n_cw;                   /* the run's CPU watchpoints */
     McpCpuWatch cw[RUN_CW_MAX];
     int n_seen;                 /* by CPU index */
@@ -2440,6 +2456,7 @@ static void mcp_dev_init(void)
 {
     if (!mcp_dev.ready) {
         qemu_mutex_init(&mcp_dev.lock);
+        mcp_dev.set = &mcp_dev.sets[0];
         mcp_dev.ready = true;
     }
 }
@@ -2499,8 +2516,8 @@ static void mcp_dma_hook(uint64_t ram, uint64_t len)
     }
     qemu_mutex_lock(&mcp_dev.lock);
     /* the first watched byte it wrote */
-    for (i = 0; i < mcp_dev.n_ranges; i++) {
-        McpDmaRange *o = &mcp_dev.ranges[i];
+    for (i = 0; i < mcp_dev.set->n_ranges; i++) {
+        McpDmaRange *o = &mcp_dev.set->ranges[i];
 
         if (ram < o->ram + o->len && o->ram < ram + len &&
             MAX(ram, o->ram) < first) {
@@ -2560,8 +2577,8 @@ static void mcp_io_hook(MemoryRegion *mr, hwaddr addr, uint64_t data,
         return;
     }
     qemu_mutex_lock(&mcp_dev.lock);
-    for (i = 0; i < mcp_dev.n_pieces; i++) {
-        McpIoPiece *o = &mcp_dev.pieces[i];
+    for (i = 0; i < mcp_dev.set->n_pieces; i++) {
+        McpIoPiece *o = &mcp_dev.set->pieces[i];
 
         if (o->mr == mr && (o->flags & flag) && addr < o->off + o->len &&
             o->off < addr + size) {
@@ -2694,17 +2711,20 @@ static bool mcp_dev_window(Int128 start, Int128 len, const MemoryRegion *mr,
 }
 
 /*
- * A piece of area @i at @addr, @len bytes at @xlat in @mr.  The lock and
- * the RCU read lock are held.
+ * A piece of area @i at @addr, @len bytes at @xlat in @mr, into @to.
+ * With @begin, as the run begins with the VM stopped, it notes what was
+ * there for the summary, and puts CPU watchpoints where CPUs see it.
+ * The BQL and the RCU read lock are held; the lock too when @to is the
+ * set the hooks look at.
  */
-static void mcp_dev_add_piece(McpBreak *b, CPUState *cpu, int i,
+static void mcp_dev_add_piece(McpBreak *b, McpDevSet *to, bool begin, int i,
                               MemoryRegion *mr, hwaddr xlat, uint64_t len,
                               uint64_t addr, uint64_t phys)
 {
     McpWatchArea *a = &b->watches[i];
     McpIoPiece *p;
 
-    if (!memory_region_is_unassigned(mr)) {
+    if (begin && !memory_region_is_unassigned(mr)) {
         a->anything = true;
     }
     if (memory_region_is_ram(mr) && !memory_region_is_ram_device(mr)) {
@@ -2720,12 +2740,12 @@ static void mcp_dev_add_piece(McpBreak *b, CPUState *cpu, int i,
         if (!a->devices || !(a->flags & BP_MEM_WRITE)) {
             return;
         }
-        if (mcp_dev.n_ranges == DEV_RANGES_MAX) {
+        if (to->n_ranges == DEV_RANGES_MAX) {
             mcp_dev_skip(b, i, addr, "the watches cover too many pieces of"
                          " RAM");
             return;
         }
-        r = &mcp_dev.ranges[mcp_dev.n_ranges++];
+        r = &to->ranges[to->n_ranges++];
         r->ram = memory_region_get_ram_addr(mr) + xlat;
         r->len = len;
         r->addr = addr;
@@ -2734,12 +2754,12 @@ static void mcp_dev_add_piece(McpBreak *b, CPUState *cpu, int i,
         a->has_ram = true;
         return;
     }
-    if (mcp_dev.n_pieces == DEV_PIECES_MAX) {
+    if (to->n_pieces == DEV_PIECES_MAX) {
         mcp_dev_skip(b, i, addr, "the watches cover too many pieces of"
                      " devices' memory");
         return;
     }
-    p = &mcp_dev.pieces[mcp_dev.n_pieces++];
+    p = &to->pieces[to->n_pieces++];
     memory_region_ref(mr);
     p->mr = mr;
     p->off = xlat;
@@ -2753,11 +2773,15 @@ static void mcp_dev_add_piece(McpBreak *b, CPUState *cpu, int i,
     p->nothing = memory_region_is_unassigned(mr);
     mcp_region_name(mr, p->region, sizeof(p->region));
     a->has_regs = true;
-    /* where CPUs see it, they stop right after the instruction */
-    if (a->as) {
+    /*
+     * Where CPUs see it, they stop right after the instruction.  Only as
+     * the run begins: a CPU's watchpoints change only while it is
+     * stopped.
+     */
+    if (a->as && begin) {
         McpWindowScan w = { .b = b, .p = p };
 
-        flatview_for_each_range(address_space_to_flatview(cpu->as),
+        flatview_for_each_range(address_space_to_flatview(b->wcpu->as),
                                 mcp_dev_window, &w);
     }
 }
@@ -2788,60 +2812,117 @@ static bool mcp_range_end(Int128 start, Int128 len, const MemoryRegion *mr,
 }
 
 /*
- * What area @i of @b is as the run begins, for @cpu: RAM into
- * mcp_dev.ranges, devices' registers into mcp_dev.pieces.  The lock is
- * held.
+ * Watched memory as the run began: @len bytes of area @area from @addr,
+ * at @phys in @as.  What is there in the memory map is looked for again
+ * when the map changes; where a CPU's page tables put it is not.
  */
-static void mcp_dev_add(McpBreak *b, CPUState *cpu, int i)
+typedef struct McpDevSpan {
+    int area;
+    uint64_t addr;
+    uint64_t phys;
+    uint64_t len;
+    AddressSpace *as;
+    MemTxAttrs attrs;
+} McpDevSpan;
+
+static void mcp_follow_commit(MemoryListener *listener);
+
+/*
+ * The run's watched memory follows the memory map: a listener sees each
+ * change of it.  The BQL is held for these.
+ */
+static struct {
+    McpBreak *b;                /* the run's, while it follows; or NULL */
+    GArray *spans;              /* of McpDevSpan */
+    bool listening;
+    MemoryListener listener;
+} mcp_follow = {
+    .listener = {
+        .name = "mcp-debug",
+        .commit = mcp_follow_commit,
+    },
+};
+
+/* What span @s is in the memory map now, into @to: see mcp_dev_add_piece */
+static void mcp_dev_map_span(McpBreak *b, McpDevSet *to, bool begin,
+                             const McpDevSpan *s)
+{
+    uint64_t addr = s->addr, phys = s->phys, left = s->len;
+
+    RCU_READ_LOCK_GUARD();
+    while (left) {
+        McpRangeEnd e = { .addr = phys, .end = UINT64_MAX };
+        uint64_t chunk;
+        MemoryRegion *mr;
+        hwaddr xlat, l;
+
+        /*
+         * Translating cuts the length at the end of RAM, not at the end
+         * of a device's region: the memory map does
+         */
+        flatview_for_each_range(address_space_to_flatview(s->as),
+                                mcp_range_end, &e);
+        chunk = MIN(left, e.end - phys);
+        l = chunk;
+        mr = address_space_translate(s->as, phys, &xlat, &l, true, s->attrs);
+        chunk = l ? MIN(l, chunk) : chunk;
+        mcp_dev_add_piece(b, to, begin, s->area, mr, xlat, chunk, addr, phys);
+        addr += chunk;
+        phys += chunk;
+        left -= chunk;
+    }
+}
+
+/*
+ * What area @i of @b is as the run begins, through the mappings of the
+ * CPU its addresses were read for: RAM into the ranges of the hooks'
+ * set, devices' registers into its pieces, and spans to follow.  The
+ * BQL and the lock are held.
+ */
+static void mcp_dev_add(McpBreak *b, int i)
 {
     McpWatchArea *a = &b->watches[i];
+    CPUState *cpu = b->wcpu;
     uint64_t addr = a->addr, left = a->len;
 
     a->has_ram = false;
     a->has_regs = false;
     a->anything = false;
+    a->came[0] = 0;
+    a->left[0] = 0;
     while (left) {
-        MemTxAttrs attrs = MEMTXATTRS_UNSPECIFIED;
-        AddressSpace *as = a->as ? a->as : cpu->as;
-        uint64_t page = qemu_target_page_size();
-        uint64_t phys = addr, chunk = left;
-        TranslateForDebugResult t;
-        MemoryRegion *mr;
-        hwaddr xlat, l;
+        McpDevSpan s = {
+            .area = i,
+            .addr = addr,
+            .phys = addr,
+            .len = left,
+            .as = a->as ? a->as : cpu->as,
+            .attrs = MEMTXATTRS_UNSPECIFIED,
+        };
 
         if (!a->physical && !a->as) {
+            uint64_t page = qemu_target_page_size();
+            TranslateForDebugResult t;
+
             if (!cpu_translate_for_debug(cpu, addr, &t)) {
                 mcp_dev_skip(b, i, addr, "it was not mapped as the run"
                              " began");
-                chunk = MIN(left, page - (addr & (page - 1)));
-                addr += chunk;
-                left -= chunk;
+                s.len = MIN(left, page - (addr & (page - 1)));
+                addr += s.len;
+                left -= s.len;
                 continue;
             }
             page = t.lg_page_size < 64 ? 1ULL << t.lg_page_size : 0;
-            as = cpu_get_address_space(cpu, cpu_asidx_from_attrs(cpu,
-                                                                 t.attrs));
-            attrs = t.attrs;
-            phys = t.physaddr;
-            chunk = page ? MIN(left, page - (addr & (page - 1))) : left;
+            s.as = cpu_get_address_space(cpu, cpu_asidx_from_attrs(cpu,
+                                                                   t.attrs));
+            s.attrs = t.attrs;
+            s.phys = t.physaddr;
+            s.len = page ? MIN(left, page - (addr & (page - 1))) : left;
         }
-        WITH_RCU_READ_LOCK_GUARD() {
-            McpRangeEnd e = { .addr = phys, .end = UINT64_MAX };
-
-            /*
-             * Translating cuts the length at the end of RAM, not at the
-             * end of a device's region: the memory map does
-             */
-            flatview_for_each_range(address_space_to_flatview(as),
-                                    mcp_range_end, &e);
-            chunk = MIN(chunk, e.end - phys);
-            l = chunk;
-            mr = address_space_translate(as, phys, &xlat, &l, true, attrs);
-            chunk = l ? MIN(l, chunk) : chunk;
-            mcp_dev_add_piece(b, cpu, i, mr, xlat, chunk, addr, phys);
-        }
-        addr += chunk;
-        left -= chunk;
+        g_array_append_val(mcp_follow.spans, s);
+        mcp_dev_map_span(b, mcp_dev.set, true, &s);
+        addr += s.len;
+        left -= s.len;
     }
     /* nothing at all there: the device may be somewhere else */
     if (a->has_regs && !a->anything && !b->dev_none) {
@@ -2850,25 +2931,159 @@ static void mcp_dev_add(McpBreak *b, CPUState *cpu, int i)
     }
 }
 
+/* Whether pieces @x and @y have the same bytes of the same region */
+static bool mcp_dev_piece_same(const McpIoPiece *x, const McpIoPiece *y)
+{
+    return x->area == y->area && x->mr == y->mr &&
+           x->off - x->addr == y->off - y->addr;
+}
+
+static bool mcp_dev_set_same(const McpDevSet *x, const McpDevSet *y)
+{
+    int i;
+
+    if (x->n_ranges != y->n_ranges || x->n_pieces != y->n_pieces) {
+        return false;
+    }
+    for (i = 0; i < x->n_ranges; i++) {
+        const McpDmaRange *p = &x->ranges[i], *q = &y->ranges[i];
+
+        if (p->area != q->area || p->addr != q->addr || p->ram != q->ram ||
+            p->len != q->len) {
+            return false;
+        }
+    }
+    for (i = 0; i < x->n_pieces; i++) {
+        const McpIoPiece *p = &x->pieces[i], *q = &y->pieces[i];
+
+        if (!mcp_dev_piece_same(p, q) || p->addr != q->addr ||
+            p->len != q->len) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Whether @set has the bytes of a region that @p has */
+static bool mcp_dev_set_has(const McpDevSet *set, const McpIoPiece *p)
+{
+    int i;
+
+    for (i = 0; i < set->n_pieces; i++) {
+        if (mcp_dev_piece_same(&set->pieces[i], p)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/*
+ * For the summary: the first device that came to each area, and the
+ * first that left it, as the memory map went from @was to @now
+ */
+static void mcp_dev_set_changes(McpBreak *b, const McpDevSet *was,
+                                const McpDevSet *now)
+{
+    int i;
+
+    for (i = 0; i < now->n_pieces; i++) {
+        const McpIoPiece *p = &now->pieces[i];
+        McpWatchArea *a = &b->watches[p->area];
+
+        if (!p->nothing && !a->came[0] && !mcp_dev_set_has(was, p)) {
+            g_strlcpy(a->came, p->region, sizeof(a->came));
+        }
+    }
+    for (i = 0; i < was->n_pieces; i++) {
+        const McpIoPiece *p = &was->pieces[i];
+        McpWatchArea *a = &b->watches[p->area];
+
+        if (!p->nothing && !a->left[0] && !mcp_dev_set_has(now, p)) {
+            g_strlcpy(a->left, p->region, sizeof(a->left));
+        }
+    }
+}
+
+/* Drop the references of @set, which the hooks don't look at, and empty it */
+static void mcp_dev_set_clear(McpDevSet *set)
+{
+    int i;
+
+    for (i = 0; i < set->n_pieces; i++) {
+        memory_region_unref(set->pieces[i].mr);
+    }
+    set->n_pieces = 0;
+    set->n_ranges = 0;
+}
+
+/*
+ * The memory map changed, as when the guest set a PCI BAR: what the
+ * watched memory is now goes into the set the hooks don't look at, and
+ * if it differs, they look at that one from now on.  CPUs' watchpoints
+ * stay.  Called after each change, of any address space; with TCG, maybe
+ * in a vCPU's thread, during its access that changed the map.  The BQL
+ * is held.
+ */
+static void mcp_follow_commit(MemoryListener *listener)
+{
+    McpBreak *b = mcp_follow.b;
+    McpDevSet *was, *now;
+    guint i;
+
+    if (!b) {
+        return;
+    }
+    was = mcp_dev.set;
+    now = &mcp_dev.sets[was == &mcp_dev.sets[0]];
+    for (i = 0; i < mcp_follow.spans->len; i++) {
+        McpDevSpan *s = &g_array_index(mcp_follow.spans, McpDevSpan, i);
+
+        /* an address space that is going away has nothing more */
+        if (address_space_is_live(s->as)) {
+            mcp_dev_map_span(b, now, false, s);
+        }
+    }
+    if (mcp_dev_set_same(was, now)) {
+        mcp_dev_set_clear(now);
+        return;
+    }
+    mcp_dev_set_changes(b, was, now);
+    qemu_mutex_lock(&mcp_dev.lock);
+    mcp_dev.set = now;
+    qemu_mutex_unlock(&mcp_dev.lock);
+    if (now->n_ranges) {
+        qatomic_set(&ram_write_hook, mcp_dma_hook);
+    }
+    if (now->n_pieces) {
+        qatomic_set(&io_access_hook, mcp_io_hook);
+    }
+    mcp_dev_set_clear(was);
+}
+
 /*
  * Watch the memory of @b on the device side, through the mappings of
- * the CPU its addresses were read for; areas in another address space
- * get CPU watchpoints where CPUs see them, into @b.  The VM is stopped.
+ * the CPU its addresses were read for, and follow the memory map; areas
+ * in another address space get CPU watchpoints where CPUs see them,
+ * into @b.  The VM is stopped.
  */
 static void mcp_dev_insert(McpBreak *b)
 {
     CPUState *cpu;
     int i, n = 0, n_ranges, n_pieces;
 
+    if (!mcp_follow.spans) {
+        mcp_follow.spans = g_array_new(false, false, sizeof(McpDevSpan));
+    }
+    g_array_set_size(mcp_follow.spans, 0);
     qemu_mutex_lock(&mcp_dev.lock);
-    mcp_dev.n_ranges = 0;
-    mcp_dev.n_pieces = 0;
+    mcp_dev.set->n_ranges = 0;
+    mcp_dev.set->n_pieces = 0;
     mcp_dev.n_pending = 0;
     mcp_dev.n_lost = 0;
     b->dev_skip = NULL;
     b->dev_none = false;
     for (i = 0; i < b->n_watches; i++) {
-        mcp_dev_add(b, b->wcpu, i);
+        mcp_dev_add(b, i);
     }
     /* for the I/O hook to tell the accesses CPUs' watchpoints caught */
     mcp_dev.n_cw = b->n_cw;
@@ -2881,9 +3096,15 @@ static void mcp_dev_insert(McpBreak *b)
         mcp_dev.n_seen = n;
     }
     memset(mcp_dev.seen, 0, mcp_dev.n_seen * sizeof(McpIoSeen));
-    n_ranges = mcp_dev.n_ranges;
-    n_pieces = mcp_dev.n_pieces;
+    n_ranges = mcp_dev.set->n_ranges;
+    n_pieces = mcp_dev.set->n_pieces;
     qemu_mutex_unlock(&mcp_dev.lock);
+    if (mcp_follow.spans->len) {
+        /* that calls the commit hook once: nothing to follow yet */
+        memory_listener_register(&mcp_follow.listener, &address_space_memory);
+        mcp_follow.listening = true;
+        mcp_follow.b = b;
+    }
     if (n_ranges) {
         qatomic_set(&ram_write_hook, mcp_dma_hook);
     }
@@ -2895,23 +3116,26 @@ static void mcp_dev_insert(McpBreak *b)
 /* No more accesses are noted; those noted stay for the run to take */
 static void mcp_dev_unhook(void)
 {
-    MemoryRegion *mrs[DEV_PIECES_MAX];
-    int n, i;
+    McpDevSet *was;
 
+    /* first, so that no change of the memory map hooks them again */
+    mcp_follow.b = NULL;
+    if (mcp_follow.listening) {
+        memory_listener_unregister(&mcp_follow.listener);
+        mcp_follow.listening = false;
+    }
+    if (mcp_follow.spans) {
+        g_array_set_size(mcp_follow.spans, 0);
+    }
     qatomic_set(&ram_write_hook, NULL);
     qatomic_set(&io_access_hook, NULL);
     qemu_mutex_lock(&mcp_dev.lock);
-    n = mcp_dev.n_pieces;
-    for (i = 0; i < n; i++) {
-        mrs[i] = mcp_dev.pieces[i].mr;
-    }
-    mcp_dev.n_ranges = 0;
-    mcp_dev.n_pieces = 0;
+    was = mcp_dev.set;
+    /* the other set is empty */
+    mcp_dev.set = &mcp_dev.sets[was == &mcp_dev.sets[0]];
     mcp_dev.n_cw = 0;
     qemu_mutex_unlock(&mcp_dev.lock);
-    for (i = 0; i < n; i++) {
-        memory_region_unref(mrs[i]);
-    }
+    mcp_dev_set_clear(was);
 }
 
 /* Whether accesses were noted that no run took yet */
@@ -3274,9 +3498,49 @@ static void mcp_debug_remove_running(void *opaque)
 }
 
 /*
+ * The stack pointer of the CPUs whose GDB registers have no sp, by
+ * GDB's name, so that sp works on every CPU, as pc does
+ */
+static const struct {
+    const char *type;           /* a CPU class, with its subclasses */
+    const char *reg;
+} mcp_sp_regs[] = {
+    { "x86_64-cpu", "rsp" },
+    { "i386-cpu", "esp" },
+    { "powerpc64-cpu", "r1" },
+    { "powerpc-cpu", "r1" },
+    { "mips64-cpu", "r29" },
+    { "mips-cpu", "r29" },
+    { "alpha-cpu", "r30" },
+    { "hppa-cpu", "r30" },
+    { "ia64-cpu", "r12" },
+    { "s390x-cpu", "r15" },
+    { "superh-cpu", "r15" },
+    { "loongarch-cpu", "r3" },
+    { "or1k-cpu", "r1" },
+    { "microblaze-cpu", "r1" },
+    { "rx-cpu", "r0" },
+    { "tricore-cpu", "r26" },   /* a10 */
+};
+
+static const char *mcp_sp_reg(CPUState *cpu)
+{
+    size_t i;
+
+    for (i = 0; i < ARRAY_SIZE(mcp_sp_regs); i++) {
+        if (object_class_dynamic_cast(OBJECT_CLASS(cpu->cc),
+                                      mcp_sp_regs[i].type)) {
+            return mcp_sp_regs[i].reg;
+        }
+    }
+    return NULL;
+}
+
+/*
  * The GDB register number of @name on @cpu: a name from its GDB target
  * description, or rN for register N when the description has no names
- * for its core registers (alpha, hppa, mips).  -1 when it has none.
+ * for its core registers (alpha, hppa, mips), or sp for the stack
+ * pointer.  -1 when it has none.
  */
 static int mcp_reg_number(CPUState *cpu, const char *name)
 {
@@ -3295,6 +3559,11 @@ static int mcp_reg_number(CPUState *cpu, const char *name)
         qemu_isdigit(name[1]) && !qemu_strtoui(name + 1, &end, 10, &n) &&
         !*end && n < cpu->cc->gdb_num_core_regs) {
         return n;
+    }
+    if (!g_ascii_strcasecmp(name, "sp")) {
+        const char *sp = mcp_sp_reg(cpu);
+
+        return sp ? mcp_reg_number(cpu, sp) : -1;
     }
     return -1;
 }
@@ -3360,8 +3629,12 @@ static char *mcp_reg_names(CPUState *cpu)
 {
     g_autoptr(GArray) regs = gdb_get_register_list(cpu);
     GString *s = g_string_new("pc");
+    const char *sp = mcp_sp_reg(cpu);
     unsigned int i;
 
+    if (sp) {
+        g_string_append_printf(s, ", sp (%s)", sp);
+    }
     for (i = 0; i < regs->len && i < 64; i++) {
         GDBRegDesc *r = &g_array_index(regs, GDBRegDesc, i);
 
@@ -4269,6 +4542,8 @@ static bool mcp_parse_watch(McpWatch *w, McpBreak *b, Error **errp)
     a.has_ram = false;
     a.has_regs = false;
     a.anything = false;
+    a.came[0] = 0;
+    a.left[0] = 0;
 
     /* the same area twice is one watchpoint */
     for (i = 0; i < b->n_watches; i++) {
@@ -4652,7 +4927,7 @@ static void mcp_debug_append_watches(GString *s, McpBreak *b,
 }
 
 /*
- * The memory watched for devices' accesses, as the run began: "wrote to
+ * The memory watched for devices' accesses during the run: "wrote to
  * 0x2000", "read I/O 0x60", or more, each with the word from @verb for
  * what is seen there, joined with @conj.  False when there is none.
  */
@@ -5398,18 +5673,26 @@ static void mcp_run_append_more(GString *s, McpRun *r)
     }
 }
 
+/* A new paragraph */
+static void mcp_append_para(GString *s)
+{
+    g_string_append(s, s->len && s->str[s->len - 1] == '\n' ? "\n" : "\n\n");
+}
+
 /*
  * A paragraph on watched memory that devices' accesses were not seen at,
- * and one on watched memory where no device was
+ * one on watched memory where no device was as the run began, and one
+ * on the first other area where a device was mapped or taken away
  */
 static void mcp_dev_append_skipped(GString *s, McpBreak *b)
 {
+    int i;
+
     if (b->dev_skip) {
         g_autofree char *at = mcp_area_str(&b->watches[b->dev_skip_area],
                                            b->dev_skip_at);
 
-        g_string_append(s, s->len && s->str[s->len - 1] == '\n' ? "\n"
-                                                                 : "\n\n");
+        mcp_append_para(s);
         g_string_append_printf(s, "Devices' accesses were not watched at %s"
                                " and maybe further on: %s.", at, b->dev_skip);
     }
@@ -5417,12 +5700,18 @@ static void mcp_dev_append_skipped(GString *s, McpBreak *b)
         McpWatchArea *a = &b->watches[b->dev_none_area];
         g_autofree char *at = mcp_area_str(a, a->addr);
 
-        g_string_append(s, s->len && s->str[s->len - 1] == '\n' ? "\n"
-                                                                 : "\n\n");
-        g_string_append_printf(s, "No device was at %s as the run began.",
-                               at);
+        mcp_append_para(s);
+        if (a->came[0]) {
+            g_string_append_printf(s, "No device was at %s as the run began;"
+                                   " during the run, %s was mapped there,"
+                                   " and the watch saw its accesses there.",
+                                   at, a->came);
+        } else {
+            g_string_append_printf(s, "No device was at %s during the run.",
+                                   at);
+        }
         /* some machines have their I/O ports in another space */
-        if (a->as) {
+        if (a->as && !a->came[0]) {
             g_autofree char *names = address_space_names();
 
             g_string_append_printf(s, " The address spaces are: %s; hmp's"
@@ -5431,6 +5720,32 @@ static void mcp_dev_append_skipped(GString *s, McpBreak *b)
                                    " memory, a watch with physical: true"
                                    " there works too.", names);
         }
+    }
+    for (i = 0; i < b->n_watches; i++) {
+        McpWatchArea *a = &b->watches[i];
+        g_autofree char *at = NULL;
+
+        if ((b->dev_none && i == b->dev_none_area) ||
+            (!a->came[0] && !a->left[0])) {
+            continue;
+        }
+        at = mcp_area_str(a, a->addr);
+        mcp_append_para(s);
+        if (!a->left[0]) {
+            g_string_append_printf(s, "During the run, %s was mapped at %s,"
+                                   " and the watch saw its accesses there.",
+                                   a->came, at);
+        } else if (!a->came[0]) {
+            g_string_append_printf(s, "During the run, %s was taken away"
+                                   " from %s: the watch saw none of its"
+                                   " accesses after that.", a->left, at);
+        } else {
+            g_string_append_printf(s, "During the run, %s was taken away"
+                                   " from %s and %s was mapped there: the"
+                                   " watch followed the change.", a->left,
+                                   at, a->came);
+        }
+        break;
     }
 }
 

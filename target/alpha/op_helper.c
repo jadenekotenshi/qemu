@@ -11,12 +11,14 @@
 #include "accel/tcg/cpu-loop.h"
 #include "exec/helper-proto.h"
 #include "hw/core/irq.h"
+#include "system/replay.h"
 #include "system/runstate.h"
 #include "system/tcg.h"
 #include "fpu/softfloat.h"
 #include "cpu.h"
 #include "ipregs.h"
 #include "internals.h"
+#include "syndrome.h"
 
 void do_raise_exception(CPUAlphaState *env, int excp, uint32_t syndrome)
 {
@@ -35,15 +37,6 @@ void do_raise_exception_ra(CPUAlphaState *env, int excp, uint32_t syndrome,
 
     cpu_restore_state(cs, ra);
     do_raise_exception(env, excp, syndrome);
-}
-
-const void *HELPER(lookup_ip_reg)(CPUAlphaState *env, uint32_t iprn)
-{
-    AlphaCPU *cpu = env_archcpu(env);
-    const AlphaIPRegInfo *ri = get_alpha_ipreg_info(cpu->ipregs, iprn);
-
-    assert(ri != NULL);
-    return ri;
 }
 
 uint64_t HELPER(get_ip_reg)(CPUAlphaState *env, const void *rip)
@@ -93,6 +86,53 @@ void HELPER(rebuild_hflags)(CPUAlphaState *env)
 uint64_t HELPER(rpcc)(CPUAlphaState *env)
 {
     return alpha_read_cyclecounter(env);
+}
+
+/*
+ * CALL_PAL and HW_REI go straight on to the next translation block. Every
+ * system call has both, and the way through cpu_exec_loop() costs several
+ * times what the PALcode between them does. The debugger and record/replay
+ * look at exceptions there: they still get them.
+ */
+static bool pal_needs_exception(CPUState *cs)
+{
+    return unlikely(cs->excp_watch || cpu_single_stepping(cs) ||
+                    replay_mode != REPLAY_MODE_NONE);
+}
+
+void HELPER(call_pal)(CPUAlphaState *env, uint32_t syndrome)
+{
+    CPUState *cs = env_cpu(env);
+
+    cs->exception_index = EXCP_CALL_PAL;
+    env->exception.syndrome = syndrome;
+    if (pal_needs_exception(cs)) {
+        cpu_loop_exit(cs);
+    }
+    alpha_cpu_do_pal_switch(cs);
+}
+
+void HELPER(hw_rei)(CPUAlphaState *env, uint64_t new_pc)
+{
+    CPUState *cs = env_cpu(env);
+
+    cs->exception_index = EXCP_HW_REI;
+    env->exception.syndrome = syn_uncategorized();
+    env->exception.vaddress = new_pc;
+    if (pal_needs_exception(cs)) {
+        cpu_loop_exit(cs);
+    }
+    alpha_cpu_do_pal_switch(cs);
+
+    /*
+     * Interrupts wait while the CPU is in PALmode. They come before the
+     * fetch of the next instruction, which may fault: Windows NT 4.0 hangs
+     * at its start if it gets the page fault first. The lookup of the next
+     * TB does that fetch, so look for interrupts in cpu_exec_loop() now.
+     */
+    if (qatomic_read(&cs->interrupt_request)) {
+        cpu_loop_exit_noexc(cs);
+    }
 }
 
 /*

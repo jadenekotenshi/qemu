@@ -14,6 +14,7 @@
 #include "cpu.h"
 #include "ipregs.h"
 #include "internals.h"
+#include "fpu_helper.h"
 #include "instmap.h"
 #include "syndrome.h"
 
@@ -240,21 +241,6 @@ static void gen_exception_insn(DisasContext *s, target_long pc_diff,
 {
     gen_update_pc(s, pc_diff);
     gen_exception(excp, syndrome);
-    s->base.is_jmp = DISAS_NORETURN;
-}
-
-static void gen_exception_internal(int excp, uint32_t syndrome)
-{
-    assert(excp_is_internal(excp));
-    gen_helper_raise_exception_internal(tcg_env, tcg_constant_i32(excp),
-                                        tcg_constant_i32(syndrome));
-}
-
-static void gen_exception_internal_insn(DisasContext *s, int excp,
-                                        uint32_t syndrome)
-{
-    gen_update_pc(s, 0);
-    gen_exception_internal(excp, syndrome);
     s->base.is_jmp = DISAS_NORETURN;
 }
 
@@ -516,8 +502,15 @@ static void gen_ldt(DisasContext *s, TCGv_i64 dest, TCGv_i64 addr)
 static void gen_sts(DisasContext *s, TCGv_i64 src, TCGv_i64 addr)
 {
     TCGv_i32 tmp32 = tcg_temp_new_i32();
+    TCGv_i32 high = tcg_temp_new_i32();
+    TCGv_i64 tmp64 = tcg_temp_new_i64();
 
-    gen_helper_ieee_sts(tmp32, src);
+    /* As ieee_register_to_single() */
+    tcg_gen_shri_i64(tmp64, src, 29);
+    tcg_gen_extrl_i64_i32(tmp32, tmp64);
+    tcg_gen_shri_i64(tmp64, src, 62);
+    tcg_gen_extrl_i64_i32(high, tmp64);
+    tcg_gen_deposit_i32(tmp32, tmp32, high, 30, 2);
     tcg_gen_qemu_st_i32(tmp32, addr, get_mem_index(s),
                         MO_LEUL | MO_ALIGN);
 }
@@ -540,6 +533,59 @@ static void gen_check_float_exceptions(TCGv_i32 qual, int rc)
     gen_helper_check_float_exceptions(tcg_env, q);
 }
 
+typedef void FastFpFn(TCGv_i64, TCGv_i64, TCGv_i64);
+typedef void FastFpUnaryFn(TCGv_i64, TCGv_i64);
+
+/*
+ * An IEEE operation that a fast helper can do, see fpu_helper.c. Between
+ * the two calls comes the code with the full helper, which runs only if the
+ * fast one gives up; it sets VC too.
+ */
+typedef struct FastFp {
+    TCGLabel *done;
+    TCGv_i64 ret;
+    int tb_rm;
+    int tb_ftz;
+} FastFp;
+
+static void gen_fast_fp_start(DisasContext *s, FastFp *f, int fn11, int rm,
+                              FastFpFn *fn2, FastFpUnaryFn *fn1,
+                              TCGv_i64 va, TCGv_i64 vb)
+{
+    f->done = NULL;
+    if ((fn11 & QUAL_RM_MASK) != rm || (fn11 & QUAL_I)) {
+        return;
+    }
+    f->done = gen_new_label();
+    f->ret = tcg_temp_new_i64();
+    if (fn2) {
+        fn2(f->ret, va, vb);
+    } else {
+        fn1(f->ret, vb);
+    }
+    tcg_gen_brcondi_i64(TCG_COND_NE, f->ret, IEEE_FAST_SLOW, f->done);
+    f->tb_rm = s->tb_rm;
+    f->tb_ftz = s->tb_ftz;
+}
+
+static void gen_fast_fp_end(DisasContext *s, FastFp *f, TCGv_i64 vc)
+{
+    if (!f->done) {
+        return;
+    }
+    tcg_gen_mov_i64(f->ret, vc);
+    gen_set_label(f->done);
+    tcg_gen_mov_i64(vc, f->ret);
+
+    /* Only one of the two ways here has set the modes */
+    if (s->tb_rm != f->tb_rm) {
+        s->tb_rm = -1;
+    }
+    if (s->tb_ftz != f->tb_ftz) {
+        s->tb_ftz = -1;
+    }
+}
+
 /*
  * Fix: gen_ieee_unop was reading from the INTEGER register file
  * (read_cpu_reg) instead of the FLOATING POINT register file (read_fpu_reg).
@@ -558,34 +604,40 @@ static void gen_check_float_exceptions(TCGv_i32 qual, int rc)
  * and IE prior to the patch
  */
 static void gen_ieee_unop(DisasContext *s, IeeeUnaryFn *helper,
-                          int rb, int rc, int fn11)
+                          FastFpUnaryFn *fast, int rb, int rc, int fn11)
 {
     TCGv_i64 vb, vc;
     TCGv_i32 qual;
+    FastFp f;
 
     vb = read_fpu_reg(s, rb);          /* Fix #8: was read_cpu_reg */
     vc = fpu_reg(s, rc);
     qual = tcg_constant_i32(fn11 & QUAL_MASK);
+    gen_fast_fp_start(s, &f, fn11, QUAL_RM_N, NULL, fast, NULL, vb);
     gen_set_rounding_mode(s, fn11);
     gen_set_flush_zero(s, fn11);
     (*helper)(vc, tcg_env, vb, qual);
     gen_check_float_exceptions(qual, rc);
+    gen_fast_fp_end(s, &f, vc);
 }
 
 static void gen_ieee_binop(DisasContext *s, IeeeBinaryFn *helper,
-                           int ra, int rb, int rc, int fn11)
+                           FastFpFn *fast, int ra, int rb, int rc, int fn11)
 {
     TCGv_i64 va, vb, vc;
     TCGv_i32 qual;
+    FastFp f;
 
     va = read_fpu_reg(s, ra);
     vb = read_fpu_reg(s, rb);
     vc = fpu_reg(s, rc);
     qual = tcg_constant_i32(fn11 & QUAL_MASK);
+    gen_fast_fp_start(s, &f, fn11, QUAL_RM_N, fast, NULL, va, vb);
     gen_set_rounding_mode(s, fn11);
     gen_set_flush_zero(s, fn11);
     (*helper)(vc, tcg_env, va, vb, qual);
     gen_check_float_exceptions(qual, rc);
+    gen_fast_fp_end(s, &f, vc);
 }
 
 /*
@@ -601,34 +653,40 @@ static void gen_ieee_binop(DisasContext *s, IeeeBinaryFn *helper,
  * they should compare equal after flushing).
  */
 static void gen_ieee_compare(DisasContext *s, IeeeCompareFn *helper,
-                             int ra, int rb, int rc, int fn11)
+                             FastFpFn *fast, int ra, int rb, int rc, int fn11)
 {
     TCGv_i64 va, vb, vc;
     TCGv_i32 qual;
+    FastFp f;
 
     va = read_fpu_reg(s, ra);
     vb = read_fpu_reg(s, rb);
     vc = fpu_reg(s, rc);
     qual = tcg_constant_i32(fn11 & QUAL_MASK);
+    gen_fast_fp_start(s, &f, fn11, fn11 & QUAL_RM_MASK, fast, NULL, va, vb);
     gen_set_rounding_mode(s, fn11);
     gen_set_flush_zero(s, fn11);        /* Fix #10: was missing */
     (*helper)(vc, tcg_env, va, vb, qual);
     gen_check_float_exceptions(qual, rc);
+    gen_fast_fp_end(s, &f, vc);
 }
 
 static void gen_ieee_convert(DisasContext *s, IeeeConvertFn *helper,
-                             int rb, int rc, int fn11)
+                             FastFpUnaryFn *fast, int rb, int rc, int fn11)
 {
     TCGv_i64 vb, vc;
     TCGv_i32 qual;
+    FastFp f;
 
     vb = read_fpu_reg(s, rb);
     vc = fpu_reg(s, rc);
     qual = tcg_constant_i32(fn11 & QUAL_MASK);
+    gen_fast_fp_start(s, &f, fn11, QUAL_RM_N, NULL, fast, NULL, vb);
     gen_set_rounding_mode(s, fn11);
     gen_set_flush_zero(s, fn11);
     (*helper)(vc, tcg_env, vb, qual);
     gen_check_float_exceptions(qual, rc);
+    gen_fast_fp_end(s, &f, vc);
 }
 
 #define GEN_IEEE_UNOP(name)                                     \
@@ -636,6 +694,7 @@ static void glue(gen_ieee_, name)(DisasContext *s,              \
                                   int rb, int rc)               \
 {                                                               \
     gen_ieee_unop(s, glue(gen_helper_ieee_, name),              \
+                  glue(gen_helper_fast_, name),                 \
                   rb, rc, get_fn11(s->insn));                   \
 }
 GEN_IEEE_UNOP(sqrts)
@@ -648,6 +707,7 @@ static void glue(gen_ieee_, name)(DisasContext *s,              \
                                   int ra, int rb, int rc)       \
 {                                                               \
     gen_ieee_binop(s, glue(gen_helper_ieee_, name),             \
+                   glue(gen_helper_fast_, name),                \
                    ra, rb, rc, get_fn11(s->insn));              \
 }
 GEN_IEEE_BINOP(adds)
@@ -664,6 +724,7 @@ static void glue(gen_ieee_, name)(DisasContext *s,              \
                                   int ra, int rb, int rc)       \
 {                                                               \
     gen_ieee_compare(s, glue(gen_helper_ieee_, name),           \
+                     glue(gen_helper_fast_, name),              \
                      ra, rb, rc, get_fn11(s->insn));            \
 }
 GEN_IEEE_COMPARE(cmptun)
@@ -676,6 +737,7 @@ static void glue(gen_ieee_, name)(DisasContext *s,              \
                                   int rb, int rc)               \
 {                                                               \
     gen_ieee_convert(s, glue(gen_helper_ieee_, name),           \
+                     glue(gen_helper_fast_, name),              \
                      rb, rc, get_fn11(s->insn));                \
 }
 GEN_IEEE_CONVERT(cvtqs)
@@ -697,6 +759,7 @@ static void gen_ieee_cvttq(DisasContext *s, int rb, int rc)
 {
     TCGv_i64 vb, vc;
     TCGv_i32 qual;
+    FastFp f;
     int fn11;
 
     /* No need to set flushzero, since we have an integer output. */
@@ -704,9 +767,12 @@ static void gen_ieee_cvttq(DisasContext *s, int rb, int rc)
     vb = read_fpu_reg(s, rb);
     vc = fpu_reg(s, rc);
     qual = tcg_constant_i32(fn11 & QUAL_MASK);
+    gen_fast_fp_start(s, &f, fn11, QUAL_RM_C, NULL, gen_helper_fast_cvttqc,
+                      NULL, vb);
     gen_set_rounding_mode(s, fn11);
     gen_helper_ieee_cvttq(vc, tcg_env, vb, qual);
     gen_check_float_exceptions(qual, rc);
+    gen_fast_fp_end(s, &f, vc);
 }
 
 static void gen_ieee_cvtlq(TCGv_i64 vc, TCGv_i64 vb)
@@ -1335,10 +1401,10 @@ static void gen_hw_rei(DisasContext *s, TCGv_i64 addr)
     tcg_gen_andi_i64(tmp, addr, 1);
     tcg_gen_brcondi_i64(TCG_COND_EQ, tmp, s->pal_mode, skip_exc.label);
 
-    /* Failure case, mode mismatch: generate exception. */
-    tcg_gen_st_i64(addr, tcg_env,
-                   offsetof(CPUAlphaState, exception.vaddress));
-    gen_exception_internal_insn(s, EXCP_HW_REI, syn_uncategorized());
+    /* Mode mismatch: the helper switches, or generates an exception. */
+    gen_update_pc(s, 0);
+    gen_helper_hw_rei(tcg_env, addr);
+    gen_goto_ptr(s);
 
     /*
      * Success case, mode unchanged: allow for TB linkage.
@@ -1614,13 +1680,6 @@ static void gen_rx(DisasContext *s, int ra, bool set)
     tcg_gen_movi_i64(cpu_rc, set);
 }
 
-static TCGv_ptr gen_lookup_ip_reg(uint32_t key)
-{
-    TCGv_ptr ret = tcg_temp_new_ptr();
-    gen_helper_lookup_ip_reg(ret, tcg_env, tcg_constant_i32(key));
-    return ret;
-}
-
 static void gen_ipreg_insn(DisasContext *s, int rt, uint32_t iprn, bool isread)
 {
     const AlphaIPRegInfo *ri = get_alpha_ipreg_info(s->ipregs, iprn);
@@ -1660,7 +1719,7 @@ static void gen_ipreg_insn(DisasContext *s, int rt, uint32_t iprn, bool isread)
         if (ri->type & ALPHA_IP_CONST) {
             tcg_gen_movi_i64(tcg_rt, ri->resetvalue);
         } else if (ri->readfn) {
-            gen_helper_get_ip_reg(tcg_rt, tcg_env, gen_lookup_ip_reg(iprn));
+            gen_helper_get_ip_reg(tcg_rt, tcg_env, tcg_constant_ptr(ri));
         } else {
             tcg_gen_ld_i64(tcg_rt, tcg_env, ri->fieldoffset);
         }
@@ -1669,13 +1728,14 @@ static void gen_ipreg_insn(DisasContext *s, int rt, uint32_t iprn, bool isread)
             /* If not forbidden by access permissions, treat as WI */
             return;
         } else if (ri->writefn) {
-            gen_helper_set_ip_reg(tcg_env, gen_lookup_ip_reg(iprn), tcg_rt);
+            gen_helper_set_ip_reg(tcg_env, tcg_constant_ptr(ri), tcg_rt);
         } else {
             tcg_gen_st_i64(tcg_rt, tcg_env, ri->fieldoffset);
         }
     }
 
-    if (!isread && !(ri->type & ALPHA_IP_SUPPRESS_TB_END)) {
+    if (!isread && !(ri->type & ALPHA_IP_SUPPRESS_TB_END) &&
+        !(s->pal_mode && (ri->type & ALPHA_IP_PAL_NO_TB_END))) {
         /*
          * A write to any IPR that ends a TB must rebuild the hflags for
          * the next TB.
@@ -1686,8 +1746,15 @@ static void gen_ipreg_insn(DisasContext *s, int rt, uint32_t iprn, bool isread)
          * We default to ending the TB on an IPR write, but allow this to
          * be suppressed by the register definition
          * (usually only necessary to work around guest bugs).
+         *
+         * PALmode has no interrupts, so the write cannot let one in: the
+         * next TB follows without a look at them. HW_REI does look.
          */
-        need_exit_tb = true;
+        if (s->pal_mode && !(tb_cflags(s->base.tb) & CF_USE_ICOUNT)) {
+            s->base.is_jmp = DISAS_CHAIN_UPDATE;
+        } else {
+            need_exit_tb = true;
+        }
     }
 
     if (need_exit_tb) {
@@ -1770,7 +1837,10 @@ static bool trans_call_pal(DisasContext *s, arg_call_pal *a)
     default:
         g_assert_not_reached();
     }
-    gen_exception_internal_insn(s, EXCP_CALL_PAL, syn_call_pal(a->func));
+    gen_update_pc(s, 0);
+    gen_helper_call_pal(tcg_env, tcg_constant_i32(syn_call_pal(a->func)));
+    gen_goto_ptr(s);
+    s->base.is_jmp = DISAS_NORETURN;
     return true;
 }
 
@@ -4427,6 +4497,129 @@ static void gen_tru64_idle(DisasContext *s, CPUAlphaState *env, vaddr pc)
     }
     gen_helper_tru64_idle(tcg_env);
 }
+
+/*
+ * The idle loop of Digital UNIX V4.0G. As in V5.1B, but some of the words
+ * are at an offset from the gp, which differs from kernel to kernel.
+ */
+#define OSF40_IDLE_HEAD 0xa41e0058
+static const uint32_t osf40_idle_loop[][2] = {
+    { OSF40_IDLE_HEAD, 0xffffffff },/* loop: ldq v0,88(sp) */
+    { 0x249d0000, 0xffff0000 },     /* ldah t3,hi(gp) */
+    { 0x221f3fff, 0xffffffff },     /* lda a0,16383 */
+    { 0x20840000, 0xffff0000 },     /* lda t3,lo(t3) */
+    { 0xa4200000, 0xffffffff },     /* ldq t0,0(v0)       next thread */
+    { 0xa0840000, 0xffffffff },     /* ldl t3,0(t3)       pages to zero */
+    { 0x47d00100, 0xffffffff },     /* bic sp,a0,v0 */
+    { 0xf4200046, 0xffffffff },     /* bne t0,out */
+    { 0xa04b0000, 0xffffffff },     /* ldl t1,0(s2)       run queue */
+    { 0x453f0484, 0xffffffff },     /* cmoveq s0,zero,t3 */
+    { 0xf4400043, 0xffffffff },     /* bne t1,out */
+    { 0xa06e0000, 0xffffffff },     /* ldl t2,0(s5)       run queue */
+    { 0xf4600041, 0xffffffff },     /* bne t2,out */
+    { 0xa0003d1c, 0xffffffff },     /* ldl v0,15644(v0)   csw needed */
+    { 0xf400003f, 0xffffffff },     /* bne v0,out */
+    { 0xe4800002, 0xffffffff },     /* beq t3,1f */
+    { 0xd3400000, 0xffe00000 },     /* bsr ra,... */
+    { 0x41200129, 0xffffffff },     /* subl s0,v0,s0 */
+    { 0x243d0000, 0xffff0000 },     /* 1: ldah t0,hi(gp) */
+    { 0x20210000, 0xffff0000 },     /* lda t0,lo(t0) */
+    { 0xa4210000, 0xffffffff },     /* ldq t0,0(t0)       work queue */
+    { 0xe4200001, 0xffffffff },     /* beq t0,2f */
+    { 0xd3400000, 0xffe00000 },     /* bsr ra,... */
+    { 0x241d0000, 0xffff0000 },     /* 2: ldah v0,hi(gp) */
+    { 0x20000000, 0xffff0000 },     /* lda v0,lo(v0) */
+    { 0xa0000000, 0xffffffff },     /* ldl v0,0(v0)       hook */
+    { 0xe4000001, 0xffffffff },     /* beq v0,3f */
+    { 0xd3400000, 0xffe00000 },     /* bsr ra,... */
+    { 0xa02d05f4, 0xffffffff },     /* 3: ldl t0,1524(s4) */
+    { 0x245d0000, 0xffff0000 },     /* ldah t1,hi(gp) */
+    { 0x20420000, 0xffff0000 },     /* lda t1,lo(t1) */
+    { 0xa06c0000, 0xffffffff },     /* ldl t2,0(s3) */
+    { 0xa0420000, 0xffffffff },     /* ldl t1,0(t1) */
+    { 0x249d0000, 0xffff0000 },     /* ldah t3,hi(gp) */
+    { 0xec20000e, 0xffffffff },     /* ble t0,4f */
+    { 0x20840000, 0xffff0000 },     /* lda t3,lo(t3) */
+    { 0x47ed0410, 0xffffffff },     /* bis zero,s4,a0 */
+    { 0x40440642, 0xffffffff },     /* s8addq t1,t3,t1 */
+    { 0xa4420000, 0xffffffff },     /* ldq t1,0(t1) */
+    { 0x40430da2, 0xffffffff },     /* cmple t1,t2,t1 */
+    { 0xe4400002, 0xffffffff },     /* beq t1,5f */
+    { 0xd3400000, 0xffe00000 },     /* bsr ra,... */
+    { 0xc3e00006, 0xffffffff },     /* br 4f */
+    { 0x241d0000, 0xffff0000 },     /* 5: ldah v0,hi(gp) */
+    { 0x47ed0410, 0xffffffff },     /* bis zero,s4,a0 */
+    { 0x20000000, 0xffff0000 },     /* lda v0,lo(v0) */
+    { 0xa0000000, 0xffffffff },     /* ldl v0,0(v0) */
+    { 0xe4000001, 0xffffffff },     /* beq v0,4f */
+    { 0xd3400000, 0xffe00000 },     /* bsr ra,... */
+    { 0xa04a0000, 0xffffffff },     /* 4: ldl t1,0(s1) */
+    { 0x241d0000, 0xffff0000 },     /* ldah v0,hi(gp) */
+    { 0xa47e0060, 0xffffffff },     /* ldq t2,96(sp) */
+    { 0x20000000, 0xffff0000 },     /* lda v0,lo(v0) */
+    { 0xa4200000, 0xffffffff },     /* ldq t0,0(v0) */
+    { 0x406109a1, 0xffffffff },     /* cmplt t2,t0,t0 */
+    { 0x443f0482, 0xffffffff },     /* cmoveq t0,zero,t1 */
+    { 0xe45fffc7, 0xffffffff },     /* beq t1,loop */
+};
+
+/* The word at the ldah and lda pair hi, lo of the V4.0G loop at pc */
+static uint64_t osf40_idle_gp(DisasContext *s, CPUAlphaState *env, vaddr pc,
+                              int hi, int lo, bool quad)
+{
+    uint32_t h = translator_ldl_end(env, &s->base, pc + 4 * hi, MO_LE);
+    uint32_t l = translator_ldl_end(env, &s->base, pc + 4 * lo, MO_LE);
+
+    return OSF_IDLE_WORD(IR_GP, 0, sextract32(h, 0, 16) * 65536 +
+                         sextract32(l, 0, 16), quad);
+}
+
+/* At the head of the V4.0G idle loop, let helper_osf40_idle() halt */
+static void gen_osf40_idle(DisasContext *s, CPUAlphaState *env, vaddr pc)
+{
+    if (tb_page_addr0(s->base.tb) == -1 ||
+        !nt_idle_match(s, env, pc, osf40_idle_loop,
+                       ARRAY_SIZE(osf40_idle_loop))) {
+        return;
+    }
+    if (tb_cflags(s->base.tb) & CF_USE_ICOUNT) {
+        translator_io_start(&s->base);
+    }
+    gen_helper_osf40_idle(tcg_env,
+        tcg_constant_i64(osf40_idle_gp(s, env, pc, 1, 3, false)),
+        tcg_constant_i64(osf40_idle_gp(s, env, pc, 18, 19, true)),
+        tcg_constant_i64(osf40_idle_gp(s, env, pc, 23, 24, false)));
+}
+
+/* The end of the loop in SCH$IDLE of OpenVMS Alpha V8.4, see nt_idle.c */
+#define VMS_IDLE_HEAD   0x2ffe0000
+static const uint32_t vms84_idle_loop[][2] = {
+    { VMS_IDLE_HEAD, 0xffffffff },  /* unop */
+    { 0x2ffe0000, 0xffffffff },     /* unop */
+    { 0xa78f5468, 0xffffffff },     /* ldq at,21608(fp)   idle CPUs */
+    { 0x47e03416, 0xffffffff },     /* mov 1,t8 */
+    { 0x4ac50738, 0xffffffff },     /* sll t8,t4,t10      this CPU's bit */
+    { 0x47980018, 0xffffffff },     /* and at,t10,t10 */
+    { 0xe7000000, 0xffe00000 },     /* beq t10,out */
+    { 0xa76d0080, 0xffffffff },     /* ldq t12,128(s4) */
+    { 0xa35b0000, 0xffffffff },     /* ldl ra,0(t12)      hook */
+    { 0x2ffe0000, 0xffffffff },     /* unop */
+    { 0xe3400000, 0xffe00000 },     /* blbc ra,loop */
+};
+
+/* At the end of the V8.4 idle loop, let helper_vms_idle() halt */
+static void gen_vms_idle(DisasContext *s, CPUAlphaState *env, vaddr pc)
+{
+    if (tb_page_addr0(s->base.tb) == -1 ||
+        !nt_idle_match(s, env, pc, vms84_idle_loop,
+                       ARRAY_SIZE(vms84_idle_loop))) {
+        return;
+    }
+    if (tb_cflags(s->base.tb) & CF_USE_ICOUNT) {
+        translator_io_start(&s->base);
+    }
+    gen_helper_vms_idle(tcg_env);
+}
 #endif
 
 static void alpha_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
@@ -4504,6 +4697,10 @@ static void alpha_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
             gen_osf30_idle(s, env, pc);
         } else if (insn == TRU64_IDLE_HEAD) {
             gen_tru64_idle(s, env, pc);
+        } else if (insn == OSF40_IDLE_HEAD) {
+            gen_osf40_idle(s, env, pc);
+        } else if (insn == VMS_IDLE_HEAD) {
+            gen_vms_idle(s, env, pc);
         }
     }
 #endif

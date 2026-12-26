@@ -50,6 +50,13 @@ enum {
      * Flag: no change to processor state: writes ignored, reads ignored.
      */
     ALPHA_IP_NOP                = BIT(6),
+
+    /**
+     * Flag: In PALmode, a write does not end the TB. For registers that
+     * change neither the hflags nor how the instructions after the write are
+     * fetched and translated: PALmode has no Istream mapping.
+     */
+    ALPHA_IP_PAL_NO_TB_END      = BIT(7),
 };
 
 /**

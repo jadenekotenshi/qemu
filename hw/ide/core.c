@@ -1141,7 +1141,7 @@ eot:
 
 static void ide_sector_start_dma(IDEState *s, enum ide_dma_cmd dma_cmd)
 {
-    s->status = READY_STAT | SEEK_STAT | DRQ_STAT;
+    s->status = READY_STAT | SEEK_STAT | (s->dma_busy ? BUSY_STAT : DRQ_STAT);
     s->io_buffer_size = 0;
     s->dma_cmd = dma_cmd;
 
@@ -2897,6 +2897,7 @@ int ide_init_drive(IDEState *s, IDEDevice *dev, IDEDriveKind kind, Error **errp)
     s->win2k_install_hack = dev->win2k_install_hack;
     s->cmd_during_drq = dev->cmd_during_drq;
     s->cmd_delay_us = dev->cmd_delay_us;
+    s->dma_busy = dev->dma_busy;
     s->no_udma = (kind == IDE_HD || kind == IDE_CD) && !dev->udma;
     if (kind == IDE_CD && dev->tracks &&
         !cdrom_parse_tracks(dev->tracks, &s->track_starts, &s->ntracks,

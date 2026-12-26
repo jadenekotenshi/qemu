@@ -3160,6 +3160,19 @@ char *address_space_names(void)
     return g_string_free(g_steal_pointer(&s), false);
 }
 
+/* LEMU: whether @as is in the list, and not being destroyed */
+bool address_space_is_live(AddressSpace *as)
+{
+    AddressSpace *o;
+
+    QTAILQ_FOREACH(o, &address_spaces, address_spaces_link) {
+        if (o == as) {
+            return as->root != NULL;
+        }
+    }
+    return false;
+}
+
 /* LEMU: whether @mr is where nothing is mapped */
 bool memory_region_is_unassigned(MemoryRegion *mr)
 {

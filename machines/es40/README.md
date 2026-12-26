@@ -2,20 +2,23 @@
 
 `-M es40` is Compaq's AlphaServer ES40: up to 4 CPUs, two PCI buses, an
 ALi M1543C south bridge and the RMC. It runs HP's own SRM console
-V7.3-1 and Tru64 UNIX V5.1B, on the serial console or on an S3 Trio64
-with the CDE desktop.
+V7.3-1, Tru64 UNIX V5.1B, Digital UNIX V4.0G and OpenVMS Alpha V8.4, on
+the serial console or on an S3 Trio64 with the CDE desktop.
 
 | Folder | What |
 |---|---|
 | `tru64/` | an example `run.sh` for Tru64 UNIX V5.1B; there is no kit |
+| `decunix40/` | the kit `decunix40es40-lemu`: Digital UNIX V4.0G |
+| `openvms84/` | the kit `openvms84es40-lemu`: OpenVMS Alpha V8.4 |
+| `release/` | `pack.sh` packs the two kits; build once with `../release` |
 
 ## Machine options
 
 | Option | What it does |
 |---|---|
 | `cpu-mhz=800` | the CPU clock that the guest sees (default 500): SRM and Tru64 UNIX print it, and CC counts at this rate |
-| `rtc-base-year=1952` | the year that the clock chip counts from: 1952 for Tru64 UNIX, 1980 for Windows NT, 2000 by default. With the wrong one the date is wrong |
-| `osf-idle=off` | let the idle loop of Tru64 UNIX V5.1B spin; by default QEMU halts the CPU there, so an idle VM uses about 20% of a host core and not 100% |
+| `rtc-base-year=1952` | the year that the clock chip counts from: 1952 for Tru64 and Digital UNIX, 1980 for Windows NT, 2000 by default (OpenVMS). With the wrong one the date is wrong |
+| `osf-idle=off` | let the idle loops of Tru64 UNIX V5.1B, Digital UNIX V4.0G and OpenVMS V8.4 spin; by default QEMU halts the CPU there, so an idle VM uses about 10 to 12% of a host core and not 100%. The OpenVMS one works with one CPU |
 
 ## Files
 
@@ -37,6 +40,17 @@ with the CDE desktop.
 - Graphics: `-vga none -device s3-trio64` in slot 2. With a VGA card SRM
   uses the screen and the PS/2 keyboard as its console, without one it
   uses COM1.
+
+## Notes for OpenVMS
+
+- VMS keeps local time in the clock chip: use `-rtc base=localtime` and
+  not `rtc-base-year`.
+- `SHUTDOWN` ends at `P00>>>`, as on the real machine.
+- With DHCP, TCP/IP Services turns its name resolver on only when the server
+  sends a host name and a domain: on user networking give `hostname=` and
+  `domainname=`.
+- The machine turns on `quirk_short_replies` of `scsi-hd` and `scsi-cd`.
+  Without it VMS crashes in `SYS$XFCACHE` some minutes after the boot.
 
 ## Install Tru64 UNIX
 

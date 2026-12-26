@@ -208,7 +208,12 @@ Use these:
   When the guest ends the session, the serial tools say so at once;
   `serial-connect` again opens a new one on the same port name. After a
   guest reset the old session is dead, though nothing says so with user
-  networking: `serial-connect` then closes it and opens a new one.
+  networking: `serial-connect` then closes it and opens a new one. A
+  host that restarted forgot the session too, but says so only when
+  something comes: so `serial-connect` to an open session first sends
+  the server a telnet probe (DO TIMING-MARK), and if the host answers
+  with a reset, it opens a new session. `new` `true` opens one more
+  session to the same address, such as `telnet1`, for a second shell.
   `vm-wait` until `port` answers the options the same way, so `expect`
   `login:` on that port waits for the guest's login banner.
 - **A login in one call:** `steps` with this list types the user name,
@@ -223,6 +228,13 @@ Use these:
    {"tool": "serial-expect", "args": {"pattern": "# $"}},
    {"tool": "serial-run", "args": {"command": "uname -a"}}]
   ```
+- **A command that hangs:** `serial-run` returns at its timeout with
+  the command's end pattern, and the command runs on. The next
+  `serial-run` on that port waits for that end, unless you used
+  `serial-write` after the command was typed (such as `\x03`, Ctrl-C,
+  to stop it). Then you have the terminal: the next `serial-run` types
+  at once, also while the earlier call still waits for its end (that
+  call then stops waiting).
 - **A boot prompt that shows for seconds,** such as NT's "Press
   spacebar NOW": start QEMU with `-S`, so that it waits before the
   first instruction, and `vm-wait` until it is up. Then one `steps`
@@ -262,8 +274,10 @@ Use these:
   `0x657500000000+r26` when the register holds only the offset in a
   space or segment (take the base from the register dump). Names are
   GDB's; CPUs without names there (alpha, hppa, mips) take `rN`, which
-  is the general register N on most CPUs. On the 680x0, `usp`, `isp`
-  and `msp` are the stack pointers that are not in `sp` now (a7), as
+  is the general register N on most CPUs. `pc` and `sp` work on every
+  CPU: `sp` is the stack pointer (`esp` on x86, `rsp` on x86-64, `r1`
+  on PowerPC, `r29` on MIPS). On the 680x0, `usp`, `isp` and `msp`
+  are the stack pointers that are not in `sp` now (a7), as
   `usp` in a trap handler, and `vbr`, `cacr`, `sfc` and `dfc` the
   control registers. `string: true` shows the C string there. To follow
   a pointer, write the address as in a `condition`: `u32[sp+4]` with
@@ -299,8 +313,10 @@ Use these:
   Where a machine has its ports in the CPU's memory but in no address
   space of their own, watch them there with `physical: true`.
   Accesses that no CPU makes, by a device or by QEMU, stop it too,
-  unless `devices: false`. If no device is at the address, the
-  summary says so and lists the address spaces.
+  unless `devices: false`. A device mapped at the address during the
+  call, as when the guest sets a PCI BAR, is watched from then on.
+  The summary tells which device came or was taken away, and if no
+  device is there during the call, it lists the address spaces.
 - **Several at once:** `address` takes a list of up to 64 addresses,
   and `watch` a list of up to 16 areas. `debug-run` stops at whichever
   a CPU gets to or touches first; `debug-trace` logs them all and

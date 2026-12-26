@@ -69,6 +69,7 @@ struct IDEState {
     bool win2k_install_hack;
     bool cmd_during_drq;        /* a write while DRQ ends a PIO transfer */
     uint32_t cmd_delay_us;      /* non-data commands end this long after */
+    bool dma_busy;              /* BSY, not DRQ, while a DMA command runs */
     bool ua_reported;           /* the pending unit attention was reported */
     bool no_udma;               /* a drive from before Ultra DMA */
     uint32_t *track_starts;     /* CD tracks, from the tracks property */
@@ -192,6 +193,7 @@ struct IDEDevice {
     bool win2k_install_hack;
     bool cmd_during_drq;
     uint32_t cmd_delay_us;
+    bool dma_busy;
     char *tracks;
     bool udma;
 };

@@ -40,12 +40,6 @@ const char *const alpha_fregnames[32] = {
     "f23", "f24", "f25", "f26", "f27", "f29", "f30", "f31",
 };
 
-void cpu_interrupt_exittb(CPUState *cs)
-{
-    BQL_LOCK_GUARD();
-    cpu_interrupt(cs, CPU_INTERRUPT_EXITTB);
-}
-
 uint32_t alpha_ldl_phys(CPUState *cs, hwaddr addr)
 {
     MemTxAttrs attrs = MEMTXATTRS_UNSPECIFIED;
@@ -650,6 +644,7 @@ static void alpha_cpu_reset_hold(Object *obj, ResetType type)
     }
 
     memset(env, 0, offsetof(CPUAlphaState, end_reset_fields));
+    alpha_tlb2_reset(env);
     alpha_cpu_do_reset(cs);
     alpha_rebuild_hflags(env);
 }
@@ -776,9 +771,16 @@ static const struct SysemuCPUOps alpha_sysemu_ops = {
 
 static TCGTBCPUState alpha_get_tb_cpu_state(CPUState *cs)
 {
+    CPUAlphaState *env = cpu_env(cs);
     TCGTBCPUState state = {};
 
-    cpu_get_tb_cpu_state(cpu_env(cs), &state.pc, &state.cs_base, &state.flags);
+    cpu_get_tb_cpu_state(env, &state.pc, &state.cs_base, &state.flags);
+    /* All ways into the lower half come here: TBs chain within a page only */
+    if (unlikely(env_archcpu(env)->jmp_cache_stale) &&
+        (int64_t)state.pc >= 0 &&
+        !FIELD_EX32(state.flags, TBFLAG, PAL_MODE)) {
+        alpha_flush_stale_jmp_cache(env);
+    }
     return state;
 }
 
@@ -796,6 +798,7 @@ static const TCGCPUOps alpha_tcg_ops = {
     .cpu_exec_reset = cpu_reset,
     .cpu_exec_interrupt = alpha_cpu_exec_interrupt,
     .do_interrupt = alpha_cpu_do_interrupt,
+    .do_interrupt_no_bql = true,
     .do_transaction_failed = alpha_cpu_do_transaction_failed,
     .do_unaligned_access = alpha_cpu_do_unaligned_access,
 };

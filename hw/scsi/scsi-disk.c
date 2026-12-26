@@ -2198,7 +2198,7 @@ static int32_t scsi_disk_emulate_command(SCSIRequest *req, uint8_t *buf)
     SCSIDiskState *s = DO_UPCAST(SCSIDiskState, qdev, req->dev);
     uint64_t nb_sectors;
     uint8_t *outbuf;
-    int buflen;
+    int buflen = req->cmd.xfer;
 
     switch (req->cmd.buf[0]) {
     case INQUIRY:
@@ -2466,6 +2466,15 @@ static int32_t scsi_disk_emulate_command(SCSIRequest *req, uint8_t *buf)
     }
     assert(!r->req.aiocb);
     r->iov.iov_len = MIN(r->buflen, req->cmd.xfer);
+    /*
+     * A drive sends no more than it has to say, and ends the data phase. By
+     * default the reply is padded with zeros to the allocation length. OpenVMS
+     * Alpha asks for up to 255 bytes of mode pages with a DMA list for 32: the
+     * padding then runs over the end of the list, into other memory.
+     */
+    if (s->quirks & (1 << SCSI_DISK_QUIRK_SHORT_REPLIES)) {
+        r->iov.iov_len = MIN(r->iov.iov_len, buflen);
+    }
     if (r->iov.iov_len == 0) {
         scsi_req_complete(&r->req, GOOD);
     }
@@ -3740,6 +3749,8 @@ static const Property scsi_hd_properties[] = {
                     SCSI_DISK_QUIRK_MODE_PAGE_FORMAT_DEVICE, 0),
     DEFINE_PROP_BIT("quirk_mode_page_rw_error_vms", SCSIDiskState, quirks,
                     SCSI_DISK_QUIRK_MODE_PAGE_RW_ERROR_VMS, 0),
+    DEFINE_PROP_BIT("quirk_short_replies", SCSIDiskState, quirks,
+                    SCSI_DISK_QUIRK_SHORT_REPLIES, 0),
     DEFINE_PROP_BIT("quirk_mode_page_no_flexible_disk", SCSIDiskState,
                     quirks, SCSI_DISK_QUIRK_MODE_PAGE_NO_FLEXIBLE_DISK, 0),
     DEFINE_BLOCK_CHS_PROPERTIES(SCSIDiskState, qdev.conf),
@@ -3858,6 +3869,8 @@ static const Property scsi_cd_properties[] = {
                     SCSI_DISK_QUIRK_MODE_SELECT_IGNORE, 0),
     DEFINE_PROP_BIT("quirk_mode_page_rw_error_vms", SCSIDiskState, quirks,
                     SCSI_DISK_QUIRK_MODE_PAGE_RW_ERROR_VMS, 0),
+    DEFINE_PROP_BIT("quirk_short_replies", SCSIDiskState, quirks,
+                    SCSI_DISK_QUIRK_SHORT_REPLIES, 0),
     DEFINE_PROP_BIT("quirk_mode_sense_rom_wp", SCSIDiskState, quirks,
                     SCSI_DISK_QUIRK_MODE_SENSE_ROM_WP, 0),
     DEFINE_PROP_BIT("quirk_mode_page_no_flexible_disk", SCSIDiskState,

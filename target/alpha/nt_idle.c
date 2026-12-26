@@ -1,5 +1,5 @@
 /*
- * Alpha: halt the vCPU in the Windows NT and DEC OSF/1 idle loops
+ * Alpha: halt the vCPU in the idle loops of Windows NT, DEC OSF/1 and OpenVMS
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -264,5 +264,72 @@ void HELPER(tru64_idle)(CPUAlphaState *env)
     }
     cpu_restore_state(cs, GETPC());
     trace_alpha_osf_idle(cs->cpu_index, env->pc);
+    alpha_idle_halt(env);
+}
+
+/*
+ * Digital UNIX V4.0G's idle_thread(), at the head of osf40_idle_loop in
+ * translate.c. As helper_tru64_idle(): zero, work and hook say where the
+ * flag for pages to zero, the work queue and the flag of a hook are.
+ */
+void HELPER(osf40_idle)(CPUAlphaState *env, uint64_t zero, uint64_t work,
+                        uint64_t hook)
+{
+    CPUState *cs = env_cpu(env);
+    uint64_t *r = env->gpregs;
+    int64_t val;
+
+    if (!alpha_idle_enabled(env) ||
+        !tru64_idle_zero(env, 88, 0, true) ||       /* next thread */
+        !osf_idle_read(env, r[IR_S2], false, &val) || val != 0 ||
+        !osf_idle_read(env, r[IR_S5], false, &val) || val != 0 ||
+        !osf_idle_read(env, (r[IR_SP] & ~0x3fffull) + 15644, false, &val) ||
+        val != 0 ||                                 /* csw needed */
+        (r[IR_S0] != 0 && !osf_idle_zero(env, zero)) ||
+        !osf_idle_zero(env, work) || !osf_idle_zero(env, hook) ||
+        !osf_idle_read(env, r[IR_S4] + 1524, false, &val) || val > 0 ||
+        !osf_idle_read(env, r[IR_S1], false, &val) || val != 0) {
+        return;
+    }
+
+    if (alpha_idle_poll(env)) {
+        return;
+    }
+    cpu_restore_state(cs, GETPC());
+    trace_alpha_osf_idle(cs->cpu_index, env->pc);
+    alpha_idle_halt(env);
+}
+
+/*
+ * OpenVMS V8.4's SCH$IDLE, at vms84_idle_loop in translate.c. The scheduler
+ * takes this CPU's bit out of the mask of idle CPUs when a process can run.
+ * Until then the loop only zeroes free pages, and counts them. Halt while
+ * the bit is set and no page was zeroed since the last call. With more CPUs
+ * another one may clear the bit without an interrupt: let the loop spin.
+ */
+void HELPER(vms_idle)(CPUAlphaState *env)
+{
+    CPUState *cs = env_cpu(env);
+    AlphaCPU *cpu = env_archcpu(env);
+    uint64_t *r = env->gpregs;
+    int64_t idle_cpus, zeroed;
+
+    if (!alpha_idle_enabled(env) || CPU_NEXT(first_cpu) ||
+        !osf_idle_read(env, r[IR_FP] + 21608, true, &idle_cpus) ||
+        !(idle_cpus & (1ull << (r[IR_T4] & 63))) ||
+        !osf_idle_read(env, r[IR_T5] + 1432, true, &zeroed)) {
+        return;
+    }
+    if (alpha_idle_poll(env)) {
+        cpu->vms_idle_zeroed = zeroed;
+        return;
+    }
+    if (zeroed != cpu->vms_idle_zeroed) {
+        cpu->vms_idle_zeroed = zeroed;
+        cpu->nt_idle_since = cpu->nt_idle_last;
+        return;
+    }
+    cpu_restore_state(cs, GETPC());
+    trace_alpha_vms_idle(cs->cpu_index, env->pc);
     alpha_idle_halt(env);
 }

@@ -42,6 +42,7 @@
 #define SERIAL_QUIET_MAX_MS 2000
 #define SERIAL_CONNECT_MS   15000
 #define SERIAL_GREET_MS     3000    /* for the telnet server's greeting */
+#define SERIAL_PROBE_MS     1000    /* for the answer to a telnet probe */
 
 /*
  * The line serial-run types first for a command with '#' or '@', to see
@@ -57,7 +58,11 @@ typedef struct McpSerialPort {
     bool used;                  /* telnet: a session opened once */
     CharTap *tap;
     uint64_t mark;              /* where the last read or expect stopped */
-    bool running;               /* serial-run is typing or waiting */
+    unsigned writes;            /* serial-writes so far */
+    unsigned run_id;            /* the serial-run whose turn it is, or 0 */
+    QemuInputCtx *run_ctx;      /* its context, to wake it */
+    char *run_end;              /* the end it waits for, once it typed */
+    unsigned run_writes;        /* serial-writes when it typed */
     char *pending;              /* end of a command serial-run left running */
     uint64_t pending_from;      /* where to look for it */
     Notifier io;                /* sees the guest's output */
@@ -499,8 +504,12 @@ McpResult *coroutine_fn qmp_serial_write(const char *port_name,
     if (!port || !mcp_serial_ready(port, errp)) {
         return NULL;
     }
-    /* typing by hand: serial-run no longer waits for its last command */
+    /*
+     * Typing by hand: serial-run no longer waits for a command typed
+     * before, and one that still waits gives up its turn to the next
+     */
     g_clear_pointer(&port->pending, g_free);
+    port->writes++;
     data = (has_escapes && !escapes) ? g_string_new(text)
                                      : mcp_unescape(text);
     /*
@@ -747,6 +756,9 @@ typedef struct McpSerialRun {
     int ms, me;                 /* where @end matched */
     char *status;               /* the exit status as printed, or "" */
     bool dropped;               /* back at the prompt with no end marker */
+    McpSerialPort *port;
+    unsigned turn;              /* the serial-run that waits */
+    bool lost;                  /* another serial-run took the port over */
 } McpSerialRun;
 
 /*
@@ -812,6 +824,11 @@ static bool mcp_serial_run_found(McpSerialScan *s, void *opaque)
     const char *text = s->text->str;
     g_autoptr(GMatchInfo) mi = NULL;
 
+    /* after a serial-write, the next serial-run may take the turn */
+    if (r->port->run_id != r->turn) {
+        r->lost = true;
+        return true;
+    }
     if (r->shell == MCP_SHELL_NONE) {
         /* a prompt counts only after the echo */
         r->out = mcp_serial_run_output(r, text, s->text->len, false);
@@ -1011,14 +1028,43 @@ static char *mcp_serial_tty_escape(const char *command, McpSerialTty tty)
     return g_string_free(s, false);
 }
 
-static void mcp_serial_run_pending(McpSerialPort *port, const char *pattern,
-                                   uint64_t from);
+static void mcp_serial_run_pending(McpSerialPort *port, unsigned id,
+                                   const char *pattern, uint64_t from);
 static void coroutine_fn mcp_serial_quiet(McpSerialPort *port,
                                           QemuInputCtx *ctx, int64_t deadline);
 
 /*
+ * The serial-run whose turn it is typed a line that ends with @end,
+ * when the port had seen @writes serial-writes.  A serial-write after
+ * that means the caller took the terminal over.
+ */
+static void mcp_serial_run_typed(McpSerialPort *port, const char *end,
+                                 unsigned writes)
+{
+    g_free(port->run_end);
+    port->run_end = g_strdup(end);
+    port->run_writes = writes;
+}
+
+/* A serial-write came after the line the waiting serial-run typed */
+static bool mcp_serial_run_taken(McpSerialPort *port)
+{
+    return port->run_end && port->writes != port->run_writes;
+}
+
+/* serial-run @id is done with @port: the next may have its turn */
+static void mcp_serial_run_end(McpSerialPort *port, unsigned id)
+{
+    if (port->run_id == id) {
+        port->run_id = 0;
+        port->run_ctx = NULL;
+        g_clear_pointer(&port->run_end, g_free);
+    }
+}
+
+/*
  * Type SERIAL_TTY_PROBE as run @id and see what the tty does with '#'
- * and '@'.  The port must be ours (port->running).
+ * and '@'.  The port must be ours (port->run_id).
  */
 static bool coroutine_fn mcp_serial_run_probe(McpSerialPort *port,
                                               QemuInputCtx *ctx,
@@ -1033,9 +1079,11 @@ static bool coroutine_fn mcp_serial_run_probe(McpSerialPort *port,
     g_autofree char *out = NULL;
     g_autoptr(GRegex) end = NULL;
     g_autoptr(GString) line = NULL;
+    g_autofree char *shown = g_strdup_printf("__lemu%u_[0-9]+__", id);
     McpSerialRun r = { 0 };
     McpSerialScan s;
     uint64_t first, from;
+    unsigned writes = port->writes;
     bool done;
 
     mcp_serial_run_marker(id, shell, &echo, &pattern);
@@ -1045,20 +1093,30 @@ static bool coroutine_fn mcp_serial_run_probe(McpSerialPort *port,
     r.end = end;
     r.echo = echo;
     r.head = "echo __l";
+    r.port = port;
+    r.turn = port->run_id;
     qemu_chr_tap_range(port->tap, &first, &from);
     if (!mcp_serial_send(port, ctx, line, char_delay_ms, true, errp)) {
         return false;
     }
+    mcp_serial_run_typed(port, shown, writes);
     mcp_serial_scan_init(&s);
     done = mcp_serial_wait(port, ctx, from, deadline, &s,
-                           mcp_serial_run_found, &r);
+                           mcp_serial_run_found, &r) && !r.lost;
     if (done) {
         out = g_strndup(s.text->str + r.out, r.ms - r.out);
     }
     mcp_serial_scan_free(&s);
     g_free(r.status);
+    if (r.lost) {
+        error_setg(errp, "the shell did not answer the line typed to test "
+                   "the tty for # and @, and after a serial-write another "
+                   "serial-run took %s over; the command was not typed",
+                   qemu_chr_tap_name(port->tap));
+        return false;
+    }
     if (!done) {
-        mcp_serial_run_pending(port, pattern, from);
+        mcp_serial_run_pending(port, r.turn, pattern, from);
         error_setg(errp, ctx->cancelled ? "cancelled" :
                    "the command has # or @, which old Unix ttys take as "
                    "the erase and kill keys, and the shell did not answer "
@@ -1066,6 +1124,8 @@ static bool coroutine_fn mcp_serial_run_probe(McpSerialPort *port,
                    "typed");
         return false;
     }
+    /* the test line ended: nobody takes the port over before the next */
+    g_clear_pointer(&port->run_end, g_free);
     *tty = mcp_serial_tty_parse(out);
     mcp_serial_quiet(port, ctx, deadline);
     return true;
@@ -1128,10 +1188,17 @@ static void mcp_serial_run_clip(GString *s, int64_t n, int64_t max, bool tail)
     g_string_erase(s, 0, from);
 }
 
-/* Remember the end of a command that serial-run leaves running */
-static void mcp_serial_run_pending(McpSerialPort *port, const char *pattern,
-                                   uint64_t from)
+/*
+ * Remember the end of a command that serial-run @id leaves running,
+ * for the next serial-run to wait for.  Not after a serial-write that
+ * came since it was typed: the caller took the terminal over.
+ */
+static void mcp_serial_run_pending(McpSerialPort *port, unsigned id,
+                                   const char *pattern, uint64_t from)
 {
+    if (port->run_id != id || mcp_serial_run_taken(port)) {
+        return;
+    }
     g_free(port->pending);
     port->pending = g_strdup(pattern);
     port->pending_from = from;
@@ -1177,10 +1244,11 @@ static bool coroutine_fn mcp_serial_run_settle(McpSerialPort *port,
     }
     if (!ended) {
         error_setg(errp, "the command that serial-run typed before is still "
-                   "running on %s; wait for its end with serial-expect "
-                   "pattern \"%s\", or stop it with serial-write \"\\x03\" "
-                   "(after a serial-write, serial-run no longer waits for "
-                   "it)", qemu_chr_tap_name(port->tap), pending);
+                   "running on %s, so this command was not typed; wait for "
+                   "its end with serial-expect pattern \"%s\", or stop it "
+                   "with serial-write \"\\x03\" (after a serial-write, "
+                   "serial-run no longer waits for it)",
+                   qemu_chr_tap_name(port->tap), pending);
         return false;
     }
     g_clear_pointer(&port->pending, g_free);
@@ -1210,22 +1278,41 @@ static void coroutine_fn mcp_serial_quiet(McpSerialPort *port,
 }
 
 /*
- * Wait for our turn on @port: until no other serial-run types or waits
- * there, a command that one left running has ended, and the port is
- * quiet.  Then the port is ours until we clear port->running.
+ * Wait for the turn of serial-run @id on @port: until no other
+ * serial-run types or waits there, a command that one left running has
+ * ended, and the port is quiet.  One that waits for the end of a line
+ * it typed gives up its turn when a serial-write came after that line.
+ * Then the port is ours until mcp_serial_run_end().
  */
 static bool coroutine_fn mcp_serial_run_turn(McpSerialPort *port,
-                                             QemuInputCtx *ctx,
+                                             QemuInputCtx *ctx, unsigned id,
                                              int64_t deadline, Error **errp)
 {
-    while (port->running) {
+    QemuInputCtx *lost = NULL;
+
+    while (port->run_id) {
+        if (mcp_serial_run_taken(port)) {
+            lost = port->run_ctx;
+            break;
+        }
         if (ctx->cancelled) {
             error_setg(errp, "cancelled");
             return false;
         }
         if (qemu_clock_get_ms(QEMU_CLOCK_REALTIME) >= deadline) {
-            error_setg(errp, "another serial-run is still busy on %s",
-                       qemu_chr_tap_name(port->tap));
+            if (port->run_end) {
+                error_setg(errp, "another serial-run still waits on %s for "
+                           "the end of the line it typed (pattern \"%s\"), "
+                           "so this command was not typed; serial-expect "
+                           "that pattern to wait for it, or take the port "
+                           "over with serial-write (\"\\x03\" stops the "
+                           "command): then serial-run types at once",
+                           qemu_chr_tap_name(port->tap), port->run_end);
+            } else {
+                error_setg(errp, "another serial-run is still busy on %s, "
+                           "so this command was not typed",
+                           qemu_chr_tap_name(port->tap));
+            }
             return false;
         }
         mcp_serial_sleep(ctx, 10);
@@ -1233,9 +1320,16 @@ static bool coroutine_fn mcp_serial_run_turn(McpSerialPort *port,
     if (!mcp_serial_ready(port, errp)) {
         return false;
     }
-    port->running = true;
+    port->run_id = id;
+    port->run_ctx = ctx;
+    port->run_writes = port->writes;
+    g_clear_pointer(&port->run_end, g_free);
+    if (lost) {
+        /* it sees that the port is no longer its own, and returns */
+        qemu_co_sleep_wake(&lost->sleep);
+    }
     if (port->pending && !mcp_serial_run_settle(port, ctx, deadline, errp)) {
-        port->running = false;
+        mcp_serial_run_end(port, id);
         return false;
     }
     mcp_serial_quiet(port, ctx, deadline);
@@ -1272,15 +1366,16 @@ McpSerialRunResult *coroutine_fn qmp_serial_run(const char *port_name,
     g_autofree char *head = NULL;
     g_autofree char *prompt_line = NULL;
     g_autofree char *typed = NULL;
+    g_autofree char *end_pattern = NULL;
     McpSerialTty tty = { 0 };
     McpSerialRun r = { 0 };
     McpSerialScan s;
     McpSerialRunResult *res;
     int64_t start_ms, ms, lines, shown;
     uint64_t first, from;
-    unsigned id = ++run_seq;
+    unsigned id = ++run_seq, writes;
     size_t full;
-    bool done, closed;
+    bool done, closed, taken;
 
     if (!port) {
         return NULL;
@@ -1301,6 +1396,8 @@ McpSerialRunResult *coroutine_fn qmp_serial_run(const char *port_name,
     } else {
         mcp_serial_run_marker(id, shell, &echo, &pattern);
     }
+    end_pattern = shell == MCP_SHELL_NONE
+        ? g_strdup(prompt) : g_strdup_printf("__lemu%u_[0-9]+__", id);
     end = g_regex_new(pattern, G_REGEX_MULTILINE, 0, &gerr);
     if (!end) {
         error_setg(errp, "bad prompt pattern: %s", gerr->message);
@@ -1318,7 +1415,7 @@ McpSerialRunResult *coroutine_fn qmp_serial_run(const char *port_name,
     timeout_ms = MIN(has_timeout_ms ? MAX(timeout_ms, 0) : 30000,
                      mcp_wait_max_ms());
     start_ms = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
-    if (!mcp_serial_run_turn(port, ctx, start_ms + timeout_ms, errp)) {
+    if (!mcp_serial_run_turn(port, ctx, id, start_ms + timeout_ms, errp)) {
         return NULL;
     }
     if (shell != MCP_SHELL_NONE && strpbrk(command, "#@")) {
@@ -1326,11 +1423,11 @@ McpSerialRunResult *coroutine_fn qmp_serial_run(const char *port_name,
                                   start_ms + timeout_ms,
                                   has_char_delay_ms ?
                                   MAX(char_delay_ms, 0) : 0, &tty, errp)) {
-            port->running = false;
+            mcp_serial_run_end(port, id);
             return NULL;
         }
         if (tty.broken) {
-            port->running = false;
+            mcp_serial_run_end(port, id);
             error_setg(errp, "the tty on %s takes # as its erase key or @ "
                        "as its kill key (old Unix does until stty changes "
                        "them), and a \\ before them does not help, so the "
@@ -1351,6 +1448,8 @@ McpSerialRunResult *coroutine_fn qmp_serial_run(const char *port_name,
     r.end = end;
     r.echo = echo;
     r.head = head;
+    r.port = port;
+    r.turn = id;
 
     qemu_chr_tap_range(port->tap, &first, &from);
     if (shell != MCP_SHELL_NONE) {
@@ -1358,21 +1457,23 @@ McpSerialRunResult *coroutine_fn qmp_serial_run(const char *port_name,
         r.prompt = prompt_line;
     }
     /* the whole line, even if cancelled: half a line breaks the next */
+    writes = port->writes;
     if (!mcp_serial_send(port, ctx, line,
                          has_char_delay_ms ? MAX(char_delay_ms, 0) : 0,
                          true, errp)) {
-        port->running = false;
+        mcp_serial_run_end(port, id);
         return NULL;
     }
+    mcp_serial_run_typed(port, end_pattern, writes);
     start_ms = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
     mcp_serial_scan_init(&s);
     done = mcp_serial_wait(port, ctx, from, start_ms + timeout_ms, &s,
-                           mcp_serial_run_found, &r);
+                           mcp_serial_run_found, &r) && !r.lost;
     ms = qemu_clock_get_ms(QEMU_CLOCK_REALTIME) - start_ms;
     if (ctx->cancelled) {
         /* the command runs on: the next serial-run waits for its end */
-        mcp_serial_run_pending(port, pattern, from);
-        port->running = false;
+        mcp_serial_run_pending(port, id, pattern, from);
+        mcp_serial_run_end(port, id);
         g_free(r.status);
         mcp_serial_scan_free(&s);
         error_setg(errp, "cancelled");
@@ -1417,12 +1518,19 @@ McpSerialRunResult *coroutine_fn qmp_serial_run(const char *port_name,
     } else {
         /* serial-expect for the end goes on from the output */
         res->cursor = res->start;
-        res->end_pattern = shell == MCP_SHELL_NONE
-            ? g_strdup(prompt) : g_strdup_printf("__lemu%u_[0-9]+__", id);
-        mcp_serial_run_pending(port, pattern, res->start);
+        res->end_pattern = g_strdup(end_pattern);
+        mcp_serial_run_pending(port, id, pattern, res->start);
     }
-    port->running = false;
-    port->mark = res->cursor;
+    /*
+     * After a serial-write the caller has the terminal: its serial-expect
+     * may have gone past our output, so the cursor only moves on then.
+     * Once another serial-run has the port, the cursor is its own.
+     */
+    taken = !r.lost && mcp_serial_run_taken(port);
+    if (!r.lost) {
+        port->mark = taken ? MAX(port->mark, res->cursor) : res->cursor;
+    }
+    mcp_serial_run_end(port, id);
     if (done && r.status && *r.status) {
         res->has_exit_status = true;
         res->exit_status = g_ascii_strtoll(r.status, NULL, 10);
@@ -1439,6 +1547,12 @@ McpSerialRunResult *coroutine_fn qmp_serial_run(const char *port_name,
         g_string_append_printf(sum, "the telnet session is %s after %" PRId64
                                " ms, before the command ended; "
                                "serial-connect opens a new one", state, ms);
+    } else if (r.lost) {
+        g_string_append_printf(sum, "still running after %" PRId64 " ms, "
+                               "when another serial-run took the port over "
+                               "(a serial-write came after this command was "
+                               "typed); this call stopped waiting for it",
+                               ms);
     } else if (!done) {
         g_string_append_printf(sum, "still running after %" PRId64 " ms",
                                ms);
@@ -1484,7 +1598,11 @@ McpSerialRunResult *coroutine_fn qmp_serial_run(const char *port_name,
                                : tty.erase ? "# as its erase key"
                                : "@ as its kill key");
     }
-    if (!done && !closed) {
+    if (!done && !closed && !r.lost) {
+        if (taken) {
+            g_string_append(sum, "; a serial-write came after it was typed, "
+                            "so the next serial-run does not wait for it");
+        }
         g_string_append_printf(sum, "; wait for the end with serial-expect "
                                "pattern \"%s\", or stop the command with "
                                "serial-write \"\\x03\"", res->end_pattern);
@@ -1525,19 +1643,31 @@ static bool mcp_serial_telnet_parse(const char *address, char **host,
     return true;
 }
 
+/*
+ * A session to @host:@tcp_port: an open one first, else a closed one to
+ * open again.  With @closed, only a closed one.
+ */
 static McpSerialPort *mcp_serial_telnet_find(const char *host,
-                                             const char *tcp_port)
+                                             const char *tcp_port,
+                                             bool closed)
 {
+    McpSerialPort *found = NULL;
     int i;
 
     for (i = 0; serial_ports && i < serial_ports->len; i++) {
         McpSerialPort *port = g_ptr_array_index(serial_ports, i);
 
-        if (port->telnet && mcp_telnet_matches(port->telnet, host, tcp_port)) {
+        if (!port->telnet ||
+            !mcp_telnet_matches(port->telnet, host, tcp_port)) {
+            continue;
+        }
+        if (mcp_serial_closed(port)) {
+            found = found ? found : port;
+        } else if (!closed) {
             return port;
         }
     }
-    return NULL;
+    return found;
 }
 
 /*
@@ -1676,8 +1806,41 @@ static bool coroutine_fn mcp_serial_telnet_open(McpSerialPort *port,
     return true;
 }
 
+/*
+ * Whether @port's open session still works.  A host that restarted
+ * forgot the connection, but nothing tells this end until it sends
+ * something: then the host answers with a reset.  So send a telnet DO
+ * TIMING-MARK, which telnet servers answer and QEMU's own drops, and
+ * wait a little for the answer or the reset.  A server that never sent
+ * a telnet command may not take one: it gets nothing.
+ */
+static bool coroutine_fn mcp_serial_telnet_alive(McpSerialPort *port,
+                                                 QemuInputCtx *ctx)
+{
+    McpTelnet *t = port->telnet;
+    McpSerialWaiter w = { .notifier.notify = mcp_serial_wake, .ctx = ctx };
+    int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
+    int64_t deadline = now + SERIAL_PROBE_MS;
+    uint64_t received = mcp_telnet_received(t);
+
+    if (!mcp_telnet_is_telnet(t)) {
+        return true;
+    }
+    qemu_chr_tap_add_notifier(port->tap, &w.notifier);
+    mcp_telnet_probe(t);
+    while (mcp_telnet_state(t) == MCP_TELNET_OPEN &&
+           mcp_telnet_received(t) == received && !ctx->cancelled &&
+           now < deadline) {
+        mcp_serial_sleep(ctx, deadline - now);
+        now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
+    }
+    qemu_chr_tap_remove_notifier(&w.notifier);
+    return mcp_telnet_state(t) == MCP_TELNET_OPEN;
+}
+
 McpSerialResult *coroutine_fn qmp_serial_connect(const char *address,
                                                  bool has_close, bool close,
+                                                 bool has_q_new, bool q_new,
                                                  Error **errp)
 {
     g_auto(QemuInputCtx) local = { 0 };
@@ -1689,12 +1852,16 @@ McpSerialResult *coroutine_fn qmp_serial_connect(const char *address,
     McpSerialResult *res;
     uint64_t first, end;
     const char *name;
-    const char *note = "";
+    g_autofree char *note = NULL;
 
+    if (has_close && close && has_q_new && q_new) {
+        error_setg(errp, "give close or new, not both");
+        return NULL;
+    }
     if (!mcp_serial_telnet_parse(address, &host, &tcp_port, errp)) {
         return NULL;
     }
-    port = mcp_serial_telnet_find(host, tcp_port);
+    port = mcp_serial_telnet_find(host, tcp_port, has_q_new && q_new);
     if (has_close && close) {
         if (!port || mcp_telnet_state(port->telnet) != MCP_TELNET_OPEN) {
             error_setg(errp, "no telnet session to %s is open",
@@ -1730,14 +1897,20 @@ McpSerialResult *coroutine_fn qmp_serial_connect(const char *address,
          * one.
          */
         mcp_telnet_close(port->telnet, "the guest was reset");
-        note = "the guest was reset since the old session opened, so it "
-               "was closed and ";
+        note = g_strdup("the guest was reset since the old session opened, "
+                        "so it was closed and ");
+    } else if (mcp_telnet_state(port->telnet) == MCP_TELNET_OPEN &&
+               !mcp_serial_telnet_alive(port, ctx)) {
+        note = g_strdup_printf("the old session was dead (%s), so it "
+                               "was closed and ",
+                               mcp_telnet_reason(port->telnet));
     }
     if (mcp_telnet_state(port->telnet) == MCP_TELNET_OPEN) {
         res->start = res->cursor = port->mark;
         res->summary = g_strdup_printf("%s: already connected to %s; the "
                                        "serial tools go on from cursor %"
-                                       PRIu64, name,
+                                       PRIu64 ". For a second session, "
+                                       "give new: true", name,
                                        mcp_telnet_address(port->telnet),
                                        port->mark);
         return res;
@@ -1754,7 +1927,7 @@ McpSerialResult *coroutine_fn qmp_serial_connect(const char *address,
                                    "\"%s\" to the serial tools, which "
                                    "start at cursor %"
                                    PRIu64 "%s%s", name,
-                                   note,
+                                   note ? note : "",
                                    mcp_telnet_address(port->telnet), name,
                                    port->mark,
                                    text->len ? ". It says:\n"

@@ -90,6 +90,18 @@ config I440FX
     select SMBIOS_LEGACY
     select FW_CFG_DMA
 
+config SEQUENT
+    bool
+    default y
+    depends on I386
+    imply VGA_ISA
+    imply SCSI_TAPE
+    imply WD8003
+    select ISA_BUS
+    select PC
+    select AHA154X
+    select SEQUENT_SLIC
+
 config ISAPC
     bool
     default y

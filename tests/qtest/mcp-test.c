@@ -23,6 +23,9 @@
  * The bridge's "vm-wait" until port must answer the options of a
  * telnetd that shows its login banner only then, and match expect on
  * the text, also when the telnetd sends a greeting before its options.
+ * "serial-connect" to an open session must probe it: a server that
+ * answers keeps it, one that resets it, as a host that restarted does,
+ * gets a new one.  With new, it opens a second session.
  *
  * The steps test runs several tools in one call over MCP: it must stop
  * at the first wait that is not met or the first error, and run nothing
@@ -3343,6 +3346,131 @@ static void test_serial_run_cancel(void)
     rmdir(dir);
 }
 
+/* A serial-run over MCP on @fd as call @id: @args as JSON */
+static void mcp_serial_run(int fd, int id, const char *args)
+{
+    g_autofree char *msg = g_strdup_printf(
+        "{\"jsonrpc\": \"2.0\", \"id\": %d, \"method\": \"tools/call\", "
+        "\"params\": {\"name\": \"serial-run\", \"arguments\": %s}}",
+        id, args);
+
+    mcp_send(fd, msg);
+}
+
+/* serial-run's error after @args, with nothing typed */
+static void run_error(QTestState *qts, const char *args, const char *want)
+{
+    QDict *rsp = qtest_qmp(qts, "{'execute': 'serial-run', 'arguments': %p}",
+                           qobject_from_json(args, &error_abort));
+    const char *desc;
+
+    g_assert(qdict_haskey(rsp, "error"));
+    desc = qdict_get_str(qdict_get_qdict(rsp, "error"), "desc");
+    if (!strstr(desc, want)) {
+        g_test_message("error: %s", desc);
+        g_assert_not_reached();
+    }
+    qobject_unref(rsp);
+    g_assert(!(qtest_inb(qts, COM1 + UART_LSR) & UART_LSR_DR));
+}
+
+/*
+ * A command that hangs (an NFS mount), and a serial-write after it was
+ * typed: the caller took the terminal over, and the shell may have
+ * thrown the line away.  A call that still waits for its end gives up
+ * its turn to the next serial-run, and after its timeout the next one
+ * does not wait for that end either.  Without a serial-write the next
+ * one waits, and says what for.  A cancel ends the wait and the turn.
+ */
+static void test_serial_run_takeover(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("mcp-test-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "mcp.sock", NULL);
+    QTestState *qts;
+    QDict *rsp, *ret;
+    char *line;
+    gint64 t0;
+    int fd;
+
+    qts = qtest_initf("-machine pc -display none -serial null "
+                      "-mcp unix:%s,server=on,wait=off", path);
+    fd = mcp_connect(path);
+    mcp_send(fd, "{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": "
+             "\"initialize\", \"params\": {\"protocolVersion\": "
+             "\"2025-11-25\", \"capabilities\": {}, \"clientInfo\": "
+             "{\"name\": \"mcp-test\", \"version\": \"1\"}}}");
+    g_free(mcp_recv(fd));
+
+    /* the call times out after the serial-write */
+    mcp_serial_run(fd, 2, "{\"command\": \"mount h:/a /a\", "
+                   "\"timeout-ms\": 1500}");
+    line = uart_gets(qts);
+    g_assert(g_str_has_prefix(line, "mount h:/a /a; echo __lemu"));
+    g_free(line);
+    qtest_qmp_assert_success(qts, "{'execute': 'serial-write',"
+                             " 'arguments': {'text': '\\\\x7f'}}");
+    g_assert_cmpint(qtest_inb(qts, COM1), ==, 0x7f);
+    uart_puts(qts, "\r\n# ");
+    line = mcp_recv(fd);
+    g_assert(strstr(line, "still running after"));
+    g_assert(strstr(line, "the next serial-run does not wait for it"));
+    g_free(line);
+    t0 = g_get_monotonic_time();
+    rsp = run(qts, "{'command': 'true'}", "@0__\r\n# ", &line);
+    g_assert_cmpint(g_get_monotonic_time() - t0, <, 3 * G_USEC_PER_SEC);
+    g_assert(g_str_has_prefix(line, "true; echo __lemu"));
+    g_free(line);
+    g_assert_cmpint(qdict_get_int(qdict_get_qdict(rsp, "return"),
+                                  "exit-status"), ==, 0);
+    qobject_unref(rsp);
+
+    /* the call still waits: the next serial-run takes the port over */
+    mcp_serial_run(fd, 3, "{\"command\": \"mount h:/b /b\", "
+                   "\"timeout-ms\": 60000}");
+    g_free(uart_gets(qts));
+    qtest_qmp_assert_success(qts, "{'execute': 'serial-write',"
+                             " 'arguments': {'text': '\\\\x7f'}}");
+    g_assert_cmpint(qtest_inb(qts, COM1), ==, 0x7f);
+    uart_puts(qts, "\r\n# ");
+    t0 = g_get_monotonic_time();
+    rsp = run(qts, "{'command': 'echo hi'}", "hi\r\n@0__\r\n# ", NULL);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert_cmpint(qdict_get_int(ret, "exit-status"), ==, 0);
+    g_assert(g_str_has_suffix(qdict_get_str(ret, "summary"), ":\nhi"));
+    qobject_unref(rsp);
+    line = mcp_recv(fd);
+    g_assert_cmpint(g_get_monotonic_time() - t0, <, 10 * G_USEC_PER_SEC);
+    g_assert(strstr(line, "another serial-run took the port over"));
+    g_free(line);
+
+    /* no serial-write: the next waits for its turn, and says what for */
+    mcp_serial_run(fd, 4, "{\"command\": \"mount h:/c /c\", "
+                   "\"timeout-ms\": 60000}");
+    g_free(uart_gets(qts));
+    run_error(qts, "{'command': 'true', 'timeout-ms': 300}",
+              "another serial-run still waits on serial0 for the end of "
+              "the line it typed (pattern \"__lemu");
+
+    /* a cancel ends that wait; the command itself runs on */
+    mcp_send(fd, "{\"jsonrpc\": \"2.0\", \"method\": "
+             "\"notifications/cancelled\", \"params\": {\"requestId\": 4}}");
+    run_error(qts, "{'command': 'true', 'timeout-ms': 1000}",
+              "the command that serial-run typed before is still running");
+    qtest_qmp_assert_success(qts, "{'execute': 'serial-write',"
+                             " 'arguments': {'text': '\\\\x03'}}");
+    g_assert_cmpint(qtest_inb(qts, COM1), ==, 0x03);
+    uart_puts(qts, "^C\r\n# ");
+    rsp = run(qts, "{'command': 'true'}", "@0__\r\n# ", NULL);
+    g_assert_cmpint(qdict_get_int(qdict_get_qdict(rsp, "return"),
+                                  "exit-status"), ==, 0);
+    qobject_unref(rsp);
+
+    close(fd);
+    qtest_quit(qts);
+    unlink(path);
+    rmdir(dir);
+}
+
 #define TN_IAC     "\xff"
 #define TN_DONT    "\xfe"
 #define TN_DO      "\xfd"
@@ -3354,6 +3482,7 @@ static void test_serial_run_cancel(void)
 #define TN_BINARY  "\x00"
 #define TN_ECHO    "\x01"
 #define TN_SGA     "\x03"
+#define TN_TM      "\x06"
 #define TN_TTYPE   "\x18"
 #define TN_NAWS    "\x1f"
 #define TN_NEWENV  "\x27"
@@ -3482,6 +3611,71 @@ static gpointer telnet_server(gpointer opaque)
     }
 out:
     close(fd);
+    return NULL;
+}
+
+/* A short greeting: the options QEMU's telnet server asks, then @text */
+static bool telnet_greet(TelnetServer *ts, int fd, const char *text)
+{
+    TN_SEND(fd, TN_IAC TN_WILL TN_ECHO TN_IAC TN_WILL TN_SGA);
+    telnet_send(fd, text, strlen(text));
+    return TN_EXPECT(ts, fd, "option answers",
+                     TN_IAC TN_DO TN_ECHO TN_IAC TN_DO TN_SGA);
+}
+
+/* Drop the connection with a reset, as a host that restarted answers */
+static void telnet_reset(int fd)
+{
+    struct linger l = { .l_onoff = 1, .l_linger = 0 };
+
+    setsockopt(fd, SOL_SOCKET, SO_LINGER, &l, sizeof(l));
+    close(fd);
+}
+
+static gpointer telnet_probe_server(gpointer opaque)
+{
+    TelnetServer *ts = opaque;
+    int fd1, fd2 = -1, fd3 = -1;
+    char c;
+
+    fd1 = telnet_accept(ts->fd);
+    if (!telnet_greet(ts, fd1, "first\r\nlogin: ")) {
+        goto out;
+    }
+    /* connecting again: a probe, which this server answers */
+    if (!TN_EXPECT(ts, fd1, "a probe", TN_IAC TN_DO TN_TM)) {
+        goto out;
+    }
+    TN_SEND(fd1, TN_IAC TN_WILL TN_TM);
+    /* new: a second session to the same port */
+    fd2 = telnet_accept(ts->fd);
+    if (!telnet_greet(ts, fd2, "second\r\n$ ")) {
+        goto out;
+    }
+    /* a probe again, with no answer to the WILL before it: a reset */
+    if (!TN_EXPECT(ts, fd1, "a second probe", TN_IAC TN_DO TN_TM)) {
+        goto out;
+    }
+    telnet_reset(fd1);
+    fd1 = -1;
+    fd3 = telnet_accept(ts->fd);
+    if (!telnet_greet(ts, fd3, "back\r\nlogin: ")) {
+        goto out;
+    }
+    /* close ends the first open session, then the other */
+    if (recv(fd3, &c, 1, 0) != 0 || recv(fd2, &c, 1, 0) != 0) {
+        ts->failed = g_strdup("serial-connect close left a session open");
+    }
+out:
+    if (fd1 >= 0) {
+        close(fd1);
+    }
+    if (fd2 >= 0) {
+        close(fd2);
+    }
+    if (fd3 >= 0) {
+        close(fd3);
+    }
     return NULL;
 }
 
@@ -3676,6 +3870,64 @@ static void test_serial_telnet(void)
     telnet_error(qts, "serial-connect", args, "no telnet session");
     telnet_error(qts, "serial-connect", telnet_args("address", "", NULL, NULL),
                  "is not host:port");
+    qtest_quit(qts);
+}
+
+static void test_serial_telnet_probe(void)
+{
+    TelnetServer ts = { 0 };
+    QTestState *qts = qtest_init("-machine none -display none");
+    g_autofree char *addr = NULL;
+    QDict *args, *ret;
+
+    ts.fd = telnet_listen(&ts.port, true);
+    ts.thread = g_thread_new("telnet", telnet_probe_server, &ts);
+    addr = g_strdup_printf("%d", ts.port);
+
+    ret = telnet_ok(qts, "serial-connect",
+                    telnet_args("address", addr, NULL, NULL));
+    g_assert_cmpstr(qdict_get_str(ret, "port"), ==, "telnet0");
+    telnet_summary(ret, "first");
+
+    /* the server answers the probe: the session stays */
+    ret = telnet_ok(qts, "serial-connect",
+                    telnet_args("address", addr, NULL, NULL));
+    g_assert_cmpstr(qdict_get_str(ret, "port"), ==, "telnet0");
+    telnet_summary(ret, "already connected");
+
+    args = telnet_args("address", addr, NULL, NULL);
+    qdict_put_bool(args, "new", true);
+    ret = telnet_ok(qts, "serial-connect", args);
+    g_assert_cmpstr(qdict_get_str(ret, "port"), ==, "telnet1");
+    telnet_summary(ret, "second");
+
+    /* the server forgot the first session: a new one takes its place */
+    ret = telnet_ok(qts, "serial-connect",
+                    telnet_args("address", addr, NULL, NULL));
+    g_assert_cmpstr(qdict_get_str(ret, "port"), ==, "telnet0");
+    g_assert(strstr(qdict_get_str(ret, "summary"),
+                    "the old session was dead ("));
+    telnet_summary(ret, "back");
+
+    args = telnet_args("address", addr, NULL, NULL);
+    qdict_put_bool(args, "close", true);
+    telnet_summary(telnet_ok(qts, "serial-connect", args),
+                   "telnet0: closed the session");
+    args = telnet_args("address", addr, NULL, NULL);
+    qdict_put_bool(args, "close", true);
+    telnet_summary(telnet_ok(qts, "serial-connect", args),
+                   "telnet1: closed the session");
+    g_thread_join(ts.thread);
+    close(ts.fd);
+    if (ts.failed) {
+        g_test_message("telnet server: %s", ts.failed);
+        g_assert_not_reached();
+    }
+
+    args = telnet_args("address", addr, NULL, NULL);
+    qdict_put_bool(args, "close", true);
+    qdict_put_bool(args, "new", true);
+    telnet_error(qts, "serial-connect", args, "not both");
     qtest_quit(qts);
 }
 
@@ -4569,10 +4821,18 @@ static void test_debug_registers(void)
     debug_summary_has(ret, "Memory at 0x1000:\n");
     qobject_unref(ret);
 
+    /* sp is the stack pointer on every CPU, as pc is the pc: esp here */
+    ret = debug_ok(qts, "debug-step", "{'memory': ["
+                   " {'address': 'sp-4', 'words': 1},"
+                   " {'address': 'u32(SP) + 4', 'words': 1}]}");
+    debug_summary_has(ret, "Memory at sp-4 = 0x7bfc:\n");
+    debug_summary_has(ret, "Memory at u32(SP) + 4 = 0x7c04:\n");
+    qobject_unref(ret);
+
     debug_check_error(qts, "debug-step", "{'memory': [{'address': 'foo'}]}",
                       "'foo' is not a number, a register or a symbol"
                       " (debug-symbols loads them); the registers are pc,"
-                      " eax, ecx");
+                      " sp (esp), eax, ecx");
     debug_check_error(qts, "debug-step",
                       "{'memory': [{'address': 'esp+0xzz'}]}",
                       "'0xzz' is not a number");
@@ -5009,8 +5269,8 @@ static void test_debug_dma(void)
                    " 'physical': true}, 'timeout-ms': 100}");
     debug_summary_has(ret, "no CPU wrote to physical 0xd0000000, and no"
                       " device wrote to physical 0xd0000000 in 0.1 s;");
-    debug_summary_has(ret, "\n\nNo device was at physical 0xd0000000 as the"
-                      " run began.");
+    debug_summary_has(ret, "\n\nNo device was at physical 0xd0000000 during"
+                      " the run.");
     g_assert(!strstr(qdict_get_str(ret, "summary"), "address spaces are"));
     qobject_unref(ret);
 
@@ -5101,7 +5361,7 @@ static void test_debug_ports(void)
     ret = debug_ok(qts, "debug-run", "{'watch': {'address': '0x2f8',"
                    " 'space': 'I/O'}, 'timeout-ms': 100}");
     g_assert(!qdict_get_bool(ret, "reached"));
-    debug_summary_has(ret, "\n\nNo device was at I/O 0x2f8 as the run began."
+    debug_summary_has(ret, "\n\nNo device was at I/O 0x2f8 during the run."
                       " The address spaces are: ");
     debug_summary_has(ret, "I/O, ");
     debug_summary_has(ret, "; hmp's \"info mtree\" shows what each holds.");
@@ -5130,6 +5390,135 @@ static void test_debug_ports(void)
     debug_summary_has(ret, "#1 CPU 0 at 0xf001c wrote 0x0 to I/O 0x514: 4"
                       " bytes at 0x0 in fwcfg.dma (fw_cfg_io) (in the block"
                       " of code that ended here)\n");
+    qobject_unref(ret);
+    qtest_quit(qts);
+    unlink(bios);
+}
+
+/*
+ * A BIOS that counts at DMA_COUNTER as it loops, and when the byte at
+ * DMA_GO is set, maps the bus master registers of the PIIX3's IDE
+ * (00:01.1, BAR 4) at I/O 0xc100, as a BIOS does, then writes to the
+ * first channel's PRD address at 0xc104.  At f000:0000, after a far
+ * jump:
+ *
+ *  0000  xor ax,ax / mov ds,ax
+ *  0004  inc word [8000]                 loop
+ *  0008  cmp byte [8002],0
+ *  000d  je 0004
+ *  000f  mov byte [8002],0
+ *  0014  mov dx,0cf8 / mov eax,80000920
+ *  001d  out dx,eax                      00:01.1, BAR 4
+ *  001f  mov dx,0cfc / mov eax,0000c100
+ *  0028  out dx,eax
+ *  002a  mov dx,0cf8 / mov eax,80000904
+ *  0033  out dx,eax                      its command register
+ *  0035  mov dx,0cfc / mov ax,0001
+ *  003b  out dx,ax                       I/O on: the BAR is mapped
+ *  003c  mov dx,c104 / mov eax,12345678
+ *  0045  out dx,eax
+ *  0047  jmp 0004
+ */
+#define BMDMA_PRD       0xc104
+#define PIIX_IDE_CMD    0x80000904      /* 00:01.1, PCI_COMMAND */
+
+static char *debug_bios_bar(void)
+{
+    static const uint8_t code[] = {
+        0x31, 0xc0, 0x8e, 0xd8,
+        0xff, 0x06, 0x00, 0x80,
+        0x80, 0x3e, 0x02, 0x80, 0x00,
+        0x74, 0xf5,
+        0xc6, 0x06, 0x02, 0x80, 0x00,
+        0xba, 0xf8, 0x0c, 0x66, 0xb8, 0x20, 0x09, 0x00, 0x80,
+        0x66, 0xef,
+        0xba, 0xfc, 0x0c, 0x66, 0xb8, 0x00, 0xc1, 0x00, 0x00,
+        0x66, 0xef,
+        0xba, 0xf8, 0x0c, 0x66, 0xb8, 0x04, 0x09, 0x00, 0x80,
+        0x66, 0xef,
+        0xba, 0xfc, 0x0c, 0xb8, 0x01, 0x00,
+        0xef,
+        0xba, 0x04, 0xc1, 0x66, 0xb8, 0x78, 0x56, 0x34, 0x12,
+        0x66, 0xef,
+        0xeb, 0xbb,
+    };
+
+    return debug_bios_code(code, sizeof(code));
+}
+
+/* Turn the I/O decoding of the PIIX3's IDE on or off, from qtest */
+static void debug_ide_io(QTestState *qts, bool on)
+{
+    qtest_outl(qts, 0xcf8, PIIX_IDE_CMD);
+    qtest_outw(qts, 0xcfc, on);
+}
+
+/*
+ * A watch follows the memory map during the run: a device mapped at the
+ * watched port after the run began is watched, as when the guest sets a
+ * PCI BAR; one taken away is not
+ */
+static void test_debug_ports_mapped(void)
+{
+    g_autofree char *bios = debug_bios_bar();
+    QTestState *qts;
+    QDict *ret, *watch, *dev;
+
+    qts = qtest_initf("-accel tcg -machine pc -nodefaults -vga none "
+                      "-bios %s -S", bios);
+
+    /* the guest maps the BAR, then writes there: in its vCPU's thread */
+    debug_dma_send(qts, "debug-run", "{'watch': {'address': '0xc104',"
+                   " 'space': 'I/O'}, 'timeout-ms': 20000}");
+    qtest_writeb(qts, DMA_GO, 1);
+    ret = debug_wait_ok(qts);
+    g_assert(qdict_get_bool(ret, "reached"));
+    watch = qdict_get_qdict(ret, "watch");
+    g_assert_cmpstr(qdict_get_str(watch, "address"), ==, "0xc104");
+    g_assert_cmpstr(qdict_get_str(watch, "value"), ==, "0x12345678");
+    g_assert_cmpstr(qdict_get_str(watch, "region"), ==, "bmdma (piix3-ide)");
+    g_assert(!qdict_haskey(watch, "device"));
+    g_assert_cmpstr(qdict_get_str(ret, "pc"), ==, "0xf0047");
+    debug_summary_has(ret, "CPU 0 wrote 0x12345678 to I/O 0xc104: 4 bytes"
+                      " at 0x0 in bmdma (piix3-ide); the VM is stopped");
+    debug_summary_has(ret, "\n\nNo device was at I/O 0xc104 as the run"
+                      " began; during the run, bmdma (piix3-ide) was mapped"
+                      " there, and the watch saw its accesses there.");
+    g_assert(!strstr(qdict_get_str(ret, "summary"), "address spaces are"));
+    qobject_unref(ret);
+
+    /* taken away from the main loop: a write there finds nothing */
+    debug_dma_send(qts, "debug-run", "{'watch': {'address': '0xc104',"
+                   " 'space': 'I/O'}, 'timeout-ms': 20000}");
+    debug_ide_io(qts, false);
+    qtest_outl(qts, BMDMA_PRD, 0x87654321);
+    ret = debug_wait_ok(qts);
+    g_assert(qdict_get_bool(ret, "reached"));
+    watch = qdict_get_qdict(ret, "watch");
+    dev = qdict_get_qdict(watch, "device");
+    g_assert(dev);
+    g_assert_cmpstr(qdict_get_str(dev, "from"), ==, "main-loop");
+    g_assert_cmpstr(qdict_get_str(watch, "value"), ==, "0x87654321");
+    debug_summary_has(ret, "a device wrote 0x87654321 to I/O 0xc104 from"
+                      " the main loop, where nothing is;");
+    debug_summary_has(ret, "\n\nDuring the run, bmdma (piix3-ide) was taken"
+                      " away from I/O 0xc104: the watch saw none of its"
+                      " accesses after that.");
+    g_assert(!strstr(qdict_get_str(ret, "summary"), "No device was"));
+    qobject_unref(ret);
+
+    /* mapped from the main loop, and nobody writes: the time runs out */
+    debug_dma_send(qts, "debug-run", "{'watch': {'address': '0xc104',"
+                   " 'space': 'I/O'}, 'timeout-ms': 1000}");
+    debug_ide_io(qts, true);
+    ret = debug_wait_ok(qts);
+    g_assert(!qdict_get_bool(ret, "reached"));
+    g_assert(qdict_get_bool(ret, "running"));
+    debug_summary_has(ret, "no CPU wrote to I/O 0xc104, and no device wrote"
+                      " to I/O 0xc104 in 1.0 s; the VM keeps running");
+    debug_summary_has(ret, "\n\nNo device was at I/O 0xc104 as the run"
+                      " began; during the run, bmdma (piix3-ide) was mapped"
+                      " there, and the watch saw its accesses there.");
     qobject_unref(ret);
     qtest_quit(qts);
     unlink(bios);
@@ -5740,9 +6129,16 @@ static void test_debug_register(void)
     qobject_unref(debug_ok(qts, "register-write", "{'register': 'cs',"
                            " 'value': '0xf000'}"));
 
+    /* sp is the stack pointer, esp */
+    ret = debug_ok(qts, "register-write", "{'register': 'sp',"
+                   " 'value': '0x7000'}");
+    g_assert_cmpstr(qdict_get_str(ret, "after"), ==, "0x7000");
+    debug_summary_has(ret, "set esp of CPU 0 to 0x7000");
+    qobject_unref(ret);
+
     debug_check_error(qts, "register-write", "{'register': 'nope',"
                       " 'value': '0'}", "'nope' is not a register; the"
-                      " registers are pc, eax");
+                      " registers are pc, sp (esp), eax");
     debug_check_error(qts, "register-write", "{'register': 'eax',"
                       " 'value': '0x100000000'}",
                       "value 0x100000000 does not fit in 4 bytes");
@@ -6211,7 +6607,7 @@ static void test_debug_condition(void)
     debug_cond_error(qts, "eax == 1 )", "')' does not fit there");
     debug_cond_error(qts, "foo == 1", "'foo' is not a register or a symbol"
                      " (debug-symbols loads them); the registers are pc,"
-                     " eax,");
+                     " sp (esp), eax,");
     debug_cond_error(qts, "u24[0] == 1", "'u24[' is no memory read");
     debug_cond_error(qts, "(eax == 1", "a ')' is missing");
     debug_cond_error(qts, "u8[0 == 1", "a ']' is missing");
@@ -8348,8 +8744,10 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/serial/expect", test_serial_expect);
     qtest_add_func("/mcp/serial/run", test_serial_run);
     qtest_add_func("/mcp/serial/run-cancel", test_serial_run_cancel);
+    qtest_add_func("/mcp/serial/run-takeover", test_serial_run_takeover);
     qtest_add_func("/mcp/serial/run-tty", test_serial_run_tty);
     qtest_add_func("/mcp/serial/telnet", test_serial_telnet);
+    qtest_add_func("/mcp/serial/telnet-probe", test_serial_telnet_probe);
     qtest_add_func("/mcp/steps", test_steps);
     qtest_add_func("/mcp/media/disc", test_media_disc);
     qtest_add_func("/mcp/media/floppy", test_media_floppy);
@@ -8375,6 +8773,7 @@ int main(int argc, char **argv)
         qtest_add_func("/mcp/debug/watch", test_debug_watch);
         qtest_add_func("/mcp/debug/dma", test_debug_dma);
         qtest_add_func("/mcp/debug/ports", test_debug_ports);
+        qtest_add_func("/mcp/debug/ports-mapped", test_debug_ports_mapped);
         qtest_add_func("/mcp/debug/mmio", test_debug_mmio);
         qtest_add_func("/mcp/debug/trace", test_debug_trace);
         qtest_add_func("/mcp/debug/history", test_debug_history);

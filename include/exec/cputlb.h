@@ -187,6 +187,17 @@ void tlb_flush_by_mmuidx(CPUState *cpu, MMUIdxMap idxmap);
 void tlb_flush_by_mmuidx_no_jmp_cache(CPUState *cpu, MMUIdxMap idxmap);
 
 /**
+ * tlb_flush_private_by_mmuidx:
+ * @cpu: CPU whose TLB should be flushed
+ * @idxmap: bitmap of MMU indexes to flush
+ *
+ * Flush the entries that tlb_fill did not mark as global, as for a change
+ * of the address space number.  Does not touch the translated-block jump
+ * cache: see tcg_flush_jmp_cache_unless().
+ */
+void tlb_flush_private_by_mmuidx(CPUState *cpu, MMUIdxMap idxmap);
+
+/**
  * tlb_flush_by_mmuidx_all_cpus_synced:
  * @cpu: Originating CPU of the flush
  * @idxmap: bitmap of MMU indexes to flush
@@ -271,6 +282,9 @@ static inline void tlb_flush_by_mmuidx(CPUState *cpu, MMUIdxMap idxmap)
 }
 static inline void tlb_flush_by_mmuidx_no_jmp_cache(CPUState *cpu,
                                                     MMUIdxMap idxmap)
+{
+}
+static inline void tlb_flush_private_by_mmuidx(CPUState *cpu, MMUIdxMap idxmap)
 {
 }
 static inline void tlb_flush_page_by_mmuidx_all_cpus_synced(CPUState *cpu,

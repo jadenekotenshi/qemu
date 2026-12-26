@@ -695,10 +695,12 @@
 
 ##
 # @type-text:
-#     Type a string on the guest keyboard.  "\n" presses Enter, "\t"
-#     Tab.  Every character is checked first; if one cannot be typed,
-#     nothing is typed.  Check that the right field has the focus
-#     first.
+#     Type a string on the guest keyboard.  A line break in @text
+#     presses Enter, a tab character Tab.  There are no escapes,
+#     unlike serial-write: a backslash followed by n types those two
+#     characters.  Every character is checked first; if one cannot
+#     be typed, nothing is typed.  Check that the right field has the
+#     focus first.
 #
 # @text: the text to type
 #
@@ -1268,7 +1270,8 @@
 #     Send text to a serial port, as if typed on a terminal.  Old
 #     Unix consoles want "\r" to end a line.  The next serial-expect
 #     and serial-read look only at what the guest writes from now on;
-#     give them a cursor to look further back.
+#     give them a cursor to look further back.  serial-run no longer
+#     waits for the end of a command typed before this.
 #
 # @port: "serial0", "serial1", ..., a chardev id, or a telnet session
 #     from serial-connect (default: serial0)
@@ -1382,14 +1385,17 @@
 #     (Ctrl-C) with serial-write.  Calls on one port take turns, and
 #     wait for the end of a command that an earlier call left running
 #     (after its timeout or a cancel), unless serial-write was used
-#     since.  A line that a progress meter rewrites with carriage
-#     returns (pkg, wget, curl) shows once, as the terminal shows it
-#     at the end.  Old Unix ttys take # as the erase key and @ as the
-#     kill key until stty changes them, so for a command with # or @
-#     in a Unix shell lemu first types a test line, then puts a \
-#     before each # or @ that the tty would eat (the summary says
-#     so).  If a \ does not help there, it types nothing and says so:
-#     run stty erase '^h' kill '^u' first.
+#     after that command was typed.  Such a serial-write gives you the
+#     terminal: the next serial-run types at once, also while the
+#     earlier call still waits (that call then stops waiting).  A
+#     cancelled call gives up its turn.  A line that a progress meter
+#     rewrites with carriage returns (pkg, wget, curl) shows once, as
+#     the terminal shows it at the end.  Old Unix ttys take # as the
+#     erase key and @ as the kill key until stty changes them, so for
+#     a command with # or @ in a Unix shell lemu first types a test
+#     line, then puts a \ before each # or @ that the tty would eat
+#     (the summary says so).  If a \ does not help there, it types
+#     nothing and says so: run stty erase '^h' kill '^u' first.
 #
 # @port: "serial0", "serial1", ..., a chardev id, or a telnet session
 #     from serial-connect (default: serial0)
@@ -1439,13 +1445,20 @@
 #     one, use hmp "hostfwd_add tcp:127.0.0.1:2323-:23".  lemu answers
 #     the telnet options itself (terminal type VT100).  When the guest
 #     ends the session, the serial tools say so; connect again for a
-#     new one.  After a guest reset, connecting again replaces the old
-#     session, which died with the guest.  The summary shows what the
-#     guest sent first, such as its login prompt.
+#     new one.  Connecting again to a session that is open checks it
+#     first: after a guest reset, or when a host that restarted resets
+#     the connection, it replaces the dead session with a new one.
+#     The summary shows what the guest sent first, such as its login
+#     prompt.
 #
 # @address: host:port, a host (port 23), or just a port on 127.0.0.1
 #
-# @close: end the session instead (default: false)
+# @close: end the session instead, the first one when several are
+#     open; to end another one, type exit in it (default: false)
+#
+# @new: open one more session even when one to @address is open, for
+#     a second shell while a command runs in the first; it gets the
+#     next port name, such as telnet1 (default: false)
 #
 # Features:
 #
@@ -1454,7 +1467,7 @@
 # Since: 11.2
 ##
 { 'command': 'serial-connect',
-  'data': { 'address': 'str', '*close': 'bool' },
+  'data': { 'address': 'str', '*close': 'bool', '*new': 'bool' },
   'returns': 'McpSerialResult',
   'features': [ 'mcp' ],
   'coroutine': true }
@@ -2055,14 +2068,16 @@
 #     offset in a space or a segment; and symbols: jiffies,
 #     proc_table+0x40.  The register names are GDB's (an unknown one
 #     gets the list), and a name that is a register is not taken for a
-#     symbol; pc is where the CPU is.  CPUs whose registers have no
-#     names there (alpha, hppa, mips) take rN, GDB's register N, which
-#     on most CPUs is the general register N.  To follow a pointer,
-#     write it as in a condition: u32[sp+4] is the address that the
-#     word at sp+4 holds (with string: the C string a char * argument
-#     points to), u32[fp+8]+0x10 a field of what it points to; u8[...]
-#     to u64[...], u32(...), * / % & | ^ ~ << >> work too.  The reads
-#     go through the MMU of the CPU that stopped.
+#     symbol; pc is where the CPU is, and sp is its stack pointer on
+#     every CPU (esp on x86, rsp on x86-64, r1 on PowerPC).  CPUs
+#     whose registers have no names there (alpha, hppa, mips) take
+#     rN, GDB's register N, which on most CPUs is the general
+#     register N.  To follow a pointer, write it as in a condition:
+#     u32[sp+4] is the address that the word at sp+4 holds (with
+#     string: the C string a char * argument points to),
+#     u32[fp+8]+0x10 a field of what it points to; u8[...] to
+#     u64[...], u32(...), * / % & | ^ ~ << >> work too.  The reads go
+#     through the MMU of the CPU that stopped.
 #
 # @words: how many 32-bit words, up to 256 (default: 8)
 #
@@ -2173,14 +2188,16 @@
 #     memory, as through an I/O window, the CPU stops right after the
 #     instruction that did it; elsewhere, as for x86's in and out, at
 #     the end of its block of code.  The CPU's own memory space is the
-#     same as @physical.
+#     same as @physical.  A device mapped at @address during the call,
+#     as when the guest sets a PCI BAR, is watched from then on.
 #
 # @devices: also stop when no CPU does it: when a device writes to it
 #     itself (DMA), or QEMU writes to it for a CPU, as some CPUs do
 #     for their page tables; and for a device's registers, when a
 #     device or QEMU reads or writes them.  Devices' reads of RAM are
 #     not seen.  The memory is watched where its pages were mapped as
-#     the call began (default: true)
+#     the call began, and a device mapped there later is watched too
+#     (default: true)
 #
 # Since: 11.2
 ##

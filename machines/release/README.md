@@ -20,11 +20,12 @@ compiles the same code 15 times, with slightly different features.
 | qemu-system-ppc | beos11d7bebox, beos11d71bebox, beosdr8bebox, beosprbebox, beospr2bebox, beosr3bebox, beosr4bebox, beosr45bebox, beosr5bebox | `../bebox/release/mkrelease.sh` |
 | qemu-system-ppc64 | aix53pseries, aix61pseries, aix71pseries, aix72pseries, aix73pseries | `../pseries/release/mkrelease.sh` |
 | qemu-system-alpha | nt31axp, nt351axp, nt40axp, vms15axp, osf20axp, osf30axp, osf32baxp, osf32caxp, osf32gaxp | `../jensen/release/pack.sh` |
+| qemu-system-alpha | decunix40es40, openvms84es40 | `../es40/release/pack.sh` |
 | qemu-system-mips64el | nt31mips, nt351-jazz, nt351-rm200, nt4-jazz, nt4-rm200, nt4-rm200-smp, nt4srv-rm300-smp4 | `../rm200/release/pack.sh` |
 | qemu-system-mips64 | sinixn545 | `../rm200/release/pack.sh` |
 | qemu-system-mips64 | indy-irix53, indy-irix65 | `../indy/release/mkrelease.sh` |
 | qemu-system-hppa | hpux1020b160l, hpux905-715, hpux907-715, hpux1100b160l, hpux11v1b160l, hpux11v2c3700, hpux11v3a400 | `../hppa/release/mkrelease.sh` |
-| qemu-system-i386 | nt31x86, nt351x86, nt40x86, aix13ps2, aix13ps2-tcf, dellunix22, dgux420x86, sinixz542, unixware10x86, icldrsnx77x86, qnx221x86, xenix234x86, 386ix20x86, sol7-x86, sol8-x86, sol9-x86 | `../pc/release/pack.sh` |
+| qemu-system-i386 | nt31x86, nt351x86, nt40x86, aix13ps2, aix13ps2-tcf, dellunix22, dgux420x86, mpras30205x86, sinixz542, unixware10x86, icldrsnx77x86, qnx221x86, xenix234x86, 386ix20x86, sol7-x86, sol8-x86, sol9-x86 | `../pc/release/pack.sh` |
 | qemu-system-sparc | sunos414, sol21-ss20 to sol26-ss20, sol7-ss20, sol8-ss20, sol9-ss20 | `../sun4m/release/mkrelease.sh` |
 | qemu-system-sparc64 | sol7-ultra, sol8-ultra, sol9-ultra | `../sun4u/release/mkrelease.sh` |
 | qemu-system-sparc64 | sol11-ldom | `../sun4v-ldom/release/mkrelease.sh` |
@@ -162,6 +163,7 @@ these folders in place of their own build, for example:
     sh ../pc/release/pack.sh dgux VMDIR STAGE/i386 dgux420x86-lemu.tar.lz
     sh ../pc/release/pack.sh sinixz VMDIR STAGE/i386 sinixz542-lemu.tar.lz
     sh ../pc/release/pack.sh unixware10 VMDIR STAGE/i386 unixware10x86-lemu.tar.lz
+    sh ../pc/release/pack.sh mpras VMDIR STAGE/i386 mpras30205x86-lemu.tar.lz
     sh ../pc/release/pack.sh qnx221 VMDIR STAGE/i386 qnx221x86-lemu.tar.lz
     sh ../pc/release/pack.sh xenix234 VMDIR STAGE/i386 xenix234x86-lemu.tar.lz
     sh ../pc/release/pack.sh vms923 VMDIR STAGE/x86_64 vms923x86-lemu.tar.lz

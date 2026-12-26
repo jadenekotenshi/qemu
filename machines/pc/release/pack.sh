@@ -2,14 +2,14 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Pack a PC kit: the disks and firmware from VMDIR, run.sh, run.cmd and
 # README.txt from ../GUEST, the binaries from BINDIR
-# usage: pack.sh nt31|nt351|nt40|aix13|aix13tcf|dellunix|dellunix221|dellunix221apps|dgux|sinixz|unixware10|xenix234|ix20|isc22|isc30|isc40|isc41|icldrsnx|qnx221|vms923|sol7|sol8|sol9|sol10|sol11 VMDIR BINDIR OUT.tar.lz
+# usage: pack.sh nt31|nt351|nt40|aix13|aix13tcf|dellunix|dellunix221|dellunix221apps|dgux|mpras|sinixz|unixware10|xenix234|ix20|isc22|isc30|isc40|isc41|icldrsnx|qnx221|vms923|sol7|sol8|sol9|sol10|sol11 VMDIR BINDIR OUT.tar.lz
 #   VMDIR   holds disk/DISK.qcow2 for each disk of the guest (GUEST.qcow2;
 #           aix13tcf: site1.qcow2 and site2.qcow2) and fw/928-n9.bin, for
 #           nt351 also fw/bios-nt351.bin (dellunix: fw/s3t64vp.bin only, the
 #           S3 Trio64V+ video BIOS; nt31: fw/bios-nt31.bin too; nt40: no fw/;
 #           dgux: fw/NCR307-810.BIN only, and the DG/UX install CD's .iso;
 #           sinixz: fw/aha1540b320_330.bin only; unixware10, xenix234, ix20,
-#           isc22, isc30, isc40, isc41, icldrsnx, qnx221 and sol7 to sol11: no fw/; vms923: no fw/,
+#           isc22, isc30, isc40, isc41, icldrsnx, qnx221 and sol7 to sol11, mpras: no fw/; vms923: no fw/,
 #           and nvram.fd, the OVMF variables); it is only read
 #   BINDIR  STAGE/i386 of ../../release/stage.sh (vms923, sol10, sol11: STAGE/x86_64)
 # nt31 makes nt31x86-lemu, nt351 nt351x86-lemu, nt40 nt40x86-lemu, aix13 makes aix13ps2-lemu (AIX PS/2 1.3),
@@ -19,6 +19,7 @@
 # the 2026 drivers), dellunix221apps dellunix221-apps-lemu (the same with the
 # apps of dellunix22-lemu); both take disk/dellunix221.qcow2 and fw/s3t64vp.bin,
 # dgux makes dgux420x86-lemu (DG/UX R4.20MU07 for Intel),
+# mpras makes mpras30205x86-lemu (NCR UNIX SVR4 MP-RAS 3.02.05),
 # sinixz makes sinixz542-lemu (SINIX-Z 5.42 B20),
 # unixware10 makes unixware10x86-lemu (UnixWare 1.0 Personal Edition),
 # xenix234 makes xenix234x86-lemu (SCO XENIX System V 386 2.3.4, isapc),
@@ -35,7 +36,7 @@
 # 8, 9 for x86, 32-bit), sol10 makes sol10-x86-lemu (Solaris 10, 64-bit),
 # sol11 makes sol11-x86-lemu (Solaris 11.4, q35).
 set -e
-[ $# -eq 4 ] || { echo "usage: $0 nt31|nt351|nt40|aix13|aix13tcf|dellunix|dellunix221|dellunix221apps|dgux|sinixz|unixware10|xenix234|ix20|isc22|isc30|isc40|isc41|icldrsnx|qnx221|vms923|sol7|sol8|sol9|sol10|sol11 VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
+[ $# -eq 4 ] || { echo "usage: $0 nt31|nt351|nt40|aix13|aix13tcf|dellunix|dellunix221|dellunix221apps|dgux|mpras|sinixz|unixware10|xenix234|ix20|isc22|isc30|isc40|isc41|icldrsnx|qnx221|vms923|sol7|sol8|sol9|sol10|sol11 VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 top=$(cd "$here/../../.." && pwd)
 g=$1 vm=$2 bin=$3 files= bz2=
@@ -54,6 +55,8 @@ dellunix221) k=dellunix221-vanilla-lemu disks=dellunix221 fw=s3t64vp.bin roms="b
 dellunix221apps) k=dellunix221-apps-lemu disks=dellunix221 fw=s3t64vp.bin roms="bios-256k.bin efi-pcnet.rom" ;;
 dgux) k=dgux420x86-lemu disks=dgux fw=NCR307-810.BIN roms="bios-256k.bin vgabios-cirrus.bin"
     files=068-600216-07__DG-UX_with_X_Intel_R4.20-R4.20MU07__1995-1999.iso ;;
+# the e1000 loads efi-e1000.rom
+mpras) k=mpras30205x86-lemu disks=mpras fw= roms="bios-256k.bin vgabios-stdvga.bin efi-e1000.rom" ;;
 sinixz) k=sinixz542-lemu disks=sinixz fw=aha1540b320_330.bin roms="bios-256k.bin vgabios-cirrus.bin" ;;
 unixware10) k=unixware10x86-lemu disks=unixware10 fw= roms="bios-256k.bin vgabios-stdvga.bin" ;;
 # isapc loads bios.bin; its ISA VGAs load vgabios-cirrus.bin and vgabios.bin
