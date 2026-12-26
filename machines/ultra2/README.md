@@ -214,6 +214,12 @@ On an Apple M-series Mac:
   `test floppy` succeeds. FreeBSD has no driver for this drive.
 - The pointer on the Creator: black with a white outline. The outline was black
   too, because the mask's plane alone took color 0, which Solaris never sets.
+- OPENSTEP for Solaris (24-bit windows on an 8-bit desktop) on Solaris 10:
+  dragging a window left cyan edges and pieces of old places until it stopped.
+  X copies the window IDs first and the colors 15 ms or more later, 8 bytes at a
+  time; a card is much faster. The screen now keeps the last complete picture
+  in the meantime, for 100 ms at most without progress. Of 71 screens taken
+  during a drag none had cyan and 67 no trace of the old place.
 - NVRAM file: a variable set in Solaris is there at the next start.
 - `migrate` to a file and back, with Solaris 9 on two CPUs and ttya.
 - Over 60 starts with `-smp 2`, up to eight at a time. Before the last fix 2 of

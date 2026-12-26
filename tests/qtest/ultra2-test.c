@@ -741,14 +741,100 @@ static void test_floppy(void)
 }
 
 /* the arrow of Solaris: plane 1 is the mask, and color 0 is never set */
+/* What is on the screen: a PPM file, the pixels of which are at its end */
+static char *ffb_screen(QTestState *qts, gsize *len)
+{
+    g_autofree char *path = NULL;
+    char *ppm;
+    int fd = g_file_open_tmp("ultra2-screen-XXXXXX", &path, NULL);
+
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    qtest_qmp_assert_success(qts, "{'execute': 'screendump',"
+                             " 'arguments': {'filename': %s}}", path);
+    g_assert_true(g_file_get_contents(path, &ppm, len, NULL));
+    g_assert_cmpint(*len, >, 1280 * 1024 * 3);
+    unlink(path);
+    return ppm;
+}
+
+/* The color of the first pixel of line Y, as 0xrrggbb */
+static uint32_t ffb_shown(QTestState *qts, unsigned y)
+{
+    gsize len;
+    g_autofree char *ppm = ffb_screen(qts, &len);
+    uint8_t *p = (uint8_t *)ppm + len - (1024 - y) * 1280 * 3;
+
+    return p[0] << 16 | p[1] << 8 | p[2];
+}
+
+static void ffb_dac(QTestState *qts, uint32_t reg, uint32_t val)
+{
+    qtest_writel(qts, FFB + 0x400000, reg);
+    qtest_writel(qts, FFB + 0x400004, val);
+}
+
+static void ffb_wid(QTestState *qts, unsigned y, unsigned y1, uint32_t wid)
+{
+    ffb_fbc(qts, 0x200, 0x0080180c);
+    ffb_fbc(qts, 0x254, 0x403cb0d5);
+    ffb_fbc(qts, 0x258, 0x00008300);
+    ffb_fbc(qts, 0x35c, 0xff);
+    ffb_fill(qts, 0, y, 64, y1, wid << 24);
+}
+
+static void ffb_color(QTestState *qts, unsigned y, unsigned y1, uint32_t color)
+{
+    ffb_fbc(qts, 0x200, 0x0080180f);
+    ffb_fbc(qts, 0x254, 0x201c707f);
+    ffb_fbc(qts, 0x258, 0x00000083);
+    ffb_fbc(qts, 0x290, 0xffffffff);
+    ffb_fill(qts, 0, y, 64, y1, color);
+}
+
+/*
+ * A 24-bit window moves over an 8-bit one: the window IDs come first. Until
+ * the colors do, the old pixels must not show as if they were 24-bit ones.
+ */
+static void test_creator_wid_first(void)
+{
+    QTestState *qts = qtest_init("-M ultra2,creator=on");
+
+    ffb_dac(qts, 0x6000, 1);            /* video on */
+    ffb_dac(qts, 0x1001, 0x320);        /* 8 bits of window ID */
+    ffb_dac(qts, 0x3200, 0x4000);       /* 0: 24-bit */
+    ffb_dac(qts, 0x3201, 0x1100);       /* 1: red is an index */
+    ffb_dac(qts, 0x3150, 2);
+    ffb_dac(qts, 0x2007, 0x332211);
+    ffb_wid(qts, 0, 64, 1);
+    ffb_color(qts, 0, 64, 0xffff07);
+    g_assert_cmphex(ffb_shown(qts, 0), ==, 0x112233);
+
+    ffb_wid(qts, 0, 64, 0);
+    g_assert_cmphex(ffb_shown(qts, 0), ==, 0x112233);
+    /* nor half of the old picture and half of the new one */
+    ffb_color(qts, 0, 32, 0x665544);
+    g_assert_cmphex(ffb_shown(qts, 0), ==, 0x112233);
+    ffb_color(qts, 32, 64, 0x665544);
+    g_assert_cmphex(ffb_shown(qts, 0), ==, 0x445566);
+    g_assert_cmphex(ffb_shown(qts, 32), ==, 0x445566);
+
+    /* a picture that is complete shows, even if the next one has begun */
+    ffb_color(qts, 0, 64, 0xffff07);
+    ffb_wid(qts, 0, 64, 1);
+    g_assert_cmphex(ffb_shown(qts, 0), ==, 0x07ffff);
+    /* if no colors come, that was all */
+    qtest_clock_step(qts, 100 * 1000 * 1000);
+    g_assert_cmphex(ffb_shown(qts, 0), ==, 0x112233);
+    qtest_quit(qts);
+}
+
 static void test_creator_cursor(void)
 {
     QTestState *qts = qtest_init("-M ultra2,creator=on");
-    g_autofree char *path = NULL;
     g_autofree char *ppm = NULL;
     const uint64_t dac = FFB + 0x400000;
     gsize len;
-    int fd;
 
     qtest_writel(qts, dac, 0x6000);             /* video on */
     qtest_writel(qts, dac + 4, 1);
@@ -763,16 +849,9 @@ static void test_creator_cursor(void)
     qtest_writel(qts, dac + 0xc, 0x665544);
     qtest_writel(qts, dac + 0xc, 0);            /* at 0, 0 */
 
-    fd = g_file_open_tmp("ultra2-cursor-XXXXXX", &path, NULL);
-    g_assert_cmpint(fd, >=, 0);
-    close(fd);
-    qtest_qmp_assert_success(qts, "{'execute': 'screendump',"
-                             " 'arguments': {'filename': %s}}", path);
-    g_assert_true(g_file_get_contents(path, &ppm, &len, NULL));
-    g_assert_cmpint(len, >, 1280 * 1024 * 3);
+    ppm = ffb_screen(qts, &len);
     g_assert_cmpmem(ppm + len - 1280 * 1024 * 3, 6,
                     "\x11\x22\x33\x44\x55\x66", 6);
-    unlink(path);
     qtest_quit(qts);
 }
 
@@ -798,6 +877,7 @@ int main(int argc, char **argv)
     qtest_add_func("/ultra2/creator", test_creator);
     qtest_add_func("/ultra2/creator-retrace", test_creator_retrace);
     qtest_add_func("/ultra2/creator-cursor", test_creator_cursor);
+    qtest_add_func("/ultra2/creator-wid-first", test_creator_wid_first);
     qtest_add_func("/ultra2/cg6", test_cg6);
     qtest_add_func("/ultra2/floppy", test_floppy);
 

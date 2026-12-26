@@ -59,6 +59,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(FFBState, SUN_FFB)
 #define FFB_DAC_ID      0x1236e1ad      /* a Bt498 */
 #define FFB_FIFO_FREE   0x80
 #define FFB_VFREQ       76              /* Hz: as v_freq in the FCode */
+#define FFB_HOLD_NS     (100 * SCALE_MS)
 
 /* the FBC's registers */
 #define FBC_DY          0x068
@@ -259,6 +260,14 @@ struct FFBState {
 
     DECLARE_BITMAP(dirty, FFB_LINES);
 
+    /* for the display only: see ffb_drawn() */
+    DECLARE_BITMAP(held, FFB_LINES);    /* new window IDs, but no colors yet */
+    DECLARE_BITMAP(rendered, FFB_LINES);
+    uint32_t n_held;
+    int64_t held_until;
+    bool new_wid;           /* what the drawing since the last call did */
+    bool new_color;
+
     uint16_t width;
     uint16_t height;
 };
@@ -291,6 +300,48 @@ static void ffb_dirty(FFBState *s, uint32_t y, uint32_t n)
     if (y < FFB_LINES) {
         bitmap_set(s->dirty, y, MIN(n, FFB_LINES - y));
     }
+}
+
+static void ffb_render(FFBState *s);
+
+/*
+ * After drawing. To move a window, Solaris copies the window IDs of all of it,
+ * and then the colors. The CPU does that, which takes a card a moment and us a
+ * few refreshes: what was there before would show in the wrong colors, such as
+ * the index of an 8-bit pixel as a shade of red, and lines of the old and the
+ * new place side by side. So the picture as it was before the window IDs stays
+ * on the screen until each line with a new one has got colors, or until none
+ * did for FFB_HOLD_NS. The guest sees none of this.
+ */
+static void ffb_drawn(FFBState *s, uint32_t y, uint32_t n)
+{
+    uint32_t end = MIN((uint64_t)y + n, FFB_LINES);
+
+    if (s->new_color && s->n_held) {
+        for (uint32_t i = y; i < end; i++) {
+            if (test_and_clear_bit(i, s->held)) {
+                s->n_held--;
+                s->held_until = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                                FFB_HOLD_NS;
+            }
+        }
+    } else if (s->new_wid && !s->new_color) {
+        if (!s->n_held) {
+            s->held_until = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                            FFB_HOLD_NS;
+        }
+        for (uint32_t i = y; i < end; i++) {
+            s->n_held += !test_and_set_bit(i, s->held);
+        }
+    }
+    s->new_wid = s->new_color = false;
+    ffb_dirty(s, y, n);
+}
+
+static void ffb_unhold(FFBState *s)
+{
+    bitmap_zero(s->held, FFB_LINES);
+    s->n_held = 0;
 }
 
 static void ffb_all_dirty(FFBState *s)
@@ -403,7 +454,18 @@ static inline void ffb_put(FFBState *s, const FFBDraw *d, uint32_t i,
             new = (ffb_rop(d->rop, new, old) & 0xffffff) |
                   (ffb_rop(d->xrop, new, old) & 0xff000000);
         }
-        s->buf[b][i] = (old & ~mask) | (new & mask);
+        new = (old & ~mask) | (new & mask);
+        /* B's X planes are the window ID, if the DAC has 8 bits of it */
+        if (b == 0 || (mask & 0xffffff)) {
+            s->new_color = true;
+        } else if (new != old && !s->new_wid &&
+                   (s->dac[DAC_UCTRL] & UCTRL_WMODE) == UCTRL_WM_S8) {
+            s->new_wid = true;
+            if (!s->n_held) {
+                ffb_render(s);
+            }
+        }
+        s->buf[b][i] = new;
     }
 }
 
@@ -464,7 +526,7 @@ static void ffb_rectangle(FFBState *s, int32_t x, int32_t y, uint32_t w,
             ffb_plot(s, &d, i, j);
         }
     }
-    ffb_dirty(s, y, y1 - y);
+    ffb_drawn(s, y, y1 - y);
 }
 
 static void ffb_line(FFBState *s, int32_t x0, int32_t y0, int32_t x1,
@@ -474,11 +536,9 @@ static void ffb_line(FFBState *s, int32_t x0, int32_t y0, int32_t x1,
     int32_t dx = ABS(x1 - x0), dy = -ABS(y1 - y0);
     int32_t sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
     int32_t err = dx + dy;
+    int32_t top = MIN(y0, y1), end = MAX(y0, y1) + 1;
 
     ffb_draw_start(s, &d);
-    if (MAX(y0, y1) >= 0) {
-        ffb_dirty(s, MAX(MIN(y0, y1), 0), ABS(y1 - y0) + 1);
-    }
     while (x0 != x1 || y0 != y1) {
         int32_t e2 = 2 * err;
 
@@ -494,6 +554,9 @@ static void ffb_line(FFBState *s, int32_t x0, int32_t y0, int32_t x1,
     }
     if (cap) {
         ffb_plot(s, &d, x1, y1);
+    }
+    if (end > 0) {
+        ffb_drawn(s, MAX(top, 0), end - MAX(top, 0));
     }
 }
 
@@ -531,7 +594,7 @@ static void ffb_copy(FFBState *s, int32_t sx, int32_t sy, int32_t dx,
         }
     }
     if (dy + (int32_t)h > 0) {
-        ffb_dirty(s, MAX(dy, 0), h);
+        ffb_drawn(s, MAX(dy, 0), dy + (int32_t)h - MAX(dy, 0));
     }
 }
 
@@ -551,7 +614,7 @@ static void ffb_font(FFBState *s, uint32_t bits)
             ffb_put(s, &d, y * FFB_STRIDE + x + i, set ? d.fg : d.bg);
         }
     }
-    ffb_dirty(s, y, 1);
+    ffb_drawn(s, y, 1);
     s->fbc[FBC_FONTXY / 4] = (((xy >> 16) + (inc >> 16)) << 16) |
                              ((xy + inc) & 0xffff);
 }
@@ -599,7 +662,7 @@ static void ffb_triangle(FFBState *s, const int32_t *a, const int32_t *b,
             ffb_plot(s, &d, x, y);
         }
     }
-    ffb_dirty(s, y0, y1 - y0);
+    ffb_drawn(s, y0, y1 - y0);
 }
 
 /* A polygon's next vertex: with the first and the last one, a triangle */
@@ -1083,7 +1146,7 @@ static void ffb_ap_write(void *opaque, hwaddr addr, uint64_t val,
             n += len;
         }
     }
-    ffb_dirty(s, addr / bpp / FFB_STRIDE, 1);
+    ffb_drawn(s, addr / bpp / FFB_STRIDE, 1);
 }
 
 static const MemoryRegionOps ffb_ap_ops = {
@@ -1183,31 +1246,23 @@ static void ffb_draw_cursor(FFBState *s, uint32_t *line, int32_t y)
     }
 }
 
-static bool ffb_update_display(void *opaque)
+/* Bring the surface up to date; ffb_update_display() tells the console */
+static void ffb_render(FFBState *s)
 {
-    FFBState *s = opaque;
     DisplaySurface *surface = qemu_console_surface(s->con);
     uint32_t mode = s->dac[DAC_UCTRL];
     bool on = (s->dac[DAC_TGEN] & TGEN_VIDE) && !(mode & UCTRL_ABLANK);
-    int first = -1;
 
     if (surface_width(surface) != s->width ||
         surface_height(surface) != s->height) {
-        qemu_console_resize(s->con, s->width, s->height);
-        surface = qemu_console_surface(s->con);
-        ffb_all_dirty(s);
+        return;
     }
-    for (int y = 0; y <= s->height; y++) {
-        uint32_t *line;
+    for (int y = find_first_bit(s->dirty, s->height); y < s->height;
+         y = find_next_bit(s->dirty, s->height, y + 1)) {
+        uint32_t *line = surface_data(surface) + y * surface_stride(surface);
 
-        if (y == s->height || !test_and_clear_bit(y, s->dirty)) {
-            if (first >= 0) {
-                qemu_console_update(s->con, 0, first, s->width, y - first);
-                first = -1;
-            }
-            continue;
-        }
-        line = surface_data(surface) + y * surface_stride(surface);
+        clear_bit(y, s->dirty);
+        set_bit(y, s->rendered);
         for (int x = 0; x < s->width; x++) {
             uint32_t p = on ? ffb_dac_pixel(s, y * FFB_STRIDE + x, mode) : 0;
 
@@ -1217,16 +1272,44 @@ static bool ffb_update_display(void *opaque)
         if (on) {
             ffb_draw_cursor(s, line, y);
         }
-        if (first < 0) {
-            first = y;
-        }
     }
+}
+
+static bool ffb_update_display(void *opaque)
+{
+    FFBState *s = opaque;
+    DisplaySurface *surface = qemu_console_surface(s->con);
+    int y, end;
+
+    if (surface_width(surface) != s->width ||
+        surface_height(surface) != s->height) {
+        qemu_console_resize(s->con, s->width, s->height);
+        ffb_all_dirty(s);
+        ffb_unhold(s);
+    }
+    if (s->n_held &&
+        qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) >= s->held_until) {
+        ffb_unhold(s);
+    }
+    if (!s->n_held) {
+        ffb_render(s);
+    }
+    for (y = find_first_bit(s->rendered, s->height); y < s->height;
+         y = find_next_bit(s->rendered, s->height, end)) {
+        end = find_next_zero_bit(s->rendered, s->height, y);
+        qemu_console_update(s->con, 0, y, s->width, end - y);
+    }
+    bitmap_zero(s->rendered, FFB_LINES);
     return true;
 }
 
 static void ffb_invalidate_display(void *opaque)
 {
-    ffb_all_dirty(opaque);
+    FFBState *s = opaque;
+
+    ffb_all_dirty(s);
+    /* the surface has the picture, if it waits for colors */
+    bitmap_fill(s->rendered, FFB_LINES);
 }
 
 static const GraphicHwOps ffb_gfx_ops = {
@@ -1260,6 +1343,8 @@ static void ffb_reset(DeviceState *dev)
     /* two buffers with a Z buffer, for 1280x1024 */
     s->fbc[FBC_FBCFG0 / 4] = 0x20;
     memcpy(&s->fbc[(FBC_KREGS + FBC_FBCFG0) / 4], &s->fbc[FBC_FBCFG0 / 4], 4);
+    ffb_unhold(s);
+    s->new_wid = s->new_color = false;
     ffb_all_dirty(s);
 }
 
