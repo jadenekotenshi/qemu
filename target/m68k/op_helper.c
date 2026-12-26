@@ -481,11 +481,12 @@ static void m68k_interrupt_all(CPUM68KState *env, int is_hw)
             cpu_interrupt(cs, CPU_INTERRUPT_HALT);
             return;
         }
-        if (m68k_feature(env, M68K_FEATURE_M68030)) {
+        if (m68k_feature(env, M68K_FEATURE_M68020) ||
+            m68k_feature(env, M68K_FEATURE_M68030)) {
             /*
-             * 68030 long bus cycle fault frame (format $B). The instruction
-             * is restarted on RTE, so only the special status word, the
-             * fault address and the stage B address matter.
+             * 68020/68030 long bus cycle fault frame (format $B). The
+             * instruction is restarted on RTE, so only the special status
+             * word, the fault address and the stage B address matter.
              */
             env->mmu.fault = true;
             sp -= 0x5c - 8;
@@ -750,7 +751,8 @@ void m68k_cpu_transaction_failed(CPUState *cs, hwaddr physaddr, vaddr addr,
 
     cpu_restore_state(cs, retaddr);
 
-    if (m68k_feature(env, M68K_FEATURE_M68030)) {
+    if (m68k_feature(env, M68K_FEATURE_M68020) ||
+        m68k_feature(env, M68K_FEATURE_M68030)) {
         m68k_mmu030_fault_ssw(env, addr, size, access_type, mmu_idx);
         cs->exception_index = EXCP_ACCESS;
         cpu_loop_exit(cs);
