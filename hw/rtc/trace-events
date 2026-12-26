@@ -47,3 +47,7 @@ rs5c372_send(uint32_t addr, uint8_t value) "[0x%" PRIx32 "] <- 0x%02" PRIx8
 # mm58167.c
 mm58167_read(int reg, uint8_t val) "reg 0x%02x -> 0x%02x"
 mm58167_write(int reg, uint64_t val) "reg 0x%02x <- 0x%02"PRIx64
+
+# msm6242.c
+msm6242_read(int reg, uint8_t val) "reg 0x%x -> 0x%x"
+msm6242_write(int reg, uint8_t val) "reg 0x%x <- 0x%x"
