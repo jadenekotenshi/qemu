@@ -36,9 +36,16 @@
  *
  * The raw commands move each sector with the four ECC bytes after it, which
  * an image has no place for.  The formatter writes patterns there, too, and
- * wants to read them back, so the bytes that a raw write gave are kept in
- * memory until the sector is written in the normal way.  The ECC of other
- * sectors reads as zero.
+ * wants to read them back.  So for each sector the model keeps in memory how
+ * the ECC that a raw write gave differs from the right one for the data,
+ * until the sector is written in the normal way.
+ *
+ * A normal read corrects a burst of up to 5 wrong bits, and gives a CRC/ECC
+ * error for more.  NCR's in-service diagnostics test that: they write a
+ * sector, read it raw, write it back raw with 5 bits changed and expect a
+ * normal read to give the first data.  The polynomial is that of the Western
+ * Digital chips of the time; the start value is a guess, which a guest can't
+ * tell from the real one unless it computes the ECC itself.
  */
 
 #include "qemu/osdep.h"
@@ -130,6 +137,8 @@ enum {
 };
 
 #define ECC_SIZE        4
+#define ECC_POLY        0x140a0445      /* and x^32 */
+#define ECC_BURST       5               /* bits that can be corrected */
 #define RAW_SECTOR      (TOWER_WD_SECTOR + ECC_SIZE)
 #define FORMAT_FILL     0xe5
 
@@ -380,6 +389,49 @@ static int drive_find(TowerWDDrive *d, uint32_t block, uint32_t *lba,
     return CC_OK;
 }
 
+static uint32_t sector_ecc(const uint8_t *data)
+{
+    uint32_t ecc = UINT32_MAX;
+    int i, bit;
+
+    for (i = 0; i < TOWER_WD_SECTOR; i++) {
+        ecc ^= (uint32_t)data[i] << 24;
+        for (bit = 0; bit < 8; bit++) {
+            ecc = (ecc << 1) ^ (ecc & 0x80000000 ? ECC_POLY : 0);
+        }
+    }
+    return ecc;
+}
+
+/*
+ * Correct a sector.  The syndrome is the difference between the ECC on the
+ * disk and the one of the data: the wrong bits, as a polynomial, modulo
+ * ECC_POLY.  Divide it by x until only a short burst is left; the number of
+ * steps is the place of the burst, counted from the end of the ECC bytes.
+ */
+static bool sector_correct(uint8_t *data, uint32_t syndrome)
+{
+    const int bits = (TOWER_WD_SECTOR + ECC_SIZE) * 8;
+    int pos, i;
+
+    for (pos = 0; pos < bits; pos++) {
+        if (syndrome < 1 << ECC_BURST) {
+            for (i = 0; i < ECC_BURST; i++) {
+                int bit = pos + i - ECC_SIZE * 8;
+
+                if ((syndrome >> i & 1) && bit >= 0 &&
+                    bit < TOWER_WD_SECTOR * 8) {
+                    data[TOWER_WD_SECTOR - 1 - bit / 8] ^= 1 << bit % 8;
+                }
+            }
+            return true;
+        }
+        syndrome = syndrome & 1 ? (syndrome ^ ECC_POLY) >> 1 | 0x80000000
+                                : syndrome >> 1;
+    }
+    return false;
+}
+
 static int drive_read(TowerWDDrive *d, uint32_t lba, uint32_t n, void *buf)
 {
     uint32_t there = lba < d->blocks ? MIN(n, d->blocks - lba) : 0;
@@ -444,7 +496,17 @@ static int cmd_transfer(TowerWDState *s, TowerWDDrive *d, uint8_t cmd,
         n = MIN(MIN(n, count), CHUNK_BLOCKS);
         len = n * TOWER_WD_SECTOR;
         if (read) {
+            uint32_t i;
+
             code = drive_read(d, lba, n, buf);
+            for (i = 0; !code && d->ecc && i < n; i++) {
+                if (d->ecc[lba + i] &&
+                    !sector_correct(buf + i * TOWER_WD_SECTOR,
+                                    d->ecc[lba + i])) {
+                    d->last_block = block + i;
+                    code = CC_CRC;
+                }
+            }
         } else if (cmd == CMD_FORMAT) {
             memset(buf, FORMAT_FILL, len);
         } else if (!s->dma(s->dma_opaque, addr, buf, len, false)) {
@@ -481,9 +543,8 @@ static int cmd_raw(TowerWDState *s, TowerWDDrive *d, bool read,
         }
         if (read) {
             code = drive_read(d, lba, 1, buf);
-            if (d->ecc) {
-                memcpy(buf + TOWER_WD_SECTOR, &d->ecc[lba], ECC_SIZE);
-            }
+            stl_be_p(buf + TOWER_WD_SECTOR,
+                     sector_ecc(buf) ^ (d->ecc ? d->ecc[lba] : 0));
             if (!code && !s->dma(s->dma_opaque, addr, buf, sizeof(buf),
                                  true)) {
                 code = CC_MULTIBUS;
@@ -496,7 +557,8 @@ static int cmd_raw(TowerWDState *s, TowerWDDrive *d, bool read,
                 if (!d->ecc) {
                     d->ecc = g_new0(uint32_t, drive_blocks(d));
                 }
-                memcpy(&d->ecc[lba], buf + TOWER_WD_SECTOR, ECC_SIZE);
+                d->ecc[lba] = sector_ecc(buf) ^
+                              ldl_be_p(buf + TOWER_WD_SECTOR);
             }
         }
         if (code) {

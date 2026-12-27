@@ -10,15 +10,25 @@ Linux-aarch64) q=bin/linux-aarch64/qemu-system-m68k ;;
 *) echo "No QEMU binary for $(uname -sm)" >&2; exit 1 ;;
 esac
 # The console is this terminal; Ctrl-A C switches to the QEMU monitor.
-# "change floppy0 FILE.img raw" there puts a floppy into the drive.
-# Log in as root, no password. UNIX starts in single-user mode: log in as
-# startup for multi-user mode, as shutdown or sa for NCR's menus.
-# Stop UNIX with /etc/shutdown before you quit QEMU.
-# The second serial port is /dev/ttya: add -serial telnet:127.0.0.1:3401,server=on,wait=off
+# Log in as root, no password. Stop UNIX first: log in as shutdown, item 3.
+# BATTERY=1 keeps the RAM in ram.img, as the Tower's battery does. In the
+# monitor, system_powerdown and quit; the next BATTERY=1 ./run.sh goes on
+# from there. A start without BATTERY deletes ram.img: an old one must never
+# meet a newer disk.
+# WINDOW=1 opens a window with the console; the monitor is then this terminal.
+console="-display none -serial mon:stdio"
+[ -n "$WINDOW" ] && console="-display sdl -serial vc:80Cx25C -monitor stdio"
+machine=tower1632
+if [ -n "$BATTERY" ]; then
+    machine=tower1632,memory-backend=ram
+    set -- -object memory-backend-file,id=ram,size=4M,mem-path=ram.img,share=on "$@"
+else
+    rm -f ram.img
+fi
 exec "$q" \
-	-name "NCR UNIX 3.01 68010 TOWER 1632" \
-	-M tower1632 -m 4 \
-	-drive file=ncrunix301.img,format=raw,if=ide \
+	-name "NCR UNIX 3.01 Tower 1632" \
+	-M "$machine" -m 4 \
+	-drive file=ncrunix301.qcow2,format=qcow2,if=ide \
 	-drive if=floppy \
-	-display none -serial mon:stdio \
+	$console \
 	"$@"

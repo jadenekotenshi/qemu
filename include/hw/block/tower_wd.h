@@ -47,7 +47,7 @@ typedef struct TowerWDDrive {
 
     uint32_t last_block;
     uint8_t error_bits;
-    uint32_t *ecc;          /* what raw writes put after the sectors */
+    uint32_t *ecc;          /* how the ECC of raw writes differs */
 } TowerWDDrive;
 
 struct TowerWDState {

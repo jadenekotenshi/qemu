@@ -633,6 +633,8 @@ static void vt100_putchar(QemuVT100 *vt, uint8_t ch)
             vt->x = 0;
             break;
         case '\n':  /* newline */
+        case '\v':  /* vertical tab and form feed do the same on a VT100 */
+        case '\f':
             vt100_put_lf(vt);
             break;
         case '\b':  /* backspace */
@@ -650,6 +652,13 @@ static void vt100_putchar(QemuVT100 *vt, uint8_t ch)
             break;
         case '\a':  /* alert aka. bell */
             /* TODO: has to be implemented */
+            break;
+        case 0:
+        case 127:
+            /*
+             * Fill characters: a VT100 ignores them.  Old systems send many
+             * NULs after a slow command, such as clear screen, as a pause.
+             */
             break;
         case 14:
             /* SO (shift out), character set 1 (ignored) */

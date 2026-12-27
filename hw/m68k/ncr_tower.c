@@ -21,8 +21,8 @@
  *   c00000-c07fff  the PROM
  *   e00000         the context, in bits 8-12
  *   e00040         where a bus time-out happened (memory status)
- *   e00080         bit 2: there is a cache; bit 9: the MANUAL switch;
- *                  the low byte writes the lamp
+ *   e00080         read: bit 1, the AUTO/MANUAL switch is on AUTO; bit 2,
+ *                  there is a cache.  Write: bit 7, the fault light
  *   e000c0         the cache control
  *   e00100         NEC 7201
  *   e00140         Am9513
@@ -43,6 +43,15 @@
  * entry points are in a table at the end of the PROM.  Here each points to
  * an instruction that the 68010 does not have, followed by an RTS:
  * tower_prom_call() does the work.
+ *
+ * A battery keeps the RAM while the power is off, also when the operator
+ * turns the machine off.  At the power down interrupt the kernel saves its
+ * registers, writes "WARM" at address 0x400 and stops.  When the power is
+ * back, the PROM sees that word and calls the kernel's restart address, and
+ * all programs go on.  The monitor's system_powerdown takes the power away
+ * and system_reset brings it back.  With the RAM in a shared
+ * memory-backend-file, it also lasts from one run of the emulator to the
+ * next.
  */
 
 #include "qemu/osdep.h"
@@ -105,21 +114,25 @@ OBJECT_DECLARE_SIMPLE_TYPE(TowerState, TOWER_MACHINE)
 #define IO_BASE             0xe00000
 #define IO_SIZE             0x200
 
-/* the interrupts: level 2 and level 4 */
+/* the interrupts: level 1, 2, 4 and 6 */
 enum {
+    IRQ_ECC,
     IRQ_CONSOLE,
     IRQ_DISK,
     IRQ_COUNTER1,
     IRQ_COUNTER2,
     IRQ_COUNTER3,
+    IRQ_POWER,
     IRQ_COUNT,
 };
 
 #define VECTOR_SPURIOUS     24
+#define VECTOR_ECC          0xcf
 #define VECTOR_CONSOLE      0xd7
 #define VECTOR_COUNTER3     0xe4
 #define VECTOR_COUNTER2     0xe5
 #define VECTOR_COUNTER1     0xe6
+#define VECTOR_POWER        0xf6
 
 struct TowerState {
     MachineState parent_obj;
@@ -133,7 +146,10 @@ struct TowerState {
     uint16_t page[TOWER_GROUPS * 16];
     uint8_t context;
     uint16_t cache_control;
+    bool fault_light;
+    bool ecc_test;          /* writes to the RAM get wrong check bits */
     bool irq[IRQ_COUNT];
+    Notifier powerdown;
 
     /* the PROM's part */
     bool manual;            /* the AUTO/MANUAL switch */
@@ -307,11 +323,15 @@ static void tower_update_irq(TowerState *s)
 {
     int level = 0;
 
-    if (s->irq[IRQ_COUNTER1] || s->irq[IRQ_COUNTER2] ||
-        s->irq[IRQ_COUNTER3]) {
+    if (s->irq[IRQ_POWER]) {
+        level = 6;
+    } else if (s->irq[IRQ_COUNTER1] || s->irq[IRQ_COUNTER2] ||
+               s->irq[IRQ_COUNTER3]) {
         level = 4;
     } else if (s->irq[IRQ_CONSOLE] || s->irq[IRQ_DISK]) {
         level = 2;
+    } else if (s->irq[IRQ_ECC]) {
+        level = 1;
     }
     m68k_set_irq_level(s->cpu, level, VECTOR_SPURIOUS);
 }
@@ -337,6 +357,9 @@ static int tower_iack(void *opaque, int level)
 {
     TowerState *s = opaque;
 
+    if (level == 6) {
+        return VECTOR_POWER;
+    }
     if (level == 4) {
         return s->irq[IRQ_COUNTER3] ? VECTOR_COUNTER3 :
                s->irq[IRQ_COUNTER2] ? VECTOR_COUNTER2 :
@@ -348,7 +371,16 @@ static int tower_iack(void *opaque, int level)
     if (level == 2 && s->irq[IRQ_DISK]) {
         return tower_wd_iack(s->disk);
     }
+    if (level == 1 && s->irq[IRQ_ECC]) {
+        return VECTOR_ECC;
+    }
     return VECTOR_SPURIOUS;
+}
+
+/* The power goes away.  The interrupt stays until it is back: the reset. */
+static void tower_powerdown(Notifier *n, void *opaque)
+{
+    tower_set_irq(container_of(n, TowerState, powerdown), IRQ_POWER, 1);
 }
 
 /* -------- the registers of the board -------- */
@@ -361,9 +393,13 @@ static uint64_t tower_board_read(void *opaque, hwaddr addr, unsigned size)
     case 0x00:
         return s->context;
     case 0x81:
-        return s->manual ? 0x02 : 0;
+        return s->manual ? 0 : 0x02;
     case 0xc0:
         return s->cache_control;
+    case 0x180:
+        /* where the error was: always at 0 */
+        tower_set_irq(s, IRQ_ECC, 0);
+        return 0;
     default:
         return 0;
     }
@@ -383,8 +419,27 @@ static void tower_board_write(void *opaque, hwaddr addr, uint64_t val,
             tlb_flush(CPU(s->cpu));
         }
         break;
+    case 0x81:
+        if (s->fault_light != !!(val & 0x80)) {
+            s->fault_light = val & 0x80;
+            trace_tower_fault_light(s->fault_light);
+        }
+        break;
     case 0xc0:
         s->cache_control = val;
+        break;
+    case 0x183:
+        /*
+         * After the power was off, the kernel writes a word with wrong
+         * check bits, turns the test off and reads the word.  It does its
+         * recovery in the interrupt of that error, once it is back at
+         * level 0.  The RAM here has no check bits: the error comes when the
+         * test ends.
+         */
+        if (s->ecc_test && !(val & 2)) {
+            tower_set_irq(s, IRQ_ECC, 1);
+        }
+        s->ecc_test = val & 2;
         break;
     default:
         break;
@@ -449,6 +504,8 @@ enum {
 #define ISL_ADDRESS         0x3e000
 
 #define FIRST_FRAME         7       /* the kernel's memory begins here */
+#define LOW_RESTART         0x1404  /* 0x404: where to call it again */
+#define KERNEL_WARM         0x5741524d  /* "WARM", at 0x400 */
 #define KERNEL_REBOOT       0x4ac   /* where it says what to start next */
 
 /* the boot block */
@@ -567,6 +624,33 @@ static void tower_setup_timers(TowerState *s)
     }
 }
 
+/* The kernel is in the RAM from FIRST_FRAME on.  It runs at 0x1000. */
+static void tower_map_kernel(TowerState *s)
+{
+    uint32_t frames = MACHINE(s)->ram_size >> TOWER_PAGE_BITS;
+
+    for (int i = 0; i < TOWER_SEGMENTS * 16; i++) {
+        uint32_t frame = i < 2 ? i + 2 : i - 2 + FIRST_FRAME;
+
+        s->page[i] = frame < frames ? frame : PAGE_ABSENT;
+    }
+    tlb_flush(CPU(s->cpu));
+}
+
+/* The kernel was running when the power went away: call it again */
+static uint32_t tower_prom_warm_start(TowerState *s, CPUM68KState *env)
+{
+    uint32_t restart = address_space_ldl_be(&address_space_memory,
+                                            LOW_RESTART,
+                                            MEMTXATTRS_UNSPECIFIED, NULL);
+
+    tower_map_kernel(s);
+    cpu_m68k_set_sr(env, 0x2700);
+    env->aregs[7] = 0x1000;
+    trace_tower_kernel(restart);
+    return restart;
+}
+
 /* Find a disk to start from, load its ISL and call it */
 static uint32_t tower_prom_boot(TowerState *s, CPUM68KState *env)
 {
@@ -584,6 +668,11 @@ static uint32_t tower_prom_boot(TowerState *s, CPUM68KState *env)
 
     tower_map_identity(s);
     tower_setup_timers(s);
+
+    if (address_space_ldl_be(&address_space_memory, LOW_KERNEL,
+                             MEMTXATTRS_UNSPECIFIED, NULL) == KERNEL_WARM) {
+        return tower_prom_warm_start(s, env);
+    }
 
     if (s->reboot) {
         s->reboot = false;
@@ -660,8 +749,7 @@ static uint32_t tower_prom_boot(TowerState *s, CPUM68KState *env)
 }
 
 /*
- * The kernel is in the RAM from FIRST_FRAME on.  Give it the pages from
- * 0x1000 on, and below them a page with what the PROM knows:
+ * Start the kernel, with a page below it that has what the PROM knows:
  *
  *   400  "UNIX"
  *   40c  the memory: the first frame, the number of frames
@@ -684,12 +772,7 @@ static uint32_t tower_prom_start_kernel(TowerState *s, CPUM68KState *env)
     tower_write(LOW_KERNEL, low, sizeof(low));
     tower_write(LOW_KERNEL + 0x30, "on b", 4);
 
-    for (int i = 0; i < TOWER_SEGMENTS * 16; i++) {
-        uint32_t frame = i < 2 ? i + 2 : i - 2 + FIRST_FRAME;
-
-        s->page[i] = frame < frames ? frame : PAGE_ABSENT;
-    }
-    tlb_flush(CPU(s->cpu));
+    tower_map_kernel(s);
     cpu_m68k_set_sr(env, 0x2700);
     env->aregs[7] = 0x1000;
     trace_tower_kernel(env->aregs[1]);
@@ -906,6 +989,10 @@ static void tower_reset(MachineState *machine, ResetType type)
     cpu_reset(cs);
     s->cache_control = 0;
     s->line_length = 0;
+    s->fault_light = false;
+    s->ecc_test = false;
+    s->irq[IRQ_ECC] = false;
+    s->irq[IRQ_POWER] = false;
     tower_map_identity(s);
     tower_update_irq(s);
     queue_tb_flush(cs);
@@ -939,8 +1026,8 @@ static int tower_post_load(void *opaque, int version_id)
 
 static const VMStateDescription vmstate_tower = {
     .name = "tower1632",
-    .version_id = 1,
-    .minimum_version_id = 1,
+    .version_id = 2,
+    .minimum_version_id = 2,
     .post_load = tower_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT16_2DARRAY(seg, TowerState, TOWER_CONTEXTS,
@@ -948,6 +1035,8 @@ static const VMStateDescription vmstate_tower = {
         VMSTATE_UINT16_ARRAY(page, TowerState, TOWER_GROUPS * 16),
         VMSTATE_UINT8(context, TowerState),
         VMSTATE_UINT16(cache_control, TowerState),
+        VMSTATE_BOOL(fault_light, TowerState),
+        VMSTATE_BOOL(ecc_test, TowerState),
         VMSTATE_BOOL_ARRAY(irq, TowerState, IRQ_COUNT),
         VMSTATE_BOOL(reboot, TowerState),
         VMSTATE_UINT8_ARRAY(reboot_record, TowerState, 84),
@@ -990,6 +1079,8 @@ static void tower_init(MachineState *machine)
     qdev_connect_gpio_out_named(DEVICE(s->cpu), "reset-out", 0,
                                 qemu_allocate_irq(tower_bus_reset, s, 0));
     vmstate_register(NULL, 0, &vmstate_tower, s);
+    s->powerdown.notify = tower_powerdown;
+    qemu_register_powerdown_notifier(&s->powerdown);
 
     /* the RAM, and what the MMU does not translate */
     memory_region_init_io(&s->no_ram, OBJECT(s), &tower_no_ram_ops, s,
@@ -1076,6 +1167,11 @@ static void tower_set_manual(Object *obj, bool value, Error **errp)
     TOWER_MACHINE(obj)->manual = value;
 }
 
+static bool tower_get_fault_light(Object *obj, Error **errp)
+{
+    return TOWER_MACHINE(obj)->fault_light;
+}
+
 static char *tower_get_kernel_path(Object *obj, Error **errp)
 {
     return g_strdup(TOWER_MACHINE(obj)->kernel_path);
@@ -1124,6 +1220,10 @@ static void tower_class_init(ObjectClass *oc, const void *data)
                                    tower_set_manual);
     object_class_property_set_description(oc, "manual",
         "the AUTO/MANUAL switch at the back is on MANUAL");
+    object_class_property_add_bool(oc, "fault-light", tower_get_fault_light,
+                                   NULL);
+    object_class_property_set_description(oc, "fault-light",
+        "the fault light: an operator should look at the console");
     object_class_property_add_str(oc, "kernel-path", tower_get_kernel_path,
                                   tower_set_kernel_path);
     object_class_property_set_description(oc, "kernel-path",

@@ -126,11 +126,39 @@ static int ph_attach(void)
     return ph != NULL ? 0 : -1;
 }
 
+/*
+ * The rectangle of the graphics driver. A phditto (or Phindows) session
+ * adds a graphics region of its own to the input group, from a phrelay, and
+ * PhWindowQueryVisible() may give that one instead. A relay region also
+ * takes pointer and keyboard events; the driver's region does not.
+ */
+static int driver_rect(PhRect_t *r)
+{
+    PhRid_t rids[32];
+    PhRegion_t reg;
+    PhRect_t rect;
+    int n, i;
+
+    n = PhQueryRids(0, 0, ig, Ph_GRAFX_REGION, 0, 0, NULL, rids, 32);
+    for (i = 0; i < n; i++) {
+        if (PhRegionQuery(rids[i], &reg, &rect, NULL, 0) == -1 ||
+            (reg.flags & (Ph_PTR_REGION | Ph_KBD_REGION)))
+            continue;
+        r->ul.x = reg.origin.x + rect.ul.x;
+        r->ul.y = reg.origin.y + rect.ul.y;
+        r->lr.x = reg.origin.x + rect.lr.x;
+        r->lr.y = reg.origin.y + rect.lr.y;
+        return 0;
+    }
+    return -1;
+}
+
 static int ph_screen(void)
 {
     PhRect_t r;
 
-    if (PhWindowQueryVisible(Ph_QUERY_GRAPHICS, 0, ig, &r) == -1) {
+    if (driver_rect(&r) == -1 &&
+        PhWindowQueryVisible(Ph_QUERY_GRAPHICS, 0, ig, &r) == -1) {
         if (verbose)
             fprintf(stderr, "vmmouse: PhWindowQueryVisible: %s\n",
                     strerror(errno));

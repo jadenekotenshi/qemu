@@ -12,6 +12,7 @@
 #           sinixz: fw/aha1540b320_330.bin only; unixware10, xenix234, ix20,
 #           isc22, isc30, isc40, isc41, icldrsnx, qnx221, qnx425, ptx413 and sol7 to sol11, mpras: no fw/; vms923: no fw/,
 #           serenity: no fw/ (OVMF keeps no settings),
+#           qnx425: also disk/node2.qcow2 to node4.qcow2, overlays of qnx425.qcow2,
 #           and nvram.fd, the OVMF variables); it is only read
 #   BINDIR  STAGE/i386 of ../../release/stage.sh (vms923, sol10, sol11, serenity: STAGE/x86_64)
 # nt31 makes nt31x86-lemu, nt351 nt351x86-lemu, nt40 nt40x86-lemu, aix13 makes aix13ps2-lemu (AIX PS/2 1.3),
@@ -78,7 +79,9 @@ icldrsnx) k=icldrsnx77x86-lemu disks=icldrsnx fw= roms="bios.bin vgabios.bin" ;;
 # ibm8514 loads vgabios.bin
 qnx221) k=qnx221x86-lemu disks=qnx221 fw= roms="bios-256k.bin vgabios.bin" ;;
 # the VMware SVGA loads vgabios-vmware.bin, the PCnet efi-pcnet.rom
-qnx425) k=qnx425x86-lemu disks=qnx425 fw= roms="bios-256k.bin vgabios-vmware.bin efi-pcnet.rom" ;;
+# ovl: overlays of the first disk, copied as they are (backing file qnx425.qcow2)
+qnx425) k=qnx425x86-lemu disks=qnx425 fw= roms="bios-256k.bin vgabios-vmware.bin efi-pcnet.rom"
+    ovl="node2 node3 node4" more=cluster.sh cmds=cluster.cmd ;;
 # q35 with OVMF: the e1000 loads efi-e1000.rom, the standard VGA
 # vgabios-stdvga.bin; bz2: firmware unpacked from pc-bios/NAME.bz2
 vms923) k=vms923x86-lemu disks=vms923 fw= roms="efi-e1000.rom vgabios-stdvga.bin"
@@ -97,7 +100,7 @@ serenity) k=serenityos-x86_64-lemu disks=serenity fw= roms=efi-e1000.rom
 *) echo "$0: no guest $g" >&2; exit 1 ;;
 esac
 [ -f "$src/run.sh" ] || { echo "$0: no $src/run.sh" >&2; exit 1; }
-for f in $(for x in $disks; do echo disk/$x.qcow2; done) \
+for f in $(for x in $disks $ovl; do echo disk/$x.qcow2; done) \
          $(for x in $fw; do echo fw/$x; done) $files; do
     [ -f "$vm/$f" ] || { echo "$0: no $vm/$f" >&2; exit 1; }
 done
@@ -123,10 +126,11 @@ if [ -n "$fw" ]; then
     for x in $fw; do cp "$vm/fw/$x" "$r/fw/"; done
     chmod 644 "$r"/fw/*
 fi
+for x in $ovl; do cp "$vm/disk/$x.qcow2" "$r/"; chmod 644 "$r/$x.qcow2"; done
 for x in $files; do cp "$vm/$x" "$r/"; chmod 644 "$r/$x"; done
 cp "$src/run.sh" "$src/README.txt" "$r/"
 for x in $more; do cp "$src/$x" "$r/"; done
-sed 's/$/\r/' "$src/run.cmd" > "$r/run.cmd"
+for x in run.cmd $cmds; do sed 's/$/\r/' "$src/$x" > "$r/$x"; done
 cp "$top/COPYING" "$top/COPYING.LIB" "$r/bin/"
 find "$top/pc-bios/keymaps" -type f ! -name meson.build \
     -exec cp {} "$r/bin/share/qemu/keymaps/" \;

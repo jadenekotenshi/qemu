@@ -433,7 +433,7 @@ static void aka31_realize(DeviceState *dev, Error **errp)
 
     s->wd = WD33C93(qdev_new(TYPE_WD33C93));
     object_property_add_child(OBJECT(dev), "wd33c93a", OBJECT(s->wd));
-    if (!qdev_realize_and_unref(DEVICE(s->wd), NULL, errp)) {
+    if (!sysbus_realize_and_unref(SYS_BUS_DEVICE(s->wd), errp)) {
         return;
     }
     qdev_connect_gpio_out(DEVICE(s->wd), 0,

@@ -38,3 +38,6 @@ config RS5C372_RTC
 
 config MM58167
     bool
+
+config MSM6242
+    bool

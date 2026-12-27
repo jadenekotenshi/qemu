@@ -1269,6 +1269,11 @@ static int scsi_req_xfer(SCSICommand *cmd, SCSIDevice *dev, uint8_t *buf)
             cmd->xfer = (buf[1] & 16) == 0 ? 0 : (buf[1] & 32 ? 8 : 4);
         }
         break;
+    case FORMAT_TRACK:
+        if (dev->type == TYPE_DISK) {
+            cmd->xfer = 0;      /* the block and the interleave, no data */
+        }
+        break;
     case INQUIRY:
     case RECEIVE_DIAGNOSTIC:
     case SEND_DIAGNOSTIC:
