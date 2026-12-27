@@ -75,6 +75,7 @@
 #define MACHTYPE_SUN4U      0x80
 
 /* the SBus slot of the graphics card, and its interrupt: SBus level 5 */
+#define SBUS_CARD_SLOTS     4
 #define GFX_SLOT            2
 #define GFX_INO             (GFX_SLOT * 8 + 5)
 
@@ -120,6 +121,9 @@ struct Ultra2Machine {
 
     bool creator;
     bool idle_halt;
+    DeviceState *sysio;
+    MemoryRegion *dma_mr;
+    bool slot_used[SBUS_CARD_SLOTS];
 };
 
 struct Ultra2Board {
@@ -697,6 +701,8 @@ static void ultra2_init(MachineState *machine)
     qdev_connect_gpio_out_named(dev, "fd-tc", 0, fd_tc);
 
     dma_mr = MEMORY_REGION(&SUN4U_IOMMU(iommu)->iommu);
+    ULTRA2_MACHINE(machine)->sysio = sysio;
+    ULTRA2_MACHINE(machine)->dma_mr = dma_mr;
 
     dev = qdev_new(TYPE_SUN_FAS366);
     object_property_set_link(OBJECT(dev), "dma-mr", OBJECT(dma_mr),
@@ -759,10 +765,23 @@ static void ultra2_init(MachineState *machine)
         sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, SBUS_SLOT(GFX_SLOT));
         sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
                            qdev_get_gpio_in(sysio, GFX_INO));
+        ULTRA2_MACHINE(machine)->slot_used[GFX_SLOT] = true;
         vga_interface_created = true;
     } else if (graphics) {
         error_report("the Ultra 2 has -vga cg6 or none");
         exit(1);
+    }
+
+    /* the on-board HME took the first -nic; each further one gets a card */
+    while ((dev = qemu_create_nic_device("sun-hme-sbus", true, "hme"))) {
+        unsigned slot = 0;
+
+        while (slot < SBUS_CARD_SLOTS - 1 &&
+               ULTRA2_MACHINE(machine)->slot_used[slot]) {
+            slot++;
+        }
+        qdev_prop_set_uint32(dev, "slot", slot);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     }
 
     dev = qdev_new("sysbus-m48t59");
@@ -789,6 +808,53 @@ static void ultra2_init(MachineState *machine)
     ultra2_zs(KBD_BASE, qdev_get_gpio_in(zs_or, 0), false,
               !graphics);
     ultra2_zs(ZS_BASE, qdev_get_gpio_in(zs_or, 1), true, false);
+}
+
+/*
+ * SBus cards (-device sun-hme-sbus,slot=N): the board maps them into their
+ * slot and gives them the IOMMU for DMA and their slot's interrupts.
+ */
+static const HotplugHandler *
+ultra2_get_hotplug_handler(MachineState *machine, DeviceState *dev)
+{
+    if (object_dynamic_cast(OBJECT(dev), "sun-hme-sbus")) {
+        return HOTPLUG_HANDLER(machine);
+    }
+    return NULL;
+}
+
+static void ultra2_pre_plug(const HotplugHandler *hotplug_dev,
+                            DeviceState *dev, Error **errp)
+{
+    Ultra2Machine *m = ULTRA2_MACHINE(hotplug_dev);
+    unsigned slot = object_property_get_uint(OBJECT(dev), "slot",
+                                             &error_abort);
+
+    if (slot >= SBUS_CARD_SLOTS) {
+        error_setg(errp, "the Ultra 2 has SBus slots 0 to %d",
+                   SBUS_CARD_SLOTS - 1);
+        return;
+    }
+    if (m->slot_used[slot]) {
+        error_setg(errp, "SBus slot %u already has a card", slot);
+        return;
+    }
+    object_property_set_link(OBJECT(dev), "dma-mr", OBJECT(m->dma_mr), errp);
+}
+
+static void ultra2_plug(const HotplugHandler *hotplug_dev, DeviceState *dev,
+                        Error **errp)
+{
+    Ultra2Machine *m = ULTRA2_MACHINE(hotplug_dev);
+    unsigned slot = object_property_get_uint(OBJECT(dev), "slot",
+                                             &error_abort);
+    unsigned level = object_property_get_uint(OBJECT(dev), "irq-level",
+                                              &error_abort);
+
+    m->slot_used[slot] = true;
+    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, SBUS_SLOT(slot));
+    sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
+                       qdev_get_gpio_in(m->sysio, slot * 8 + level));
 }
 
 /*
@@ -838,6 +904,7 @@ static void ultra2_class_init(ObjectClass *oc, const void *data)
         NULL
     };
     MachineClass *mc = MACHINE_CLASS(oc);
+    HotplugHandlerClass *hc = HOTPLUG_HANDLER_CLASS(oc);
 
     mc->desc = "Sun Ultra 2 (sun4u, SBus)";
     mc->init = ultra2_init;
@@ -850,6 +917,10 @@ static void ultra2_class_init(ObjectClass *oc, const void *data)
     mc->default_ram_id = "ultra2.ram";
     mc->no_parallel = 1;
     mc->default_display = "cg6";
+    mc->get_hotplug_handler = ultra2_get_hotplug_handler;
+    hc->pre_plug = ultra2_pre_plug;
+    hc->plug = ultra2_plug;
+    machine_class_allow_dynamic_sysbus_dev(mc, "sun-hme-sbus");
     machine_add_audiodev_property(mc);
     object_class_property_add_bool(oc, "idle-halt", ultra2_get_idle_halt,
                                    ultra2_set_idle_halt);
@@ -870,6 +941,10 @@ static const TypeInfo ultra2_type = {
     .instance_size = sizeof(Ultra2Machine),
     .instance_init = ultra2_machine_instance_init,
     .class_init = ultra2_class_init,
+    .interfaces = (const InterfaceInfo[]) {
+        { TYPE_HOTPLUG_HANDLER },
+        { }
+    },
 };
 
 static void ultra2_register_types(void)

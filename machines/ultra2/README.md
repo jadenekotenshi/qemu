@@ -29,6 +29,13 @@ an installed disk.
 - `-nographic`, or `-vga none`: no screen and no keyboard, so OpenBoot and
   Solaris use ttya. To have the console on ttya with a screen:
   `-prom-env input-device=ttya -prom-env output-device=ttya`.
+- More Ethernet cards: `-device sun-hme-sbus,netdev=n1,slot=0 -netdev user,id=n1`
+  puts an SBus `hme` card into slot 0 to 3. The cg6 is in slot 2; with the
+  Creator or no screen that slot is free. Each `-nic` after the first, which is
+  the Ethernet on the board, also gets a card, in the first free slot. As on
+  a real one all ports use the machine's own MAC address unless OpenBoot's
+  `local-mac-address?` is true (`-prom-env 'local-mac-address?=true'`): set that
+  for two ports on the same network. OpenBSD always uses the card's own.
 - `-audiodev coreaudio,id=snd -machine audiodev=snd`: the CS4231.
 - `-prom-env name=value` sets an OpenBoot variable for this start.
 - NVRAM: without a file each start gets OpenBoot's defaults. To keep
@@ -51,6 +58,7 @@ an installed disk.
 | Happy Meal Ethernet (`hme`), 10/100 | slot 0xe | `hw/net/sunhme-onboard.c` |
 | Parallel port (`bpp`), FEPS revision 2.2 | slot 0xe | `hw/char/sun-bpp.c` |
 | CS4231 audio | slot 0xd | `hw/audio/cs4231.c` |
+| `hme` cards (`-device sun-hme-sbus`), shared with sun4m | slots 0 to 3 | `hw/net/sunhme-sbus.c` |
 | cg6 | an SBus slot | `hw/display/cg6.c` |
 | Creator3D (`SUNW,ffb`) | UPA port 0x1e | `hw/display/sun_ffb.c`, FCode in `ffb/` |
 
@@ -250,6 +258,9 @@ On an Apple M-series Mac:
   picture with 65,536 colors without a wrong pixel, Sun keyboard and mouse. Test
   tones at 8 to 48 kHz have the right pitch and length, also while X draws. X was
   tried with both kernels, 7.0.12 for two CPUs and 7.3.11 for one.
+- Two `hme` cards, in slots 0 and 3, next to the Ethernet on the board: Solaris 2.6
+  to 10, NetBSD, OpenBSD, FreeBSD and Debian find them, read 6 MB through each
+  without a wrong byte and get every ping back.
 - cg6 is shared with sun4m: Solaris 8's installer on `-M SS-20 -vga cg6`.
 - qtests: `tests/qtest/ultra2-test.c`, `QTEST_QEMU_BINARY=./qemu-system-sparc64
   tests/qtest/ultra2-test`.
@@ -263,7 +274,8 @@ On an Apple M-series Mac:
   drive. Booting from a floppy and 720 KB images are not tested.
 - Sound: recording is not tested.
 - Parallel port: Solaris finds it, nothing was printed.
-- Other SBus cards: there is no way to add one.
+- SBus cards other than `hme`: there is no way to add one.
+- Booting from the network through an `hme` card: its FCode only describes it.
 - Bridged networking: not tested.
 - The mouse may stay still for its first 50 or so moves after X starts:
   Solaris' `ms` module drops them.

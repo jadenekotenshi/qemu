@@ -38,6 +38,7 @@ static const struct {
     uint16_t max;
 } sun_obp_vars[] = {
     { "diag-switch?", 0x001, 0 },
+    { "local-mac-address?", 0x2c9, 0 },
     { "boot-device", 0x2ca, 256 },
     { "boot-file", 0x3cc, 128 },
     { "auto-boot?", 0x5d3, 0 },
@@ -61,8 +62,9 @@ static void sun_obp_set_var(Nvram *nvram, const char *name,
     }
     if (i == ARRAY_SIZE(sun_obp_vars)) {
         warn_report("OpenBoot: -prom-env %s is not supported; it takes "
-                    "diag-switch?, auto-boot?, boot-device, boot-file, "
-                    "input-device and output-device", name);
+                    "diag-switch?, auto-boot?, local-mac-address?, "
+                    "boot-device, boot-file, input-device and "
+                    "output-device", name);
         return;
     }
     if (!sun_obp_vars[i].max) {

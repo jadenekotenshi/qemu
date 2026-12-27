@@ -581,6 +581,41 @@ static void test_creator_retrace(void)
     qtest_quit(qts);
 }
 
+/*
+ * SBus cards: each has its FCode PROM at the start of its slot, which says
+ * where it is, and a chip of its own. The second -nic takes the first free
+ * slot. Two cards once stopped QEMU, as their PROMs had the same name.
+ */
+static void test_sbus_hme(void)
+{
+    QTestState *qts = qtest_init("-M ultra2 -nographic -serial null "
+                                 "-nic user -nic user "
+                                 "-device sun-hme-sbus,slot=3");
+    static const int slots[] = { 0, 3 };
+
+    for (int i = 0; i < ARRAY_SIZE(slots); i++) {
+        uint8_t fcode[512];
+        uint32_t len = qtest_readl(qts, SBUS(slots[i], 4));
+        uint16_t sum = 0;
+
+        g_assert_cmphex(qtest_readb(qts, SBUS(slots[i], 0)), ==, 0xf1);
+        g_assert_cmpuint(len, <=, sizeof(fcode));
+        qtest_memread(qts, SBUS(slots[i], 0), fcode, len);
+        for (int j = 8; j < len; j++) {
+            sum += fcode[j];
+        }
+        g_assert_cmphex(sum, ==, lduw_be_p(fcode + 2));
+        g_assert_nonnull(memmem(fcode, len, "SUNW,hme", 8));
+
+        /* the interrupt mask of the chip */
+        qtest_writel(qts, SBUS(slots[i], 0x10104), 0x1230 + i);
+    }
+    g_assert_cmphex(qtest_readl(qts, SBUS(0, 0x10104)), ==, 0x1230);
+    g_assert_cmphex(qtest_readl(qts, SBUS(3, 0x10104)), ==, 0x1231);
+
+    qtest_quit(qts);
+}
+
 static void test_cg6(void)
 {
     QTestState *qts = qtest_init("-M ultra2 -vga cg6");
@@ -879,6 +914,7 @@ int main(int argc, char **argv)
     qtest_add_func("/ultra2/creator-cursor", test_creator_cursor);
     qtest_add_func("/ultra2/creator-wid-first", test_creator_wid_first);
     qtest_add_func("/ultra2/cg6", test_cg6);
+    qtest_add_func("/ultra2/sbus-hme", test_sbus_hme);
     qtest_add_func("/ultra2/floppy", test_floppy);
 
     return g_test_run();

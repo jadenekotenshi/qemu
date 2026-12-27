@@ -24,11 +24,11 @@
 
 /*
  * SBus HME: the SunSwift / "SUNW,hme" FastEthernet card for the sun4m
- * machines, built on the same chip model as the PCI card. The card carries
- * a small FCode PROM so the Sun boot PROM creates a "SUNW,hme" node with the
- * five register sets and the interrupt the drivers (Solaris hme, NetBSD
- * hme, Linux sunhme) look for. Registers and descriptors are big endian and
- * DMA goes through the sun4m IOMMU.
+ * machines and the Ultra 2, built on the same chip model as the PCI card.
+ * The card carries a small FCode PROM so the Sun boot PROM creates a
+ * "SUNW,hme" node with the five register sets and the interrupt the drivers
+ * (Solaris hme, NetBSD hme, Linux sunhme) look for. Registers and descriptors
+ * are big endian and DMA goes through the machine's IOMMU.
  *
  * Add with -device sun-hme-sbus,netdev=...,slot=N[,irq-level=L]
  */
@@ -59,7 +59,9 @@ struct SunHMESBusState {
     MemoryRegion slot_mr;       /* PROM at 0, the chip at HME_SBUS_REGS_OFF */
     MemoryRegion prom;
     qemu_irq irq;
-    IOMMUState *iommu;
+    IOMMUState *iommu;          /* sun4m */
+    MemoryRegion *dma_mr;       /* others: what DMA addresses refer to */
+    AddressSpace dma_as;
     uint32_t slot;
     uint32_t irq_level;
 };
@@ -133,9 +135,11 @@ static size_t sun_hme_sbus_fcode(SunHMESBusState *s, uint8_t *fcode)
     FC_PROP("reg");
 
     /* see the DBRI: OPENSTEP wants 0x30 | PIL, everybody else the level */
-    FC_ENCODE_INT(0x30 | sbus_level_to_pil[s->irq_level & 7]);
-    FC_ENCODE_INT_PLUS(0);
-    FC_PROP("intr");
+    if (s->iommu) {
+        FC_ENCODE_INT(0x30 | sbus_level_to_pil[s->irq_level & 7]);
+        FC_ENCODE_INT_PLUS(0);
+        FC_PROP("intr");
+    }
     FC_ENCODE_INT(s->irq_level);
     FC_PROP("interrupts");
 
@@ -163,14 +167,15 @@ static void sun_hme_sbus_realize(DeviceState *dev, Error **errp)
 {
     SunHMESBusState *s = SUN_HME_SBUS(dev);
     SysBusDevice *sbd = SYS_BUS_DEVICE(dev);
+    g_autofree char *name = NULL;
     uint8_t fcode[512];
     uint16_t sum = 0;
     size_t n, i;
     uint8_t *p;
 
-    if (!s->iommu) {
-        error_setg(errp, "sun-hme-sbus: 'iommu' link property must be set "
-                   "(is this a sun4m machine?)");
+    if (!s->iommu && !s->dma_mr) {
+        error_setg(errp, "sun-hme-sbus: the 'iommu' or 'dma-mr' link must be "
+                   "set (does this machine have SBus slots?)");
         return;
     }
     if (s->irq_level < 1 || s->irq_level > 7) {
@@ -178,14 +183,19 @@ static void sun_hme_sbus_realize(DeviceState *dev, Error **errp)
         return;
     }
 
-    sunhme_core_realize(&s->hme, OBJECT(dev), dev, &s->iommu->iommu_as, true,
+    if (!s->iommu) {
+        address_space_init(&s->dma_as, s->dma_mr, "sun-hme-dma");
+    }
+    sunhme_core_realize(&s->hme, OBJECT(dev), dev,
+                        s->iommu ? &s->iommu->iommu_as : &s->dma_as, true,
                         sun_hme_sbus_set_irq, s);
 
     memory_region_init(&s->slot_mr, OBJECT(dev), "sun-hme-sbus.slot",
                        HME_SBUS_SLOT_SIZE);
-    memory_region_init_rom(&s->prom, OBJECT(dev), "sun-hme-sbus.prom",
-                           HME_SBUS_PROM_SIZE, errp);
-    if (*errp) {
+    /* RAM blocks need a name of their own, and there can be several cards */
+    name = g_strdup_printf("sun-hme-sbus.prom%u", s->slot);
+    if (!memory_region_init_rom(&s->prom, OBJECT(dev), name,
+                                HME_SBUS_PROM_SIZE, errp)) {
         return;
     }
     n = sun_hme_sbus_fcode(s, fcode);
@@ -228,6 +238,8 @@ static const Property sun_hme_sbus_properties[] = {
     DEFINE_NIC_PROPERTIES(SunHMESBusState, hme.conf),
     DEFINE_PROP_UINT32("slot", SunHMESBusState, slot, 1),
     DEFINE_PROP_UINT32("irq-level", SunHMESBusState, irq_level, 4),
+    DEFINE_PROP_LINK("dma-mr", SunHMESBusState, dma_mr, TYPE_MEMORY_REGION,
+                     MemoryRegion *),
 };
 
 static const VMStateDescription vmstate_sun_hme_sbus = {
