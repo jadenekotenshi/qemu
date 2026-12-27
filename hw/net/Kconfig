@@ -129,6 +129,15 @@ config LANCE
     bool
     select PCNET_COMMON
 
+config SUN_QE
+    bool
+    select SBUS_CARD
+
+config LANCE_SBUS
+    bool
+    select PCNET_COMMON
+    select SBUS_CARD
+
 config LASI_82596
     bool
     select I82596_COMMON
@@ -159,6 +168,11 @@ config SUNGEM
     bool
     depends on PCI
     select SUNGEM_CORE
+
+config SUNGEM_SBUS
+    bool
+    select SUNGEM_CORE
+    select SBUS_CARD
 
 config COLDFIRE
     bool

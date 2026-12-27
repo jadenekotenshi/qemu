@@ -42,6 +42,7 @@ an installed disk.
   a real one all ports use the machine's own MAC address unless OpenBoot's
   `local-mac-address?` is true (`-prom-env 'local-mac-address?=true'`): set that
   for two ports on the same network. OpenBSD always uses the card's own.
+- Other SBus cards, network and SCSI: see "SBus cards" below.
 - `-audiodev coreaudio,id=snd -machine audiodev=snd`: the CS4231.
 - `-prom-env name=value` sets an OpenBoot variable for this start.
 - NVRAM: without a file each start gets OpenBoot's defaults. To keep
@@ -57,6 +58,43 @@ an installed disk.
   puts in the next.
 - `boot cdrom` in OpenBoot is SCSI target 6, `boot disk` target 0.
 
+## SBus cards
+
+Slots 0 to 3 take these. Without `slot=` a card goes into the first free one; the
+cg6 of `-vga cg6` is in slot 2. In Solaris run `devfsadm` once after adding a card
+(2.6 and 7: `drvconfig; devlinks; disks`), or boot with `-r`.
+
+| Card | Option | Solaris driver |
+|---|---|---|
+| SunFastEthernet, one `hme` | `sun-hme-sbus,netdev=n1` | `hme` |
+| Quad FastEthernet, four `hme` | `sun-qfe-sbus,netdev0=n1,netdev1=n2,netdev2=n3,netdev3=n4` | `qfe` |
+| Gigabit Ethernet, fiber (501-4375) | `sun-gem-sbus,netdev=n1` | `ge`, from 8 on |
+| Lance Ethernet with its own buffer | `sun-le-sbus,netdev=n1` | `le`, not in 10 |
+| QuadEthernet, four 10 Mbit/s ports | `sun-qe-sbus,netdev0=n1` to `netdev3=` | `qe`, up to 8 |
+| Fast/wide SCSI, QLogic ISP1000 | `sun-isp-sbus,id=fw` | `isp` |
+| SunSwift: fast/wide SCSI and `hme` | `sun-swift-sbus,id=swift,netdev=n1` | `fas` and `hme` |
+
+A disk goes on a SCSI card's bus, which is named after its `id`:
+
+```sh
+-device sun-isp-sbus,id=fw -drive file=data.qcow2,if=none,id=d2,format=qcow2 \
+    -device scsi-hd,bus=fw.0,scsi-id=2,drive=d2
+```
+
+- 501-4375 is the GEM card, which Solaris calls `ge`. The later GigaSwift is another
+  chip (Cassini, `ce`) and is not here.
+- The QuadEthernet has four MACE chips behind a QEC, not Lances.
+- `differential=on` makes the ISP1000 the differential card.
+- The cards' PROMs are written in C from what the drivers and OpenBoot need, not
+  Sun's. They describe the card; OpenBoot cannot boot from it.
+- OpenBSD 8.0 with the ISP1000 stops late in its boot: its interrupt handler returns
+  without acknowledging the interrupt.
+- FreeBSD 12.4 panics, in code outside the `isp` driver, with the ISP1000 in a slot
+  after a `gem` or `qfe` card, or with two of them. Give the ISP1000 the lowest slot.
+- Debian's driver for the ISP1000 needs a firmware file, `qlogic/isp1000.bin`, that it
+  does not install.
+- FreeBSD 12.4 has no `qe` driver, and Linux none for the SBus version of the `gem`.
+
 ## The machine
 
 | Part | Where | Source |
@@ -67,7 +105,10 @@ an installed disk.
 | Happy Meal Ethernet (`hme`), 10/100 | slot 0xe | `hw/net/sunhme-onboard.c` |
 | Parallel port (`bpp`), FEPS revision 2.2 | slot 0xe | `hw/char/sun-bpp.c` |
 | CS4231 audio | slot 0xd | `hw/audio/cs4231.c` |
-| `hme` cards (`-device sun-hme-sbus`), shared with sun4m | slots 0 to 3 | `hw/net/sunhme-sbus.c` |
+| SBus cards, shared with sun4m: slot, PROM, interrupts | slots 0 to 3 | `hw/sbus/sbus_card.c` |
+| `hme` and `qfe` cards | | `hw/net/sunhme-sbus.c` |
+| `gem`, `le` and `qe` cards | | `hw/net/sungem-sbus.c`, `lance-sbus.c`, `sunqe.c` |
+| ISP1000 and SunSwift cards | | `hw/scsi/isp1000.c`, `hw/sbus/sun_swift.c` |
 | cg6 (`-vga cg6`, slot 2, and `-device sun-cg6`) | slots 0 to 3 | `hw/display/cg6.c` |
 | Creator3D (`SUNW,ffb`) | UPA port 0x1e | `hw/display/sun_ffb.c`, FCode in `ffb/` |
 
@@ -270,6 +311,22 @@ On an Apple M-series Mac:
 - Two `hme` cards, in slots 0 and 3, next to the Ethernet on the board: Solaris 2.6
   to 10, NetBSD, OpenBSD, FreeBSD and Debian find them, read 6 MB through each
   without a wrong byte and get every ping back.
+- The other SBus cards. Network: 6 MB without a wrong byte and every ping back.
+  SCSI: raw writes read back right, and on Solaris a file tree on the card's disk
+  has the same checksum as the original.
+
+  | | Solaris 2.6 | 7 | 8 | 9 | 10 | NetBSD | OpenBSD | FreeBSD | Debian |
+  |---|---|---|---|---|---|---|---|---|---|
+  | `qfe` | yes | yes | yes | yes | yes | yes | yes | yes | yes |
+  | `gem` | - | - | yes | yes | yes | yes | yes | yes | - |
+  | `le` | yes | yes | yes | yes | - | yes | yes | yes | yes |
+  | `qe` | yes | yes | yes | - | - | yes | yes | - | yes |
+  | ISP1000 | yes | yes | yes | yes | yes | yes | hangs | yes | no firmware |
+  | SunSwift | yes | yes | yes | yes | yes | yes | yes | yes | yes |
+
+  "-" is no driver.
+- Solaris 7 with the QuadEthernet stopped once very early in its boot, on a busy
+  host. 36 more boots with the card and 36 without did not show it. Not explained.
 - A Creator and two cg6 cards: OpenBoot finds all three and can have its console on
   a cg6; X on the three screens at once in Solaris 8 and 10.
 - Eject: OpenBoot, Solaris 2.6, 8 and 10, NetBSD, OpenBSD and Debian. A new
@@ -287,8 +344,9 @@ On an Apple M-series Mac:
   images are not tested.
 - Sound: recording is not tested.
 - Parallel port: Solaris finds it, nothing was printed.
-- SBus cards other than `hme` and cg6: there is no way to add one.
-- Booting from the network through an `hme` card: its FCode only describes it.
+- Other SBus cards than those above.
+- Booting from a disk or the network on an SBus card: the FCode only describes it.
+- The ISP1000 cannot be migrated.
 - Bridged networking: not tested.
 - The mouse may stay still for its first 50 or so moves after X starts:
   Solaris' `ms` module drops them.

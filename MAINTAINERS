@@ -1967,6 +1967,12 @@ F: hw/display/sun_ffb.c
 F: machines/ultra2/
 F: tests/qtest/ultra2-test.c
 F: hw/net/sunhme-onboard.c
+F: hw/net/lance-sbus.c
+F: hw/net/sungem-sbus.c
+F: hw/net/sunqe.c
+F: hw/sbus/
+F: hw/scsi/isp1000.c
+F: include/hw/sbus/
 F: hw/scsi/fas366.c
 F: include/hw/sparc/sun4u_iommu.h
 F: include/hw/sparc/sun4u_sysio.h

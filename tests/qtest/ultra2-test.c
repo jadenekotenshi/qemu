@@ -618,6 +618,260 @@ static void test_sbus_hme(void)
     qtest_quit(qts);
 }
 
+/* the FCode PROM of a card: a valid checksum, and the names of its nodes */
+static void check_fcode(QTestState *qts, int slot, const char *const *names)
+{
+    uint32_t len = qtest_readl(qts, SBUS(slot, 4));
+    uint16_t sum = 0;
+    uint8_t fcode[4096];
+
+    g_assert_cmphex(qtest_readb(qts, SBUS(slot, 0)), ==, 0xf1);
+    g_assert_cmpuint(len, <=, sizeof(fcode));
+    qtest_memread(qts, SBUS(slot, 0), fcode, len);
+    for (int i = 8; i < len; i++) {
+        sum += fcode[i];
+    }
+    g_assert_cmphex(sum, ==, lduw_be_p(fcode + 2));
+    for (; *names; names++) {
+        g_assert_nonnull(memmem(fcode, len, *names, strlen(*names)));
+    }
+}
+
+#define GEM_PCS(a)      SBUS(2, 0x209000 + (a))
+
+/* the cards find free slots by themselves, and each has its own registers */
+static void test_sbus_cards(void)
+{
+    static const char *const qfe[] = { "SUNW,qfe", NULL };
+    static const char *const swift[] = { "SUNW,fas", "SUNW,hme", NULL };
+    static const char *const gem[] = { "SUNW,sbus-gem", NULL };
+    static const char *const le[] = { "lebuffer", "le", NULL };
+    static const char *const qe[] = { "qec", "ranges", "channel#",
+                                       "decode-unit", "encode-unit", NULL };
+    static const char *const isp[] = { "SUNW,isp", NULL };
+    QTestState *qts = qtest_init("-M ultra2 -nographic -serial null "
+                                 "-device sun-qfe-sbus -device sun-swift-sbus "
+                                 "-device sun-gem-sbus -device sun-le-sbus");
+
+    check_fcode(qts, 0, qfe);
+    check_fcode(qts, 1, swift);
+    check_fcode(qts, 2, gem);
+    check_fcode(qts, 3, le);
+    for (int i = 0; i < 4; i++) {
+        qtest_writel(qts, SBUS(0, 0x8c00104 + i * 0x10000), 0x1230 + i);
+    }
+    for (int i = 0; i < 4; i++) {
+        g_assert_cmphex(qtest_readl(qts, SBUS(0, 0x8c00104 + i * 0x10000)),
+                        ==, 0x1230 + i);
+    }
+    /* the GEM's link comes up with an interrupt, which reading it clears */
+    g_assert_cmphex(qtest_readl(qts, GEM_PCS(0x04)) & 4, ==, 0);
+    qtest_writel(qts, GEM_PCS(0x10), 1);
+    g_assert_cmphex(qtest_readl(qts, GEM_PCS(0x04)) & 4, ==, 4);
+    g_assert_cmphex(qtest_readl(qts, GEM_PCS(0x18)), ==, 4);
+    g_assert_cmphex(qtest_readl(qts, GEM_PCS(0x18)), ==, 0);
+    /* the family of the FAS366 */
+    g_assert_cmphex(qtest_readb(qts, SBUS(1, 0x8810000) + FAS_ID * 4) >> 3,
+                    ==, 0x0a);
+    qtest_quit(qts);
+
+    qts = qtest_init("-M ultra2 -nographic -serial null "
+                     "-device sun-qe-sbus,slot=2 -device sun-isp-sbus");
+    check_fcode(qts, 0, isp);
+    check_fcode(qts, 2, qe);
+    qtest_quit(qts);
+}
+
+#define LE_BUF(a)       SBUS(0, 0x40000 + (a))
+#define LE_RDP          SBUS(0, 0x60000)
+#define LE_RAP          SBUS(0, 0x60002)
+
+/* the Lance sends a packet out of its buffer, and gets one into it */
+static void test_sbus_le(void)
+{
+    QTestState *qts = qtest_init("-M ultra2 -nographic -serial null "
+        "-netdev hubport,id=a,hubid=1 -netdev hubport,id=b,hubid=1 "
+        "-device sun-le-sbus,netdev=a -device sun-le-sbus,netdev=b");
+    uint64_t slot1 = SBUS(1, 0) - SBUS(0, 0);
+    uint8_t pkt[64], got[64];
+
+    for (int i = 0; i < sizeof(pkt); i++) {
+        pkt[i] = i < 6 ? 0xff : i;
+    }
+    for (int n = 0; n < 2; n++) {
+        uint64_t base = n * slot1;
+
+        /* init block: the mode, the address, the filter, rings of one */
+        qtest_memset(qts, base + LE_BUF(0), 0, 0x100);
+        qtest_writew(qts, base + LE_BUF(0x10), 0x40);   /* receive ring */
+        qtest_writew(qts, base + LE_BUF(0x14), 0x48);   /* transmit ring */
+        qtest_writew(qts, base + LE_BUF(0x40), 0x1000);
+        qtest_writew(qts, base + LE_BUF(0x42), 0x8000); /* the chip's */
+        qtest_writew(qts, base + LE_BUF(0x44), 0xf000 | (0x1000 - 1600));
+        qtest_writew(qts, base + LE_BUF(0x48), 0x2000);
+        qtest_writew(qts, base + LE_BUF(0x4c), 0xf000 | (0x1000 - 64));
+        qtest_memwrite(qts, base + LE_BUF(0x2000), pkt, sizeof(pkt));
+        qtest_writew(qts, base + LE_RAP, 0);
+        qtest_writew(qts, base + LE_RDP, 4);            /* stop */
+        qtest_writew(qts, base + LE_RAP, 3);
+        qtest_writew(qts, base + LE_RDP, 7);
+        qtest_writew(qts, base + LE_RAP, 1);
+        qtest_writew(qts, base + LE_RDP, 0);
+        qtest_writew(qts, base + LE_RAP, 2);
+        qtest_writew(qts, base + LE_RDP, 0);
+        qtest_writew(qts, base + LE_RAP, 0);
+        qtest_writew(qts, base + LE_RDP, 1);            /* init */
+        qtest_writew(qts, base + LE_RDP, 2);            /* start */
+    }
+    qtest_writew(qts, LE_BUF(0x4a), 0x8300);
+    qtest_writew(qts, LE_RDP, 8);                       /* transmit */
+    qtest_clock_step(qts, 10 * 1000 * 1000);
+
+    g_assert_cmphex(qtest_readw(qts, LE_BUF(0x4a)) & 0xc000, ==, 0);
+    g_assert_cmphex(qtest_readw(qts, slot1 + LE_BUF(0x42)) & 0xc000, ==, 0);
+    qtest_memread(qts, slot1 + LE_BUF(0x1000), got, sizeof(got));
+    g_assert_cmpmem(got, 60, pkt, 60);
+    qtest_quit(qts);
+}
+
+#define QE_GLOBAL(r)    SBUS(0, 0x20000 + (r) * 4)
+#define QE_REG(n, r)    SBUS(0, 0x80000 + (n) * 0x10000 + (r) * 4)
+#define QE_MACE(n, r)   SBUS(0, 0x88000 + (n) * 0x10000 + (r))
+#define QE_OWN          0x80000000U
+
+/* a packet from channel 0 to channel 3 of the QuadEthernet */
+static void test_sbus_qe(void)
+{
+    QTestState *qts = qtest_init("-M ultra2 -nographic -serial null "
+        "-netdev hubport,id=a,hubid=1 -netdev hubport,id=b,hubid=1 "
+        "-device sun-qe-sbus,netdev0=a,netdev3=b");
+    static const uint8_t mac[6] = { 0x08, 0, 0x20, 1, 2, 3 };
+    uint8_t pkt[100], got[100];
+
+    map_dvma(qts);
+    qtest_writel(qts, QE_GLOBAL(0), 1);
+    g_assert_cmphex(qtest_readl(qts, QE_GLOBAL(0)), ==, 0x40000000);
+
+    for (int i = 0; i < sizeof(pkt); i++) {
+        pkt[i] = i < 6 ? mac[i] : i;
+    }
+    qtest_memwrite(qts, DATABUF, pkt, sizeof(pkt));
+    /* the last descriptor of the ring, to see it wrap */
+    qtest_writel(qts, CMDBUF + 0x7f8, QE_OWN | 0x60000000 | sizeof(pkt));
+    qtest_writel(qts, CMDBUF + 0x7fc, DVMA_DATA);
+    qtest_writel(qts, CMDBUF, 0);
+    qtest_writel(qts, CMDBUF + 0x800, 0);
+    qtest_writel(qts, CMDBUF + 0x804, DVMA_DATA + 0x800);
+
+    qtest_writel(qts, QE_REG(0, 3), DVMA_CMD + 0x7f8);
+    qtest_writeb(qts, QE_MACE(0, 0x0d), 2);
+    qtest_writel(qts, QE_REG(3, 2), DVMA_CMD + 0x800);
+    qtest_writeb(qts, QE_MACE(3, 0x12), 0x84);
+    for (int i = 0; i < 6; i++) {
+        qtest_writeb(qts, QE_MACE(3, 0x15), mac[i]);
+    }
+    qtest_writeb(qts, QE_MACE(3, 0x0d), 1);
+
+    qtest_writel(qts, QE_REG(0, 0), 1);
+    g_assert_cmphex(qtest_readl(qts, CMDBUF + 0x7f8) & QE_OWN, ==, 0);
+    g_assert_cmphex(qtest_readl(qts, QE_REG(0, 3)), ==, DVMA_CMD);
+    g_assert_cmphex(qtest_readl(qts, QE_GLOBAL(1)), ==, 0x0008);
+
+    /* no descriptor was free: the packet waits for one */
+    g_assert_cmphex(qtest_readl(qts, QE_REG(3, 1)), ==, 0);
+    qtest_writel(qts, CMDBUF + 0x800, QE_OWN | 2048);
+    qtest_clock_step(qts, 1000 * 1000);
+    g_assert_cmphex(qtest_readl(qts, QE_GLOBAL(1)), ==, 0x4008);
+    g_assert_cmphex(qtest_readl(qts, CMDBUF + 0x800), ==, sizeof(pkt) + 4);
+    qtest_memread(qts, DATABUF + 0x800, got, sizeof(got));
+    g_assert_cmpmem(got, sizeof(got), pkt, sizeof(pkt));
+
+    /* reading a channel's status clears it */
+    g_assert_cmphex(qtest_readl(qts, QE_REG(0, 1)), ==, 0x00200000);
+    g_assert_cmphex(qtest_readl(qts, QE_REG(3, 1)), ==, 0x00000020);
+    g_assert_cmphex(qtest_readl(qts, QE_GLOBAL(1)), ==, 0);
+    qtest_quit(qts);
+}
+
+#define ISP(r)          SBUS(0, 0x10000 + (r))
+#define ISP_ISR         ISP(0x00a)
+#define ISP_SEMA        ISP(0x00c)
+#define ISP_MBOX(n)     ISP(0x080 + (n) * 2)
+#define ISP_HCCR        ISP(0x440)
+
+static void isp_mbox(QTestState *qts, const uint16_t *in, unsigned n)
+{
+    for (int i = 0; i < n; i++) {
+        qtest_writew(qts, ISP_MBOX(i), in[i]);
+    }
+    qtest_writew(qts, ISP_HCCR, 0x5000);
+    g_assert_cmphex(qtest_readw(qts, ISP_ISR) & 4, ==, 4);
+    g_assert_cmphex(qtest_readw(qts, ISP_SEMA) & 1, ==, 1);
+    g_assert_cmphex(qtest_readw(qts, ISP_MBOX(0)), ==, 0x4000);
+    qtest_writew(qts, ISP_HCCR, 0x7000);
+    qtest_writew(qts, ISP_SEMA, 0);
+    g_assert_cmphex(qtest_readw(qts, ISP_ISR) & 4, ==, 0);
+}
+
+/* two commands of the fast/wide SCSI card through its rings */
+static void test_sbus_isp(void)
+{
+    QTestState *qts = qtest_init("-M ultra2 -nographic -serial null "
+        "-device sun-isp-sbus,id=fw "
+        "-blockdev null-co,node-name=d0,size=1048576,read-zeroes=on "
+        "-device scsi-hd,bus=fw.0,scsi-id=10,drive=d0,vendor=LEMU");
+    const uint16_t req[] = { 0x10, 8, DVMA_CMD >> 16, DVMA_CMD & 0xffff, 0 };
+    const uint16_t rsp[] = { 0x11, 8, DVMA_CMD >> 16,
+                             (DVMA_CMD & 0xffff) + 0x400, 0, 0 };
+    char vendor[5] = { 0 };
+    int i;
+
+    map_dvma(qts);
+    qtest_writew(qts, ISP(0x008), 6);
+    isp_mbox(qts, req, ARRAY_SIZE(req));
+    isp_mbox(qts, rsp, ARRAY_SIZE(rsp));
+
+    qtest_memset(qts, CMDBUF, 0, 0x800);
+    for (i = 0; i < 2; i++) {
+        uint64_t e = CMDBUF + i * 64;
+
+        qtest_writew(qts, e, 0x0101);
+        qtest_writeb(qts, e + 3, 0x5a);                 /* the driver's */
+        qtest_writel(qts, e + 4, 0x1234 + i);
+        qtest_writeb(qts, e + 8, i ? 11 : 10);          /* nobody is at 11 */
+        qtest_writew(qts, e + 10, 6);
+        qtest_writew(qts, e + 12, 0x20);
+        qtest_writew(qts, e + 16, 10);
+        qtest_writew(qts, e + 18, 1);
+        qtest_writeb(qts, e + 20, 0x12);
+        qtest_writeb(qts, e + 24, 36);
+        qtest_writel(qts, e + 32, DVMA_DATA);
+        qtest_writel(qts, e + 36, 36);
+    }
+    qtest_writew(qts, ISP_MBOX(4), 2);
+    for (i = 0; i < 1000 && qtest_readw(qts, ISP_MBOX(5)) != 2; i++) {
+        qtest_clock_step(qts, 1000 * 1000);
+    }
+    g_assert_cmpint(i, <, 1000);
+    g_assert_cmphex(qtest_readw(qts, ISP_ISR) & 4, ==, 4);
+
+    for (i = 0; i < 2; i++) {
+        uint64_t e = CMDBUF + 0x400 + i * 64;
+        bool found = qtest_readl(qts, e + 4) == 0x1234;
+
+        g_assert_cmphex(qtest_readb(qts, e + 1), ==, 3);
+        g_assert_cmphex(qtest_readb(qts, e + 3), ==, 0x5a);
+        g_assert_cmphex(qtest_readw(qts, e + 10), ==, found ? 0 : 1);
+    }
+    qtest_memread(qts, DATABUF + 8, vendor, 4);
+    g_assert_cmpstr(vendor, ==, "LEMU");
+
+    /* the interrupt goes when the driver has seen both */
+    qtest_writew(qts, ISP_HCCR, 0x7000);
+    g_assert_cmphex(qtest_readw(qts, ISP_ISR) & 4, ==, 0);
+    qtest_quit(qts);
+}
+
 /* A Creator and two cg6 cards: each has its own video RAM */
 static void test_cg6_cards(void)
 {
@@ -962,6 +1216,10 @@ int main(int argc, char **argv)
     qtest_add_func("/ultra2/cg6", test_cg6);
     qtest_add_func("/ultra2/cg6-cards", test_cg6_cards);
     qtest_add_func("/ultra2/sbus-hme", test_sbus_hme);
+    qtest_add_func("/ultra2/sbus-cards", test_sbus_cards);
+    qtest_add_func("/ultra2/sbus-le", test_sbus_le);
+    qtest_add_func("/ultra2/sbus-qe", test_sbus_qe);
+    qtest_add_func("/ultra2/sbus-isp", test_sbus_isp);
     qtest_add_func("/ultra2/floppy", test_floppy);
 
     return g_test_run();

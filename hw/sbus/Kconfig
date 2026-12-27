@@ -1,7 +1,17 @@
 config SBUS_CARD
     bool
 
+config SUN_SWIFT
+    bool
+    select SUNHME_SBUS
+    select SUN_FAS366
+
 # the cards for the machines with SBus slots
 config SBUS_CARDS
     bool
+    select LANCE_SBUS
+    select SUNGEM_SBUS
     select SUNHME_SBUS
+    select SUN_ISP
+    select SUN_QE
+    select SUN_SWIFT
