@@ -114,6 +114,7 @@ qtests_i386 = \
   (config_all_devices.has_key('CONFIG_TPM_CRB') ? ['tpm-crb-swtpm-test'] : []) +            \
   (config_all_devices.has_key('CONFIG_TPM_TIS_ISA') ? ['tpm-tis-test'] : []) +              \
   (config_all_devices.has_key('CONFIG_TPM_TIS_ISA') ? ['tpm-tis-swtpm-test'] : []) +        \
+  (config_all_devices.has_key('CONFIG_PCNET_PCI') ? ['pcnet-rx-ring-test'] : []) +          \
   (config_all_devices.has_key('CONFIG_RTL8139_PCI') ? ['rtl8139-test'] : []) +              \
   (config_all_devices.has_key('CONFIG_VIA_RHINE') ? ['via-rhine-test'] : []) +             \
   (config_all_devices.has_key('CONFIG_TC90X') ? ['3c90x-test'] : []) +                     \
