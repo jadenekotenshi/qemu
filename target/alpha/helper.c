@@ -1659,10 +1659,11 @@ static const AlphaIPRegInfo ev4_abox_ip_reginfo[] = {
       .fieldoffset = offsetof(CPUAlphaState, ipr.dtb_altmode),
       .writefn = ev4_altmode_write, .raw_writefn = raw_write },
     { .name = "CC", .ipr = EV4_IPR_CC,
-      .type = ALPHA_IP_NO_RAW | ALPHA_IP_IO, .access = IPR_RW,
+      .type = ALPHA_IP_NO_RAW | ALPHA_IP_IO | ALPHA_IP_NO_BQL,
+      .access = IPR_RW,
       .readfn = cc_read, .writefn = cc_write },
     { .name = "CC_CTL", .ipr = EV4_IPR_CC_CTL,
-      .type = ALPHA_IP_IO, .access = IPR_RW,
+      .type = ALPHA_IP_IO | ALPHA_IP_NO_BQL, .access = IPR_RW,
       .resetvalue = 0,
       .fieldoffset = offsetof(CPUAlphaState, ipr.cc_ctl),
       .writefn = cc_ctl_write, .raw_writefn = raw_write },
@@ -2345,10 +2346,11 @@ static const AlphaIPRegInfo ev5_mbox_ip_reginfo[] = {
       .fieldoffset = offsetof(CPUAlphaState, ipr.altmode),
       .writefn = ev5_altmode_write, .raw_writefn = raw_write },
     { .name = "CC", .ipr = EV5_IPR_CC,
-      .type = ALPHA_IP_NO_RAW | ALPHA_IP_IO, .access = IPR_RW,
+      .type = ALPHA_IP_NO_RAW | ALPHA_IP_IO | ALPHA_IP_NO_BQL,
+      .access = IPR_RW,
       .readfn = cc_read, .writefn = cc_write },
     { .name = "CC_CTL", .ipr = EV5_IPR_CC_CTL,
-      .type = ALPHA_IP_IO, .access = IPR_RW,
+      .type = ALPHA_IP_IO | ALPHA_IP_NO_BQL, .access = IPR_RW,
       .resetvalue = 0,
       .fieldoffset = offsetof(CPUAlphaState, ipr.cc_ctl),
       .writefn = cc_ctl_write, .raw_writefn = raw_write },
@@ -2473,11 +2475,11 @@ static void ev6_va_ctl_write(CPUAlphaState *env, const AlphaIPRegInfo *ri,
 
 static const AlphaIPRegInfo ev6_ebox_ip_reginfo[] = {
     { .name = "CC", .ipr = EV6_IPR_CC,
-      .type = ALPHA_IP_NO_RAW | ALPHA_IP_IO |
+      .type = ALPHA_IP_NO_RAW | ALPHA_IP_IO | ALPHA_IP_NO_BQL |
               ALPHA_IP_PAL_NO_TB_END, .access = IPR_RW,
       .readfn = cc_read, .writefn = cc_write },
     { .name = "CC_CTL", .ipr = EV6_IPR_CC_CTL,
-      .type = ALPHA_IP_IO |
+      .type = ALPHA_IP_IO | ALPHA_IP_NO_BQL |
               ALPHA_IP_PAL_NO_TB_END, .access = IPR_RW,
       .resetvalue = 0,
       .fieldoffset = offsetof(CPUAlphaState, ipr.cc_ctl),
@@ -2603,18 +2605,20 @@ static uint64_t ev6_isum_read(CPUAlphaState *env, const AlphaIPRegInfo *ri)
 static void ev6_hw_int_clr_write(CPUAlphaState *env, const AlphaIPRegInfo *ri,
                                  uint64_t value)
 {
-    uint32_t cur_irq = env->irq_line_state;
+    uint32_t clear = 0;
 
     if (FIELD_EX64(value, EV6_HW_INT_CLR, CR)) {
-        cur_irq = deposit64(cur_irq, ALPHA_CPU_INPUT_CRR, 1, 0);
+        clear |= BIT(ALPHA_CPU_INPUT_CRR);
     }
     if (FIELD_EX64(value, EV6_HW_INT_CLR, SL)) {
-        cur_irq = deposit64(cur_irq, ALPHA_CPU_INPUT_SLR, 1, 0);
+        clear |= BIT(ALPHA_CPU_INPUT_SLR);
     }
     if (FIELD_EX64(value, EV6_HW_INT_CLR, PC)) {
-        cur_irq = deposit64(cur_irq, ALPHA_CPU_INPUT_PC0, 3, 0);
+        clear |= MAKE_64BIT_MASK(ALPHA_CPU_INPUT_PC0, 3);
     }
-    env->irq_line_state = cur_irq;
+    if (clear) {
+        qatomic_and(&env->irq_line_state, ~clear);
+    }
 }
 
 static void ev6_ictl_write(CPUAlphaState *env, const AlphaIPRegInfo *ri,
@@ -2747,10 +2751,11 @@ static const AlphaIPRegInfo ev6_ibox_ip_reginfo[] = {
       .fieldoffset = offsetof(CPUAlphaState, ipr.sirr),
       .writefn = ev6_sirr_write, .raw_writefn = raw_write },
     { .name = "ISUM", .ipr = EV6_IPR_ISUM,
-      .type = ALPHA_IP_IO | ALPHA_IP_NO_RAW, .access = IPR_R,
+      .type = ALPHA_IP_IO | ALPHA_IP_NO_BQL | ALPHA_IP_NO_RAW,
+      .access = IPR_R,
       .readfn = ev6_isum_read },
     { .name = "HW_INT_CLR", .ipr = EV6_IPR_HW_INT_CLR,
-      .type = ALPHA_IP_IO | ALPHA_IP_NO_RAW |
+      .type = ALPHA_IP_IO | ALPHA_IP_NO_BQL | ALPHA_IP_NO_RAW |
               ALPHA_IP_PAL_NO_TB_END, .access = IPR_W,
       .writefn = ev6_hw_int_clr_write },
     { .name = "EXC_SUM", .ipr = EV6_IPR_EXC_SUM,

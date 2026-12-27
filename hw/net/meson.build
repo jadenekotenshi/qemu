@@ -2,6 +2,7 @@
 system_ss.add(when: 'CONFIG_DP8393X', if_true: files('dp8393x.c'))
 system_ss.add(when: 'CONFIG_XEN_BUS', if_true: files('xen_nic.c'))
 system_ss.add(when: 'CONFIG_NE2000_COMMON', if_true: files('ne2000.c'))
+system_ss.add(when: 'CONFIG_INTERPHASE_EAGLE', if_true: files('eagle.c'))
 
 # PCI network cards
 system_ss.add(when: 'CONFIG_NE2000_PCI', if_true: files('ne2000-pci.c'))
@@ -44,6 +45,7 @@ system_ss.add(when: 'CONFIG_SUN_QE', if_true: files('sunqe.c'))
 system_ss.add(when: 'CONFIG_LASI_82596', if_true: files('lasi_i82596.c'))
 system_ss.add(when: 'CONFIG_I82586', if_true: files('i82586.c'))
 system_ss.add(when: 'CONFIG_SEEQ8005', if_true: files('seeq8005.c'))
+system_ss.add(when: 'CONFIG_OMNINET', if_true: files('omninet.c'))
 system_ss.add(when: 'CONFIG_I82596_COMMON', if_true: files('i82596.c'))
 system_ss.add(when: 'CONFIG_SUNHME_CORE', if_true: files('sunhme.c'))
 system_ss.add(when: 'CONFIG_SUNHME', if_true: files('sunhme-pci.c'))

@@ -1452,7 +1452,7 @@ static void hpc3_realize(DeviceState *dev, Error **errp)
     uint16_t *data;
     int i;
 
-    if (!qdev_realize(DEVICE(&s->wd), NULL, errp)) {
+    if (!sysbus_realize(SYS_BUS_DEVICE(&s->wd), errp)) {
         return;
     }
     wd33c93_set_dma(&s->wd, hpc3_scsi_dma, s);

@@ -122,12 +122,14 @@ typedef bool (*ADBMouseMacMemFn)(void *opaque, uint32_t addr, void *buf,
 /*
  * What the board finds now, asked before each look at low memory (and it
  * may choose the view ADBMouseMacMemFn takes then): Mac OS, whose cursor
- * task (JCrsrTask) moves the cursor; A/UX's Toolbox, whose kernel moves it
- * and which has no cursor task; or nothing to write to.
+ * task (JCrsrTask) moves the cursor; Mac OS on a PowerPC Mac, the same but
+ * with the ROM at 0xffc00000 and ROMBase not set; A/UX's Toolbox, whose
+ * kernel moves it and which has no cursor task; or nothing to write to.
  */
 typedef enum {
     ADB_MAC_NONE,
     ADB_MAC_MACOS,
+    ADB_MAC_MACOS_PPC,
     ADB_MAC_TOOLBOX,
 } ADBMouseMacKind;
 typedef ADBMouseMacKind (*ADBMouseMacLookFn)(void *opaque);

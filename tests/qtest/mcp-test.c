@@ -121,6 +121,35 @@ static char *mcp_recv(int fd)
     return g_string_free(s, false);
 }
 
+/* Keys to a text window, such as a serial console, type characters */
+static void test_keys_text_console(void)
+{
+    static const char want[] = "aA1!_\\|~ \r\b\177\033\004\034\033[A";
+    QTestState *qts = qtest_init("-machine pc -vga none -display none"
+                                 " -chardev vc,id=c,ctrl-h=on"
+                                 " -serial chardev:c");
+    char got[sizeof(want) + 8] = "";
+    int n = 0;
+
+    qtest_qmp_send(qts, "{'execute': 'key', 'arguments': {"
+                   "'hold-ms': 1, 'delay-ms': 1, 'keys': ['a', 'shift-a', "
+                   "'1', 'shift-1', 'shift-minus', 'backslash', "
+                   "'shift-backslash', 'shift-grave_accent', 'spc', 'ret', "
+                   "'backspace', 'delete', 'esc', 'ctrl-d', "
+                   "'ctrl-backslash', 'up']}}");
+    for (int i = 0; i < 1000 && n < sizeof(got) - 1; i++) {
+        qtest_clock_step(qts, SCALE_MS);
+        while (n < sizeof(got) - 1 && (qtest_inb(qts, 0x3f8 + 5) & 1)) {
+            got[n++] = qtest_inb(qts, 0x3f8);
+        }
+    }
+    qobject_unref(qtest_qmp_receive(qts));
+    /* a text window sends CR or LF for Enter */
+    g_strdelimit(got, "\n", '\r');
+    g_assert_cmpstr(got, ==, want);
+    qtest_quit(qts);
+}
+
 static void test_keys(void)
 {
     g_autofree char *dir = g_dir_make_tmp("mcp-test-XXXXXX", NULL);
@@ -2956,6 +2985,24 @@ static QDict *run(QTestState *qts, const char *args, const char *answer,
     return rsp;
 }
 
+/* vm-window says so when the VM has no window on the host */
+static void test_vm_window(void)
+{
+    QTestState *qts = qtest_init("-machine pc -display none");
+    QDict *rsp;
+    int raise;
+
+    for (raise = 0; raise < 2; raise++) {
+        rsp = qtest_qmp(qts, "{'execute': 'vm-window', 'arguments':"
+                        " {'raise': %i}}", raise);
+        g_assert(qdict_haskey(rsp, "error"));
+        g_assert(strstr(qdict_get_str(qdict_get_qdict(rsp, "error"), "desc"),
+                        "has no window on this host"));
+        qobject_unref(rsp);
+    }
+    qtest_quit(qts);
+}
+
 /* vm-stats measures for the time asked, at least 100 ms, every vCPU */
 static void test_vm_stats(void)
 {
@@ -4290,6 +4337,14 @@ static void test_steps(void)
     g_assert(is_error);
     steps_has(text, "at least one step", true);
     g_free(text);
+    /* a "then" beside "args" would run the step without its wait */
+    text = steps_call(v.fd, 12, "[{\"tool\": \"key\", \"args\": "
+                      "{\"keys\": [\"ret\"]}, \"then\": {\"wait\": "
+                      "\"text\", \"text\": \"x\"}}]", &is_error, &image,
+                      &json);
+    g_assert(is_error);
+    steps_has(text, "put 'then' in 'args'", true);
+    g_free(text);
 
     steps_vm_stop(&v);
 }
@@ -4485,6 +4540,11 @@ static void test_screen_text_none(void)
     g_assert_cmpint(g_get_monotonic_time() - start, <, 30 * G_USEC_PER_SEC);
     text_error(qtest_qmp(qts, "{'execute': 'screen-text'}"),
                "has no text mode; use screenshot");
+    text_error(qtest_qmp(qts, "{'execute': 'type-text', 'arguments':"
+                         " {'text': 'ls\\n', 'then': {'wait': 'text',"
+                         " 'text': '$'}}}"),
+               "nothing was sent: console 0 has no text mode for then.wait"
+               " \"text\"; use then.wait \"change-then-stable\"");
     qtest_quit(qts);
 }
 
@@ -8674,6 +8734,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/bridge/older-vm", test_bridge_older_vm);
 
     qtest_add_func("/mcp/keys", test_keys);
+    qtest_add_func("/mcp/keys/text-console", test_keys_text_console);
     qtest_add_func("/mcp/screen/change", test_screen_change);
     qtest_add_func("/mcp/screen/change-before", test_screen_change_before);
     qtest_add_func("/mcp/screen/blink", test_screen_blink);
@@ -8741,6 +8802,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/record/calls", test_record_calls);
     qtest_add_func("/mcp/record/pointer", test_record_pointer);
     qtest_add_func("/mcp/vm-stats", test_vm_stats);
+    qtest_add_func("/mcp/vm-window", test_vm_window);
     qtest_add_func("/mcp/serial/expect", test_serial_expect);
     qtest_add_func("/mcp/serial/run", test_serial_run);
     qtest_add_func("/mcp/serial/run-cancel", test_serial_run_cancel);

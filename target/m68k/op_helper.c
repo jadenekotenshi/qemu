@@ -44,6 +44,53 @@ static void cf_rte(CPUM68KState *env)
     cpu_m68k_set_sr(env, fmt);
 }
 
+/*
+ * The 68010's bus and address error frame, format $8: 29 words.  A real
+ * 68010 dumps its internal state into the last 16 words (their layout is
+ * not documented, only that the first one has the version of the chip in
+ * it), and RTE goes on in the middle of the instruction, with the bus cycle
+ * that failed.  We start the instruction again.  Its address goes into the
+ * internal words, because the PC in the frame is not that address: it is
+ * the address of a word that the CPU has prefetched, which is why fault
+ * handlers look at the instruction at PC - 2, and some change the PC by 2.
+ */
+#define M68010_BERR_FRAME       0x3a
+#define M68010_FRAME_SSW        0x08
+#define M68010_FRAME_ADDR       0x0a
+#define M68010_FRAME_IIB        0x18    /* instruction input buffer */
+#define M68010_FRAME_VERSION    0x1a
+#define M68010_FRAME_RESTART    0x1c
+
+#define M68010_VERSION          0x4c45
+
+/* the special status word */
+#define M68010_SSW_RR           0x8000  /* the handler did the bus cycle */
+#define M68010_SSW_IF           0x2000  /* instruction fetch */
+#define M68010_SSW_DF           0x1000  /* data fetch */
+#define M68010_SSW_HB           0x0400  /* high byte */
+#define M68010_SSW_BY           0x0200  /* byte transfer */
+#define M68010_SSW_RW           0x0100  /* read */
+
+/* Where RTE goes with a format $8 frame; SP points after its format word */
+static uint32_t m68010_rte_restart(CPUM68KState *env, uint32_t sp, int idx,
+                                   uint32_t pc)
+{
+    uint32_t frame = sp - 8;
+
+    if (cpu_lduw_be_mmuidx_ra(env, frame + M68010_FRAME_SSW, idx, 0) &
+        M68010_SSW_RR) {
+        qemu_log_mask(LOG_UNIMP, "m68k: 68010 RTE without a rerun of the bus "
+                      "cycle, at %08x\n", pc);
+    }
+    if (cpu_lduw_be_mmuidx_ra(env, frame + M68010_FRAME_VERSION, idx, 0) !=
+        M68010_VERSION) {
+        qemu_log_mask(LOG_GUEST_ERROR, "m68k: 68010 RTE with a changed "
+                      "format $8 frame, at %08x\n", pc);
+        return pc;
+    }
+    return cpu_ldl_be_mmuidx_ra(env, frame + M68010_FRAME_RESTART, idx, 0);
+}
+
 static void m68k_rte(CPUM68KState *env)
 {
     uint32_t sp;
@@ -88,6 +135,10 @@ throwaway:
             break;
         case 7:
             sp += 52;
+            break;
+        case 8:     /* 68010 bus and address errors */
+            env->pc = m68010_rte_restart(env, sp, idx, env->pc);
+            sp += M68010_BERR_FRAME - 8;
             break;
         case 0xa:   /* 68020/68030 short bus cycle fault */
             sp += 24;
@@ -262,6 +313,11 @@ static inline void do_stack_frame(CPUM68KState *env, uint32_t *sp,
     if (m68k_feature(env, M68K_FEATURE_EXCEPTION_FORMAT_VEC)) {
         /*  all except 68000 */
         CPUState *cs = env_cpu(env);
+
+        if (format == 2 && m68k_feature(env, M68K_FEATURE_M68010)) {
+            /* the 68010 has only the formats 0 and 8 */
+            format = 0;
+        }
         switch (format) {
         case 4:
             *sp -= 4;
@@ -284,6 +340,29 @@ static inline void do_stack_frame(CPUM68KState *env, uint32_t *sp,
     cpu_stl_be_mmuidx_ra(env, *sp, retaddr, MMU_KERNEL_IDX, 0);
     *sp -= 2;
     cpu_stw_be_mmuidx_ra(env, *sp, sr, MMU_KERNEL_IDX, 0);
+}
+
+/* See M68010_BERR_FRAME; env->pc is the instruction that failed */
+static void m68010_push_berr_frame(CPUM68KState *env, uint32_t *sp,
+                                   uint16_t sr)
+{
+    uint32_t frame = *sp - M68010_BERR_FRAME;
+
+    for (int i = M68010_FRAME_SSW; i < M68010_BERR_FRAME; i += 2) {
+        cpu_stw_be_mmuidx_ra(env, frame + i, 0, MMU_KERNEL_IDX, 0);
+    }
+    cpu_stw_be_mmuidx_ra(env, frame + M68010_FRAME_SSW, env->g0.ssw,
+                         MMU_KERNEL_IDX, 0);
+    cpu_stl_be_mmuidx_ra(env, frame + M68010_FRAME_ADDR, env->g0.addr,
+                         MMU_KERNEL_IDX, 0);
+    cpu_stw_be_mmuidx_ra(env, frame + M68010_FRAME_IIB, env->g0.ir,
+                         MMU_KERNEL_IDX, 0);
+    cpu_stw_be_mmuidx_ra(env, frame + M68010_FRAME_VERSION, M68010_VERSION,
+                         MMU_KERNEL_IDX, 0);
+    cpu_stl_be_mmuidx_ra(env, frame + M68010_FRAME_RESTART, env->pc,
+                         MMU_KERNEL_IDX, 0);
+    *sp = frame + 8;
+    do_stack_frame(env, sp, 8, sr, 0, env->g0.pc);
 }
 
 static void m68k_interrupt_all(CPUM68KState *env, int is_hw)
@@ -350,16 +429,20 @@ static void m68k_interrupt_all(CPUM68KState *env, int is_hw)
          * CPU (see m68000_raise_group0).
          */
         env->g0.busy = true;
-        sp -= 4;
-        cpu_stl_be_mmuidx_ra(env, sp, env->g0.pc, MMU_KERNEL_IDX, 0);
-        sp -= 2;
-        cpu_stw_be_mmuidx_ra(env, sp, oldsr, MMU_KERNEL_IDX, 0);
-        sp -= 2;
-        cpu_stw_be_mmuidx_ra(env, sp, env->g0.ir, MMU_KERNEL_IDX, 0);
-        sp -= 4;
-        cpu_stl_be_mmuidx_ra(env, sp, env->g0.addr, MMU_KERNEL_IDX, 0);
-        sp -= 2;
-        cpu_stw_be_mmuidx_ra(env, sp, env->g0.ssw, MMU_KERNEL_IDX, 0);
+        if (m68k_feature(env, M68K_FEATURE_M68010)) {
+            m68010_push_berr_frame(env, &sp, oldsr);
+        } else {
+            sp -= 4;
+            cpu_stl_be_mmuidx_ra(env, sp, env->g0.pc, MMU_KERNEL_IDX, 0);
+            sp -= 2;
+            cpu_stw_be_mmuidx_ra(env, sp, oldsr, MMU_KERNEL_IDX, 0);
+            sp -= 2;
+            cpu_stw_be_mmuidx_ra(env, sp, env->g0.ir, MMU_KERNEL_IDX, 0);
+            sp -= 4;
+            cpu_stl_be_mmuidx_ra(env, sp, env->g0.addr, MMU_KERNEL_IDX, 0);
+            sp -= 2;
+            cpu_stw_be_mmuidx_ra(env, sp, env->g0.ssw, MMU_KERNEL_IDX, 0);
+        }
         env->aregs[7] = sp;
         env->pc = cpu_ldl_be_mmuidx_ra(env, env->vbr + vector,
                                        MMU_KERNEL_IDX, 0);
@@ -398,11 +481,12 @@ static void m68k_interrupt_all(CPUM68KState *env, int is_hw)
             cpu_interrupt(cs, CPU_INTERRUPT_HALT);
             return;
         }
-        if (m68k_feature(env, M68K_FEATURE_M68030)) {
+        if (m68k_feature(env, M68K_FEATURE_M68020) ||
+            m68k_feature(env, M68K_FEATURE_M68030)) {
             /*
-             * 68030 long bus cycle fault frame (format $B). The instruction
-             * is restarted on RTE, so only the special status word, the
-             * fault address and the stage B address matter.
+             * 68020/68030 long bus cycle fault frame (format $B). The
+             * instruction is restarted on RTE, so only the special status
+             * word, the fault address and the stage B address matter.
              */
             env->mmu.fault = true;
             sp -= 0x5c - 8;
@@ -542,7 +626,8 @@ static inline void do_interrupt_m68k_hardirq(CPUM68KState *env)
 
 /*
  * Raise a bus error (EXCP_ACCESS) or an address error (EXCP_ADDRESS) on a
- * 68000, with its 7-word group 0 frame.
+ * 68000, with its 7-word group 0 frame, or on a 68010, with its format $8
+ * frame (see M68010_BERR_FRAME).
  *
  * The PC in the frame is what the operating systems' fault handlers
  * expect when they restart an instruction: the Lisa OS (EXCEPASM) and
@@ -569,8 +654,8 @@ void m68000_halt(CPUState *cs, vaddr addr)
 }
 
 G_NORETURN void m68000_raise_group0(CPUM68KState *env, int excp, vaddr addr,
-                                    MMUAccessType access_type, int mmu_idx,
-                                    uintptr_t retaddr)
+                                    unsigned size, MMUAccessType access_type,
+                                    int mmu_idx, uintptr_t retaddr)
 {
     CPUState *cs = env_cpu(env);
     bool super = mmu_idx == MMU_KERNEL_IDX;
@@ -585,6 +670,29 @@ G_NORETURN void m68000_raise_group0(CPUM68KState *env, int excp, vaddr addr,
 
     if (retaddr) {
         cpu_restore_state(cs, retaddr);
+    }
+
+    if (m68k_feature(env, M68K_FEATURE_M68010)) {
+        /* Jumps are complete when the fetch at their target fails. */
+        if (access_type == MMU_INST_FETCH) {
+            ssw = M68010_SSW_IF | M68010_SSW_RW | (super ? 6 : 2);
+            env->g0.pc = env->pc;
+            env->g0.ir = 0;
+        } else {
+            ssw = super ? 5 : 1;
+            if (access_type == MMU_DATA_LOAD) {
+                ssw |= M68010_SSW_DF | M68010_SSW_RW;
+            }
+            if (size == 1) {
+                ssw |= M68010_SSW_BY | (addr & 1 ? 0 : M68010_SSW_HB);
+            }
+            env->g0.pc = env->pc + 2;
+            env->g0.ir = env->insn_ir;
+        }
+        env->g0.ssw = ssw;
+        env->g0.addr = addr;
+        cs->exception_index = excp;
+        cpu_loop_exit(cs);
     }
 
     if (access_type == MMU_INST_FETCH) {
@@ -617,7 +725,7 @@ G_NORETURN void m68000_raise_group0(CPUM68KState *env, int excp, vaddr addr,
 /* An odd instruction fetch on a 68000, at env->pc */
 void HELPER(addr_error_fetch)(CPUM68KState *env)
 {
-    m68000_raise_group0(env, EXCP_ADDRESS, env->pc, MMU_INST_FETCH,
+    m68000_raise_group0(env, EXCP_ADDRESS, env->pc, 2, MMU_INST_FETCH,
                         (env->sr & SR_S) ? MMU_KERNEL_IDX : MMU_USER_IDX, 0);
 }
 
@@ -625,7 +733,7 @@ G_NORETURN void m68k_cpu_do_unaligned_access(CPUState *cs, vaddr addr,
                                              MMUAccessType access_type,
                                              int mmu_idx, uintptr_t retaddr)
 {
-    m68000_raise_group0(cpu_env(cs), EXCP_ADDRESS, addr, access_type,
+    m68000_raise_group0(cpu_env(cs), EXCP_ADDRESS, addr, 2, access_type,
                         mmu_idx, retaddr);
 }
 
@@ -637,13 +745,14 @@ void m68k_cpu_transaction_failed(CPUState *cs, hwaddr physaddr, vaddr addr,
     CPUM68KState *env = cpu_env(cs);
 
     if (m68k_group0_frames(env)) {
-        m68000_raise_group0(env, EXCP_ACCESS, addr, access_type, mmu_idx,
-                            retaddr);
+        m68000_raise_group0(env, EXCP_ACCESS, addr, size, access_type,
+                            mmu_idx, retaddr);
     }
 
     cpu_restore_state(cs, retaddr);
 
-    if (m68k_feature(env, M68K_FEATURE_M68030)) {
+    if (m68k_feature(env, M68K_FEATURE_M68020) ||
+        m68k_feature(env, M68K_FEATURE_M68030)) {
         m68k_mmu030_fault_ssw(env, addr, size, access_type, mmu_idx);
         cs->exception_index = EXCP_ACCESS;
         cpu_loop_exit(cs);

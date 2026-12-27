@@ -1,6 +1,8 @@
 # Atari TT030 (ataritt)
 
-`-M ataritt` is an Atari TT030. It runs TOS 3.06 and Atari System V R4.0 (ASV).
+`-M ataritt` is an Atari TT030. It runs TOS 3.06, Atari System V R4.0 (ASV),
+NetBSD/atari 1.6.2 and 6.1.4, and FreeMiNT 1.19 (its SCC driver needs the ESCC's BRG zero count and WR9 MIE,
+which the machine turns on).
 TOS sees an EtherNEC with `-nic model=atari-ethernec` (STinG: ENEC.STX).
 Seamless mouse (`seamless=on`, the default): while GEM runs, the mouse is absolute, so the host pointer moves in and out of
 the window with no grab, and the IKBD sends relative packets until TOS's pointer (Line-A GCURX/GCURY) is there, also with
@@ -11,7 +13,11 @@ on the Crazy Dots II, so clicks land exactly (closed loop).
 `asv/run.sh` starts ASV. The device logic comes from Hatari; Hatari is not linked in.
 Kits: `release/mkrelease.sh asv VMDIR STAGE/m68k ataritt-asv1106-ultimate-lemu.tar.lz`;
 `release/mkrelease.sh tos VMDIR STAGE/m68k ataritt-tos306-ultimate-lemu.tar.lz` (TOS 3.06, Geneva, NeoDesk,
-`tos/run.sh`; Modem 1 is the serial gateway, `-chardev bbs`).
+`tos/run.sh`; Modem 1 is the serial gateway, `-chardev bbs`);
+`release/mkrelease.sh mint VMDIR STAGE/m68k ataritt-freemint119-lemu.tar.lz` (FreeMiNT 1.19, XaAES, TeraDesk,
+SpareMiNT 2 on an ext2 F:, `mint/run.sh`; VMDIR as for tos);
+`release/mkrelease.sh netbsd162|netbsd614 VMDIR STAGE/m68k ataritt-netbsd162|netbsd614-lemu.tar.lz` (VMDIR: `netbsd162.img`
+or `netbsd614.img`, and `tos306us.img`).
 
 ## Quick start
 
@@ -31,6 +37,7 @@ Kits: `release/mkrelease.sh asv VMDIR STAGE/m68k ataritt-asv1106-ultimate-lemu.t
 | `riebl-addr=` | `0x10000` | VME address of the Riebl card RAM. ASV 1.1-06 wants `0xc10000` |
 | `fastboot=` | `on` | TOS skips its memory test and its 80 s wait, as Hatari's `--fast-boot` |
 | `vme-video=` | `none` | `crazydots2`: the Crazy Dots II VME graphics card (below) |
+| `rtc-utc=` | `off` | the clock starts at the host's local time, for TOS; `on`: at UTC, for NetBSD |
 | `seamless=` | `on` | the mouse is absolute while GEM runs (no grab); `off`: always relative |
 
 ## Devices
@@ -88,3 +95,19 @@ monitor makes Geneva pick ST medium, where NVDI 5 crashes (4 bombs).
 - The boot loader goes to `-serial` 0 (Modem 1, `/dev/term/m1`). The kit disk has a login there: SAC port monitor `ttymon1`.
 - The network driver is `la` (en0). Set the guest to 10.0.2.15, gateway 10.0.2.2 for `-nic user`.
 - Shut down with `init 0`. Wait for "System secured for powering down".
+
+## NetBSD
+
+    qemu-system-m68k -M ataritt,rtc-utc=on -m 64 -bios tos306us.img \
+        -drive file=netbsd614.img,format=raw,if=scsi -nic user,model=atari-ethernec
+
+- The ATARITT kernel boots from a NetBSD-only disk at SCSI ID 0, started by TOS. `netbsd162/run.sh` and
+  `netbsd614/run.sh` start the kits.
+- 1.6.2: `-nic user,model=atari-riebl` is `le0`, at the default `riebl-addr`. It has no EtherNEC driver.
+- 6.1.4: `-nic user,model=atari-ethernec` is `ne0` (polled at 64 Hz: ping takes about 18 ms). The Riebl card is `le0`.
+- The stock 1.6.2 ATARITT kernel puts its console on Modem 1, and its ST-RAM pool is too small for TT high. The kit's
+  kernel has 3 bytes changed: st_pool_size (file offset 0x1f81e4) 0002c000 -> 00100000, and sercnprobe's moveq (0x1845c7) 3 -> 1.
+- "leprobe: cannot map memory-area" in the boot messages only means that there is no Riebl card.
+- Shut down with `shutdown -h now`. Wait for "halted".
+- `reboot` clears low memory, so TOS starts cold: `fastboot` does not apply and TOS waits 80 s for the disk.
+- X11 (XF68_FBDev) needs `monitor=mono`; it crashes in TT medium.

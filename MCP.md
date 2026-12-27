@@ -68,6 +68,7 @@ only when exactly one VM is running and you started it.
 | `serial-connect` | Open a telnet session to the guest and use it like a serial port |
 | `media` | List, insert or eject CDs and floppies; put host files on a new one, or copy the files off a floppy |
 | `vm-power` | Pause, resume, reset, power down or quit |
+| `vm-window` | Bring the VM's window to the front on the host, for the person at the computer, or say where it is |
 | `vm-snapshot` | Save, load, list or delete whole-VM snapshots (needs qcow2 disks) |
 | `debug-run` | Run until a CPU gets to an address (a breakpoint), a CPU or a device touches watched memory, or a CPU takes an exception, then show the instruction, the registers and memory |
 | `debug-trace` | Log each arrival at an address, access to watched memory (by CPUs or devices) or exception, with registers and memory, while the guest runs on |
@@ -393,9 +394,10 @@ Use these:
   Mount it as the guest's CD or DOS file system (`hsfs`, `cdrfs`,
   `cdfs`, `iso9660`, `pcfs`, `msdos`). `copy-out` reads FAT12 and FAT16,
   with the long names Windows writes. A medium lemu made is deleted when
-  its drive gets another one, so copy out first. Classic Mac OS mounts
-  a CD image only with ISO 9660 or an Apple partition map; `media` says
-  when an image is a bare HFS volume.
+  its drive gets another one, so copy out first. System 7 mounts a CD
+  image only with ISO 9660 or an Apple partition map (Mac OS 9 also
+  mounts a bare HFS volume); `media` says when an image is a bare HFS
+  volume.
 - **Guests with `rshd`:** an rsh MCP server such as
   [rsh-mcp](https://github.com/tenox7/rsh-mcp) runs commands and copies
   files over the network, which is faster.

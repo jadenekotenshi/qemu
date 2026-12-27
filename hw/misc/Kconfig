@@ -312,3 +312,7 @@ config QCOM_QDSP6SS_CLK
 
 config SEQUENT_SLIC
     bool
+
+config SEQUENT_SSM
+    bool
+    depends on SCSI

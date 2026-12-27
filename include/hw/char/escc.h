@@ -54,6 +54,7 @@ typedef struct ESCCChannelState {
     uint8_t sunkbd_count[128];
     int disabled;
     bool vector_readback;   /* WR2 shared, read back as on a real SCC */
+    bool lines_on;          /* DCD, SYNC and CTS are on */
     int clock;
     uint32_t vmstate_dummy;
     ESCCChnID chn; /* this channel, A (base+4) or B (base+0) */
@@ -76,6 +77,10 @@ typedef struct ESCCChannelState {
     int kbd_resp_len;
     /* the Tx buffer empties when it fires (tx-pace-ns) */
     QEMUTimer *tx_timer;
+    /* the baud rate generator's zero count (brg-zero-count), 0: none */
+    uint32_t brg_hz;
+    QEMUTimer *brg_timer;
+    bool honor_mie;     /* no interrupt while WR9 MIE is off (honor-mie) */
 } ESCCChannelState;
 
 struct ESCCState {
@@ -87,12 +92,22 @@ struct ESCCState {
     bool vector_readback;
     MemoryRegion mmio;
     uint32_t disabled;
+    bool modem_lines;
     uint32_t frequency;
     uint32_t break_ms;
     bool txint_follows_ie;      /* clearing WR1 Tx IE drops a pending one */
     bool master_ie;             /* no interrupts without WR9's MIE */
     bool mie;                   /* that bit, the same for both channels */
     uint64_t tx_pace_ns;        /* serial Tx buffer busy this long, 0: never */
+    bool brg_zero_count;        /* the BRG counts down and interrupts at 0 */
+    bool honor_mie;             /* WR9 MIE gates the interrupt line */
 };
+
+/*
+ * An interrupt acknowledge cycle: the vector in WR2 with the status of the
+ * interrupt that goes first, as a chip with VIS set in WR9 puts it on the
+ * bus.  It needs the property vector-readback.
+ */
+uint8_t escc_iack(ESCCState *s);
 
 #endif

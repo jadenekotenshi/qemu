@@ -114,7 +114,7 @@ typedef struct DisasContext {
     TCGv writeback[8];
     bool ss_active;
     TCGv packed_k;      /* k-factor of an FMOVE.P to memory */
-    bool g0;            /* 68000 bus and address errors, see op_helper.c */
+    bool g0;            /* 68000/68010 bus and address errors, op_helper.c */
     MemOp align;        /* MO_ALIGN_2 when odd word accesses fault */
 } DisasContext;
 
@@ -6477,7 +6477,7 @@ static void m68k_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu)
 
 #ifndef CONFIG_USER_ONLY
     if (dc->g0 && (dc->base.pc_next & 1)) {
-        /* A 68000 takes an address error on an odd instruction fetch. */
+        /* An odd instruction fetch is an address error. */
         update_cc_op(dc);
         tcg_gen_movi_i32(QREG_PC, dc->base.pc_next);
         gen_helper_addr_error_fetch(tcg_env);

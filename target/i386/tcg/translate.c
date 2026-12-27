@@ -845,13 +845,44 @@ static void gen_lea_v_seg(DisasContext *s, TCGv a0,
     gen_lea_v_seg_dest(s, s->aflag, s->A0, a0, def_seg, ovr_seg);
 }
 
-static inline void gen_string_movl_A0_ESI(DisasContext *s)
+/*
+ * Check a string instruction's operand against the segment limit, as the
+ * CPU does in protected mode.  TCG checks no other limits.  Segments with
+ * base 0 (flat guests) are not checked, so they pay nothing.
+ */
+static void gen_seg_limit_check(DisasContext *s, TCGv a0, int seg, MemOp ot)
 {
+    TCGv end, limit;
+    TCGLabel *ok;
+
+    if (!PE(s) || VM86(s) || CODE64(s)) {
+        return;
+    }
+    if ((seg == R_DS || seg == R_ES || seg == R_SS) && !ADDSEG(s)) {
+        return;
+    }
+    end = tcg_temp_new();
+    limit = tcg_temp_new();
+    ok = gen_new_label();
+    tcg_gen_ext_tl(end, a0, s->aflag);
+    tcg_gen_addi_tl(end, end, (1 << ot) - 1);
+    tcg_gen_ld32u_tl(limit, tcg_env, offsetof(CPUX86State, segs[seg].limit));
+    tcg_gen_brcond_tl(TCG_COND_LEU, end, limit, ok);
+    gen_helper_seg_limit_fault(tcg_env, tcg_constant_i32(seg), end,
+                               tcg_constant_i32(1 << ot));
+    gen_set_label(ok);
+}
+
+static inline void gen_string_movl_A0_ESI(DisasContext *s, MemOp ot)
+{
+    gen_seg_limit_check(s, cpu_regs[R_ESI],
+                        s->override < 0 ? R_DS : s->override, ot);
     gen_lea_v_seg(s, cpu_regs[R_ESI], R_DS, s->override);
 }
 
-static inline void gen_string_movl_A0_EDI(DisasContext *s)
+static inline void gen_string_movl_A0_EDI(DisasContext *s, MemOp ot)
 {
+    gen_seg_limit_check(s, cpu_regs[R_EDI], R_ES, ot);
     gen_lea_v_seg(s, cpu_regs[R_EDI], R_ES, -1);
 }
 
@@ -987,9 +1018,9 @@ static bool gen_check_io(DisasContext *s, MemOp ot, TCGv_i32 port,
 
 static void gen_movs(DisasContext *s, MemOp ot, TCGv dshift)
 {
-    gen_string_movl_A0_ESI(s);
+    gen_string_movl_A0_ESI(s, ot);
     gen_op_ld_v(s, ot, s->T0, s->A0);
-    gen_string_movl_A0_EDI(s);
+    gen_string_movl_A0_EDI(s, ot);
     gen_op_st_v(s, ot, s->T0, s->A0);
 
     gen_op_add_reg(s, s->aflag, R_ESI, dshift);
@@ -1493,14 +1524,14 @@ static inline void gen_jcc(DisasContext *s, int b, TCGLabel *l1)
 
 static void gen_stos(DisasContext *s, MemOp ot, TCGv dshift)
 {
-    gen_string_movl_A0_EDI(s);
+    gen_string_movl_A0_EDI(s, ot);
     gen_op_st_v(s, ot, s->T0, s->A0);
     gen_op_add_reg(s, s->aflag, R_EDI, dshift);
 }
 
 static void gen_lods(DisasContext *s, MemOp ot, TCGv dshift)
 {
-    gen_string_movl_A0_ESI(s);
+    gen_string_movl_A0_ESI(s, ot);
     gen_op_ld_v(s, ot, s->T0, s->A0);
     gen_op_mov_reg_v(s, ot, R_EAX, s->T0);
     gen_op_add_reg(s, s->aflag, R_ESI, dshift);
@@ -1509,7 +1540,7 @@ static void gen_lods(DisasContext *s, MemOp ot, TCGv dshift)
 static void gen_scas(DisasContext *s, MemOp ot, TCGv dshift)
 {
     s->cc_srcT = tcg_temp_new();
-    gen_string_movl_A0_EDI(s);
+    gen_string_movl_A0_EDI(s, ot);
     gen_op_ld_v(s, ot, s->T1, s->A0);
     tcg_gen_mov_tl(cpu_cc_src, s->T1);
     tcg_gen_mov_tl(s->cc_srcT, s->T0);
@@ -1522,9 +1553,9 @@ static void gen_scas(DisasContext *s, MemOp ot, TCGv dshift)
 static void gen_cmps(DisasContext *s, MemOp ot, TCGv dshift)
 {
     s->cc_srcT = tcg_temp_new();
-    gen_string_movl_A0_EDI(s);
+    gen_string_movl_A0_EDI(s, ot);
     gen_op_ld_v(s, ot, s->T1, s->A0);
-    gen_string_movl_A0_ESI(s);
+    gen_string_movl_A0_ESI(s, ot);
     gen_op_ld_v(s, ot, s->T0, s->A0);
     tcg_gen_mov_tl(cpu_cc_src, s->T1);
     tcg_gen_mov_tl(s->cc_srcT, s->T0);
@@ -1553,7 +1584,7 @@ static void gen_ins(DisasContext *s, MemOp ot, TCGv dshift)
 {
     TCGv_i32 port = tcg_temp_new_i32();
 
-    gen_string_movl_A0_EDI(s);
+    gen_string_movl_A0_EDI(s, ot);
     /* Note: we must do this dummy write first to be restartable in
        case of page fault. */
     tcg_gen_movi_tl(s->T0, 0);
@@ -1571,7 +1602,7 @@ static void gen_outs(DisasContext *s, MemOp ot, TCGv dshift)
     TCGv_i32 port = tcg_temp_new_i32();
     TCGv_i32 value = tcg_temp_new_i32();
 
-    gen_string_movl_A0_ESI(s);
+    gen_string_movl_A0_ESI(s, ot);
     gen_op_ld_v(s, ot, s->T0, s->A0);
 
     tcg_gen_trunc_tl_i32(port, cpu_regs[R_EDX]);

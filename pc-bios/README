@@ -87,6 +87,8 @@
 
 - QemuMacDrivers (https://github.com/ozbenh/QemuMacDrivers) is a project to
   provide virtualised drivers for PPC MacOS guests.
+  LEMU: qemu_vga.ndrv is built by machines/mac99/qemuvga/build.sh, with
+  LEMU's resize patch (the screen takes the host window's size).
 
 - The "edk2-*.fd.bz2" images are platform firmware binaries and matching UEFI
   variable store templates built from the TianoCore community's EFI Development

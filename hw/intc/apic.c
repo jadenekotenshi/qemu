@@ -867,12 +867,8 @@ static uint64_t apic_mem_read(void *opaque, hwaddr addr, unsigned size)
     uint64_t val;
     int index;
 
-    if (size < 4) {
-        return 0;
-    }
-
     if (!s) {
-        return -1;
+        return size < 4 ? 0 : -1;
     }
 
     /* if the xAPIC is disabled, return early. */
@@ -887,7 +883,13 @@ static uint64_t apic_mem_read(void *opaque, hwaddr addr, unsigned size)
     index = (addr >> 4) & 0xff;
     apic_register_read(s, index, &val);
 
-    return val;
+    /*
+     * Software should read 32 bits, but P5 and P6 give the bytes of the
+     * register to a narrow read too. NCR MP-RAS reads the version with a
+     * byte MOV. From 0 it takes the APIC for an 82489DX, which has no
+     * STARTUP IPI, and then never starts the other CPUs.
+     */
+    return size < 4 ? extract64(val, (addr & 3) * 8, size * 8) : val;
 }
 
 int apic_msr_read(APICCommonState *s, int index, uint64_t *val)

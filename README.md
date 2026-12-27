@@ -38,8 +38,8 @@ It emulates **old computers**, and it is made to be used **with AI agents**.
 
 Each guest links to its `run.sh`, which shows the QEMU options it needs.
 Windows NT 3.1 and QNX 2.21 on the PC, HP-UX 11i v1 on the C3700,
-Tru64 UNIX, DYNIX/ptx and A/UX 2.0 on the Mac IIx have no kit, so their
-`run.sh` is an example.
+Tru64 UNIX, DYNIX/ptx and A/UX 2.0 on the Mac IIx have no kit, so
+their `run.sh` is an example.
 
 | Machine | Guests |
 |---|---|
@@ -67,6 +67,9 @@ Tru64 UNIX, DYNIX/ptx and A/UX 2.0 on the Mac IIx have no kit, so their
 | HP i2000 (Itanium) | [AIX 5.1](machines/ia64/aix51/run.sh), [HP-UX 11.20](machines/ia64/hpux1120/run.sh) |
 | HP Integrity rx2660 (Itanium 2) | [HP-UX 11i v3](machines/ia64/hpux1131/run.sh), [OpenVMS 8.4](machines/ia64/vms84/run.sh) |
 | Itanium 2 virtual PC (itanium2-vpc) | [Windows Server 2003](machines/ia64/w2k3/run.sh), [Windows Server 2008](machines/ia64/w2k8/run.sh) |
+| NCR Tower 1632 (68010) | [NCR UNIX 3.01](machines/ncr-tower/ncrunix301/run.sh) |
+| NCR Tower 32/200 (68020) | [NCR UNIX System V.3](machines/ncr-tower32/ncrunixv3/run.sh) |
+| Stride 440 (68010) | [UniStride 2.1](machines/stride/unistride21/run.sh) |
 | Atari TT030 (68030) | [Atari System V 1.1-06](machines/ataritt/asv/run.sh) |
 | Apple Macintosh IIx (68030) | [A/UX 2.0](machines/macii/aux20/run.sh) |
 | Apple Quadra 800 (68040) | [A/UX 3.1.1](machines/q800/aux311/run.sh), [MachTen 2.3](machines/q800/machten23/run.sh) |

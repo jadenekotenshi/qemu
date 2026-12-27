@@ -279,22 +279,26 @@ static inline uint32_t alpha_get_sir(CPUAlphaState *env)
 
 static inline uint32_t alpha_get_slr(CPUAlphaState *env)
 {
-    return extract64(env->irq_line_state, ALPHA_CPU_INPUT_SLR, 1);
+    return extract64(qatomic_read(&env->irq_line_state),
+                     ALPHA_CPU_INPUT_SLR, 1);
 }
 
 static inline uint32_t alpha_get_crr(CPUAlphaState *env)
 {
-    return extract64(env->irq_line_state, ALPHA_CPU_INPUT_CRR, 1);
+    return extract64(qatomic_read(&env->irq_line_state),
+                     ALPHA_CPU_INPUT_CRR, 1);
 }
 
 static inline uint32_t alpha_get_pcr(CPUAlphaState *env)
 {
-    return extract64(env->irq_line_state, ALPHA_CPU_INPUT_PC0, 3);
+    return extract64(qatomic_read(&env->irq_line_state),
+                     ALPHA_CPU_INPUT_PC0, 3);
 }
 
 static inline uint32_t alpha_get_eir(CPUAlphaState *env)
 {
-    return extract64(env->irq_line_state, ALPHA_CPU_INPUT_IRQ0, 6);
+    return extract64(qatomic_read(&env->irq_line_state),
+                     ALPHA_CPU_INPUT_IRQ0, 6);
 }
 
 static inline uint32_t alpha_get_sien_from_ipl(CPUAlphaState *env)

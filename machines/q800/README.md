@@ -217,6 +217,12 @@ Mac program, on Mac OS 7.5.3.
   the relative mouse.
 - X11: log in on the MachTen Console, then press Cmd-T in the MachTen
   window system (wind). `xinit` from a telnet session refuses to start.
+- Screen: LEMU's NuBus card (`builtin-video=off`, `nubus-lemufb,resize=on`)
+  with LEMU Resize in the Extensions folder, as in the Mac OS 7.5.3 kit.
+  XMachTen draws into the screen with the size it started with, so LEMU
+  Resize waits while its window covers the screen. The kit's PRAM and
+  Display Preferences hold the regular 1920x1080 mode (sResource 0x80) in
+  256 colours, not a window mode: a resize before `halt` leaves 0x9a/0x9b.
 - Memory control panel: 32-bit addressing must stay on.
 - Making the kit: clear `/var/adm/messages` and `/etc/utmp` on the copy:
   slirp's DNS gives the host side (192.168.1.10) the LAN's name for this

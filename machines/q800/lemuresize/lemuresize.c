@@ -84,6 +84,7 @@
 #define LM_MMU32BIT   (*(unsigned char *)0xCB2)
 #define LM_APPLZONE   (*(Ptr *)0x2AA)
 #define LM_PORTLIST   (*(short ***)0xD66)   /* count, then the ports */
+#define LM_MBARHEIGHT (*(short *)0xBAA)
 
 /*
  * A/UX: the kernel draws the cursor from a page it shares with the
@@ -191,6 +192,28 @@ static Boolean in_front(void)
            SameProcess(&cur, &front, &same) == noErr && same;
 }
 
+/*
+ * Whether the front window covers all of the screen below the menu bar, as
+ * MachTen's X11 (XMachTen) and some games do. They draw into the screen
+ * with the size it had when they started, so a switch would scramble them:
+ * it waits until such a window is gone. Zoomed windows leave a margin.
+ */
+static Boolean full_screen_window(GDHandle gd)
+{
+    WindowPeek w = (WindowPeek)FrontWindow();
+    Rect s = (**gd).gdRect, b;
+
+    if (!w || !w->visible || !w->strucRgn || !*w->strucRgn) {
+        return false;
+    }
+    if (gd == LM_MAINDEVICE) {
+        s.top += LM_MBARHEIGHT;
+    }
+    b = (**w->strucRgn).rgnBBox;
+    return b.left <= s.left && b.top <= s.top &&
+           b.right >= s.right && b.bottom >= s.bottom;
+}
+
 /* Runs in whatever process calls GetNextEvent: uses no A5 globals */
 void gne_filter(EventRecord *ev)
 {
@@ -208,6 +231,9 @@ void gne_filter(EventRecord *ev)
     }
     if (!pending || ev->what != nullEvent || !in_front()) {
         return;
+    }
+    if (!in_place && full_screen_window(sw_gd)) {
+        return;     /* the switch stays pending: the card offered it once */
     }
     busy = true;
     if (in_place) {

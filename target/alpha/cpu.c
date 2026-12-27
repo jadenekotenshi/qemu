@@ -531,7 +531,11 @@ static void alpha_cpu_set_irq(void *opaque, int pin, int level)
     }
 
     /* All external IRQs are level sensitive. */
-    env->irq_line_state = deposit64(env->irq_line_state, pin, 1, level);
+    if (level) {
+        qatomic_or(&env->irq_line_state, BIT(pin));
+    } else {
+        qatomic_and(&env->irq_line_state, ~BIT(pin));
+    }
     if (env->irq_line_state) {
         cpu_interrupt(cs, CPU_INTERRUPT_HARD);
     } else {

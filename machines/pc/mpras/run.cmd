@@ -11,6 +11,7 @@ bin\windows-%arch%\qemu-system-i386.exe ^
  -vga std ^
  -global piix4-ide.bios-bus-master=on -global ide-hd.dma-busy=on ^
  -drive file=mpras.qcow2,if=ide,index=0,format=qcow2 ^
+ -drive if=none,id=floppy0 -device floppy,unit=0,drive=floppy0,drive-type=144 ^
  -boot order=c,menu=off ^
  -serial mon:stdio ^
  -netdev user,id=n0,net=192.168.1.0/24,host=192.168.1.10,dns=192.168.1.1,hostfwd=tcp:127.0.0.1:25323-192.168.1.115:23 ^

@@ -142,8 +142,8 @@ const char mcp_tool_steps[] =
     " type-text, mouse-click, wait-screen, serial-write or"
     " serial-expect\"},"
     "\"args\":{\"type\":\"object\",\"description\":\"its arguments, as in"
-    " a call of its own\"}},"
-    "\"required\":[\"tool\"]}}},"
+    " a call of its own, 'then' too\"}},"
+    "\"required\":[\"tool\"],\"additionalProperties\":false}}},"
     "\"required\":[\"steps\"]},"
     "\"annotations\":{\"destructiveHint\":true,\"idempotentHint\":false,"
     "\"openWorldHint\":false}}";

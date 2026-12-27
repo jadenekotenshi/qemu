@@ -234,3 +234,9 @@ config I82586
 
 config SEEQ8005
     bool
+
+config OMNINET
+    bool
+
+config INTERPHASE_EAGLE
+    bool

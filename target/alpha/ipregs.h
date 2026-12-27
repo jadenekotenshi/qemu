@@ -57,6 +57,15 @@ enum {
      * fetched and translated: PALmode has no Istream mapping.
      */
     ALPHA_IP_PAL_NO_TB_END      = BIT(7),
+
+    /**
+     * Flag: The read and write hooks of an ALPHA_IP_IO register do not need
+     * the BQL: they use only the state of this CPU, the lines in
+     * irq_line_state with atomic operations, and the clock. PALcode uses
+     * such registers in each interrupt and context switch, often while the
+     * main loop holds the BQL for a device.
+     */
+    ALPHA_IP_NO_BQL             = BIT(8),
 };
 
 /**

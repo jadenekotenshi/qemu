@@ -1391,11 +1391,14 @@ static int ohci_service_ed_list(OHCIState *ohci, uint32_t head)
                 }
             }
 
+            /*
+             * Enough work on this ED for one frame: go on in the next
+             * frame, as a real controller does. Each packet of a bulk or
+             * interrupt OUT TD is one pass, so a correct 4 KB TD with
+             * 64-byte packets takes 64 passes: not an error.
+             */
             if (ed_cnt++ > ED_LINK_LIMIT) {
-                qemu_log_mask(LOG_GUEST_ERROR,
-                              "ohci: Too many endpoint descriptors in loop\n");
-                ohci_die(ohci);
-                return 0;
+                break;
             }
         }
 

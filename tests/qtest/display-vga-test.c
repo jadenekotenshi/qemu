@@ -13680,6 +13680,67 @@ static void ati_pll_atomic_update(void)
     }
 }
 
+/*
+ * VGA resize=on: the size of the host window in registers at 0x700 of the
+ * MMIO BAR, for LEMU's qemu_vga.ndrv; "window" does what a host window of
+ * that size does. Without resize=on there are no such registers.
+ */
+#define LRSZ_DEVFN      (5 << 3)
+#define LRSZ_BAR2       UINT64_C(0xfe000000)
+
+static void lrsz_map_bar2(QTestState *qts)
+{
+    qtest_outl(qts, 0xcf8, 0x80000000 | (LRSZ_DEVFN << 8) | 0x18);
+    qtest_outl(qts, 0xcfc, LRSZ_BAR2);
+    qtest_outl(qts, 0xcf8, 0x80000000 | (LRSZ_DEVFN << 8) | 0x04);
+    qtest_outw(qts, 0xcfc, 0x0003);
+}
+
+static void lrsz_set_window(QTestState *qts, const char *size, bool ok)
+{
+    QDict *rsp = qtest_qmp(qts, "{'execute': 'qom-set', 'arguments': {"
+                           "'path': '/machine/peripheral/v', "
+                           "'property': 'window', 'value': %s}}", size);
+
+    g_assert(qdict_haskey(rsp, ok ? "return" : "error"));
+    qobject_unref(rsp);
+}
+
+static void vga_resize_regs(void)
+{
+    QTestState *qts = qtest_init("-machine pc -vga none "
+                                 "-device VGA,resize=on,addr=05.0,id=v");
+    QDict *rsp;
+
+    lrsz_map_bar2(qts);
+    g_assert_cmphex(qtest_readl(qts, LRSZ_BAR2 + 0x700), ==, 0x4c52535a);
+    g_assert_cmpuint(qtest_readl(qts, LRSZ_BAR2 + 0x704), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, LRSZ_BAR2 + 0x708), ==, 0);
+
+    /* the width goes down to a multiple of 8 */
+    lrsz_set_window(qts, "1366x700", true);
+    g_assert_cmpuint(qtest_readl(qts, LRSZ_BAR2 + 0x704), ==, 1);
+    g_assert_cmphex(qtest_readl(qts, LRSZ_BAR2 + 0x708), ==,
+                    1360 << 16 | 700);
+    lrsz_set_window(qts, "1366x700", true);
+    g_assert_cmpuint(qtest_readl(qts, LRSZ_BAR2 + 0x704), ==, 1);
+    lrsz_set_window(qts, "1366", false);
+
+    /* a mode chosen in the guest: the window follows it */
+    qtest_writel(qts, LRSZ_BAR2 + 0x708, 800 << 16 | 600);
+    rsp = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': {"
+                    "'path': '/machine/peripheral/v', 'property': 'window'}}");
+    g_assert_cmpstr(qdict_get_str(rsp, "return"), ==, "800x600");
+    qobject_unref(rsp);
+    qtest_quit(qts);
+
+    qts = qtest_init("-machine pc -vga none -device VGA,addr=05.0,id=v");
+    lrsz_map_bar2(qts);
+    g_assert_cmphex(qtest_readl(qts, LRSZ_BAR2 + 0x700), !=, 0x4c52535a);
+    lrsz_set_window(qts, "800x600", false);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     static const char *devices[] = {
@@ -13707,6 +13768,10 @@ int main(int argc, char **argv)
     if (qtest_has_device("VGA")) {
         qtest_add_data_func("/display/pci/vbe-legacy-data-port", NULL,
                             vbe_legacy_data_port);
+        if (g_str_equal(qtest_get_arch(), "i386") ||
+            g_str_equal(qtest_get_arch(), "x86_64")) {
+            qtest_add_func("/display/pci/vga-resize-regs", vga_resize_regs);
+        }
         if (g_str_equal(qtest_get_arch(), "ia64")) {
             qtest_add_data_func("/display/pci/vbe-legacy-mode-switch",
                                 "-global VGA.x-vbe-legacy-mode-switch=on",

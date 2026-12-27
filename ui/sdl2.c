@@ -1148,6 +1148,37 @@ static void sdl_cleanup(void)
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
 }
 
+static bool sdl2_window(DisplayChangeListener *dcl, bool raise,
+                        QemuConsoleWindow *win)
+{
+    struct sdl2_console *scon = container_of(dcl, struct sdl2_console, dcl);
+    const char *driver = SDL_GetCurrentVideoDriver();
+    Uint32 flags;
+
+    /* these two draw their windows nowhere */
+    if (!scon->real_window || !g_strcmp0(driver, "offscreen") ||
+        !g_strcmp0(driver, "dummy")) {
+        return false;
+    }
+    if (raise) {
+        scon->hidden = false;
+        SDL_ShowWindow(scon->real_window);
+        if (SDL_GetWindowFlags(scon->real_window) & SDL_WINDOW_MINIMIZED) {
+            SDL_RestoreWindow(scon->real_window);
+        }
+        SDL_RaiseWindow(scon->real_window);
+    }
+
+    flags = SDL_GetWindowFlags(scon->real_window);
+    win->title = SDL_GetWindowTitle(scon->real_window);
+    SDL_GetWindowPosition(scon->real_window, &win->x, &win->y);
+    SDL_GetWindowSize(scon->real_window, &win->w, &win->h);
+    win->hidden = flags & SDL_WINDOW_HIDDEN;
+    win->minimized = flags & SDL_WINDOW_MINIMIZED;
+    win->focused = flags & SDL_WINDOW_INPUT_FOCUS;
+    return true;
+}
+
 static const DisplayChangeListenerOps dcl_2d_ops = {
     .dpy_name             = "sdl2-2d",
     .dpy_gfx_update       = sdl2_2d_update,
@@ -1156,6 +1187,7 @@ static const DisplayChangeListenerOps dcl_2d_ops = {
     .dpy_refresh          = sdl2_2d_refresh,
     .dpy_mouse_set        = sdl_mouse_warp,
     .dpy_cursor_define    = sdl_mouse_define,
+    .dpy_window           = sdl2_window,
 };
 
 #ifdef CONFIG_OPENGL
@@ -1167,6 +1199,7 @@ static const DisplayChangeListenerOps dcl_gl_ops = {
     .dpy_refresh             = sdl2_gl_refresh,
     .dpy_mouse_set           = sdl_mouse_warp,
     .dpy_cursor_define       = sdl_mouse_define,
+    .dpy_window              = sdl2_window,
 
     .dpy_gl_scanout_disable  = sdl2_gl_scanout_disable,
     .dpy_gl_scanout_texture  = sdl2_gl_scanout_texture,

@@ -287,6 +287,69 @@ McpResult *coroutine_fn qmp_screenshot(QObject *console, bool has_head,
     return res;
 }
 
+/* The window on the host */
+
+#define MCP_RAISE_MS    1000
+
+McpWindowResult *coroutine_fn qmp_vm_window(bool has_raise, bool raise,
+                                            QObject *console, Error **errp)
+{
+    QemuConsole *con = mcp_console(console, 0, errp);
+    g_auto(QemuInputCtx) local = { 0 };
+    QemuInputCtx *ctx = mcp_ctx(&local);
+    int64_t start = mcp_now_ms();
+    QemuConsoleWindow win = { 0 };
+    McpWindowResult *res;
+    const char *state;
+
+    if (!con) {
+        return NULL;
+    }
+    raise = !has_raise || raise;
+    if (!qemu_console_window(con, raise, &win)) {
+        error_setg(errp, "console %d has no window on this host that lemu can "
+                   "find: the VM may run offscreen, with no display, or over "
+                   "VNC; screenshot shows its screen",
+                   qemu_console_get_index(con));
+        return NULL;
+    }
+    /* the host moves it to the front in its own time */
+    while (raise && !win.focused && mcp_now_ms() - start < MCP_RAISE_MS &&
+           mcp_co_sleep(ctx, 50)) {
+        if (!qemu_console_window(con, false, &win)) {
+            error_setg(errp, "the window of console %d has closed",
+                       qemu_console_get_index(con));
+            return NULL;
+        }
+    }
+
+    res = g_new0(McpWindowResult, 1);
+    res->title = g_strdup(win.title);
+    res->x = win.x;
+    res->y = win.y;
+    res->w = win.w;
+    res->h = win.h;
+    res->hidden = win.hidden;
+    res->minimized = win.minimized;
+    res->focused = win.focused;
+    if (win.focused) {
+        state = "in front, with the keyboard";
+    } else if (win.hidden) {
+        state = "hidden";
+    } else if (win.minimized) {
+        state = "minimized";
+    } else if (raise) {
+        state = "raised, but the host gave it no keyboard focus: another "
+                "window may still cover it";
+    } else {
+        state = "open; another window has the keyboard";
+    }
+    res->summary = g_strdup_printf("window \"%s\", %dx%d at %d,%d: %s",
+                                   win.title, win.w, win.h, win.x, win.y,
+                                   state);
+    return res;
+}
+
 /* Waits */
 
 static ScreenRegion *mcp_region_new(const QemuFramesRect *r)
@@ -986,6 +1049,8 @@ typedef struct McpInput {
 static bool mcp_input_begin(McpInput *in, QemuConsole *con, McpThen *then,
                             QemuInputCtx *ctx, Error **errp)
 {
+    ERRP_GUARD();
+
     memset(in, 0, sizeof(*in));
     in->con = con;
     in->ctx = ctx;
@@ -1003,21 +1068,33 @@ static bool mcp_input_begin(McpInput *in, QemuConsole *con, McpThen *then,
 
     if (then && (!then->has_wait || then->wait != MCP_WAIT_UNTIL_TEXT) &&
         (then->text || then->has_regex || then->has_highlighted)) {
-        error_setg(errp, "then.text, regex and highlighted go with wait"
-                   " \"text\"");
+        error_setg(errp, "nothing was sent: then.text, regex and"
+                   " highlighted go with wait \"text\"");
         return false;
     }
     if (then && then->has_wait && then->wait == MCP_WAIT_UNTIL_TEXT) {
+        /* not wait-screen's advice: an agent must know nothing was sent */
+        if (!con->hw_ops->text_update) {
+            error_setg(errp, "nothing was sent: console %d has no text mode"
+                       " for then.wait \"text\"; use then.wait"
+                       " \"change-then-stable\" or \"stable\" with"
+                       " then.screenshot", qemu_console_get_index(con));
+            return false;
+        }
         /* looked for after the input: it may be on the screen already */
-        return mcp_text_want_init(&in->text, con, then->text,
-                                  then->has_regex && then->regex,
-                                  then->has_highlighted &&
-                                  then->highlighted, errp);
+        if (!mcp_text_want_init(&in->text, con, then->text,
+                                then->has_regex && then->regex,
+                                then->has_highlighted && then->highlighted,
+                                errp)) {
+            error_prepend(errp, "nothing was sent: ");
+            return false;
+        }
+        return true;
     }
     if (then && then->has_wait && then->wait != MCP_WAIT_UNTIL_NONE) {
         if (then->wait == MCP_WAIT_UNTIL_PIXEL) {
-            error_setg(errp, "then.wait cannot be \"pixel\"; use "
-                       "wait-screen");
+            error_setg(errp, "nothing was sent: then.wait cannot be"
+                       " \"pixel\"; use wait-screen");
             return false;
         }
         mcp_until(then->wait, &in->cond.until, &error_abort);

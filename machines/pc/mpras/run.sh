@@ -16,6 +16,7 @@ esac
 # leaves it.
 # dma-busy: the disk driver waits for BSY after a DMA command. Without it
 # the driver resets the controller again and again.
+# drive-type=144: the floppy driver does not know QEMU's 2.88 MB drive.
 # The serial port is this terminal: press Enter for a login. Ctrl-A C is
 # the QEMU monitor.
 exec "$q" \
@@ -25,6 +26,7 @@ exec "$q" \
  -vga std \
  -global piix4-ide.bios-bus-master=on -global ide-hd.dma-busy=on \
  -drive file=mpras.qcow2,if=ide,index=0,format=qcow2 \
+ -drive if=none,id=floppy0 -device floppy,unit=0,drive=floppy0,drive-type=144 \
  -boot order=c,menu=off \
  -serial mon:stdio \
  -netdev user,id=n0,net=192.168.1.0/24,host=192.168.1.10,dns=192.168.1.1,hostfwd=tcp:127.0.0.1:25323-192.168.1.115:23 \

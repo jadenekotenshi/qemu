@@ -605,3 +605,19 @@ seeq8005_read(unsigned reg, uint16_t val) "reg %u -> 0x%04x"
 seeq8005_write(unsigned reg, uint16_t val) "reg %u <- 0x%04x"
 seeq8005_rx(size_t len, uint16_t next, uint8_t status, uint32_t crc, uint32_t fcs) "frame of %zu bytes in, next at 0x%04x, status 0x%02x, crc 0x%08x fcs 0x%08x"
 seeq8005_tx(size_t len, uint16_t next, uint8_t cmd) "frame of %zu bytes out, next header 0x%04x, command 0x%02x"
+
+# omninet.c
+omninet_run(bool run, uint8_t node) "run %d, node %u"
+omninet_command(uint32_t addr, uint8_t code) "at 0x%03x: 0x%02x"
+omninet_result(uint16_t addr, uint8_t code) "at 0x%03x: 0x%02x"
+omninet_send(uint8_t node, uint16_t size) "to node %u, %u bytes"
+omninet_receive(uint8_t node, uint16_t size) "from node %u, %u bytes"
+omninet_arp(int op, uint32_t ip) "operation %d, address 0x%08x"
+omninet_ip(uint32_t ip) "the guest is 0x%08x"
+
+# eagle.c
+eagle_command(unsigned cqe, uint8_t cmd, uint8_t workq, uint16_t option) "queue entry 0x%03x: command 0x%02x, work queue %u, options 0x%04x"
+eagle_answer(uint16_t crsw, uint8_t cmd, uint8_t workq, uint8_t level, uint8_t vector) "status 0x%04x for command 0x%02x, work queue %u, interrupt %u vector 0x%02x"
+eagle_list(uint32_t at, uint32_t entries, uint32_t addr, uint16_t option, uint16_t count) "list at 0x%05x, %u entries, the first: address 0x%08x, options 0x%04x, %u bytes"
+eagle_transmit(uint32_t len, bool ok) "%u bytes, ok %d"
+eagle_receive(uint32_t len, bool ok) "%u bytes, ok %d"

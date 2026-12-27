@@ -97,7 +97,7 @@ struct ADBMouseClass {
 #define ADB_MOUSE_BUTTON_RIGHT  0x02
 
 /*
- * macos-abs: an absolute pointer for classic Mac OS on 68k Macs.
+ * macos-abs: an absolute pointer for classic Mac OS on 68k and PowerPC Macs.
  *
  * Mac OS keeps the mouse position in low memory. As Basilisk II, Mini vMac
  * and Snow do, the host's position goes into MTemp and RawMouse, and
@@ -108,6 +108,12 @@ struct ADBMouseClass {
  * own address 0, and its kernel moves the cursor from MTemp, RawMouse and
  * CrsrNew as the cursor task would; it has no JCrsrTask. A board that
  * knows how to reach that memory says so (adb_mouse_set_macos_mem()).
+ *
+ * Mac OS 8 and 9 on a PowerPC Mac keep the same globals at logical address
+ * 0, and their cursor task (68k code in the ROM) moves the cursor the same
+ * way. The ROM is at 0xffc00000 (NewWorld Macs load it into RAM there) and
+ * ROMBase is not set, so the board says ADB_MAC_MACOS_PPC and JCrsrTask
+ * must point into the ROM.
  *
  * Other systems (NetBSD, Linux) keep other things in that memory, so
  * the property is off by default. When it is on, the memory is written
@@ -195,19 +201,28 @@ static bool adb_mouse_abs_read(MouseState *s, MacLowMem *lm)
 
     kind = s->abs_look ? s->abs_look(s->abs_mem_opaque) : ADB_MAC_MACOS;
     if (kind == ADB_MAC_NONE ||
-        !mac_mem(s, MAC_ROMBASE, rom, sizeof(rom), false) ||
         !mac_mem(s, MAC_MTEMP, b, sizeof(b), false)) {
         return false;
     }
-    /* the ROM at 0x40800000, or 0x800000 in 24-bit mode */
-    rombase = ldl_be_p(rom);
-    if ((rombase & 0x00ffffff) != 0x00800000 ||
-        ((rombase >> 24) != 0x00 && (rombase >> 24) != 0x40)) {
-        return false;
-    }
     task = ldl_be_p(b + MAC_JCRSRTASK - MAC_MTEMP);
-    if (kind == ADB_MAC_MACOS && (!task || (task & 1))) {
-        return false;
+    if (kind == ADB_MAC_MACOS_PPC) {
+        /* the cursor task is in the ROM, at 0xffc00000 */
+        if (task < 0xffc00000 || (task & 1)) {
+            return false;
+        }
+    } else {
+        /* the ROM at 0x40800000, or 0x800000 in 24-bit mode */
+        if (!mac_mem(s, MAC_ROMBASE, rom, sizeof(rom), false)) {
+            return false;
+        }
+        rombase = ldl_be_p(rom);
+        if ((rombase & 0x00ffffff) != 0x00800000 ||
+            ((rombase >> 24) != 0x00 && (rombase >> 24) != 0x40)) {
+            return false;
+        }
+        if (kind == ADB_MAC_MACOS && (!task || (task & 1))) {
+            return false;
+        }
     }
     for (i = 0; i < 2; i++) {
         lm->raw[i] = lduw_be_p(b + MAC_RAWMOUSE - MAC_MTEMP + 2 * i);
@@ -832,7 +847,10 @@ static int adb_mouse_request(ADBDevice *d, uint8_t *obuf,
             olen = 2;
             break;
         }
-        trace_adb_device_mouse_readreg(reg, obuf[0], obuf[1]);
+        if (olen) {
+            /* with no data obuf holds what the last device left */
+            trace_adb_device_mouse_readreg(reg, obuf[0], obuf[1]);
+        }
         break;
     }
     return olen;

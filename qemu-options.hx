@@ -4218,6 +4218,7 @@ DEF("chardev", HAS_ARG, QEMU_OPTION_chardev,
     "-chardev msmouse,id=id[,mux=on|off][,logfile=PATH][,logappend=on|off]\n"
     "-chardev vc,id=id[[,width=width][,height=height]][[,cols=cols][,rows=rows]]\n"
     "         [,mux=on|off][,logfile=PATH][,logappend=on|off][,encoding=ENCODING]\n"
+    "         [,ctrl-h=on|off]\n"
     "-chardev ringbuf,id=id[,size=size][,logfile=PATH][,logappend=on|off]\n"
     "-chardev bbs,id=id[,dir=PATH][,net=on|off][,ssh-keys=on|off]\n"
     "         [,rtscts=on|off][,xonxoff=on|off][,baud=on|off]\n"
@@ -4459,7 +4460,7 @@ The available backends are:
     Several frontend devices is not supported. Stacking of multiplexers
     and hub devices is not supported as well.
 
-``-chardev vc,id=id[[,width=width][,height=height]][[,cols=cols][,rows=rows]][,encoding=ENCODING]``
+``-chardev vc,id=id[[,width=width][,height=height]][[,cols=cols][,rows=rows]][,encoding=ENCODING][,ctrl-h=on|off]``
     Connect to a QEMU text console. The implementation and supported feature
     set depend on the selected display backend.
 
@@ -4480,6 +4481,10 @@ The available backends are:
 
     ``encoding`` specifies the character set expected from the guest:
     ``utf8`` or ``cp437`` (8-bit Extended ASCII / VGA).
+
+    ``ctrl-h=on`` makes the Backspace key send Ctrl-H and the Delete key
+    DEL (0x7f), as many old Unix systems want. By default Backspace sends
+    DEL and Delete an escape sequence.
 
 ``-chardev ringbuf,id=id[,size=size]``
     Create a ring buffer with fixed size ``size``. size must be a power

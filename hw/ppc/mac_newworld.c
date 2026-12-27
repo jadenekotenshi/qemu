@@ -107,6 +107,7 @@ struct Core99MachineState {
     MachineState parent;
 
     Core99ViaConfig via_config;
+    bool abs_mouse;
 };
 
 static void fw_cfg_boot_set(void *opaque, const char *boot_device,
@@ -127,6 +128,40 @@ static void ppc_core99_reset(void *opaque)
     cpu_reset(CPU(cpu));
     /* 970 CPUs want to get their initial IP as part of their boot protocol */
     cpu->env.nip = PROM_BASE + 0x100;
+}
+
+/*
+ * abs-mouse=on: the ADB mouse puts the host's pointer straight into Mac OS's
+ * low memory (see hw/input/adb-mouse.c). Mac OS 8 and 9 keep it at logical
+ * address 0, so the board reads it through the page table as the
+ * supervisor, whatever mode the CPU is in (the device works between two
+ * instructions, also in an exception handler with translation off).
+ */
+static bool core99_macos_mem(void *opaque, uint32_t addr, void *buf, int len,
+                             bool is_write)
+{
+    PowerPCCPU *cpu = POWERPC_CPU(first_cpu);
+    uint8_t *p = buf;
+
+    while (len > 0) {
+        int l = MIN(len, TARGET_PAGE_SIZE - (addr & ~TARGET_PAGE_MASK));
+        hwaddr phys;
+
+        if (!ppc_cpu_translate_supervisor(cpu, addr, is_write, &phys) ||
+            address_space_rw(CPU(cpu)->as, phys, MEMTXATTRS_UNSPECIFIED, p, l,
+                             is_write) != MEMTX_OK) {
+            return false;
+        }
+        addr += l;
+        p += l;
+        len -= l;
+    }
+    return true;
+}
+
+static ADBMouseMacKind core99_macos_look(void *opaque)
+{
+    return ADB_MAC_MACOS_PPC;
 }
 
 /* PowerPC Mac99 hardware initialisation */
@@ -412,7 +447,15 @@ static void ppc_core99_init(MachineState *machine)
         qdev_realize_and_unref(dev, adb_bus, &error_fatal);
 
         dev = qdev_new(TYPE_ADB_MOUSE);
+        qdev_prop_set_bit(dev, "macos-abs", core99_machine->abs_mouse);
         qdev_realize_and_unref(dev, adb_bus, &error_fatal);
+        if (core99_machine->abs_mouse) {
+            adb_mouse_set_macos_mem(dev, core99_macos_mem, core99_macos_look,
+                                    NULL);
+        }
+    } else if (core99_machine->abs_mouse) {
+        error_report("abs-mouse=on needs an ADB mouse: via=pmu-adb or cuda");
+        exit(1);
     }
 
     if (machine->usb) {
@@ -622,6 +665,16 @@ static void core99_set_via_config(Object *obj, const char *value, Error **errp)
     }
 }
 
+static bool core99_get_abs_mouse(Object *obj, Error **errp)
+{
+    return CORE99_MACHINE(obj)->abs_mouse;
+}
+
+static void core99_set_abs_mouse(Object *obj, bool value, Error **errp)
+{
+    CORE99_MACHINE(obj)->abs_mouse = value;
+}
+
 static void core99_instance_init(Object *obj)
 {
     Core99MachineState *cms = CORE99_MACHINE(obj);
@@ -633,6 +686,11 @@ static void core99_instance_init(Object *obj)
     object_property_set_description(obj, "via",
                                     "Set VIA configuration. "
                                     "Valid values are cuda, pmu and pmu-adb");
+    object_property_add_bool(obj, "abs-mouse", core99_get_abs_mouse,
+                             core99_set_abs_mouse);
+    object_property_set_description(obj, "abs-mouse",
+                                    "A seamless mouse for Mac OS 8 and 9 "
+                                    "(needs via=pmu-adb or cuda)");
 }
 
 static const TypeInfo core99_machine_info = {

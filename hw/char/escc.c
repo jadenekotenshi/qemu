@@ -147,6 +147,7 @@
 #define MISC2_PLLCMD1  0x40
 #define MISC2_PLLCMD2  0x80
 #define W_EXTINT 15
+#define EXTINT_ZC      0x02
 #define EXTINT_DCD     0x08
 #define EXTINT_SYNCINT 0x10
 #define EXTINT_CTSINT  0x20
@@ -390,6 +391,12 @@ static void escc_update_intr_regs(ESCCChannelState *s)
     b->rregs[R_IVEC] = (a->wregs[W_IVEC] & ~(hi ? 0x70 : 0x0e)) | ivec;
 }
 
+uint8_t escc_iack(ESCCState *s)
+{
+    escc_update_intr_regs(&s->chn[0]);
+    return s->chn[0].rregs[R_IVEC];
+}
+
 /*
  * Each channel has an interrupt line of its own, and the boards with one
  * line for the chip OR the two. So a channel's line shows only what that
@@ -408,6 +415,14 @@ static void escc_update_irq(ESCCChannelState *s)
     escc_update_intr_regs(s);
 
     irq = escc_update_irq_chn(s) && (serial->mie || !serial->master_ie);
+    /*
+     * The pending bits in RR3 do not need MIE, the INT line does. FreeMiNT's
+     * scc.xdd polls RR3 for the BRG zero count with MIE off, before it has
+     * vectors: an interrupt then goes to TOS, which loops on it.
+     */
+    if (s->honor_mie && !(s->wregs[W_MINTR] & MINTR_MIE)) {
+        irq = 0;
+    }
 
     trace_escc_update_irq(irq);
     qemu_set_irq(s->irq, irq);
@@ -470,8 +485,62 @@ static void escc_reset_ext(ESCCChannelState *s)
         s->brk_wait = false;
     }
     s->ext_ip = false;
+    s->rregs[R_STATUS] &= ~STATUS_ZERO;
     escc_break_end(s);
     escc_update_ext(s);
+}
+
+/*
+ * The baud rate generator counts down from the time constant (WR12/WR13)
+ * at its clock, PCLK or RTxC (both taken as PCLK here), and reaches 0 every
+ * TC + 2 clocks. With the zero count interrupt on (WR15 bit 1, WR1 bit 0)
+ * that is an external/status interrupt with RR0 bit 1. FreeMiNT's scc.xdd
+ * counts 40 of them against the 200 Hz timer to find PCLK, and waits for
+ * them for ever without it. Only with the property brg-zero-count.
+ */
+static bool escc_brg_on(ESCCChannelState *s)
+{
+    return s->brg_hz && (s->wregs[W_MISC2] & MISC2_BRG_EN) &&
+           (s->wregs[W_EXTINT] & EXTINT_ZC) &&
+           (s->wregs[W_INTR] & INTR_INTALL);
+}
+
+static int64_t escc_brg_period_ns(ESCCChannelState *s)
+{
+    uint32_t tc = s->wregs[W_BRGLO] | (s->wregs[W_BRGHI] << 8);
+
+    /* at most 100000 a second: a small constant left on can't swamp us */
+    return MAX(muldiv64(tc + 2, NANOSECONDS_PER_SECOND, s->brg_hz),
+               10 * SCALE_US);
+}
+
+static void escc_update_brg(ESCCChannelState *s)
+{
+    if (!s->brg_timer) {
+        return;
+    }
+    if (!escc_brg_on(s)) {
+        timer_del(s->brg_timer);
+    } else if (!timer_pending(s->brg_timer)) {
+        timer_mod(s->brg_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                  escc_brg_period_ns(s));
+    }
+}
+
+static void escc_brg_timer(void *opaque)
+{
+    ESCCChannelState *s = opaque;
+
+    if (!escc_brg_on(s)) {
+        return;
+    }
+    if (!s->ext_ip) {
+        s->rregs[R_STATUS] |= STATUS_ZERO;
+        s->ext_ip = true;
+        escc_update_irq(s);
+    }
+    timer_mod(s->brg_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+              escc_brg_period_ns(s));
 }
 
 static void escc_reset_chn(ESCCChannelState *s)
@@ -520,7 +589,7 @@ static void escc_soft_reset_chn(ESCCChannelState *s)
 
     s->rregs[R_STATUS] &= STATUS_DCD | STATUS_SYNC | STATUS_CTS | STATUS_BRK;
     s->rregs[R_STATUS] |= STATUS_TXEMPTY | STATUS_TXUNDRN;
-    if (s->disabled) {
+    if (s->disabled || s->lines_on) {
         s->rregs[R_STATUS] |= STATUS_DCD | STATUS_SYNC | STATUS_CTS;
     }
     s->rregs[R_SPEC] &= SPEC_ALLSENT;
@@ -583,6 +652,13 @@ static void escc_reset(DeviceState *d)
          * gets stuck in an infinite loop if it is not set.
          */
         cs->rregs[R_STATUS] |= STATUS_TXEMPTY;
+        if (cs->lines_on) {
+            /*
+             * The terminal is there from the start, and not only after the
+             * guest resets the chip: NCR UNIX resets one of its two.
+             */
+            cs->rregs[R_STATUS] |= STATUS_DCD | STATUS_SYNC | STATUS_CTS;
+        }
 
         /*
          * RR1 is 0x07 after a reset: nothing is left to send. The OpenBoot of
@@ -593,6 +669,9 @@ static void escc_reset(DeviceState *d)
 
         cs->brk = cs->brk_wait = cs->ext_ip = false;
         timer_del(cs->brk_timer);
+        if (cs->brg_timer) {
+            timer_del(cs->brg_timer);
+        }
 
         escc_reset_chn(cs);
     }
@@ -824,11 +903,15 @@ static void escc_mem_write(void *opaque, hwaddr addr,
             if (serial->txint_follows_ie && !(val & INTR_TXINT) && s->txint) {
                 clr_txint(s);
             }
+            escc_update_brg(s);
             break;
         case W_SYNC1 ... W_TXBUF:
         case W_MISC1 ... W_CLOCK:
+            s->wregs[s->reg] = val;
+            break;
         case W_MISC2 ... W_EXTINT:
             s->wregs[s->reg] = val;
+            escc_update_brg(s);
             break;
         case W_TXCTRL1:
             s->wregs[s->reg] = val;
@@ -854,6 +937,7 @@ static void escc_mem_write(void *opaque, hwaddr addr,
             s->wregs[s->reg] = val;
             s->rregs[s->reg] = val;
             escc_update_parameters(s);
+            escc_update_brg(s);
             break;
         case W_MINTR:
             serial->mie = (val & MINTR_MIE) &&
@@ -865,6 +949,13 @@ static void escc_mem_write(void *opaque, hwaddr addr,
             switch (val & MINTR_RST_MASK) {
             case 0:
             default:
+                if (s->honor_mie) {
+                    /* WR9 is one register for both channels */
+                    serial->chn[0].wregs[W_MINTR] = val;
+                    serial->chn[1].wregs[W_MINTR] = val;
+                    escc_update_irq(&serial->chn[0]);
+                    escc_update_irq(&serial->chn[1]);
+                }
                 break;
             case MINTR_RST_B:
                 trace_escc_soft_reset_chn(CHN_C(&serial->chn[0]));
@@ -1092,6 +1183,24 @@ static const VMStateDescription vmstate_escc_chn_tx = {
     }
 };
 
+static bool escc_chn_brg_needed(void *opaque)
+{
+    ESCCChannelState *s = opaque;
+
+    return s->brg_timer && timer_pending(s->brg_timer);
+}
+
+static const VMStateDescription vmstate_escc_chn_brg = {
+    .name = "escc_chn/brg",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = escc_chn_brg_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_TIMER_PTR(brg_timer, ESCCChannelState),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static const VMStateDescription vmstate_escc_chn = {
     .name = "escc_chn",
     .version_id = 2,
@@ -1112,6 +1221,7 @@ static const VMStateDescription vmstate_escc_chn = {
     .subsections = (const VMStateDescription * const []) {
         &vmstate_escc_chn_break,
         &vmstate_escc_chn_tx,
+        &vmstate_escc_chn_brg,
         NULL
     }
 };
@@ -1472,6 +1582,8 @@ static void escc_realize(DeviceState *dev, Error **errp)
     s->chn[1].brk_ms = s->break_ms;
     s->chn[0].vector_readback = s->vector_readback;
     s->chn[1].vector_readback = s->vector_readback;
+    s->chn[0].honor_mie = s->honor_mie;
+    s->chn[1].honor_mie = s->honor_mie;
 
     memory_region_init_io(&s->mmio, OBJECT(dev), &escc_mem_ops, s, "escc",
                           ESCC_SIZE << s->it_shift);
@@ -1481,7 +1593,13 @@ static void escc_realize(DeviceState *dev, Error **errp)
                                            escc_break_timer, &s->chn[i]);
         s->chn[i].tx_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
                                           escc_tx_timer, &s->chn[i]);
+        if (s->brg_zero_count && s->frequency) {
+            s->chn[i].brg_hz = s->frequency;
+            s->chn[i].brg_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
+                                               escc_brg_timer, &s->chn[i]);
+        }
         if (qemu_chr_fe_backend_connected(&s->chn[i].chr)) {
+            s->chn[i].lines_on = s->modem_lines;
             s->chn[i].clock = s->frequency / 2;
             qemu_chr_fe_set_handlers(&s->chn[i].chr, serial_can_receive,
                                      serial_receive1, serial_event, NULL,
@@ -1511,10 +1629,14 @@ static const Property escc_properties[] = {
      */
     DEFINE_PROP_BOOL("vector-readback", ESCCState, vector_readback, false),
     DEFINE_PROP_UINT32("disabled",  ESCCState, disabled,    0),
+    /* a port with a character device has a terminal: DCD, SYNC and CTS on */
+    DEFINE_PROP_BOOL("modem-lines", ESCCState, modem_lines, false),
     DEFINE_PROP_BOOL("txint-follows-ie", ESCCState, txint_follows_ie, false),
     DEFINE_PROP_BOOL("master-ie", ESCCState, master_ie, false),
     DEFINE_PROP_UINT64("tx-pace-ns", ESCCState, tx_pace_ns, 0),
     DEFINE_PROP_UINT32("break-ms",  ESCCState, break_ms, 0),
+    DEFINE_PROP_BOOL("brg-zero-count", ESCCState, brg_zero_count, false),
+    DEFINE_PROP_BOOL("honor-mie", ESCCState, honor_mie, false),
     DEFINE_PROP_UINT32("chnBtype",  ESCCState, chn[0].type, 0),
     DEFINE_PROP_UINT32("chnAtype",  ESCCState, chn[1].type, 0),
     DEFINE_PROP_CHR("chrB", ESCCState, chn[0].chr),

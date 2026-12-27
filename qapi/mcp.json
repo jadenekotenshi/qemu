@@ -113,7 +113,8 @@
 #     What an input tool does after its input was delivered, so that
 #     one call can act, wait and look.
 #
-# @wait: what to wait for; "pixel" is not allowed here (default: none)
+# @wait: what to wait for; "pixel" is not allowed here, and "text"
+#     needs a console with a text mode (default: none)
 #
 # @delay-ms: sleep this long after the input, before waiting
 #     (default: 0)
@@ -1165,6 +1166,63 @@
             '*read-only': 'bool', '*force': 'bool' },
   'returns': 'McpMediaResult',
   'features': [ 'mcp' ] }
+
+##
+# @McpWindowResult:
+#     The window on the host that shows a console.
+#
+# @title: its title
+#
+# @x: its left edge on the host's desktop, without the frame
+#
+# @y: its top edge
+#
+# @w: its width
+#
+# @h: its height
+#
+# @hidden: it is not shown
+#
+# @minimized: it is in the Dock or the taskbar
+#
+# @focused: it is in front and has the host's keyboard
+#
+# Since: 11.2
+##
+{ 'struct': 'McpWindowResult',
+  'base': 'McpResult',
+  'data': { 'title': 'str', 'x': 'int', 'y': 'int', 'w': 'int', 'h': 'int',
+            'hidden': 'bool', 'minimized': 'bool', 'focused': 'bool' },
+  'if': 'CONFIG_PIXMAN' }
+
+##
+# @vm-window:
+#     Bring the VM's window to the front on the host, for the person
+#     at the computer: when they look for it or want to take a picture
+#     of it.  It shows a hidden window and restores a minimized one,
+#     and takes the keyboard from the program they are in, so do it
+#     only when they want the window.  Your own tools don't need it:
+#     they work in the guest, whatever covers the window.  A VM that
+#     runs offscreen or with no display has no window.
+#
+# @raise: bring it to the front; false only says where it is and
+#     whether it is hidden or minimized (default: true)
+#
+# @console: console index (a number) or device id (a string)
+#     (default: the default console)
+#
+# Features:
+#
+# @mcp: offered as an MCP tool
+#
+# Since: 11.2
+##
+{ 'command': 'vm-window',
+  'data': { '*raise': 'bool', '*console': 'any' },
+  'returns': 'McpWindowResult',
+  'features': [ 'mcp' ],
+  'coroutine': true,
+  'if': 'CONFIG_PIXMAN' }
 
 ##
 # @McpPowerAction:
