@@ -151,9 +151,13 @@ config SUNHME_SBUS
 config FTGMAC100
     bool
 
+config SUNGEM_CORE
+    bool
+
 config SUNGEM
     bool
     depends on PCI
+    select SUNGEM_CORE
 
 config COLDFIRE
     bool
