@@ -26,7 +26,7 @@
  *   ffc280  MM58167
  *   ffc2c0  uPD765
  *   ffc300  68681 with ports 0 (the console) and 1; ffc340 with 2 and 3
- *   ffc380  Omninet network chip: the socket is empty
+ *   ffc380  Omninet network chips, an option
  *   ffc400  Winchester interface
  *   ffc600, ffc640, ffc680  68681 with ports 4 to 9
  *   ffc780  QIC-02 tape interface
@@ -63,6 +63,7 @@
 #include "hw/block/stride_wd.h"
 #include "hw/block/upd765.h"
 #include "hw/char/scn2681.h"
+#include "hw/net/omninet.h"
 #include "hw/core/boards.h"
 #include "hw/core/irq.h"
 #include "hw/core/loader.h"
@@ -117,6 +118,8 @@
 #define OUT_SOFT_INT        0x02
 #define OUT_SOFT_INT_ENABLE 0x04
 #define OUT_TIMER_A_RUN     0x10            /* 0 clears the interrupt */
+#define OUT_NETWORK_INT     0x20            /* 0 clears the interrupt */
+#define OUT_NETWORK_RUN     0x40            /* 0 is reset */
 #define OUT_TIMER_B_RUN     0x80
 
 /* The floppy output latch */
@@ -182,6 +185,7 @@ struct StrideState {
     M68kCPU *cpu;
     SCN2681State *duart[STRIDE_DUARTS];
     UPD765State *fdc;
+    OmninetState *network;      /* NULL: the sockets are empty */
     MemoryRegion rom, table;
     MemoryRegion printer_io, output_io, timer_io, network_io, mmu_io;
 
@@ -603,6 +607,14 @@ static const MemoryRegionOps stride_timer_ops = {
 
 /* -------- the latches -------- */
 
+static void stride_update_network(StrideState *s)
+{
+    if (s->network) {
+        omninet_set_lines(s->network, s->output & OUT_NETWORK_RUN,
+                          s->output & OUT_NETWORK_INT);
+    }
+}
+
 static uint64_t stride_output_read(void *opaque, hwaddr addr, unsigned size)
 {
     StrideState *s = opaque;
@@ -624,6 +636,7 @@ static void stride_output_write(void *opaque, hwaddr addr, uint64_t val,
         if (!(val & OUT_TIMER_B_RUN)) {
             stride_set_irq4(s, IRQ4_TIMER_B, 0);
         }
+        stride_update_network(s);
         break;
     case 3:
         s->floppy_output = val;
@@ -847,6 +860,7 @@ static void stride_bus_reset(void *opaque, int n, int level)
     if (level) {
         /* the devices on the boards, not the CPU */
         bus_cold_reset(sysbus_get_default());
+        stride_update_network(s);
         s->mmu_control = 0;
         s->mmu_armed = false;
         tlb_flush(CPU(s->cpu));
@@ -928,6 +942,7 @@ static void stride_init(MachineState *machine)
     SysBusDevice *sbd;
     DeviceState *dev;
     BlockBackend *tape;
+    NICInfo *nd;
 
     if (machine->ram_size < 256 * KiB || machine->ram_size > RAM_MAX ||
         machine->ram_size % (128 * KiB)) {
@@ -954,8 +969,6 @@ static void stride_init(MachineState *machine)
                   "stride.output");
     stride_add_io(s, &s->timer_io, IO_TIMER, &stride_timer_ops,
                   "stride.timer");
-    stride_add_io(s, &s->network_io, IO_NETWORK, &stride_empty_ops,
-                  "stride.network");
     stride_add_io(s, &s->mmu_io, IO_MMU, &stride_mmu_ops, "stride.mmu");
     s->timer_a = timer_new_ns(QEMU_CLOCK_VIRTUAL, stride_timer_a, s);
     s->timer_b = timer_new_ns(QEMU_CLOCK_VIRTUAL, stride_timer_b, s);
@@ -987,6 +1000,21 @@ static void stride_init(MachineState *machine)
 
     for (int i = 0; i < STRIDE_DUARTS; i++) {
         stride_add_duart(s, i, duart_io[i]);
+    }
+
+    nd = qemu_find_nic_info(TYPE_OMNINET, true, NULL);
+    if (nd) {
+        dev = qdev_new(TYPE_OMNINET);
+        s->network = OMNINET(dev);
+        qdev_set_nic_properties(dev, nd);
+        sbd = SYS_BUS_DEVICE(dev);
+        sysbus_realize_and_unref(sbd, &error_fatal);
+        sysbus_connect_irq(sbd, 0, qemu_allocate_irq(stride_set_irq4, s,
+                                                     IRQ4_OMNINET));
+        sysbus_mmio_map(sbd, 0, IO_BASE + IO_NETWORK);
+    } else {
+        stride_add_io(s, &s->network_io, IO_NETWORK, &stride_empty_ops,
+                      "stride.network");
     }
 
     /* the disks: -hda to -hdd; the cartridge: -drive if=none,id=tape */
@@ -1086,6 +1114,7 @@ static void stride_class_init(ObjectClass *oc, const void *data)
     mc->max_cpus = 1;
     mc->minimum_page_bits = STRIDE_PAGE_BITS;
     mc->block_default_type = IF_IDE;
+    mc->default_nic = TYPE_OMNINET;
     mc->no_cdrom = 1;
     mc->no_parallel = 1;
 }

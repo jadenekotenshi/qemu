@@ -28,6 +28,7 @@ config STRIDE
     default y
     depends on M68K
     select MM58167
+    select OMNINET
     select SCN2681
 
 config NCR_TOWER
