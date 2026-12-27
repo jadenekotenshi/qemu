@@ -74,10 +74,9 @@
 #define NVRAM_IDPROM        0x1fd8
 #define MACHTYPE_SUN4U      0x80
 
-/* the SBus slot of the graphics card, and its interrupt: SBus level 5 */
+/* the slots for SBus cards, and the one that -vga cg6 takes */
 #define SBUS_CARD_SLOTS     4
 #define GFX_SLOT            2
-#define GFX_INO             (GFX_SLOT * 8 + 5)
 
 /* Four groups of DIMMs, each with 512 MB of the address space */
 #define RAM_GROUP_SIZE      (512 * MiB)
@@ -761,11 +760,8 @@ static void ultra2_init(MachineState *machine)
         dev = qdev_new("sun-cg6");
         qdev_prop_set_uint16(dev, "width", graphic_width ?: 1152);
         qdev_prop_set_uint16(dev, "height", graphic_height ?: 900);
+        qdev_prop_set_uint32(dev, "slot", GFX_SLOT);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
-        sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, SBUS_SLOT(GFX_SLOT));
-        sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
-                           qdev_get_gpio_in(sysio, GFX_INO));
-        ULTRA2_MACHINE(machine)->slot_used[GFX_SLOT] = true;
         vga_interface_created = true;
     } else if (graphics) {
         error_report("the Ultra 2 has -vga cg6 or none");
@@ -811,14 +807,19 @@ static void ultra2_init(MachineState *machine)
 }
 
 /*
- * SBus cards (-device sun-hme-sbus,slot=N): the board maps them into their
- * slot and gives them the IOMMU for DMA and their slot's interrupts.
+ * SBus cards (-device sun-hme-sbus,slot=N or sun-cg6,slot=N): the board maps
+ * them into their slot and gives them the IOMMU, if they do DMA, and their
+ * slot's interrupts.
  */
+static const char * const ultra2_cards[] = { "sun-hme-sbus", "sun-cg6" };
+
 static const HotplugHandler *
 ultra2_get_hotplug_handler(MachineState *machine, DeviceState *dev)
 {
-    if (object_dynamic_cast(OBJECT(dev), "sun-hme-sbus")) {
-        return HOTPLUG_HANDLER(machine);
+    for (int i = 0; i < ARRAY_SIZE(ultra2_cards); i++) {
+        if (object_dynamic_cast(OBJECT(dev), ultra2_cards[i])) {
+            return HOTPLUG_HANDLER(machine);
+        }
     }
     return NULL;
 }
@@ -839,7 +840,10 @@ static void ultra2_pre_plug(const HotplugHandler *hotplug_dev,
         error_setg(errp, "SBus slot %u already has a card", slot);
         return;
     }
-    object_property_set_link(OBJECT(dev), "dma-mr", OBJECT(m->dma_mr), errp);
+    if (object_property_find(OBJECT(dev), "dma-mr")) {
+        object_property_set_link(OBJECT(dev), "dma-mr", OBJECT(m->dma_mr),
+                                 errp);
+    }
 }
 
 static void ultra2_plug(const HotplugHandler *hotplug_dev, DeviceState *dev,
@@ -848,9 +852,13 @@ static void ultra2_plug(const HotplugHandler *hotplug_dev, DeviceState *dev,
     Ultra2Machine *m = ULTRA2_MACHINE(hotplug_dev);
     unsigned slot = object_property_get_uint(OBJECT(dev), "slot",
                                              &error_abort);
-    unsigned level = object_property_get_uint(OBJECT(dev), "irq-level",
-                                              &error_abort);
+    /* the FCode of the cg6 says 5 */
+    unsigned level = 5;
 
+    if (object_property_find(OBJECT(dev), "irq-level")) {
+        level = object_property_get_uint(OBJECT(dev), "irq-level",
+                                         &error_abort);
+    }
     m->slot_used[slot] = true;
     sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, SBUS_SLOT(slot));
     sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
@@ -920,7 +928,9 @@ static void ultra2_class_init(ObjectClass *oc, const void *data)
     mc->get_hotplug_handler = ultra2_get_hotplug_handler;
     hc->pre_plug = ultra2_pre_plug;
     hc->plug = ultra2_plug;
-    machine_class_allow_dynamic_sysbus_dev(mc, "sun-hme-sbus");
+    for (int i = 0; i < ARRAY_SIZE(ultra2_cards); i++) {
+        machine_class_allow_dynamic_sysbus_dev(mc, ultra2_cards[i]);
+    }
     machine_add_audiodev_property(mc);
     object_class_property_add_bool(oc, "idle-halt", ultra2_get_idle_halt,
                                    ultra2_set_idle_halt);

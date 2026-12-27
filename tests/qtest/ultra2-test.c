@@ -616,6 +616,23 @@ static void test_sbus_hme(void)
     qtest_quit(qts);
 }
 
+/* A Creator and two cg6 cards: each has its own video RAM */
+static void test_cg6_cards(void)
+{
+    QTestState *qts = qtest_init("-M ultra2,creator=on -device sun-cg6,slot=1 "
+                                 "-device sun-cg6,slot=3,width=1280");
+
+    for (int slot = 1; slot <= 3; slot += 2) {
+        g_assert_cmphex(qtest_readb(qts, SBUS(slot, 0)), ==, 0xf1);
+        qtest_writeb(qts, SBUS(slot, 0x800000), 0x40 + slot);
+    }
+    qtest_writel(qts, FFB_DFB24(0, 0), 0x123456);
+    g_assert_cmphex(qtest_readb(qts, SBUS(1, 0x800000)), ==, 0x41);
+    g_assert_cmphex(qtest_readb(qts, SBUS(3, 0x800000)), ==, 0x43);
+
+    qtest_quit(qts);
+}
+
 static void test_cg6(void)
 {
     QTestState *qts = qtest_init("-M ultra2 -vga cg6");
@@ -914,6 +931,7 @@ int main(int argc, char **argv)
     qtest_add_func("/ultra2/creator-cursor", test_creator_cursor);
     qtest_add_func("/ultra2/creator-wid-first", test_creator_wid_first);
     qtest_add_func("/ultra2/cg6", test_cg6);
+    qtest_add_func("/ultra2/cg6-cards", test_cg6_cards);
     qtest_add_func("/ultra2/sbus-hme", test_sbus_hme);
     qtest_add_func("/ultra2/floppy", test_floppy);
 

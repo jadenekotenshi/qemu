@@ -150,6 +150,7 @@ enum {
 #define FBC_MODE_VBLANK     0x00080000  /* latched at each retrace, write 1 to clear */
 
 #define TYPE_CG6 "sun-cg6"
+#define CG6_NO_SLOT         UINT32_MAX
 OBJECT_DECLARE_SIMPLE_TYPE(CG6State, CG6)
 
 struct CG6State {
@@ -186,6 +187,7 @@ struct CG6State {
     bool redraw;
 
     qemu_irq irq;
+    uint32_t slot_nr;           /* for a machine that takes cards */
     QEMUTimer *vsync_timer;
     uint32_t draw_status;           /* FBC_DRAW: how the last primitive fared against the clip */
     uint32_t blit_status;           /* FBC_BLIT: the same for the last blit */
@@ -1109,11 +1111,28 @@ static void cg6_vsync(void *opaque)
               qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + CG6_VSYNC_PERIOD_NS);
 }
 
+static void cg6_init_rom(MemoryRegion *mr, Object *obj, const char *card,
+                         const char *part, uint64_t size, Error **errp)
+{
+    g_autofree char *name = g_strdup_printf("%s.%s", card, part);
+
+    memory_region_init_rom(mr, obj, name, size, errp);
+}
+
+static void cg6_init_ram(MemoryRegion *mr, Object *obj, const char *card,
+                         const char *part, uint64_t size, Error **errp)
+{
+    g_autofree char *name = g_strdup_printf("%s.%s", card, part);
+
+    memory_region_init_ram(mr, obj, name, size, errp);
+}
+
 static void cg6_realize(DeviceState *dev, Error **errp)
 {
     CG6State *s = CG6(dev);
     SysBusDevice *sbd = SYS_BUS_DEVICE(dev);
     Object *obj = OBJECT(dev);
+    g_autofree char *name = NULL;
     char *fcode;
 
     if (s->width != 1024 && s->width != 1152 && s->width != 1280 &&
@@ -1140,9 +1159,12 @@ static void cg6_realize(DeviceState *dev, Error **errp)
         return;
     }
 
+    /* RAM blocks need a name of their own, and there can be several cards */
+    name = s->slot_nr == CG6_NO_SLOT ? g_strdup("cg6") :
+                                       g_strdup_printf("cg6-%u", s->slot_nr);
     memory_region_init(&s->slot, obj, "cg6", CG6_SLOT_SIZE);
 
-    memory_region_init_rom(&s->rom, obj, "cg6.prom", CG6_ROM_SIZE, errp);
+    cg6_init_rom(&s->rom, obj, name, "prom", CG6_ROM_SIZE, errp);
     memory_region_add_subregion(&s->slot, 0, &s->rom);
     fcode = qemu_find_file(QEMU_FILE_TYPE_BIOS, CG6_ROM_FILE);
     if (fcode) {
@@ -1164,9 +1186,9 @@ static void cg6_realize(DeviceState *dev, Error **errp)
 
     memory_region_init_io(&s->bt_mem, obj, &cg6_bt_ops, s, "cg6.bt", 0x1000);
     memory_region_add_subregion(&s->slot, CG6_BT_OFFSET, &s->bt_mem);
-    memory_region_init_ram(&s->dhc_mem, obj, "cg6.dhc", 0x1000, errp);
+    cg6_init_ram(&s->dhc_mem, obj, name, "dhc", 0x1000, errp);
     memory_region_add_subregion(&s->slot, CG6_DHC_OFFSET, &s->dhc_mem);
-    memory_region_init_ram(&s->alt_mem, obj, "cg6.alt", 0x1000, errp);
+    cg6_init_ram(&s->alt_mem, obj, name, "alt", 0x1000, errp);
     memory_region_add_subregion(&s->slot, CG6_ALT_OFFSET, &s->alt_mem);
     memory_region_init_io(&s->fhc_mem, obj, &cg6_fhc_ops, s, "cg6.fhc", 0x1000);
     memory_region_add_subregion(&s->slot, CG6_FHC_OFFSET, &s->fhc_mem);
@@ -1174,10 +1196,10 @@ static void cg6_realize(DeviceState *dev, Error **errp)
     memory_region_add_subregion(&s->slot, CG6_THC_OFFSET, &s->thc_mem);
     memory_region_init_io(&s->fbc_mem, obj, &cg6_fbc_ops, s, "cg6.fbc", 0x1000);
     memory_region_add_subregion(&s->slot, CG6_FBC_OFFSET, &s->fbc_mem);
-    memory_region_init_ram(&s->tec_mem, obj, "cg6.tec", 0x1000, errp);
+    cg6_init_ram(&s->tec_mem, obj, name, "tec", 0x1000, errp);
     memory_region_add_subregion(&s->slot, CG6_TEC_OFFSET, &s->tec_mem);
 
-    memory_region_init_ram(&s->vram_mem, obj, "cg6.vram", s->vram_size, errp);
+    cg6_init_ram(&s->vram_mem, obj, name, "vram", s->vram_size, errp);
     memory_region_set_log(&s->vram_mem, true, DIRTY_MEMORY_VGA);
     memory_region_add_subregion(&s->slot, CG6_RAM_OFFSET, &s->vram_mem);
 
@@ -1271,6 +1293,7 @@ static const Property cg6_properties[] = {
     DEFINE_PROP_UINT32("vram-size", CG6State, vram_size, 0),
     DEFINE_PROP_UINT8("fhc-rev", CG6State, fhc_rev, CG6_FHC_REV),
     DEFINE_PROP_UINT8("fhc-id", CG6State, fhc_id, 0),
+    DEFINE_PROP_UINT32("slot", CG6State, slot_nr, CG6_NO_SLOT),
 };
 
 static void cg6_class_init(ObjectClass *klass, const void *data)
@@ -1280,6 +1303,7 @@ static void cg6_class_init(ObjectClass *klass, const void *data)
     dc->realize = cg6_realize;
     device_class_set_legacy_reset(dc, cg6_reset);
     dc->vmsd = &vmstate_cg6;
+    dc->user_creatable = true;
     device_class_set_props(dc, cg6_properties);
 }
 

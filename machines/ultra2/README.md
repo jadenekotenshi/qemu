@@ -26,6 +26,12 @@ an installed disk.
 - Screen: `-vga cg6` (the default, 1152x900, 8 bits; `-g` takes the other
   sizes of the card) or `-M ultra2,creator=on` (1280x1024, 24 bits). With a
   screen the console is there, with a Sun type 5 keyboard and mouse.
+- More screens: `-device sun-cg6,slot=0` puts a cg6 into slot 0 to 3, next to the
+  Creator or another cg6; `width=1024`, `1280` or `1600` changes its size from
+  1152x900. In Solaris run `devfsadm` once (2.6: `drvconfig; devlinks`) for its
+  device file, then start X with each screen:
+  `X -dev /dev/fbs/ffb0 -dev /dev/fbs/cgsix0`. Each screen is a view of the QEMU
+  window (Ctrl-Alt-1, Ctrl-Alt-2 and so on, or its View menu).
 - `-nographic`, or `-vga none`: no screen and no keyboard, so OpenBoot and
   Solaris use ttya. To have the console on ttya with a screen:
   `-prom-env input-device=ttya -prom-env output-device=ttya`.
@@ -59,7 +65,7 @@ an installed disk.
 | Parallel port (`bpp`), FEPS revision 2.2 | slot 0xe | `hw/char/sun-bpp.c` |
 | CS4231 audio | slot 0xd | `hw/audio/cs4231.c` |
 | `hme` cards (`-device sun-hme-sbus`), shared with sun4m | slots 0 to 3 | `hw/net/sunhme-sbus.c` |
-| cg6 | an SBus slot | `hw/display/cg6.c` |
+| cg6 (`-vga cg6`, slot 2, and `-device sun-cg6`) | slots 0 to 3 | `hw/display/cg6.c` |
 | Creator3D (`SUNW,ffb`) | UPA port 0x1e | `hw/display/sun_ffb.c`, FCode in `ffb/` |
 
 - Firmware: `pc-bios/ultra2-obp-3.25.bin`, from Sun's flash update patch
@@ -261,6 +267,8 @@ On an Apple M-series Mac:
 - Two `hme` cards, in slots 0 and 3, next to the Ethernet on the board: Solaris 2.6
   to 10, NetBSD, OpenBSD, FreeBSD and Debian find them, read 6 MB through each
   without a wrong byte and get every ping back.
+- A Creator and two cg6 cards: OpenBoot finds all three and can have its console on
+  a cg6; X on the three screens at once in Solaris 8 and 10.
 - cg6 is shared with sun4m: Solaris 8's installer on `-M SS-20 -vga cg6`.
 - qtests: `tests/qtest/ultra2-test.c`, `QTEST_QEMU_BINARY=./qemu-system-sparc64
   tests/qtest/ultra2-test`.
@@ -274,7 +282,7 @@ On an Apple M-series Mac:
   drive. Booting from a floppy and 720 KB images are not tested.
 - Sound: recording is not tested.
 - Parallel port: Solaris finds it, nothing was printed.
-- SBus cards other than `hme`: there is no way to add one.
+- SBus cards other than `hme` and cg6: there is no way to add one.
 - Booting from the network through an `hme` card: its FCode only describes it.
 - Bridged networking: not tested.
 - The mouse may stay still for its first 50 or so moves after X starts:
