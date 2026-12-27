@@ -23,6 +23,13 @@ config NEXTCUBE
     select ADB
     select OR_IRQ
 
+config STRIDE
+    bool
+    default y
+    depends on M68K
+    select MM58167
+    select SCN2681
+
 config NCR_TOWER
     bool
     default y

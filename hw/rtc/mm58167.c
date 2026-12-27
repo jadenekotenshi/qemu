@@ -8,8 +8,9 @@
  * Eight counters in BCD, from milliseconds to months, and as many latches.
  * The chip has no year and its February always has 28 days: the system
  * software keeps the year.  Read and write of the counters and latches are
- * modelled, and the status bit that says that a counter changed during a
- * read.  The compare and periodic interrupts are not.
+ * modelled, the status bit that says that a counter changed during a read,
+ * and the interrupts: when the latches equal the counters, and each 1/10 s,
+ * second, minute, hour, day, week and month.
  *
  * Reference: National Semiconductor MM58167A data sheet.
  */
@@ -19,6 +20,7 @@
 #include "qemu/log.h"
 #include "qemu/module.h"
 #include "qemu/timer.h"
+#include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/rtc/mm58167.h"
 #include "migration/vmstate.h"
@@ -44,6 +46,15 @@ enum {
 #define REG_STATUS      0x14
 #define REG_GO          0x15
 #define REG_STANDBY     0x16
+
+#define IRQ_COMPARE     0x01
+#define IRQ_TENTH       0x02
+#define IRQ_SECOND      0x04
+#define IRQ_MINUTE      0x08
+#define IRQ_HOUR        0x10
+#define IRQ_DAY         0x20
+#define IRQ_WEEK        0x40
+#define IRQ_MONTH       0x80
 
 static int mm58167_month_days(int month)
 {
@@ -81,6 +92,97 @@ static void mm58167_advance(MM58167State *s)
     }
 }
 
+/* -------- the interrupts -------- */
+
+/* A digit of a latch with both high bits set equals any digit */
+static bool mm58167_digits_match(uint8_t latch, uint8_t counter)
+{
+    uint8_t diff = latch ^ counter;
+
+    return ((latch & 0xc0) == 0xc0 || !(diff & 0xf0)) &&
+           ((latch & 0x0c) == 0x0c || !(diff & 0x0f));
+}
+
+static bool mm58167_compare(MM58167State *s, int ms)
+{
+    /* the counter of the 1/1000 s has a high digit only */
+    if (!mm58167_digits_match(s->latch[CNT_MSEC] | 0x0c, (ms % 10) << 4) ||
+        !mm58167_digits_match(s->latch[CNT_HUNDREDTHS], to_bcd(ms / 10))) {
+        return false;
+    }
+    for (int i = CNT_SEC; i <= CNT_MONTH; i++) {
+        if (!mm58167_digits_match(s->latch[i], to_bcd(s->counter[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* The next millisecond that can raise an interrupt that is enabled */
+static void mm58167_rearm(MM58167State *s)
+{
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    int64_t ms = (now - s->base_ns) / SCALE_MS + 1;
+    int step = 1000;
+
+    if (!s->irq_control) {
+        timer_del(s->timer);
+        return;
+    }
+    if (s->irq_control & IRQ_COMPARE) {
+        /* each 1 ms, or each 10 ms if the latch has a digit for 1/1000 s */
+        step = 1;
+        if ((s->latch[CNT_MSEC] & 0xc0) != 0xc0) {
+            int digit = s->latch[CNT_MSEC] >> 4;
+
+            ms += (digit - ms % 10 + 10) % 10;
+        }
+    } else if (s->irq_control & IRQ_TENTH) {
+        step = 100;
+    }
+    ms = QEMU_ALIGN_UP(ms, step);
+    timer_mod(s->timer, s->base_ns + ms * SCALE_MS);
+}
+
+static void mm58167_tick(void *opaque)
+{
+    MM58167State *s = opaque;
+    int64_t old_base = s->base_ns;
+    uint8_t old[MM58167_COUNTERS];
+    int ms;
+
+    memcpy(old, s->counter, sizeof(old));
+    mm58167_advance(s);
+    ms = (qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - s->base_ns) / SCALE_MS;
+    if (mm58167_compare(s, ms)) {
+        s->irq_status |= IRQ_COMPARE;
+    }
+    if (ms % 100 == 0) {
+        s->irq_status |= IRQ_TENTH;
+    }
+    if (s->base_ns != old_base) {
+        s->irq_status |= IRQ_SECOND;
+        if (s->counter[CNT_MIN] != old[CNT_MIN]) {
+            s->irq_status |= IRQ_MINUTE;
+        }
+        if (s->counter[CNT_HOUR] != old[CNT_HOUR]) {
+            s->irq_status |= IRQ_HOUR;
+        }
+        if (s->counter[CNT_MDAY] != old[CNT_MDAY]) {
+            s->irq_status |= IRQ_DAY;
+        }
+        if (s->counter[CNT_WDAY] < old[CNT_WDAY]) {
+            s->irq_status |= IRQ_WEEK;
+        }
+        if (s->counter[CNT_MONTH] != old[CNT_MONTH]) {
+            s->irq_status |= IRQ_MONTH;
+        }
+    }
+    s->irq_status &= s->irq_control;
+    qemu_set_irq(s->irq, s->irq_status != 0);
+    mm58167_rearm(s);
+}
+
 static uint64_t mm58167_read(void *opaque, hwaddr addr, unsigned size)
 {
     MM58167State *s = opaque;
@@ -106,6 +208,11 @@ static uint64_t mm58167_read(void *opaque, hwaddr addr, unsigned size)
         break;
     case REG_LATCH ... REG_LATCH + MM58167_COUNTERS - 1:
         val = s->latch[reg - REG_LATCH];
+        break;
+    case REG_IRQ_STATUS:
+        val = s->irq_status;
+        s->irq_status = 0;
+        qemu_set_irq(s->irq, 0);
         break;
     case REG_STATUS:
         val = s->read_second != s->base_ns;
@@ -140,13 +247,11 @@ static void mm58167_write(void *opaque, hwaddr addr, uint64_t val,
         break;
     case REG_LATCH ... REG_LATCH + MM58167_COUNTERS - 1:
         s->latch[reg - REG_LATCH] = val;
+        mm58167_rearm(s);
         break;
     case REG_IRQ_CONTROL:
         s->irq_control = val;
-        if (val) {
-            qemu_log_mask(LOG_UNIMP, "mm58167: interrupts 0x%02x\n",
-                          (unsigned)val);
-        }
+        mm58167_rearm(s);
         break;
     case REG_CNT_RESET:
         for (int i = 0; i < MM58167_COUNTERS; i++) {
@@ -191,6 +296,8 @@ static void mm58167_realize(DeviceState *dev, Error **errp)
     memory_region_init_io(&s->mmio, OBJECT(dev), &mm58167_ops, s,
                           TYPE_MM58167, 32 << s->reg_shift);
     sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->mmio);
+    sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->irq);
+    s->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, mm58167_tick, s);
 
     qemu_get_timedate(&tm, 0);
     s->counter[CNT_SEC] = MIN(tm.tm_sec, 59);
@@ -205,7 +312,7 @@ static void mm58167_realize(DeviceState *dev, Error **errp)
 
 static const VMStateDescription vmstate_mm58167 = {
     .name = TYPE_MM58167,
-    .version_id = 1,
+    .version_id = 2,
     .minimum_version_id = 1,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT8_ARRAY(counter, MM58167State, MM58167_COUNTERS),
@@ -213,6 +320,8 @@ static const VMStateDescription vmstate_mm58167 = {
         VMSTATE_UINT8_ARRAY(latch, MM58167State, MM58167_COUNTERS),
         VMSTATE_UINT8(irq_control, MM58167State),
         VMSTATE_INT64(read_second, MM58167State),
+        VMSTATE_UINT8_V(irq_status, MM58167State, 2),
+        VMSTATE_TIMER_PTR_V(timer, MM58167State, 2),
         VMSTATE_END_OF_LIST()
     }
 };

@@ -158,3 +158,7 @@ sab82532_break(char channel) "channel %c break"
 # upd7201.c
 upd7201_read(int reg, uint8_t val) "reg %d -> 0x%02x"
 upd7201_write(int reg, uint8_t val) "reg %d <- 0x%02x"
+
+# scn2681.c
+scn2681_read(int reg, uint8_t val) "reg %d -> 0x%02x"
+scn2681_write(int reg, uint8_t val) "reg %d <- 0x%02x"
