@@ -121,6 +121,35 @@ static char *mcp_recv(int fd)
     return g_string_free(s, false);
 }
 
+/* Keys to a text window, such as a serial console, type characters */
+static void test_keys_text_console(void)
+{
+    static const char want[] = "aA1!_\\|~ \r\b\177\033\004\034\033[A";
+    QTestState *qts = qtest_init("-machine pc -vga none -display none"
+                                 " -chardev vc,id=c,ctrl-h=on"
+                                 " -serial chardev:c");
+    char got[sizeof(want) + 8] = "";
+    int n = 0;
+
+    qtest_qmp_send(qts, "{'execute': 'key', 'arguments': {"
+                   "'hold-ms': 1, 'delay-ms': 1, 'keys': ['a', 'shift-a', "
+                   "'1', 'shift-1', 'shift-minus', 'backslash', "
+                   "'shift-backslash', 'shift-grave_accent', 'spc', 'ret', "
+                   "'backspace', 'delete', 'esc', 'ctrl-d', "
+                   "'ctrl-backslash', 'up']}}");
+    for (int i = 0; i < 1000 && n < sizeof(got) - 1; i++) {
+        qtest_clock_step(qts, SCALE_MS);
+        while (n < sizeof(got) - 1 && (qtest_inb(qts, 0x3f8 + 5) & 1)) {
+            got[n++] = qtest_inb(qts, 0x3f8);
+        }
+    }
+    qobject_unref(qtest_qmp_receive(qts));
+    /* a text window sends CR or LF for Enter */
+    g_strdelimit(got, "\n", '\r');
+    g_assert_cmpstr(got, ==, want);
+    qtest_quit(qts);
+}
+
 static void test_keys(void)
 {
     g_autofree char *dir = g_dir_make_tmp("mcp-test-XXXXXX", NULL);
@@ -8700,6 +8729,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/bridge/older-vm", test_bridge_older_vm);
 
     qtest_add_func("/mcp/keys", test_keys);
+    qtest_add_func("/mcp/keys/text-console", test_keys_text_console);
     qtest_add_func("/mcp/screen/change", test_screen_change);
     qtest_add_func("/mcp/screen/change-before", test_screen_change_before);
     qtest_add_func("/mcp/screen/blink", test_screen_blink);

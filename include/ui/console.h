@@ -84,6 +84,9 @@ void qemu_text_console_put_keysym(QemuTextConsole *s, int keysym);
 bool qemu_text_console_put_linux(QemuTextConsole *s, unsigned int lnx,
                                  bool ctrl);
 void qemu_text_console_put_string(QemuTextConsole *s, const char *str, int len);
+/* A key of a US keyboard; for input that comes as key events only */
+void qemu_text_console_key_event(QemuTextConsole *s, unsigned int lnx,
+                                 bool down);
 
 /* consoles */
 
