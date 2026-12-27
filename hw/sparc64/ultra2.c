@@ -27,6 +27,7 @@
 #include "hw/misc/unimp.h"
 #include "hw/nvram/sun_nvram.h"
 #include "hw/rtc/m48t59.h"
+#include "hw/sbus/sbus_card.h"
 #include "hw/scsi/fas366.h"
 #include "hw/sparc/sparc64.h"
 #include "hw/sparc/sun4u_sysio.h"
@@ -770,13 +771,6 @@ static void ultra2_init(MachineState *machine)
 
     /* the on-board HME took the first -nic; each further one gets a card */
     while ((dev = qemu_create_nic_device("sun-hme-sbus", true, "hme"))) {
-        unsigned slot = 0;
-
-        while (slot < SBUS_CARD_SLOTS - 1 &&
-               ULTRA2_MACHINE(machine)->slot_used[slot]) {
-            slot++;
-        }
-        qdev_prop_set_uint32(dev, "slot", slot);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     }
 
@@ -807,19 +801,16 @@ static void ultra2_init(MachineState *machine)
 }
 
 /*
- * SBus cards (-device sun-hme-sbus,slot=N or sun-cg6,slot=N): the board maps
- * them into their slot and gives them the IOMMU, if they do DMA, and their
- * slot's interrupts.
+ * SBus cards, and the cg6: the board maps them into their slot and gives them
+ * the IOMMU, if they do DMA, and their slot's interrupts. One that does not
+ * say its slot gets the first free one.
  */
-static const char * const ultra2_cards[] = { "sun-hme-sbus", "sun-cg6" };
-
 static const HotplugHandler *
 ultra2_get_hotplug_handler(MachineState *machine, DeviceState *dev)
 {
-    for (int i = 0; i < ARRAY_SIZE(ultra2_cards); i++) {
-        if (object_dynamic_cast(OBJECT(dev), ultra2_cards[i])) {
-            return HOTPLUG_HANDLER(machine);
-        }
+    if (object_dynamic_cast(OBJECT(dev), TYPE_SBUS_CARD) ||
+        object_dynamic_cast(OBJECT(dev), "sun-cg6")) {
+        return HOTPLUG_HANDLER(machine);
     }
     return NULL;
 }
@@ -831,6 +822,16 @@ static void ultra2_pre_plug(const HotplugHandler *hotplug_dev,
     unsigned slot = object_property_get_uint(OBJECT(dev), "slot",
                                              &error_abort);
 
+    if (slot == SBUS_SLOT_AUTO) {
+        for (slot = 0; slot < SBUS_CARD_SLOTS && m->slot_used[slot]; slot++) {
+            ;
+        }
+        if (slot == SBUS_CARD_SLOTS) {
+            error_setg(errp, "all %d SBus slots have a card", SBUS_CARD_SLOTS);
+            return;
+        }
+        qdev_prop_set_uint32(dev, "slot", slot);
+    }
     if (slot >= SBUS_CARD_SLOTS) {
         error_setg(errp, "the Ultra 2 has SBus slots 0 to %d",
                    SBUS_CARD_SLOTS - 1);
@@ -840,7 +841,7 @@ static void ultra2_pre_plug(const HotplugHandler *hotplug_dev,
         error_setg(errp, "SBus slot %u already has a card", slot);
         return;
     }
-    if (object_property_find(OBJECT(dev), "dma-mr")) {
+    if (object_dynamic_cast(OBJECT(dev), TYPE_SBUS_CARD)) {
         object_property_set_link(OBJECT(dev), "dma-mr", OBJECT(m->dma_mr),
                                  errp);
     }
@@ -850,19 +851,21 @@ static void ultra2_plug(const HotplugHandler *hotplug_dev, DeviceState *dev,
                         Error **errp)
 {
     Ultra2Machine *m = ULTRA2_MACHINE(hotplug_dev);
+    SysBusDevice *sbd = SYS_BUS_DEVICE(dev);
     unsigned slot = object_property_get_uint(OBJECT(dev), "slot",
                                              &error_abort);
-    /* the FCode of the cg6 says 5 */
-    unsigned level = 5;
 
-    if (object_property_find(OBJECT(dev), "irq-level")) {
-        level = object_property_get_uint(OBJECT(dev), "irq-level",
-                                         &error_abort);
-    }
     m->slot_used[slot] = true;
-    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, SBUS_SLOT(slot));
-    sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
-                       qdev_get_gpio_in(m->sysio, slot * 8 + level));
+    sysbus_mmio_map(sbd, 0, SBUS_SLOT(slot));
+    if (object_dynamic_cast(OBJECT(dev), TYPE_SBUS_CARD)) {
+        for (int level = 1; level <= SBUS_LEVELS; level++) {
+            sysbus_connect_irq(sbd, level - 1,
+                               qdev_get_gpio_in(m->sysio, slot * 8 + level));
+        }
+    } else {
+        /* the FCode of the cg6 says 5 */
+        sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(m->sysio, slot * 8 + 5));
+    }
 }
 
 /*
@@ -929,9 +932,8 @@ static void ultra2_class_init(ObjectClass *oc, const void *data)
     mc->get_hotplug_handler = ultra2_get_hotplug_handler;
     hc->pre_plug = ultra2_pre_plug;
     hc->plug = ultra2_plug;
-    for (int i = 0; i < ARRAY_SIZE(ultra2_cards); i++) {
-        machine_class_allow_dynamic_sysbus_dev(mc, ultra2_cards[i]);
-    }
+    machine_class_allow_dynamic_sysbus_dev(mc, TYPE_SBUS_CARD);
+    machine_class_allow_dynamic_sysbus_dev(mc, "sun-cg6");
     machine_add_audiodev_property(mc);
     object_class_property_add_bool(oc, "idle-halt", ultra2_get_idle_halt,
                                    ultra2_set_idle_halt);

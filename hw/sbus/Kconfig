@@ -1,0 +1,7 @@
+config SBUS_CARD
+    bool
+
+# the cards for the machines with SBus slots
+config SBUS_CARDS
+    bool
+    select SUNHME_SBUS

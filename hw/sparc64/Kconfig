@@ -51,7 +51,7 @@ config ULTRA2
     select SUN_BPP
     select SUN_FAS366
     select SUNHME_ONBOARD
-    select SUNHME_SBUS
+    select SBUS_CARDS
     select OR_IRQ
     select EMPTY_SLOT
     select UNIMP

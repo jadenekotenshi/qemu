@@ -147,6 +147,7 @@ config SUNHME_ONBOARD
 config SUNHME_SBUS
     bool
     select SUNHME_CORE
+    select SBUS_CARD
 
 config FTGMAC100
     bool

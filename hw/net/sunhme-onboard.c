@@ -14,7 +14,7 @@
 #include "hw/core/sysbus.h"
 #include "migration/vmstate.h"
 #include "net/net.h"
-#include "sunhme.h"
+#include "hw/net/sunhme.h"
 #include "system/address-spaces.h"
 #include "qom/object.h"
 
