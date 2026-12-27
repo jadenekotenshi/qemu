@@ -137,6 +137,7 @@ struct AtariTTState {
     uint32_t riebl_addr;
     bool fastboot;
     bool seamless;
+    bool rtc_utc;
     char *hostfs_dir;
     char *hostfs_drive;
     AtariHostFS *hostfs;
@@ -897,6 +898,7 @@ static void atari_tt_init(MachineState *machine)
         qdev_prop_set_string(dev, "nvram", s->nvram);
     }
     qdev_prop_set_uint8(dev, "boot-rez", rez);
+    qdev_prop_set_bit(dev, "utc", s->rtc_utc);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     atari_map(s, dev, 0, 0xff8960);
     qdev_connect_gpio_out_named(dev, "irq", 0,
@@ -1170,6 +1172,16 @@ static void atari_set_seamless(Object *obj, bool value, Error **errp)
     ATARI_TT_MACHINE(obj)->seamless = value;
 }
 
+static bool atari_get_rtc_utc(Object *obj, Error **errp)
+{
+    return ATARI_TT_MACHINE(obj)->rtc_utc;
+}
+
+static void atari_set_rtc_utc(Object *obj, bool value, Error **errp)
+{
+    ATARI_TT_MACHINE(obj)->rtc_utc = value;
+}
+
 static void atari_tt_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
@@ -1225,6 +1237,11 @@ static void atari_tt_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "fastboot",
         "start TOS as after a warm reset: no memory test and no 80 s wait "
         "(on by default, as Hatari's --fast-boot)");
+    object_class_property_add_bool(oc, "rtc-utc", atari_get_rtc_utc,
+                                   atari_set_rtc_utc);
+    object_class_property_set_description(oc, "rtc-utc",
+        "on: the clock holds UTC, for NetBSD; off (the default): the host's "
+        "local time, for TOS");
     object_class_property_add_bool(oc, "seamless", atari_get_seamless,
                                    atari_set_seamless);
     object_class_property_set_description(oc, "seamless",
