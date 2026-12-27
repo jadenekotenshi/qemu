@@ -483,3 +483,18 @@ tt_atlantis_prcm_write(uint32_t domain, uint64_t offset, uint64_t data) "domain 
 sequent_slic_read(unsigned reg, uint8_t val) "reg %u -> 0x%02x"
 sequent_slic_write(unsigned reg, uint8_t val) "reg %u <- 0x%02x"
 sequent_slic_command(uint8_t cmd, uint8_t dest, uint8_t msg, uint8_t status, uint8_t sdr) "cmd 0x%02x node 0x%02x message 0x%02x: status 0x%02x, sdr 0x%02x"
+
+# sequent_ssm.c
+sequent_ssm_address(const char *what, uint32_t addr) "%s blocks at 0x%08x"
+sequent_ssm_misc(uint32_t addr, uint8_t who, uint8_t cmd, uint8_t stat) "block 0x%08x: service %u command 0x%02x -> 0x%02x"
+sequent_ssm_scan(uint8_t cmd, uint8_t sic, uint8_t tap, uint8_t chain, uint16_t size) "command %u node %u tap %u chain %u size %u"
+sequent_ssm_cons(uint8_t data) "message 0x%02x"
+sequent_ssm_scsi_unit(int id, uint8_t target, uint8_t lun, uint32_t cb, uint8_t bin, uint8_t vec) "unit %d: target %u lun %u, blocks at 0x%08x, bin %u vector 0x%02x"
+sequent_ssm_scsi_command(unsigned unit, unsigned n, uint8_t target, uint8_t lun, uint8_t cmd, uint8_t op, uint32_t addr, uint32_t iovec, uint32_t count) "unit %u.%u target %u lun %u: command %u, SCSI 0x%02x, address 0x%08x pages 0x%08x count %u"
+sequent_ssm_scsi_done(unsigned unit, unsigned n, uint8_t code, uint8_t status, uint32_t residual) "unit %u.%u: code %u status 0x%02x residual %u"
+
+# sequent_vme.c
+sequent_vme_access(const char *what, uint32_t addr, uint8_t am, unsigned size, bool ok) "%s 0x%08x modifier 0x%02x size %u, ok %d"
+sequent_vme_window(uint32_t addr) "at 0x%08x"
+sequent_vme_map(uint8_t level, uint8_t vector, uint8_t dest, uint8_t bin, uint8_t vec) "level %u vector 0x%02x -> node 0x%02x bin %u vector 0x%02x"
+sequent_vme_interrupt(unsigned level, uint8_t vector, bool ok) "level %u vector 0x%02x, mapped %d"

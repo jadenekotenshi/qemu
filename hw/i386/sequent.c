@@ -36,7 +36,6 @@
 #include "qapi/error.h"
 #include "qapi/qapi-builtin-visit.h"
 #include "qapi/qapi-builtin-type-infos.h"
-#include "elf.h"
 #include "hw/block/block.h"
 #include "hw/block/fdc.h"
 #include "hw/char/parallel-isa.h"
@@ -61,6 +60,7 @@
 #include "target/i386/cpu.h"
 #include "ui/vgafont.h"
 #include "fw_cfg.h"
+#include "sequent_boot.h"
 
 #define TYPE_SEQUENT_MACHINE MACHINE_TYPE_NAME("sequent-els")
 OBJECT_DECLARE_SIMPLE_TYPE(SequentMachineState, SEQUENT_MACHINE)
@@ -89,19 +89,6 @@ OBJECT_DECLARE_SIMPLE_TYPE(SequentMachineState, SEQUENT_MACHINE)
 /* The memory map has a bit for each of these (MC_CLICK in sys/cfg.h) */
 #define MC_CLICK        (512 * KiB)
 
-/* Disk labels */
-#define VTOC_SECTOR     16
-#define VTOC_MAGIC      0x00061160
-#define VTOC_PARTS      96
-#define VTOC_NPARTS     16
-#define UFS_MAGIC       0x00011954
-#define UFS_SB_OFFSET   8192
-#define UFS_ROOT_INO    2
-#define UFS_NDADDR      12
-#define UFS_INODE_SIZE  128
-
-#define KERNEL_MAX      (32 * MiB)
-
 struct SequentMachineState {
     PCMachineState parent;
 
@@ -113,134 +100,6 @@ struct SequentMachineState {
     bool idle_hlt;
 };
 
-/* The UNIX file system on the disk */
-
-typedef struct SequentFS {
-    BlockBackend *blk;
-    uint64_t base;
-    uint32_t bsize, fsize, iblkno, cgoffset, cgmask, ipg, fpg;
-} SequentFS;
-
-static bool fs_pread(SequentFS *fs, uint64_t off, void *buf, uint32_t len)
-{
-    return blk_pread(fs->blk, fs->base + off, len, buf, 0) >= 0;
-}
-
-static bool fs_open(SequentFS *fs, BlockBackend *blk, uint32_t sector)
-{
-    uint8_t sb[1376];
-
-    fs->blk = blk;
-    fs->base = (uint64_t)sector * 512;
-    if (!fs_pread(fs, UFS_SB_OFFSET, sb, sizeof(sb)) ||
-        ldl_le_p(sb + 0x55c) != UFS_MAGIC) {
-        return false;
-    }
-    fs->iblkno = ldl_le_p(sb + 16);
-    fs->cgoffset = ldl_le_p(sb + 24);
-    fs->cgmask = ldl_le_p(sb + 28);
-    fs->bsize = ldl_le_p(sb + 48);
-    fs->fsize = ldl_le_p(sb + 52);
-    fs->ipg = ldl_le_p(sb + 184);
-    fs->fpg = ldl_le_p(sb + 188);
-    return is_power_of_2(fs->bsize) && fs->bsize >= 4096 &&
-           fs->bsize <= 65536 && is_power_of_2(fs->fsize) &&
-           fs->fsize >= 512 && fs->fsize <= fs->bsize && fs->ipg;
-}
-
-static bool fs_inode(SequentFS *fs, uint32_t ino, uint8_t *inode)
-{
-    uint32_t cg = ino / fs->ipg;
-    uint64_t start = (uint64_t)fs->fpg * cg +
-                     (uint64_t)fs->cgoffset * (cg & ~fs->cgmask);
-
-    return fs_pread(fs, (start + fs->iblkno) * fs->fsize +
-                    ino % fs->ipg * UFS_INODE_SIZE, inode, UFS_INODE_SIZE);
-}
-
-/* The disk address of block N of a file, in fragments; 0 is a hole. */
-static uint32_t fs_bmap(SequentFS *fs, const uint8_t *inode, uint32_t n)
-{
-    const uint8_t *db = inode + 40;
-    uint32_t nindir = fs->bsize / 4, frag, idx;
-    uint8_t w[4];
-
-    if (n < UFS_NDADDR) {
-        return ldl_le_p(db + n * 4);
-    }
-    n -= UFS_NDADDR;
-    if (n < nindir) {
-        frag = ldl_le_p(db + UFS_NDADDR * 4);
-        idx = n;
-    } else {
-        n -= nindir;
-        frag = ldl_le_p(db + (UFS_NDADDR + 1) * 4);
-        if (n / nindir >= nindir || !frag ||
-            !fs_pread(fs, (uint64_t)frag * fs->fsize + n / nindir * 4, w, 4)) {
-            return 0;
-        }
-        frag = ldl_le_p(w);
-        idx = n % nindir;
-    }
-    if (!frag || !fs_pread(fs, (uint64_t)frag * fs->fsize + idx * 4, w, 4)) {
-        return 0;
-    }
-    return ldl_le_p(w);
-}
-
-static uint8_t *fs_read(SequentFS *fs, const uint8_t *inode, uint32_t *size)
-{
-    uint32_t len = ldl_le_p(inode + 8), off, n;
-    g_autofree uint8_t *buf = NULL;
-
-    if (!len || len > KERNEL_MAX) {
-        return NULL;
-    }
-    buf = g_malloc0(len);
-    for (off = 0; off < len; off += n) {
-        uint32_t frag = fs_bmap(fs, inode, off / fs->bsize);
-
-        n = MIN(len - off, fs->bsize);
-        if (frag && !fs_pread(fs, (uint64_t)frag * fs->fsize, buf + off, n)) {
-            return NULL;
-        }
-    }
-    *size = len;
-    return g_steal_pointer(&buf);
-}
-
-/* A file in the root directory */
-static uint8_t *fs_load(SequentFS *fs, const char *name, uint32_t *size)
-{
-    uint8_t inode[UFS_INODE_SIZE];
-    g_autofree uint8_t *dir = NULL;
-    uint32_t len, off = 0;
-
-    if (!fs_inode(fs, UFS_ROOT_INO, inode)) {
-        return NULL;
-    }
-    dir = fs_read(fs, inode, &len);
-    while (dir && off + 8 <= len) {
-        uint32_t ino = ldl_le_p(dir + off);
-        uint32_t reclen = lduw_le_p(dir + off + 4);
-        uint32_t namlen = lduw_le_p(dir + off + 6);
-
-        if (reclen < 8 || off + reclen > len || 8 + namlen > reclen) {
-            break;
-        }
-        if (ino && namlen == strlen(name) &&
-            !memcmp(dir + off + 8, name, namlen)) {
-            if (!fs_inode(fs, ino, inode) ||
-                (lduw_le_p(inode) & 0xf000) != 0x8000) {
-                return NULL;
-            }
-            return fs_read(fs, inode, size);
-        }
-        off += reclen;
-    }
-    return NULL;
-}
-
 static BlockBackend *sequent_disk(SequentMachineState *sms)
 {
     BusState *bus = QLIST_FIRST(&DEVICE(sms->hba)->child_bus);
@@ -251,35 +110,6 @@ static BlockBackend *sequent_disk(SequentMachineState *sms)
         return NULL;
     }
     return d->conf.blk;
-}
-
-/*
- * The slice with the root file system. The installer puts the small
- * install root in slice 0 and the real root in a higher one, so it is the
- * highest of 1 to 9 with a file system, else 0. /usr and the others are
- * from 10 up.
- */
-static int sequent_find_root(SequentMachineState *sms, BlockBackend *blk,
-                             SequentFS *fs)
-{
-    uint8_t vtoc[512];
-    int slice, first = 9, last = 0;
-
-    if (blk_pread(blk, VTOC_SECTOR * 512, sizeof(vtoc), vtoc, 0) < 0 ||
-        ldl_le_p(vtoc) != VTOC_MAGIC) {
-        return -1;
-    }
-    if (sms->root_slice >= 0) {
-        first = last = sms->root_slice;
-    }
-    for (slice = first; slice >= last; slice--) {
-        const uint8_t *p = vtoc + VTOC_PARTS + slice * 16;
-
-        if (ldl_le_p(p + 4) && fs_open(fs, blk, ldl_le_p(p))) {
-            return slice;
-        }
-    }
-    return -1;
 }
 
 /*
@@ -330,64 +160,6 @@ static void sequent_patch_idle(uint8_t *img, uint32_t size)
 
 /* The boot program */
 
-static void put32(uint32_t addr, uint32_t val)
-{
-    address_space_stl_le(&address_space_memory, addr, val,
-                         MEMTXATTRS_UNSPECIFIED, NULL);
-}
-
-static void put8(uint32_t addr, uint8_t val)
-{
-    address_space_stb(&address_space_memory, addr, val,
-                      MEMTXATTRS_UNSPECIFIED, NULL);
-}
-
-static void put_bytes(uint32_t addr, const void *buf, uint32_t len)
-{
-    address_space_write(&address_space_memory, addr, MEMTXATTRS_UNSPECIFIED,
-                        buf, len);
-}
-
-static bool sequent_load_elf(const uint8_t *img, uint32_t size,
-                             uint32_t ram_size, uint32_t *entry)
-{
-    uint32_t phoff, i;
-    uint16_t phentsize, phnum;
-
-    if (size < sizeof(Elf32_Ehdr) || memcmp(img, ELFMAG, SELFMAG) ||
-        img[EI_CLASS] != ELFCLASS32 || img[EI_DATA] != ELFDATA2LSB ||
-        lduw_le_p(img + offsetof(Elf32_Ehdr, e_machine)) != EM_386) {
-        return false;
-    }
-    *entry = ldl_le_p(img + offsetof(Elf32_Ehdr, e_entry));
-    phoff = ldl_le_p(img + offsetof(Elf32_Ehdr, e_phoff));
-    phentsize = lduw_le_p(img + offsetof(Elf32_Ehdr, e_phentsize));
-    phnum = lduw_le_p(img + offsetof(Elf32_Ehdr, e_phnum));
-    if (phentsize < sizeof(Elf32_Phdr) ||
-        phoff > size || (uint64_t)phnum * phentsize > size - phoff) {
-        return false;
-    }
-    for (i = 0; i < phnum; i++) {
-        const uint8_t *ph = img + phoff + i * phentsize;
-        uint32_t off = ldl_le_p(ph + offsetof(Elf32_Phdr, p_offset));
-        uint32_t pa = ldl_le_p(ph + offsetof(Elf32_Phdr, p_paddr));
-        uint32_t filesz = ldl_le_p(ph + offsetof(Elf32_Phdr, p_filesz));
-        uint32_t memsz = ldl_le_p(ph + offsetof(Elf32_Phdr, p_memsz));
-
-        if (ldl_le_p(ph + offsetof(Elf32_Phdr, p_type)) != PT_LOAD) {
-            continue;
-        }
-        if (off > size || filesz > size - off || filesz > memsz ||
-            pa > ram_size || memsz > ram_size - pa) {
-            return false;
-        }
-        put_bytes(pa, img + off, filesz);
-        address_space_set(&address_space_memory, pa + filesz, 0,
-                          memsz - filesz, MEMTXATTRS_UNSPECIFIED);
-    }
-    return true;
-}
-
 static void sequent_config_desc(SequentMachineState *sms, uint32_t ram_size,
                                 const char *bootname)
 {
@@ -397,29 +169,29 @@ static void sequent_config_desc(SequentMachineState *sms, uint32_t ram_size,
 
     address_space_set(&address_space_memory, CD_LOC, 0, CD_SIZE,
                       MEMTXATTRS_UNSPECIFIED);
-    put8(CD_LOC + 0x00, 1);             /* c_version */
+    sequent_put8(CD_LOC + 0x00, 1);             /* c_version */
     /*
      * A spare byte on the Symmetry; here, the console: the index into the
      * kernel's table of putchar routines (kd, asy0, asy1).
      */
-    put8(CD_LOC + 0x02, con);
-    put8(CD_LOC + 0x04, 5);             /* c_sys.sd_type */
-    put8(CD_LOC + 0x15, 32);            /* c_sys_mode.sm_tsize */
-    put8(CD_LOC + 0x16, 32);            /* c_sys_mode.sm_bsize */
-    put8(CD_LOC + 0x18, 1);             /* c_sys_mode.sm_cache */
-    put32(CD_LOC + 0x1c, sms->boot_flag);
-    put32(CD_LOC + 0x20, CD_BOOTNAME);
-    put8(CD_LOC + 0x24, strlen(bootname) + 1);
-    put8(CD_LOC + 0x26, 25);            /* c_clock_rate, MHz */
-    put8(CD_LOC + 0x27, 0x15);          /* c_kill, ^U */
-    put8(CD_LOC + 0x28, 0x08);          /* c_erase, ^H */
-    put8(CD_LOC + 0x29, 0x7f);          /* c_interrupt, DEL */
-    put32(CD_LOC + 0x2c, (ram_size - MC_CLICK) / KiB);  /* c_memsize */
-    put32(CD_LOC + 0x30, ram_size);     /* c_maxmem */
-    put32(CD_LOC + 0x34, CD_BOTTOM);
-    put32(CD_LOC + 0x38, clicks);       /* c_mmap_size, in bits */
-    put32(CD_LOC + 0x40, CD_MMAP);
-    put_bytes(CD_BOOTNAME, bootname, strlen(bootname) + 1);
+    sequent_put8(CD_LOC + 0x02, con);
+    sequent_put8(CD_LOC + 0x04, 5);             /* c_sys.sd_type */
+    sequent_put8(CD_LOC + 0x15, 32);            /* c_sys_mode.sm_tsize */
+    sequent_put8(CD_LOC + 0x16, 32);            /* c_sys_mode.sm_bsize */
+    sequent_put8(CD_LOC + 0x18, 1);             /* c_sys_mode.sm_cache */
+    sequent_put32(CD_LOC + 0x1c, sms->boot_flag);
+    sequent_put32(CD_LOC + 0x20, CD_BOOTNAME);
+    sequent_put8(CD_LOC + 0x24, strlen(bootname) + 1);
+    sequent_put8(CD_LOC + 0x26, 25);            /* c_clock_rate, MHz */
+    sequent_put8(CD_LOC + 0x27, 0x15);          /* c_kill, ^U */
+    sequent_put8(CD_LOC + 0x28, 0x08);          /* c_erase, ^H */
+    sequent_put8(CD_LOC + 0x29, 0x7f);          /* c_interrupt, DEL */
+    sequent_put32(CD_LOC + 0x2c, (ram_size - MC_CLICK) / KiB);  /* c_memsize */
+    sequent_put32(CD_LOC + 0x30, ram_size);     /* c_maxmem */
+    sequent_put32(CD_LOC + 0x34, CD_BOTTOM);
+    sequent_put32(CD_LOC + 0x38, clicks);       /* c_mmap_size, in bits */
+    sequent_put32(CD_LOC + 0x40, CD_MMAP);
+    sequent_put_bytes(CD_BOOTNAME, bootname, strlen(bootname) + 1);
 
     /*
      * The second click is adapter memory. With its bit set, the kernel
@@ -428,7 +200,7 @@ static void sequent_config_desc(SequentMachineState *sms, uint32_t ram_size,
     for (i = 0; i < DIV_ROUND_UP(clicks, 32); i++) {
         uint32_t n = MIN(clicks - i * 32, 32);
 
-        put32(CD_MMAP + i * 4, MAKE_64BIT_MASK(0, n) & (i ? ~0u : ~2u));
+        sequent_put32(CD_MMAP + i * 4, MAKE_64BIT_MASK(0, n) & (i ? ~0u : ~2u));
     }
 }
 
@@ -492,7 +264,8 @@ static void sequent_vga_text(void)
     cpu_outb(0x3ce, 6);
     cpu_outb(0x3cf, 4);
     for (i = 0; i < 256; i++) {
-        put_bytes(0xa0000 + i * 32, &vgafont16[i * FONT_HEIGHT], FONT_HEIGHT);
+        sequent_put_bytes(0xa0000 + i * 32, &vgafont16[i * FONT_HEIGHT],
+                          FONT_HEIGHT);
     }
     cpu_outb(0x3c4, 2);
     cpu_outb(0x3c5, seq[2]);
@@ -503,8 +276,8 @@ static void sequent_vga_text(void)
     cpu_outb(0x3ce, 6);
     cpu_outb(0x3cf, gfx[6]);
     for (i = 0; i < 80 * 25; i++) {
-        put8(0xb8000 + i * 2, ' ');
-        put8(0xb8001 + i * 2, 0x07);
+        sequent_put8(0xb8000 + i * 2, ' ');
+        sequent_put8(0xb8001 + i * 2, 0x07);
     }
 }
 
@@ -513,7 +286,7 @@ static void sequent_boot_message(const char *text)
     int i;
 
     for (i = 0; text[i] && i < 80 * 25; i++) {
-        put8(0xb8000 + i * 2, text[i]);
+        sequent_put8(0xb8000 + i * 2, text[i]);
     }
 }
 
@@ -564,7 +337,7 @@ static void sequent_boot(SequentMachineState *sms)
     sequent_vga_text();
 
     if (blk) {
-        root = sequent_find_root(sms, blk, &fs);
+        root = sequent_find_root(blk, sms->root_slice, &fs);
     }
     if (ms->kernel_filename) {
         gsize len;
@@ -580,10 +353,10 @@ static void sequent_boot(SequentMachineState *sms)
     } else if (root < 0) {
         why = "no root file system on the disk";
     } else {
-        kernel = fs_load(&fs, name, &size);
+        kernel = sequent_fs_load(&fs, name, &size);
         if (!kernel) {
             name = "eisa_unix";
-            kernel = fs_load(&fs, name, &size);
+            kernel = sequent_fs_load(&fs, name, &size);
         }
         if (!kernel) {
             why = "no /unix in the root file system";
@@ -601,18 +374,18 @@ static void sequent_boot(SequentMachineState *sms)
 
         warn_report("%s", msg);
         sequent_boot_message(msg);
-        put32(BOOT_ENTRY, BOOT_ROM_BASE + 0x80);
+        sequent_put32(BOOT_ENTRY, BOOT_ROM_BASE + 0x80);
     } else {
         bootname = sms->boot_string ? g_strdup(sms->boot_string) :
                    g_strdup_printf("ad(0,%d)%s -v", MAX(root, 0), name);
         bootname[MIN(strlen(bootname), BNAMESIZE - 1)] = '\0';
         sequent_config_desc(sms, ms->ram_size, bootname);
-        put32(BOOT_ENTRY, entry);
+        sequent_put32(BOOT_ENTRY, entry);
     }
     stw_le_p(gdtr, sizeof(gdt) - 1);
     stl_le_p(gdtr + 2, BOOT_GDT);
-    put_bytes(BOOT_GDTR, gdtr, sizeof(gdtr));
-    put_bytes(BOOT_GDT, gdt, sizeof(gdt));
+    sequent_put_bytes(BOOT_GDTR, gdtr, sizeof(gdtr));
+    sequent_put_bytes(BOOT_GDT, gdt, sizeof(gdt));
 }
 
 /* The boot ROM: from the reset vector to the address in BOOT_ENTRY */

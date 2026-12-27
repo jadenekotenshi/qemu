@@ -214,3 +214,6 @@ config SEEQ8005
 
 config OMNINET
     bool
+
+config INTERPHASE_EAGLE
+    bool

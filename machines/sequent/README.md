@@ -2,8 +2,9 @@
 
 `-M sequent-els` is Sequent's one-processor EISA machine: an i486, PC AT parts,
 an Adaptec AHA-154x and the SLIC, Sequent's interrupt and lock chip. It runs
-DYNIX/ptx V4.1.3 (1996), the `eisa_unix` kernel. The Symmetry's own kernel
-(`sb8000_unix`) needs Sequent's boards, which are not emulated.
+DYNIX/ptx V4.1.3 (1996), the `eisa_unix` kernel. The big Symmetry, with up to
+30 processors and the `sb8000_unix` kernel, is `-M sequent-symmetry`: see
+[SYMMETRY.md](SYMMETRY.md).
 
 The SLIC, the memory layout and the tape commands are ported from the MAME
 driver of <https://github.com/ajfa/mame-dynix-ptx> (BSD-3-Clause).

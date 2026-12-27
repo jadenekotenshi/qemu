@@ -145,6 +145,9 @@ typedef struct GSIState {
 } GSIState;
 
 qemu_irq x86_allocate_cpu_irq(void);
+
+typedef int X86IntackFn(CPUState *cs);
+void x86_cpu_set_intack(X86IntackFn *fn);
 void gsi_handler(void *opaque, int n, int level);
 void ioapic_init_gsi(GSIState *gsi_state, Object *parent);
 DeviceState *ioapic_init_secondary(GSIState *gsi_state);

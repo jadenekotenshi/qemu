@@ -72,10 +72,22 @@ qemu_irq x86_allocate_cpu_irq(void)
     return qemu_allocate_irq(pic_irq_request, NULL, 0);
 }
 
+/* For a machine with an interrupt controller that is not Intel's */
+static X86IntackFn *x86_intack;
+
+void x86_cpu_set_intack(X86IntackFn *fn)
+{
+    x86_intack = fn;
+}
+
 int cpu_get_pic_interrupt(CPUX86State *env)
 {
     X86CPU *cpu = env_archcpu(env);
     int intno;
+
+    if (x86_intack) {
+        return x86_intack(env_cpu(env));
+    }
 
     if (!kvm_irqchip_in_kernel() && !whpx_irqchip_in_kernel()) {
         intno = apic_get_interrupt(cpu->apic_state);
