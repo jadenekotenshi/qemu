@@ -74,6 +74,10 @@ typedef struct ESCCChannelState {
     int kbd_resp_len;
     /* the Tx buffer empties when it fires (tx-pace-ns) */
     QEMUTimer *tx_timer;
+    /* the baud rate generator's zero count (brg-zero-count), 0: none */
+    uint32_t brg_hz;
+    QEMUTimer *brg_timer;
+    bool honor_mie;     /* no interrupt while WR9 MIE is off (honor-mie) */
 } ESCCChannelState;
 
 struct ESCCState {
@@ -89,6 +93,8 @@ struct ESCCState {
     uint32_t frequency;
     bool txint_follows_ie;      /* clearing WR1 Tx IE drops a pending one */
     uint64_t tx_pace_ns;        /* serial Tx buffer busy this long, 0: never */
+    bool brg_zero_count;        /* the BRG counts down and interrupts at 0 */
+    bool honor_mie;             /* WR9 MIE gates the interrupt line */
 };
 
 /*

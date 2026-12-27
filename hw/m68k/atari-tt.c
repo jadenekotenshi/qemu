@@ -936,6 +936,9 @@ static void atari_tt_init(MachineState *machine)
     qdev_prop_set_uint32(dev, "disabled", 0);
     qdev_prop_set_uint32(dev, "frequency", 8000000);
     qdev_prop_set_uint32(dev, "it_shift", 1);
+    /* FreeMiNT's scc.xdd times the BRG's zero count to find PCLK */
+    qdev_prop_set_bit(dev, "brg-zero-count", true);
+    qdev_prop_set_bit(dev, "honor-mie", true);
     qdev_prop_set_bit(dev, "bit_swap", false);
     qdev_prop_set_chr(dev, "chrA", serial_hd(1));
     qdev_prop_set_chr(dev, "chrB", serial_hd(2));
