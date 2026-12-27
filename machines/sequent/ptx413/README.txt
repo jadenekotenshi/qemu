@@ -31,7 +31,7 @@ Changed Sequent files:
 - /unix: linked again with the network drivers and the file system patch, in /usr/conf/uts/symmetry.smp. The original from the tape is /unix.base.
 - /usr/admin.ptx/etc/base.dir: .mwmrc has a bigger menu (the original is mwmrc.orig), .xsession a blue background.
 - /etc/inittab: no login on the second console port.
-Nothing on the disk was changed for the emulator. The machine changes the idle loop of the kernel in memory, so that an idle processor sleeps: an idle VM uses about 2% of a host core, and not 4 cores. -M sequent-symmetry,idle-sleep=off runs the kernel as it is.
+Nothing on the disk was changed for the emulator. The machine changes the idle loop of the kernel in memory, so that an idle processor sleeps: an idle VM uses about 4% of a host core, and not 4 cores. -M sequent-symmetry,idle-sleep=off runs the kernel as it is.
 
 Network: QEMU user mode NAT. PTX is 10.0.2.15 (host name dynixptx); this computer is 10.0.2.2. telnet localhost 23413 reaches PTX; the port listens on this computer only. Log in as sequent there, then su: root can log in only on the console and the desktop.
 Network files: /etc/hosts, /etc/net_conf/iftab, /etc/net_conf/routetab, /etc/resolv.conf.
