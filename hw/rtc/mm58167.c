@@ -118,11 +118,12 @@ static bool mm58167_compare(MM58167State *s, int ms)
     return true;
 }
 
-/* The next millisecond that can raise an interrupt that is enabled */
-static void mm58167_rearm(MM58167State *s)
+/* The next millisecond after the given time that can raise an interrupt */
+static void mm58167_rearm(MM58167State *s, int64_t after)
 {
-    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-    int64_t ms = (now - s->base_ns) / SCALE_MS + 1;
+    /* the time can be before base_ns if the host was late: stay above 0 */
+    const int bias = 10000;
+    int64_t ms = (after - s->base_ns) / SCALE_MS + 1 + bias;
     int step = 1000;
 
     if (!s->irq_control) {
@@ -140,27 +141,40 @@ static void mm58167_rearm(MM58167State *s)
     } else if (s->irq_control & IRQ_TENTH) {
         step = 100;
     }
-    ms = QEMU_ALIGN_UP(ms, step);
-    timer_mod(s->timer, s->base_ns + ms * SCALE_MS);
+    s->due_ns = s->base_ns + (QEMU_ALIGN_UP(ms, step) - bias) * SCALE_MS;
+    timer_mod(s->timer, s->due_ns);
 }
 
+/*
+ * The host can be late.  What counts is the time the tick was due, and the
+ * one after it follows as soon as the guest has read the status: a guest
+ * that counts the interrupts keeps the right time.
+ */
 static void mm58167_tick(void *opaque)
 {
     MM58167State *s = opaque;
-    int64_t old_base = s->base_ns;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     uint8_t old[MM58167_COUNTERS];
     int ms;
 
-    memcpy(old, s->counter, sizeof(old));
+    if (now - s->due_ns > NANOSECONDS_PER_SECOND) {
+        s->due_ns = s->base_ns + (now - s->base_ns) / SCALE_MS * SCALE_MS;
+    }
+    ms = (s->due_ns - s->base_ns) / SCALE_MS % 1000;
+    if (ms < 0) {
+        ms += 1000;
+    }
     mm58167_advance(s);
-    ms = (qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - s->base_ns) / SCALE_MS;
     if (mm58167_compare(s, ms)) {
         s->irq_status |= IRQ_COMPARE;
     }
     if (ms % 100 == 0) {
         s->irq_status |= IRQ_TENTH;
     }
-    if (s->base_ns != old_base) {
+    memcpy(old, s->seen, sizeof(old));
+    memcpy(s->seen, s->counter, sizeof(old));
+    if (s->seen_ns != s->base_ns) {
+        s->seen_ns = s->base_ns;
         s->irq_status |= IRQ_SECOND;
         if (s->counter[CNT_MIN] != old[CNT_MIN]) {
             s->irq_status |= IRQ_MINUTE;
@@ -179,8 +193,24 @@ static void mm58167_tick(void *opaque)
         }
     }
     s->irq_status &= s->irq_control;
+    if (s->irq_status) {
+        /* mm58167_read() goes on */
+        qemu_irq_raise(s->irq);
+    } else {
+        mm58167_rearm(s, s->due_ns);
+    }
+}
+
+/* The guest wants other interrupts: from now on */
+static void mm58167_restart(MM58167State *s)
+{
+    memcpy(s->seen, s->counter, sizeof(s->seen));
+    s->seen_ns = s->base_ns;
+    s->irq_status &= s->irq_control;
     qemu_set_irq(s->irq, s->irq_status != 0);
-    mm58167_rearm(s);
+    if (!s->irq_status) {
+        mm58167_rearm(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    }
 }
 
 static uint64_t mm58167_read(void *opaque, hwaddr addr, unsigned size)
@@ -211,8 +241,11 @@ static uint64_t mm58167_read(void *opaque, hwaddr addr, unsigned size)
         break;
     case REG_IRQ_STATUS:
         val = s->irq_status;
-        s->irq_status = 0;
-        qemu_set_irq(s->irq, 0);
+        if (val) {
+            s->irq_status = 0;
+            qemu_irq_lower(s->irq);
+            mm58167_rearm(s, s->due_ns);
+        }
         break;
     case REG_STATUS:
         val = s->read_second != s->base_ns;
@@ -247,11 +280,11 @@ static void mm58167_write(void *opaque, hwaddr addr, uint64_t val,
         break;
     case REG_LATCH ... REG_LATCH + MM58167_COUNTERS - 1:
         s->latch[reg - REG_LATCH] = val;
-        mm58167_rearm(s);
+        mm58167_restart(s);
         break;
     case REG_IRQ_CONTROL:
         s->irq_control = val;
-        mm58167_rearm(s);
+        mm58167_restart(s);
         break;
     case REG_CNT_RESET:
         for (int i = 0; i < MM58167_COUNTERS; i++) {
@@ -266,11 +299,13 @@ static void mm58167_write(void *opaque, hwaddr addr, uint64_t val,
                 s->latch[i] = 0;
             }
         }
+        mm58167_restart(s);
         break;
     case REG_GO:
         /* starts the second again */
         s->base_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
         s->read_second = s->base_ns;
+        mm58167_restart(s);
         break;
     default:
         break;
@@ -322,6 +357,9 @@ static const VMStateDescription vmstate_mm58167 = {
         VMSTATE_INT64(read_second, MM58167State),
         VMSTATE_UINT8_V(irq_status, MM58167State, 2),
         VMSTATE_TIMER_PTR_V(timer, MM58167State, 2),
+        VMSTATE_INT64_V(due_ns, MM58167State, 2),
+        VMSTATE_UINT8_ARRAY_V(seen, MM58167State, MM58167_COUNTERS, 2),
+        VMSTATE_INT64_V(seen_ns, MM58167State, 2),
         VMSTATE_END_OF_LIST()
     }
 };

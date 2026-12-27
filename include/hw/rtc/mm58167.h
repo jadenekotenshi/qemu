@@ -33,6 +33,10 @@ struct MM58167State {
     uint8_t irq_control;
     uint8_t irq_status;
     int64_t read_second;    /* the second of the last counter read */
+    int64_t due_ns;         /* when the timer's interrupt is due */
+    /* the counters at the last interrupt */
+    uint8_t seen[MM58167_COUNTERS];
+    int64_t seen_ns;
 };
 
 #endif
