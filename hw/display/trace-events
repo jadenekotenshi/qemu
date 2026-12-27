@@ -130,6 +130,10 @@ qxl_render_update_area_done(void *cookie) "%p"
 # vga.c
 vga_std_read_io(uint32_t addr, uint32_t val) "addr 0x%x, val 0x%x"
 vga_std_write_io(uint32_t addr, uint32_t val) "addr 0x%x, val 0x%x"
+
+# vga-pci.c
+vga_pci_ui_info(uint32_t w, uint32_t h, uint32_t want_w, uint32_t want_h) "host window %ux%u: screen %ux%u"
+vga_pci_lrsz_want(uint32_t w, uint32_t h) "the guest chose %ux%u"
 vga_vbe_read(uint32_t index, uint32_t val) "index 0x%x, val 0x%x"
 vga_vbe_write(uint32_t index, uint32_t val) "index 0x%x, val 0x%x"
 
