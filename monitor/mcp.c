@@ -665,6 +665,22 @@ static bool mcp_steps_check(QList *steps, char **error)
             *error = g_strdup_printf("step %d has no 'tool'", i);
             return false;
         }
+        if (step) {
+            const QDictEntry *k;
+
+            for (k = qdict_first(step); k; k = qdict_next(step, k)) {
+                const char *key = qdict_entry_key(k);
+
+                if (strcmp(key, "tool") && strcmp(key, "args")) {
+                    /* e.g. a "then" next to "args": its waits never ran */
+                    *error = g_strdup_printf("step %d: a step has only"
+                                             " 'tool' and 'args'; put '%s'"
+                                             " in 'args', with the tool's"
+                                             " other arguments", i, key);
+                    return false;
+                }
+            }
+        }
         if (args && !qobject_to(QDict, args)) {
             *error = g_strdup_printf("step %d: 'args' must be an object", i);
             return false;
