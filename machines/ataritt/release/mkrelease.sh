@@ -7,22 +7,25 @@
 # tos: TOS 3.06 with Geneva and NeoDesk. VMDIR holds disks/hd0.img and tos/tos306us.img;
 # its NVRAM tt.nvram goes in if it is there. The kit gets an empty files folder, the
 # serial gateway's folder.
+# netbsd162, netbsd614: NetBSD/atari. VMDIR holds the disk OS.img and TOS tos306us.img.
 # VMDIR is only read. The pack converts the disk to qcow2, which leaves out the
 # zeroed free space.
 # BINDIR is STAGE/m68k from ../../release/stage.sh.
 # OUT names the kit: the folder inside is its file name without .tar.lz.
-# usage: mkrelease.sh asv|tos VMDIR BINDIR OUT.tar.lz
+# usage: mkrelease.sh asv|tos|netbsd162|netbsd614 VMDIR BINDIR OUT.tar.lz
 set -e
-[ $# -eq 4 ] || { echo "usage: $0 asv|tos VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
+[ $# -eq 4 ] || { echo "usage: $0 asv|tos|netbsd162|netbsd614 VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 top=$(cd "$here/../../.." && pwd)
 os=$1 vm=$2 bin=$3
+disk=disks/hd0.img tos=tos/tos306us.img
 case $os in
 asv) nvram=asv.nvram need=asv.nvram ;;
 tos) nvram=tt.nvram need= ;;
+netbsd162|netbsd614) nvram=tt.nvram need= disk=$os.img tos=tos306us.img ;;
 *) echo "unknown OS: $os" >&2; exit 1 ;;
 esac
-for f in disks/hd0.img tos/tos306us.img $need; do
+for f in $disk $tos $need; do
     [ -f "$vm/$f" ] || { echo "$0: no $vm/$f" >&2; exit 1; }
 done
 plats="macos-arm64 macos-x86_64 linux-x86_64 linux-aarch64 windows-x86_64 windows-arm64"
@@ -42,8 +45,8 @@ trap 'rm -rf "$t"' EXIT
 r=$t/$name
 mkdir -p "$r/bin/share/qemu/keymaps"
 
-qemu-img convert -O qcow2 "$vm/disks/hd0.img" "$r/$os.qcow2"
-cp "$vm/tos/tos306us.img" "$r/"
+qemu-img convert -O qcow2 "$vm/$disk" "$r/$os.qcow2"
+cp "$vm/$tos" "$r/"
 [ ! -f "$vm/$nvram" ] || cp "$vm/$nvram" "$r/"
 [ "$os" != tos ] || mkdir "$r/files"
 cp "$here/../$os/run.sh" "$here/../$os/README.txt" "$r/"
