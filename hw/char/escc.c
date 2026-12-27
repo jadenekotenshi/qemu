@@ -580,6 +580,13 @@ static void escc_reset(DeviceState *d)
          * gets stuck in an infinite loop if it is not set.
          */
         cs->rregs[R_STATUS] |= STATUS_TXEMPTY;
+        if (cs->lines_on) {
+            /*
+             * The terminal is there from the start, and not only after the
+             * guest resets the chip: NCR UNIX resets one of its two.
+             */
+            cs->rregs[R_STATUS] |= STATUS_DCD | STATUS_SYNC | STATUS_CTS;
+        }
 
         cs->brk = cs->brk_wait = cs->ext_ip = false;
         timer_del(cs->brk_timer);
