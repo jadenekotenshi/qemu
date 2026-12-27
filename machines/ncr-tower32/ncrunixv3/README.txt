@@ -6,13 +6,13 @@ Some login names are commands: va (the Visual Administrator, NCR's menus), sette
 Shut down: /etc/shutdown -y -g0 -i6. The machine then goes off. Without a shutdown UNIX does not go multi-user at the next start: log in as root, then /etc/fsck -y /dev/dsk/60s1 and /etc/init 1.
 Do not use system_powerdown in the QEMU monitor: the power switch sometimes does nothing, a bug of NCR's kernel.
 Installed: all of NCR's tape. The base system and seven packages: Extensions (vi), Communications (uucp, cu), Software Development (cc, ld, sdb, yacc, lex), System Documentation (man), Miscellaneous, Public Domain (less) and Remote File Sharing.
-Changed after the install: Backspace, Ctrl-C and Ctrl-U work as on today's terminals (NCR's file is /etc/profile.ncr). /usr/bin/aclock is a clock made of text, built here with NCR's cc and curses.
+Changed after the install: Backspace, Ctrl-C and Ctrl-U work as on today's terminals (NCR's file is /etc/profile.ncr). /usr/bin/aclock is a clock made of text, built here with NCR's cc and curses. kermit (C-Kermit 4C) and nethack (NetHack 2.2a) are built here too.
 
 To see:
 va: the space bar or a letter moves, Return chooses, keypad 5 turns the help on, keypad 7 ends it. No keypad? Press Esc, then the letters O and u for 5, O and w for 7, O and y for 9 (Go).
 Compile: cc -o hello hello.c, or cc -o hello hello.c -lc_s to use the shared C library.
 Read: man ls. /etc/RELDEF/1.01.00.rd is NCR's description of this release.
-Play: /usr/games/pacman, aliens, worms, rain.
+Play: nethack (S saves the game), or /usr/games/pacman, aliens, worms, rain.
 Hardware and kernel parameters: /etc/sysdef. The menu va, Configuration, Kernel changes them and links a new kernel.
 More terminals: ./run.sh -serial telnet:127.0.0.1:7133,server=on,wait=off, then telnet 127.0.0.1 7133. Up to three more ports: /dev/tty01 to /dev/tty03.
 The tape drive holds NCR's installation tape, unixv3.tap. To install UNIX on an empty disk, see machines/ncr-tower32/README.md in the QEMU source.
