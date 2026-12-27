@@ -1851,6 +1851,7 @@ void ppc_compat_add_property(Object *obj, const char *name,
 #define SPR_XER               (0x001)
 #define SPR_601_VRTCU         (0x004)
 #define SPR_601_VRTCL         (0x005)
+#define SPR_601_VDECR         (0x006)
 #define SPR_LR                (0x008)
 #define SPR_CTR               (0x009)
 #define SPR_UAMR              (0x00D)

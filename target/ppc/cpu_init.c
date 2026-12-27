@@ -3276,6 +3276,12 @@ static void register_601_sprs(CPUPPCState *env)
                  &spr_read_601_rtcl, SPR_NOACCESS,
                  &spr_read_601_rtcl, SPR_NOACCESS,
                  0x00000000);
+#if !defined(CONFIG_USER_ONLY)
+    spr_register(env, SPR_601_VDECR, "DEC",
+                 &spr_read_decr, SPR_NOACCESS,
+                 &spr_read_decr, SPR_NOACCESS,
+                 0x00000000);
+#endif
     spr_register(env, SPR_601_RTCU, "RTCU",
                  SPR_NOACCESS, SPR_NOACCESS,
                  SPR_NOACCESS, &spr_write_601_rtcu,
