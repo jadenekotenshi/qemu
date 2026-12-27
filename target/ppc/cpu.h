@@ -1668,6 +1668,13 @@ int ppc_cpu_gdb_read_register(CPUState *cpu, GByteArray *buf, int reg);
 int ppc_cpu_gdb_write_register(CPUState *cpu, uint8_t *buf, int reg);
 #ifndef CONFIG_USER_ONLY
 hwaddr ppc_cpu_get_phys_addr_debug(CPUState *cpu, vaddr addr);
+/*
+ * Where @addr is in physical memory as the supervisor sees data with
+ * translation on, whatever mode the CPU is in (a board that reads the
+ * guest OS's memory: Mac OS's low memory). true when it is mapped.
+ */
+bool ppc_cpu_translate_supervisor(PowerPCCPU *cpu, vaddr addr, bool is_write,
+                                  hwaddr *phys);
 #endif
 int ppc64_cpu_write_elf64_note(WriteCoreDumpFunction f, CPUState *cs,
                                int cpuid, DumpState *s);
