@@ -23,6 +23,10 @@ switches to the QEMU monitor.
 - `IH` at the `>` prompt: start from the hard disk. `IF`: from the floppy.
 - `BT H0,1`: start from the hard disk at power on. `BT`: do not.
 
+A ready disk with the ROM and the p-System floppy is in the kit, see
+`unistride21/README.txt`. The p-System changes its floppy code for each byte.
+If it stops with an error on a slow computer, add `-icount shift=6`.
+
 After an unclean stop, `telinit 2` repairs the root file system and starts
 the machine again. Type `telinit 2` once more.
 
