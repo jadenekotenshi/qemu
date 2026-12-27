@@ -40,6 +40,7 @@ the machine again. Type `telinit 2` once more.
 | `-drive if=none,id=tape` | no cartridge | QIC-02 tape: a SIMH `.tap` image, 512-byte records |
 | `-drive if=mtd` | not kept | the RAM with the battery: 16 KB, raw |
 | `-serial` | the terminal | ports 0 (console) to 9 |
+| `-nic` | NAT | the Omninet chip (`model=omninet`), see Network. `-nic none`: no chip |
 
 A hard disk image has 10752 bytes for each track. The size gives the drive:
 
@@ -79,6 +80,35 @@ A hard disk image has 10752 bytes for each track. The size gives the drive:
 
 8. `BT H0,1`, then `IH`. Set the date once with the year: `date 1226190587`.
 
+## Network
+
+The Stride has a chip for Corvus Omninet, a 1 Mbit/s network of up to 64 nodes.
+UniStride sends plain IP packets through it. QEMU puts them on Ethernet, with
+ARP, so the guest can talk to the computers of today.
+
+With NAT, which is the default:
+
+    ifconfig om0 down
+    ifconfig om0 10.0.2.15 netmask 255.255.255.0
+    /etc/route add default 10.0.2.2 1
+
+- Put these lines in `/etc/rc.local`, in place of its `ifconfig om0` line.
+  Names come from `/etc/hosts`: UniStride has no DNS.
+- The last byte of the guest's address must be 1 to 63: it is the node number.
+- The guest reaches only addresses of its own block of 64 directly. On a LAN
+  use `netmask 255.255.255.192` and a gateway in that block for the others.
+- To change the address, first type `ifconfig om0 down`. The driver gives a new
+  node number to the chip only when it starts it.
+- Into the guest: `-nic user,hostfwd=tcp:127.0.0.1:2323-:23`, then telnet to
+  port 2323. `ftp` out of the guest does not work through NAT, as it uses the
+  old active mode. Between two Strides, and from the host on a `vmnet` network,
+  it does.
+- Two Strides on one cable: `-nic socket,listen=127.0.0.1:2398` and
+  `-nic socket,connect=127.0.0.1:2398,mac=52:54:00:12:34:57`.
+
+Messages that are not IP, such as those of the p-System's network, go nowhere.
+`-trace 'omninet*'` shows the commands and the packets.
+
 ## Not there
 
-The Omninet network chip, the 32081 FPU, the graphics board, the printer.
+The 32081 FPU, the graphics board, the printer.

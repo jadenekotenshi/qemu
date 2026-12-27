@@ -12,5 +12,6 @@ bin\windows-%arch%\qemu-system-m68k.exe ^
  -M stride -m 4 -bios stride440.rom ^
  -drive if=mtd,file=cmos.img,format=raw ^
  -drive if=ide,file=unistride21.qcow2,format=qcow2 ^
+ -nic user,model=omninet,hostfwd=tcp:127.0.0.1:4423-:23 ^
  -display none -serial mon:stdio ^
  %*

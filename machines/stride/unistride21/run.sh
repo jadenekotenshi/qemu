@@ -12,10 +12,12 @@ esac
 # The console is this terminal; Ctrl-A C switches to the QEMU monitor.
 # Log in as root, no password. Stop UNIX with: cd /; sync; halt -q
 # Then you see the ROM's > prompt: Ctrl-A X ends QEMU, IH starts UNIX again.
+# Log in over the network: telnet 127.0.0.1 4423
 exec "$q" \
 	-name "UniStride 2.1 Stride 440" \
 	-M stride -m 4 -bios stride440.rom \
 	-drive if=mtd,file=cmos.img,format=raw \
 	-drive if=ide,file=unistride21.qcow2,format=qcow2 \
+	-nic user,model=omninet,hostfwd=tcp:127.0.0.1:4423-:23 \
 	-display none -serial mon:stdio \
 	"$@"
