@@ -3,20 +3,25 @@
 # Pack an NCR Tower kit: the disk, run.sh, run.cmd, README.txt and
 # qemu-system-m68k for macOS, Linux and Windows.
 # ncrunix301: NCR UNIX 3.01 on the Tower 1632. VMDIR holds the disk ncrunix301.img.
+# ncrunixv3: NCR UNIX System V.3 on the Tower 32/200. VMDIR holds the disk
+# ncrunixv3.img and NCR's installation tape, unixv3.tap.
 # VMDIR is only read. The pack converts the disk to qcow2.
 # BINDIR is STAGE/m68k from ../../release/stage.sh.
 # OUT names the kit: the folder inside is its file name without .tar.lz.
-# usage: mkrelease.sh ncrunix301 VMDIR BINDIR OUT.tar.lz
+# usage: mkrelease.sh ncrunix301|ncrunixv3 VMDIR BINDIR OUT.tar.lz
 set -e
-[ $# -eq 4 ] || { echo "usage: $0 ncrunix301 VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
+[ $# -eq 4 ] || { echo "usage: $0 ncrunix301|ncrunixv3 VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 top=$(cd "$here/../../.." && pwd)
 os=$1 vm=$2 bin=$3
 case $os in
-ncrunix301) disk=ncrunix301.img ;;
+ncrunix301) kit=$here/../ncrunix301 disk=ncrunix301.img tape= ;;
+ncrunixv3) kit=$here/../../ncr-tower32/ncrunixv3 disk=ncrunixv3.img tape=unixv3.tap ;;
 *) echo "unknown OS: $os" >&2; exit 1 ;;
 esac
-[ -f "$vm/$disk" ] || { echo "$0: no $vm/$disk" >&2; exit 1; }
+for f in $disk $tape; do
+    [ -f "$vm/$f" ] || { echo "$0: no $vm/$f" >&2; exit 1; }
+done
 plats="macos-arm64 macos-x86_64 linux-x86_64 linux-aarch64 windows-x86_64 windows-arm64"
 for p in $plats; do
     [ -d "$bin/$p" ] || { echo "$0: no $bin/$p" >&2; exit 1; }
@@ -36,8 +41,12 @@ mkdir -p "$r/bin/share/qemu/keymaps"
 
 qemu-img convert -O qcow2 "$vm/$disk" "$r/$os.qcow2"
 chmod 644 "$r/$os.qcow2"
-cp "$here/../$os/run.sh" "$here/../$os/README.txt" "$r/"
-sed 's/$/\r/' "$here/../$os/run.cmd" > "$r/run.cmd"
+if [ -n "$tape" ]; then
+    cp "$vm/$tape" "$r/"
+    chmod 644 "$r/$tape"
+fi
+cp "$kit/run.sh" "$kit/README.txt" "$r/"
+sed 's/$/\r/' "$kit/run.cmd" > "$r/run.cmd"
 cp "$top/COPYING" "$top/COPYING.LIB" "$r/bin/"
 find "$top/pc-bios/keymaps" -type f ! -name meson.build \
     -exec cp {} "$r/bin/share/qemu/keymaps/" \;
