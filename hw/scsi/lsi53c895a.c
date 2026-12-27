@@ -187,6 +187,8 @@ struct LSIState {
     bool sto_pending;
     /* Connected because our own SELECT won, not because a target reselected. */
     bool own_selection;
+    /* The devices are being reset: the SCRIPTS don't run. */
+    bool in_reset;
     /* task-attributes=on: deferred commands, see lsi_dispatch_deferred */
     QEMUBH *dispatch_bh;
     uint8_t select_task_attr;
@@ -1650,6 +1652,9 @@ static void lsi_execute_script(LSIState *s)
     int opcode;
     int insn_processed = 0;
 
+    if (s->in_reset) {
+        return;
+    }
     if (s->waiting == LSI_WAIT_SCRIPTS) {
         timer_del(s->scripts_timer);
         s->waiting = LSI_NOWAIT;
@@ -2454,6 +2459,18 @@ static uint8_t lsi_reg_readb(LSIState *s, int offset)
     return ret;
 }
 
+/*
+ * Before the devices on the bus are reset, one after the other.  Each waits
+ * for its I/O, and what another one ends meanwhile must not make the SCRIPTS
+ * go on: they would send the next command to a device that has had its reset.
+ */
+static void lsi_reset_begin(LSIState *s)
+{
+    s->in_reset = true;
+    timer_del(s->scripts_timer);
+    s->waiting = LSI_NOWAIT;
+}
+
 static void lsi_reg_writeb(LSIState *s, int offset, uint8_t val)
 {
 #define CASE_SET_REG24(name, addr) \
@@ -2486,15 +2503,15 @@ static void lsi_reg_writeb(LSIState *s, int offset, uint8_t val)
         }
         if (val & LSI_SCNTL1_RST) {
             if (!(s->sstat0 & LSI_SSTAT0_RST)) {
-                bus_cold_reset(BUS(&s->bus));
-                lsi_discard_completed_requests(s);
                 /*
-                 * Nobody is on the bus now.  SCRIPTS that waited for the
-                 * end of a transfer or for a reselection would wait for
+                 * Nobody is on the bus after this.  SCRIPTS that waited for
+                 * the end of a transfer or for a reselection would wait for
                  * ever, and with CON set the next selection would fail.
                  */
-                timer_del(s->scripts_timer);
-                s->waiting = LSI_NOWAIT;
+                lsi_reset_begin(s);
+                bus_cold_reset(BUS(&s->bus));
+                s->in_reset = false;
+                lsi_discard_completed_requests(s);
                 s->sto_pending = false;
                 s->command_complete = 0;
                 s->msg_action = LSI_MSG_ACTION_COMMAND;
@@ -2828,10 +2845,17 @@ static const MemoryRegionOps lsi_io_ops = {
     },
 };
 
+/* The devices on the bus have their reset between this and lsi_scsi_reset() */
+static void lsi_scsi_reset_enter(Object *obj, ResetType type)
+{
+    lsi_reset_begin(LSI53C895A(obj));
+}
+
 static void lsi_scsi_reset(DeviceState *dev)
 {
     LSIState *s = LSI53C895A(dev);
 
+    s->in_reset = false;
     lsi_soft_reset(s);
 }
 
@@ -3165,6 +3189,7 @@ static void lsi_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
     PCIDeviceClass *k = PCI_DEVICE_CLASS(klass);
+    ResettableClass *rc = RESETTABLE_CLASS(klass);
 
     device_class_set_props(dc, lsi_properties);
     k->realize = lsi_scsi_realize_895A;
@@ -3174,6 +3199,7 @@ static void lsi_class_init(ObjectClass *klass, const void *data)
     k->class_id = PCI_CLASS_STORAGE_SCSI;
     k->subsystem_id = 0x1000;
     device_class_set_legacy_reset(dc, lsi_scsi_reset);
+    rc->phases.enter = lsi_scsi_reset_enter;
     dc->vmsd = &vmstate_lsi_scsi;
     set_bit(DEVICE_CATEGORY_STORAGE, dc->categories);
 }
