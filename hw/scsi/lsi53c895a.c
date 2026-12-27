@@ -2253,8 +2253,7 @@ static uint8_t lsi_reg_readb(LSIState *s, int offset)
         break;
     case 0xc: /* DSTAT */
         ret = s->dstat | LSI_DSTAT_DFE;
-        if ((s->istat0 & LSI_ISTAT0_INTF) == 0)
-            s->dstat = 0;
+        s->dstat = 0;
         lsi_update_irq(s);
         break;
     case 0x0d: /* SSTAT0 */
