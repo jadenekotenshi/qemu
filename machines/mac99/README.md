@@ -1,9 +1,10 @@
 # Power MachTen 4.1.4 on the Power Mac G4 (mac99)
 
-**TL;DR** `machten414/run.sh` boots Mac OS 9.2.2 on `-M mac99,via=pmu`
-with OpenBIOS, and Mac OS starts Tenon's Power MachTen 4.1.4 (4.4BSD on
-Mach, as a Mac program). The machine is QEMU's own; LEMU adds an IDE fix
-and the kit.
+**TL;DR** `machten414/run.sh` boots Mac OS 9.2.2 on
+`-M mac99,via=cuda,abs-mouse=on` with OpenBIOS, and Mac OS starts Tenon's
+Power MachTen 4.1.4 (4.4BSD on Mach, as a Mac program). The machine is
+QEMU's own; LEMU adds an IDE fix, the seamless mouse, a screen that takes
+the window's size ([qemuvga](qemuvga/README.md)) and the kit.
 
 ## Kit
 
@@ -23,9 +24,11 @@ of [../release](../release/README.md):
 
 | Option | Why |
 |---|---|
-| `-M mac99,via=pmu` | Mac OS 9 shuts the machine down through the PMU: `halt` in MachTen ends QEMU. USB keyboard and mouse. |
+| `-M mac99,via=cuda` | ADB keyboard and mouse on CUDA. Mac OS 9 shuts the machine down through it: `halt` in MachTen ends QEMU. With the PMU's ADB (`via=pmu-adb`) Mac OS 9.2.2 says "Apple Monitor Plugins did not load completely" (-29286), and the mouse neither moves nor opens menus. |
+| `abs-mouse=on` | Seamless mouse: LEMU puts the host pointer's position in Mac OS's low memory, as on the q800 (`hw/input/adb-mouse.c`), read through the page table as the supervisor. `abs-mouse=off`: the relative ADB mouse. |
 | `-m 512` | Mac OS 9 and MachTen use less, but more does no harm. |
-| `-g 1024x768x32` | The qemu_vga.ndrv driver gives Mac OS this mode. |
+| `-g 1024x768x32` | The start mode: OpenBIOS sets it, the qemu_vga.ndrv driver gives it to Mac OS. |
+| `-device VGA,resize=on` | The screen takes the host window's size, with LEMU Resize in the Extensions folder: see [qemuvga](qemuvga/README.md). |
 | `-nic ...,model=sungem` | Open Transport has a driver for the Sun GEM. |
 | `if=ide,index=0` | The disk on the first IDE channel. `index=2` is the CD. |
 
@@ -88,6 +91,11 @@ of [../release](../release/README.md):
 
 ## Known problems
 
+- XMachTen gets no keys, and its pointer does not follow the seamless
+  mouse: it decouples the Mac cursor (CrsrCouple 0) and reads motion
+  itself. With `abs-mouse=off` the pointer moves; keys still don't reach
+  the X clients. It was the same with `via=pmu` and USB (where the
+  pointer moved 0.1 pixel a count).
 - Once X has run, quitting MachTen (`halt`, or File > Quit) hangs the VM;
   `startX` from telnet hangs at once. `startX` from the console terminal
   window works, and so do X clients started from telnet. After X: `sync`,

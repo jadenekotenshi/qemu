@@ -2,7 +2,9 @@
 
 A Mac OS program for LEMU's NuBus video card with `resize=on`: the Mac
 screen follows the size of the QEMU window. For Mac OS 7.5 and later
-(the Display Manager) and A/UX 3.1.1.
+(the Display Manager) and A/UX 3.1.1. Also for Mac OS 9 on mac99,
+with `-device VGA,resize=on` and LEMU's qemu_vga.ndrv
+([machines/mac99/qemuvga](../../mac99/qemuvga/README.md)).
 
 - Install: copy `LemuResize.bin` (MacBinary) into the Mac's
   `System Folder:Extensions`, then restart. It is a background-only
@@ -36,5 +38,8 @@ screen follows the size of the QEMU window. For Mac OS 7.5 and later
   Resize switches it to colour. Grays chosen in Monitors at the start size
   stay.
 - On a card without `resize=on`, or another card, it does nothing.
+- Mac OS 9 (HFS+): hfsutils can't write the disk. Put `hcopy -m` of it
+  on a small HFS image (`hformat`), insert that as a CD (Mac OS 9 mounts
+  it), and drag LemuResize onto the System Folder.
 - Build: `sh build.sh` (Docker, the Retro68 image). It writes
   `LemuResize.bin` and `LemuResizeAUX.bin`.
