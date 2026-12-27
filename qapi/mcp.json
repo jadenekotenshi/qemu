@@ -113,7 +113,8 @@
 #     What an input tool does after its input was delivered, so that
 #     one call can act, wait and look.
 #
-# @wait: what to wait for; "pixel" is not allowed here (default: none)
+# @wait: what to wait for; "pixel" is not allowed here, and "text"
+#     needs a console with a text mode (default: none)
 #
 # @delay-ms: sleep this long after the input, before waiting
 #     (default: 0)

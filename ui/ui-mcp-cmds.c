@@ -1049,6 +1049,8 @@ typedef struct McpInput {
 static bool mcp_input_begin(McpInput *in, QemuConsole *con, McpThen *then,
                             QemuInputCtx *ctx, Error **errp)
 {
+    ERRP_GUARD();
+
     memset(in, 0, sizeof(*in));
     in->con = con;
     in->ctx = ctx;
@@ -1066,21 +1068,33 @@ static bool mcp_input_begin(McpInput *in, QemuConsole *con, McpThen *then,
 
     if (then && (!then->has_wait || then->wait != MCP_WAIT_UNTIL_TEXT) &&
         (then->text || then->has_regex || then->has_highlighted)) {
-        error_setg(errp, "then.text, regex and highlighted go with wait"
-                   " \"text\"");
+        error_setg(errp, "nothing was sent: then.text, regex and"
+                   " highlighted go with wait \"text\"");
         return false;
     }
     if (then && then->has_wait && then->wait == MCP_WAIT_UNTIL_TEXT) {
+        /* not wait-screen's advice: an agent must know nothing was sent */
+        if (!con->hw_ops->text_update) {
+            error_setg(errp, "nothing was sent: console %d has no text mode"
+                       " for then.wait \"text\"; use then.wait"
+                       " \"change-then-stable\" or \"stable\" with"
+                       " then.screenshot", qemu_console_get_index(con));
+            return false;
+        }
         /* looked for after the input: it may be on the screen already */
-        return mcp_text_want_init(&in->text, con, then->text,
-                                  then->has_regex && then->regex,
-                                  then->has_highlighted &&
-                                  then->highlighted, errp);
+        if (!mcp_text_want_init(&in->text, con, then->text,
+                                then->has_regex && then->regex,
+                                then->has_highlighted && then->highlighted,
+                                errp)) {
+            error_prepend(errp, "nothing was sent: ");
+            return false;
+        }
+        return true;
     }
     if (then && then->has_wait && then->wait != MCP_WAIT_UNTIL_NONE) {
         if (then->wait == MCP_WAIT_UNTIL_PIXEL) {
-            error_setg(errp, "then.wait cannot be \"pixel\"; use "
-                       "wait-screen");
+            error_setg(errp, "nothing was sent: then.wait cannot be"
+                       " \"pixel\"; use wait-screen");
             return false;
         }
         mcp_until(then->wait, &in->cond.until, &error_abort);

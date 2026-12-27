@@ -4540,6 +4540,11 @@ static void test_screen_text_none(void)
     g_assert_cmpint(g_get_monotonic_time() - start, <, 30 * G_USEC_PER_SEC);
     text_error(qtest_qmp(qts, "{'execute': 'screen-text'}"),
                "has no text mode; use screenshot");
+    text_error(qtest_qmp(qts, "{'execute': 'type-text', 'arguments':"
+                         " {'text': 'ls\\n', 'then': {'wait': 'text',"
+                         " 'text': '$'}}}"),
+               "nothing was sent: console 0 has no text mode for then.wait"
+               " \"text\"; use then.wait \"change-then-stable\"");
     qtest_quit(qts);
 }
 
