@@ -606,6 +606,47 @@ static void vt100_restore_cursor(QemuVT100 *vt)
     vt->t_attrib = vt->t_attrib_saved;
 }
 
+/**
+ * vt100_line_drawing() - the CP437 character for one of the DEC special
+ * graphics set, which full-screen programs draw their boxes with.  The few
+ * that CP437 lacks stay as they are.
+ */
+static uint8_t vt100_line_drawing(uint8_t ch)
+{
+    static const uint8_t map[] = {
+        ['_' - '_'] = ' ',
+        ['`' - '_'] = 0x04, /* diamond */
+        ['a' - '_'] = 0xb1, /* checker board */
+        ['f' - '_'] = 0xf8, /* degree */
+        ['g' - '_'] = 0xf1, /* plus or minus */
+        ['j' - '_'] = 0xd9, /* corners: bottom right */
+        ['k' - '_'] = 0xbf, /* top right */
+        ['l' - '_'] = 0xda, /* top left */
+        ['m' - '_'] = 0xc0, /* bottom left */
+        ['n' - '_'] = 0xc5, /* crossing */
+        ['o' - '_'] = 0xc4, /* horizontal lines: scan 1 */
+        ['p' - '_'] = 0xc4, /* scan 3 */
+        ['q' - '_'] = 0xc4, /* scan 5 */
+        ['r' - '_'] = 0xc4, /* scan 7 */
+        ['s' - '_'] = '_',  /* scan 9 */
+        ['t' - '_'] = 0xc3, /* tees: left */
+        ['u' - '_'] = 0xb4, /* right */
+        ['v' - '_'] = 0xc1, /* bottom */
+        ['w' - '_'] = 0xc2, /* top */
+        ['x' - '_'] = 0xb3, /* vertical line */
+        ['y' - '_'] = 0xf3, /* less than or equal */
+        ['z' - '_'] = 0xf2, /* greater than or equal */
+        ['{' - '_'] = 0xe3, /* pi */
+        ['}' - '_'] = 0x9c, /* pound sterling */
+        ['~' - '_'] = 0xfa, /* centered dot */
+    };
+
+    if (ch < '_' || ch - '_' >= ARRAY_SIZE(map) || !map[ch - '_']) {
+        return ch;
+    }
+    return map[ch - '_'];
+}
+
 static void vt100_putchar(QemuVT100 *vt, uint8_t ch)
 {
     int i;
@@ -661,15 +702,20 @@ static void vt100_putchar(QemuVT100 *vt, uint8_t ch)
              */
             break;
         case 14:
-            /* SO (shift out), character set 1 (ignored) */
+            /* SO (shift out), character set 1 */
+            vt->charset = 1;
             break;
         case 15:
-            /* SI (shift in), character set 0 (ignored) */
+            /* SI (shift in), character set 0 */
+            vt->charset = 0;
             break;
         case 27:    /* esc (introducing an escape sequence) */
             vt->state = TTY_STATE_ESC;
             break;
         default:
+            if (vt->line_drawing[vt->charset]) {
+                ch = vt100_line_drawing(ch);
+            }
             vt100_put_one(vt, ch);
             break;
         }
@@ -860,11 +906,8 @@ static void vt100_putchar(QemuVT100 *vt, uint8_t ch)
         break;
     case TTY_STATE_G0: /* set character sets */
     case TTY_STATE_G1: /* set character sets */
-        switch (ch) {
-        case 'B':
-            /* Latin-1 map */
-            break;
-        }
+        /* '0' is the DEC special graphics set; all others show as ASCII */
+        vt->line_drawing[vt->state == TTY_STATE_G1] = ch == '0';
         vt->state = TTY_STATE_NORM;
         break;
     }

@@ -18,6 +18,10 @@ ISL) of a disk, and answers the calls that both make to the PROM.
 The console is the terminal; Ctrl-A C switches to the QEMU monitor. Log in as
 `root`, no password. `va` is the Visual Administrator, NCR's menus.
 
+`ncrunixv3/run.sh`, the start script of the kit, does the same with a qcow2
+disk and with the tape in the drive. `../ncr-tower/release/mkrelease.sh` packs
+the kit.
+
 ## Options
 
 | Option | Default | Use |
