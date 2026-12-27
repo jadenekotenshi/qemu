@@ -1072,7 +1072,13 @@ ssize_t pcnet_receive(NetClientState *nc, const uint8_t *buf, size_t size_)
 
         pcnet_rdte_poll(s);
 
-        if (!(CSR_CRST(s) & 0x8000) && s->rdra) {
+        /*
+         * Not for a packet that can wait: while the guest gives buffers back,
+         * this may see the next one before the current one and jump over it.
+         * The guest then waits at that buffer until the ring has come round,
+         * and doesn't see what arrives in the others meanwhile.
+         */
+        if (!(CSR_CRST(s) & 0x8000) && s->rdra && s->looptest) {
             struct pcnet_RMD rmd;
             int rcvrc = CSR_RCVRC(s)-1,i;
             hwaddr nrda;
