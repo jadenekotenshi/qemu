@@ -4308,6 +4308,14 @@ static void test_steps(void)
     g_assert(is_error);
     steps_has(text, "at least one step", true);
     g_free(text);
+    /* a "then" beside "args" would run the step without its wait */
+    text = steps_call(v.fd, 12, "[{\"tool\": \"key\", \"args\": "
+                      "{\"keys\": [\"ret\"]}, \"then\": {\"wait\": "
+                      "\"text\", \"text\": \"x\"}}]", &is_error, &image,
+                      &json);
+    g_assert(is_error);
+    steps_has(text, "put 'then' in 'args'", true);
+    g_free(text);
 
     steps_vm_stop(&v);
 }
