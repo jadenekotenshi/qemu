@@ -1022,17 +1022,24 @@ static void lsi_command_complete(SCSIRequest *req, size_t resid)
     lsi_request *p = req->hba_private;
     bool short_transfer;
 
+    if (p != s->current) {
+        /*
+         * The target is not on the bus, and another one may be: it
+         * reselects to give its status.  A command that fails before it
+         * has any data ends so, with or without task-attributes.
+         */
+        p->done = true;
+        p->status = req->status;
+        lsi_kick_deferred(s);
+        if (!lsi_queue_req(s, req, 1)) {
+            lsi_resume_script(s);
+        }
+        return;
+    }
     if (s->task_attributes) {
         p->done = true;
         p->status = req->status;
         lsi_kick_deferred(s);
-        if (p != s->current) {
-            /* Reselect the disconnected target to give the status. */
-            if (!lsi_queue_req(s, req, 1)) {
-                lsi_resume_script(s);
-            }
-            return;
-        }
         short_transfer = s->waiting == LSI_DMA_SCRIPTS ||
                          s->waiting == LSI_DMA_IN_PROGRESS;
     } else {
@@ -1053,9 +1060,7 @@ static void lsi_command_complete(SCSIRequest *req, size_t resid)
         lsi_set_phase(s, PHASE_ST);
     }
 
-    if (req->hba_private == s->current) {
-        lsi_request_orphan(s, s->current);
-    }
+    lsi_request_orphan(s, p);
     if (!stop) {
         lsi_resume_script(s);
     }
@@ -3130,8 +3135,7 @@ static const Property lsi_properties[] = {
                      disconnect_on_data_wait, true),
     /*
      * Honour HEAD OF QUEUE and ORDERED tags: hold a command until the
-     * commands it must wait for are done.  A disconnected command that
-     * completes without data reselects to give its status.
+     * commands it must wait for are done.
      */
     DEFINE_PROP_BOOL("task-attributes", LSIState, task_attributes, false),
     /* Answer SDTR, WDTR and PPR with a matching message. */
