@@ -31,3 +31,9 @@ tower32_bus_timeout(uint64_t addr, bool write) "0x%08"PRIx64" write %d"
 tower32_boot(const char *device, uint32_t address, uint32_t size, uint32_t entry) "%s to 0x%08x, %u bytes, entry 0x%08x"
 tower32_prom_call(int call, uint32_t d0, uint32_t d1, uint32_t a0) "call %d d0 0x%x d1 0x%x a0 0x%08x"
 tower32_prom_disk(const char *name, uint32_t block, uint32_t count, uint32_t buffer, int op) "%s block %u count %u buffer 0x%08x op %d"
+
+# stride.c
+stride_page(int n, uint16_t val) "entry %d <- 0x%04x"
+stride_mmu_control(uint8_t val) "0x%02x"
+stride_irq4(int n, int level) "%d level %d"
+stride_timer(int n, int mode, uint16_t count) "counter %d mode %d count %u"
