@@ -63,6 +63,8 @@ static int query_error_class(const char *cmd)
         { "screen-text", ERROR_CLASS_GENERIC_ERROR },
         { "frames", ERROR_CLASS_GENERIC_ERROR },
         { "screen-layout", ERROR_CLASS_GENERIC_ERROR },
+        /* and a window on the host */
+        { "vm-window", ERROR_CLASS_GENERIC_ERROR },
         /* -machine none has no serial ports */
         { "serial-read", ERROR_CLASS_GENERIC_ERROR },
         /* need TCG and a CPU, and the test runs with -accel qtest */
