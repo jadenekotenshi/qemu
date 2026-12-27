@@ -557,9 +557,10 @@ static BlockBackend *mcp_drive_blk(BlockInfo *bi)
 
 /*
  * Is the disc in drive @bi a bare HFS volume, with no Apple partition
- * map? Classic Mac OS's CD-ROM driver mounts ISO 9660, audio and HFS
+ * map? The CD-ROM driver of System 7 mounts ISO 9660, audio and HFS
  * behind a partition map, as Mac CDs have; such a disc it calls
- * unreadable. Mac floppies are bare HFS volumes, so only discs count.
+ * unreadable. Mac OS 9 mounts it. Mac floppies are bare HFS volumes, so
+ * only discs count.
  */
 static bool mcp_media_bare_hfs(BlockInfo *bi)
 {
@@ -709,12 +710,13 @@ McpMediaResult *qmp_media(McpMediaAction action, const char *device,
                                 ro ? " (read-only)" : "");
                 if (disc && mcp_media_bare_hfs(bi)) {
                     g_string_append(s, "; it is a bare HFS volume with no "
-                                    "Apple partition map: classic Mac OS "
-                                    "does not mount such a CD (it calls it "
+                                    "Apple partition map: System 7 does "
+                                    "not mount such a CD (it calls it "
                                     "unreadable and wants to initialize "
-                                    "it). For Mac OS use an ISO 9660 disc "
-                                    "('files') or HFS behind an Apple "
-                                    "partition map, as Mac CDs have");
+                                    "it), Mac OS 9 does. For System 7 use "
+                                    "an ISO 9660 disc ('files') or HFS "
+                                    "behind an Apple partition map, as Mac "
+                                    "CDs have");
                 }
             }
         } else if (action == MCP_MEDIA_ACTION_EJECT) {
