@@ -1,7 +1,8 @@
 # Atari TT030 (ataritt)
 
-`-M ataritt` is an Atari TT030. It runs TOS 3.06, Atari System V R4.0 (ASV) and
-NetBSD/atari 1.6.2 and 6.1.4.
+`-M ataritt` is an Atari TT030. It runs TOS 3.06, Atari System V R4.0 (ASV),
+NetBSD/atari 1.6.2 and 6.1.4, and FreeMiNT 1.19 (its SCC driver needs the ESCC's BRG zero count and WR9 MIE,
+which the machine turns on).
 TOS sees an EtherNEC with `-nic model=atari-ethernec` (STinG: ENEC.STX).
 Seamless mouse (`seamless=on`, the default): while GEM runs, the mouse is absolute, so the host pointer moves in and out of
 the window with no grab, and the IKBD sends relative packets until TOS's pointer (Line-A GCURX/GCURY) is there, also with
@@ -13,6 +14,8 @@ on the Crazy Dots II, so clicks land exactly (closed loop).
 Kits: `release/mkrelease.sh asv VMDIR STAGE/m68k ataritt-asv1106-ultimate-lemu.tar.lz`;
 `release/mkrelease.sh tos VMDIR STAGE/m68k ataritt-tos306-ultimate-lemu.tar.lz` (TOS 3.06, Geneva, NeoDesk,
 `tos/run.sh`; Modem 1 is the serial gateway, `-chardev bbs`);
+`release/mkrelease.sh mint VMDIR STAGE/m68k ataritt-freemint119-lemu.tar.lz` (FreeMiNT 1.19, XaAES, TeraDesk,
+SpareMiNT 2 on an ext2 F:, `mint/run.sh`; VMDIR as for tos);
 `release/mkrelease.sh netbsd162|netbsd614 VMDIR STAGE/m68k ataritt-netbsd162|netbsd614-lemu.tar.lz` (VMDIR: `netbsd162.img`
 or `netbsd614.img`, and `tos306us.img`).
 

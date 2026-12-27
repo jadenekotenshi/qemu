@@ -7,21 +7,23 @@
 # tos: TOS 3.06 with Geneva and NeoDesk. VMDIR holds disks/hd0.img and tos/tos306us.img;
 # its NVRAM tt.nvram goes in if it is there. The kit gets an empty files folder, the
 # serial gateway's folder.
+# mint: FreeMiNT 1.19 with XaAES, TeraDesk and SpareMiNT 2. VMDIR holds disks/hd0.img
+# and tos/tos306us.img, as for tos; the kit gets an empty files folder too.
 # netbsd162, netbsd614: NetBSD/atari. VMDIR holds the disk OS.img and TOS tos306us.img.
 # VMDIR is only read. The pack converts the disk to qcow2, which leaves out the
 # zeroed free space.
 # BINDIR is STAGE/m68k from ../../release/stage.sh.
 # OUT names the kit: the folder inside is its file name without .tar.lz.
-# usage: mkrelease.sh asv|tos|netbsd162|netbsd614 VMDIR BINDIR OUT.tar.lz
+# usage: mkrelease.sh asv|tos|mint|netbsd162|netbsd614 VMDIR BINDIR OUT.tar.lz
 set -e
-[ $# -eq 4 ] || { echo "usage: $0 asv|tos|netbsd162|netbsd614 VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
+[ $# -eq 4 ] || { echo "usage: $0 asv|tos|mint|netbsd162|netbsd614 VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 top=$(cd "$here/../../.." && pwd)
 os=$1 vm=$2 bin=$3
 disk=disks/hd0.img tos=tos/tos306us.img
 case $os in
 asv) nvram=asv.nvram need=asv.nvram ;;
-tos) nvram=tt.nvram need= ;;
+tos | mint) nvram=tt.nvram need= ;;
 netbsd162|netbsd614) nvram=tt.nvram need= disk=$os.img tos=tos306us.img ;;
 *) echo "unknown OS: $os" >&2; exit 1 ;;
 esac
@@ -48,7 +50,7 @@ mkdir -p "$r/bin/share/qemu/keymaps"
 qemu-img convert -O qcow2 "$vm/$disk" "$r/$os.qcow2"
 cp "$vm/$tos" "$r/"
 [ ! -f "$vm/$nvram" ] || cp "$vm/$nvram" "$r/"
-[ "$os" != tos ] || mkdir "$r/files"
+case $os in tos | mint) mkdir "$r/files" ;; esac
 cp "$here/../$os/run.sh" "$here/../$os/README.txt" "$r/"
 sed 's/$/\r/' "$here/../$os/run.cmd" > "$r/run.cmd"
 cp "$top/COPYING" "$top/COPYING.LIB" "$r/bin/"
