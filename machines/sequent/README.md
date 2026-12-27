@@ -19,9 +19,8 @@ There is no firmware: no dump of it is known. The machine itself loads `/unix`
 (or `/eisa_unix`) from the root file system at each reset, as Sequent's `/boot`
 does. So a kernel that was linked in the guest starts with `init 6`.
 
-The kit `dynixptx413x86-lemu.tar.lz` has an installed disk. `ptx413/` holds its
-`run.sh`, `run.cmd`, `desktop.sh` and `README.txt`; `../pc/release/pack.sh ptx413`
-packs it.
+The kit `dynixptx413x86-lemu.tar.lz` runs on the Symmetry: see
+[SYMMETRY.md](SYMMETRY.md).
 
 ## Machine options
 

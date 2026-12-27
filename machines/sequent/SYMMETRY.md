@@ -15,6 +15,10 @@ V4.1.3 (1996), as it is on the tape. The small EISA machine is `sequent-els`
      online: 0-1
     offline: 2-3
 
+The kit `dynixptx413x86-lemu.tar.lz` has an installed disk and 4 processors.
+`ptx413/` holds its `run.sh`, `run.cmd`, `desktop.sh` and `README.txt`;
+`../pc/release/pack.sh ptx413` packs it.
+
 Four copies of a loop take 1.9 s on four processors, as long as one copy, and
 3.9 s on two.
 
@@ -37,6 +41,7 @@ Four copies of a loop take 1.9 s on four processors, as long as one copy, and
 | SLIC of each processor, and the bus between them (`hw/i386/sequent_slicbus.c`) | |
 | SSM2 board, SLIC 60 (`hw/misc/sequent_ssm.c`) | `ssm0`: console, clock, boot strings |
 | Disk on the SSM's SCSI bus | `wd0`: `/dev/dsk/wd0s2` |
+| Tape there, SCSI ID 6 (`-device scsi-tape,scsi-id=6`) | `tm3`: `/dev/rmt/tm3` |
 | VME bus of the SSM (`hw/misc/sequent_vme.c`) | `vme0` |
 | Interphase 4207 Eagle (`hw/net/eagle.c`), short I/O 0x5000, level 5 | `eg0` (up to 4 `-nic`) |
 
@@ -68,3 +73,10 @@ needs these changes (`ad0` becomes `wd0`, `we0` becomes `eg0`):
 - `offline` says "has process bound to it" when a job is tied to that processor
   at that moment. Try again.
 - `init 0` ends QEMU.
+- `dmesg` reads the kernel's messages from the SSM's own memory.
+- The clock is a count of seconds in the SSM: no trouble with the year, as on
+  `sequent-els`.
+- Backspace is Ctrl-H and DEL is the interrupt key. For a console in a window:
+  `-chardev vc,id=c,cols=80,rows=25,ctrl-h=on -serial chardev:c`.
+- Sequent's diagnostics (`ol_diag`): the processor tests pass. Of the Eagle's 13
+  tests, 11 and 12 fail: this card makes no collisions and no bad CRCs.

@@ -39,7 +39,7 @@
 # sol7, sol8, sol9 make sol7-x86-lemu, sol8-x86-lemu, sol9-x86-lemu (Solaris 7,
 # 8, 9 for x86, 32-bit), sol10 makes sol10-x86-lemu (Solaris 10, 64-bit),
 # sol11 makes sol11-x86-lemu (Solaris 11.4, q35),
-# ptx413 makes dynixptx413x86-lemu (Sequent DYNIX/ptx V4.1.3, sequent-els).
+# ptx413 makes dynixptx413x86-lemu (Sequent DYNIX/ptx V4.1.3, sequent-symmetry).
 # serenity makes serenityos-x86_64-lemu (SerenityOS git master, i440fx, UEFI).
 set -e
 [ $# -eq 4 ] || { echo "usage: $0 nt31|nt351|nt40|aix13|aix13tcf|dellunix|dellunix221|dellunix221apps|dgux|mpras|sinixz|unixware10|xenix234|ix20|isc22|isc30|isc40|isc41|icldrsnx|qnx221|qnx425|vms923|sol7|sol8|sol9|sol10|sol11|ptx413|serenity VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
@@ -90,8 +90,8 @@ vms923) k=vms923x86-lemu disks=vms923 fw= roms="efi-e1000.rom vgabios-stdvga.bin
 sol7|sol8|sol9) k=$g-x86-lemu disks=$g fw= roms="bios-256k.bin vgabios-cirrus.bin pxe-eepro100.rom" ;;
 sol10) k=sol10-x86-lemu disks=sol10 fw= roms="bios-256k.bin vgabios-stdvga.bin efi-e1000.rom" ;;
 sol11) k=sol11-x86-lemu disks=sol11 fw= roms="bios-256k.bin vgabios-stdvga.bin efi-e1000.rom" ;;
-# sequent-els has no firmware; the ISA VGA loads vgabios.bin
-ptx413) k=dynixptx413x86-lemu disks=dynixptx fw= roms=vgabios.bin
+# sequent-symmetry has no firmware and no VGA
+ptx413) k=dynixptx413x86-lemu disks=dynixptx fw= roms=
     src=$here/../../sequent/ptx413 more="desktop.sh gcc-2.95.3-ptx4.diff" ;;
 # i440fx with OVMF: the e1000 loads efi-e1000.rom; virtio-gpu-pci, nvme and
 # the HDA have no ROM (-vga none)
