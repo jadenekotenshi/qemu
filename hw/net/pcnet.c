@@ -1487,7 +1487,7 @@ static void pcnet_csr_writew(PCNetState *s, uint32_t rap, uint32_t new_value)
         val = (val & 0x007f) | (s->csr[0] & 0x7f00);
 
         /* IFF STOP, STRT and INIT are set, clear STRT and INIT */
-        if ((val & 7) == 7) {
+        if ((val & 7) == 7 || (s->stop_wins && (val & 4))) {
             val &= ~3;
         }
         if (!CSR_STOP(s) && (val & 4)) {

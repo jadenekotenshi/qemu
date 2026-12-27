@@ -77,6 +77,11 @@ struct PCNetState_st {
     /* STOP clears TXON, as on the chip; the DE422 self-test checks it */
     bool stop_clears_txon;
     /*
+     * Am7990: STOP written with INIT or STRT just stops the chip. NetBSD's
+     * VME driver looks for this when it probes for a card.
+     */
+    bool stop_wins;
+    /*
      * Loopback as the LANCE does it: the FCS is added unless DXMTFCS is
      * set (with SWSTYLE 0 QEMU otherwise adds it only for ADD_FCS), as
      * it goes on the wire, and a short frame comes back as short as it
