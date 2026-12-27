@@ -20,6 +20,10 @@ screen follows the size of the QEMU window. For Mac OS 7.5 and later
   Manager, as Monitors does: LEMU Resize puts a small GetNextEvent filter
   in the system heap for that, so the menu bar and every window are
   drawn again.
+- A window in front that covers the whole screen below the menu bar,
+  such as MachTen's X11 (XMachTen) or a game, draws into the screen with
+  the size it had when it started: the switch waits until it is gone.
+  Zoomed windows leave a margin, so they don't count.
 - Without the Display Manager (A/UX's Toolbox is System 7.0.1) it reads
   the card's registers instead: the mode in use takes the window's size
   in place, the depth stays (deeper ones that don't fit leave the mode
