@@ -3343,7 +3343,8 @@ static void init_excp_601(CPUPPCState *env)
     env->excp_vectors[POWERPC_EXCP_DECR]     = 0x00000900;
     env->excp_vectors[POWERPC_EXCP_IO]       = 0x00000A00;
     env->excp_vectors[POWERPC_EXCP_SYSCALL]  = 0x00000C00;
-    env->excp_vectors[POWERPC_EXCP_TRACE]    = 0x00000D00;
+    /* On the 601, 0x00D00 is reserved; trace (MSR[SE]) vectors to 0x02000 */
+    env->excp_vectors[POWERPC_EXCP_TRACE]    = 0x00002000;
     env->excp_vectors[POWERPC_EXCP_RUNM]     = 0x00002000;
     env->hreset_vector = 0x00000100UL;
 #endif
