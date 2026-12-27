@@ -605,3 +605,12 @@ seeq8005_read(unsigned reg, uint16_t val) "reg %u -> 0x%04x"
 seeq8005_write(unsigned reg, uint16_t val) "reg %u <- 0x%04x"
 seeq8005_rx(size_t len, uint16_t next, uint8_t status, uint32_t crc, uint32_t fcs) "frame of %zu bytes in, next at 0x%04x, status 0x%02x, crc 0x%08x fcs 0x%08x"
 seeq8005_tx(size_t len, uint16_t next, uint8_t cmd) "frame of %zu bytes out, next header 0x%04x, command 0x%02x"
+
+# omninet.c
+omninet_run(bool run, uint8_t node) "run %d, node %u"
+omninet_command(uint32_t addr, uint8_t code) "at 0x%03x: 0x%02x"
+omninet_result(uint16_t addr, uint8_t code) "at 0x%03x: 0x%02x"
+omninet_send(uint8_t node, uint16_t size) "to node %u, %u bytes"
+omninet_receive(uint8_t node, uint16_t size) "from node %u, %u bytes"
+omninet_arp(int op, uint32_t ip) "operation %d, address 0x%08x"
+omninet_ip(uint32_t ip) "the guest is 0x%08x"
