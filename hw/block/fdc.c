@@ -1383,6 +1383,19 @@ static uint32_t fdctrl_read_dor(FDCtrl *fdctrl)
     return retval;
 }
 
+/* The disk comes out of the drive: let go of the image too */
+static void fdctrl_eject(FDCtrl *fdctrl, unsigned unit)
+{
+    FDrive *drv = get_drv(fdctrl, unit);
+
+    if (drv && drv->blk && blk_is_inserted(drv->blk)) {
+        trace_fdctrl_eject(unit);
+        blk_eject(drv->blk, true);
+        blk_remove_bs(drv->blk);
+        fd_change_cb(drv, false, &error_abort);
+    }
+}
+
 static void fdctrl_write_dor(FDCtrl *fdctrl, uint32_t value)
 {
     FLOPPY_DPRINTF("digital output register set to 0x%02x\n", value);
@@ -1417,6 +1430,10 @@ static void fdctrl_write_dor(FDCtrl *fdctrl, uint32_t value)
     }
     /* Selected drive */
     fdctrl->cur_drv = value & FD_DOR_SELMASK;
+
+    if (fdctrl->dor_ejects && (value & ~fdctrl->dor & FD_DOR_MOTEN3)) {
+        fdctrl_eject(fdctrl, fdctrl->cur_drv);
+    }
 
     fdctrl->dor = value;
 }

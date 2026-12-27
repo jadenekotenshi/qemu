@@ -251,6 +251,7 @@ static const Property sun4m_fdc_properties[] = {
     DEFINE_PROP_UINT32("overrun-us", FDCtrlSysBus, state.overrun_us, 0),
     DEFINE_PROP_BOOL("dor-selects-drive", FDCtrlSysBus,
                      state.dor_selects_drive, false),
+    DEFINE_PROP_BOOL("dor-ejects", FDCtrlSysBus, state.dor_ejects, false),
 };
 
 static void sun4m_fdc_class_init(ObjectClass *klass, const void *data)

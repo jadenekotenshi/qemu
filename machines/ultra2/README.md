@@ -52,6 +52,9 @@ an installed disk.
   Solaris it is `/dev/rdiskette`; stop the volume manager first
   (`/etc/init.d/volmgt stop`) or use it through `volcheck`. A 2.6 installed
   without the drive's device files gets them with `drvconfig -i fd; devlinks`.
+  A guest that ejects the disk (`eject floppy`, `eject fd0`, OpenBoot's
+  `eject floppy`) empties the drive: QEMU closes the image, and `change floppy0`
+  puts in the next.
 - `boot cdrom` in OpenBoot is SCSI target 6, `boot disk` target 0.
 
 ## The machine
@@ -269,6 +272,8 @@ On an Apple M-series Mac:
   without a wrong byte and get every ping back.
 - A Creator and two cg6 cards: OpenBoot finds all three and can have its console on
   a cg6; X on the three screens at once in Solaris 8 and 10.
+- Eject: OpenBoot, Solaris 2.6, 8 and 10, NetBSD, OpenBSD and Debian. A new
+  disk after that was read on Solaris 2.6 and 8 and OpenBSD.
 - cg6 is shared with sun4m: Solaris 8's installer on `-M SS-20 -vga cg6`.
 - qtests: `tests/qtest/ultra2-test.c`, `QTEST_QEMU_BINARY=./qemu-system-sparc64
   tests/qtest/ultra2-test`.
@@ -278,8 +283,8 @@ On an Apple M-series Mac:
 - X on NetBSD with the cg6: only tried with the console on ttya, where it does
   not start.
 - Creator: 2D only. No 3D pipeline (OpenGL).
-- Floppy: `fdformat` does not clear the image, and `eject` leaves it in the
-  drive. Booting from a floppy and 720 KB images are not tested.
+- Floppy: `fdformat` does not clear the image. Booting from a floppy and 720 KB
+  images are not tested.
 - Sound: recording is not tested.
 - Parallel port: Solaris finds it, nothing was printed.
 - SBus cards other than `hme` and cg6: there is no way to add one.

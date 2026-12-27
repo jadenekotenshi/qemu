@@ -12,6 +12,8 @@
 #include "libqtest.h"
 #include "qemu/bswap.h"
 #include "qemu/units.h"
+#include "qobject/qdict.h"
+#include "qobject/qlist.h"
 
 #define SYSIO           0x1fe00000000ULL
 #define IOMMU_CTRL      (SYSIO + 0x2400)
@@ -701,6 +703,25 @@ static void fd_result(QTestState *qts, uint8_t *res, unsigned len)
     g_assert_cmphex(qtest_readb(qts, FD(FD_MSR)) & 0xf0, ==, 0x80);
 }
 
+static bool fd_inserted(QTestState *qts)
+{
+    QDict *rsp = qtest_qmp(qts, "{'execute': 'query-block'}");
+    QListEntry *e;
+    bool found = false, inserted = false;
+
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(rsp, "return"), e) {
+        QDict *d = qobject_to(QDict, qlist_entry_obj(e));
+
+        if (g_str_equal(qdict_get_str(d, "device"), "floppy0")) {
+            found = true;
+            inserted = qdict_haskey(d, "inserted");
+        }
+    }
+    g_assert_true(found);
+    qobject_unref(rsp);
+    return inserted;
+}
+
 static void test_floppy(void)
 {
     static const uint8_t specify[] = { 0x03, 0xc2, 0x33 };
@@ -781,6 +802,14 @@ static void test_floppy(void)
     fd_result(qts, res, 7);
     g_assert_cmphex(res[0] & 0xc0, ==, 0);
     g_assert_cmphex(res[5], ==, 6);
+
+    /* the motor line of drive 3 ejects the disk, and QEMU lets go of it */
+    g_assert_true(fd_inserted(qts));
+    qtest_writeb(qts, FD(FD_DOR), 0x14);
+    g_assert_true(fd_inserted(qts));
+    qtest_writeb(qts, FD(FD_DOR), 0x94);
+    qtest_writeb(qts, FD(FD_DOR), 0x14);
+    g_assert_false(fd_inserted(qts));
     qtest_quit(qts);
 
     g_assert_cmpint(pread(fd, sector, 1024, 4 * 512), ==, 1024);

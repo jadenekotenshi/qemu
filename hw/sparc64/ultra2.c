@@ -870,13 +870,14 @@ static void ultra2_plug(const HotplugHandler *hotplug_dev, DeviceState *dev,
  * The floppy driver of Solaris 2.6 resets the chip first and then goes to
  * sleep for the interrupt. OpenBoot calls the drive unit 1 in its commands,
  * and selects drive 0 in the DOR. It reads one sector and leaves the rest of
- * the track to an overrun.
+ * the track to an overrun. All of them can eject the disk.
  */
 static GlobalProperty ultra2_props[] = {
     { "scsi-hd", "quirk_mode_page_format_device", "on" },
     { "sun-fdtwo", "reset-latency-us", "500" },
     { "sun-fdtwo", "dor-selects-drive", "on" },
     { "sun-fdtwo", "overrun-us", "20000" },
+    { "sun-fdtwo", "dor-ejects", "on" },
 };
 
 static bool ultra2_get_idle_halt(Object *obj, Error **errp)

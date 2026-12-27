@@ -129,6 +129,11 @@ struct FDCtrl {
      * only comes back in the status. Off, the unit in the command does.
      */
     bool dor_selects_drive;
+    /*
+     * Suns have a drive with a motor that ejects the disk. The line of the
+     * motor of drive 3 in the DOR starts it, for the drive that is selected.
+     */
+    bool dor_ejects;
     /* Controller's identification */
     uint8_t version;
     /* HW */
