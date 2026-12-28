@@ -1205,8 +1205,9 @@ static void ffb_line(FFBState *s, bool cap)
 /*
  * POLYGON: the vertices in order around it, each a Y then an X written to
  * BY and BX, BH and BW or EBY and EBX; the X adds the vertex, and the one
- * in EBX is the last and draws the polygon, filled as X11 fills one (a
- * pixel whose centre is inside, edges on the left and top included).
+ * in EBX is the last and draws the polygon, filled as X11 fills one: a
+ * vertex is the centre of its pixel, and the pixels on the left and top
+ * edges are in it, those on the right and bottom edges are not.
  */
 static void ffb_poly_vertex(FFBState *s, uint32_t yreg, uint32_t x)
 {
@@ -1244,26 +1245,22 @@ static void ffb_polygon(FFBState *s)
     for (y = ymin; y < ymax; y++) {
         int k = 0;
 
-        /* where each edge crosses the line through the pixel centres */
+        /* where each edge crosses the line */
         for (i = 0, j = n - 1; i < n; j = i++) {
             int ya = s->poly_y[j], yb = s->poly_y[i];
             int xa = s->poly_x[j], xb = s->poly_x[i];
 
             if ((ya <= y && yb > y) || (yb <= y && ya > y)) {
-                /* x at y + 1/2, in halves; the first pixel is ceil(x - 1/2) */
-                int64_t num = (int64_t)(2 * xa) * (2 * (yb - ya)) +
-                              (int64_t)(2 * (xb - xa)) * (2 * y + 1 - 2 * ya);
-                int64_t den = 2 * (yb - ya);
-                int64_t h = num - den;       /* 2x - 1, times den */
+                /* the first pixel at or after the edge on this line */
+                int64_t den = yb - ya;
+                int64_t num = (int64_t)(xb - xa) * (y - ya);
 
                 if (den < 0) {
                     num = -num;
-                    h = -h;
                     den = -den;
                 }
-                /* ceil(h / (2 * den)) */
-                xs[k++] = (int)(h >= 0 ? (h + 2 * den - 1) / (2 * den)
-                                       : -((-h) / (2 * den)));
+                xs[k++] = xa + (int)(num >= 0 ? (num + den - 1) / den
+                                              : -((-num) / den));
             }
         }
         qsort(xs, k, sizeof(int), ffb_cmp_int);
