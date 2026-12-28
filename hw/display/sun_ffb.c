@@ -1072,22 +1072,29 @@ static void ffb_fill(FFBState *s)
 /*
  * FASTFILL: the operation is in BY. COLOR_BLK loads the foreground into the
  * 3D-RAM's block fill colour (a 4x32 block, BH and BW) and draws nothing;
- * PAGE, BLOCK and BLOCK_X fill the rectangle at (DX, DY), BH high and BX
- * wide, the write of BX starting them; BLOCK also starts with BW as its
- * width (Sun's OpenGL clears a window's unaligned edge so). Each fills
- * whole pages or blocks on the card; the drivers give them aligned
- * rectangles, so all three are done as one fill here.
+ * PAGE, BLOCK and BLOCK_X start with BX, BLOCK also with BW (Sun's
+ * OpenGL). For BLOCK the extents in BX or BW and BH count from the 8 by 4
+ * aligned origin, but the first pixel written is (DX, DY). E.g. Xsun
+ * clears a 15 by 245 strip at (1479, 477) with BX = 22 and BH = 246, and
+ * OpenGL clears the 70 by 60 right edge of a window at (720, 570) with
+ * BW = 70 and BH = 62, and its left edge at (180, 600) up to a page fill
+ * at x = 240 with BW = 64.
  */
 static void ffb_fastfill(FFBState *s, uint32_t wreg)
 {
+    int x = (int16_t)s->fbc_regs[FBC_DX / 4];
+    int y = (int16_t)s->fbc_regs[FBC_DY / 4];
+    int w = s->fbc_regs[wreg / 4] & 0xfff;
+    int h = s->fbc_regs[FBC_BH / 4] & 0xfff;
+
     switch (s->fbc_regs[FBC_BY / 4]) {
-    case FASTFILL_PAGE:
     case FASTFILL_BLOCK:
+        w -= x & 7;
+        h -= y & 3;
+        /* fall through */
+    case FASTFILL_PAGE:
     case FASTFILL_BLOCK_X:
-        ffb_fill_rect(s, (int16_t)s->fbc_regs[FBC_DX / 4],
-                      (int16_t)s->fbc_regs[FBC_DY / 4],
-                      s->fbc_regs[wreg / 4] & 0xfff,
-                      s->fbc_regs[FBC_BH / 4] & 0xfff);
+        ffb_fill_rect(s, x, y, w, h);
         break;
     default:
         break;

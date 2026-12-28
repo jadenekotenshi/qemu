@@ -344,8 +344,8 @@ static void test_blend(void)
 }
 
 /*
- * FASTFILL: COLOR_BLK (BY 3) draws nothing, BLOCK (BY 2) fills BH lines of
- * BX pixels at (DX, DY) when BX is written
+ * FASTFILL: COLOR_BLK (BY 3) draws nothing, BLOCK (BY 2) fills from (DX, DY)
+ * to the exclusive limit measured from the aligned block origin
  */
 static void test_fastfill(void)
 {
@@ -364,13 +364,39 @@ static void test_fastfill(void)
     fbc(qts, FBC_BY, 2);
     fbc(qts, FBC_DY, 10);
     fbc(qts, FBC_DX, 20);
-    fbc(qts, FBC_BH, 5);
-    fbc(qts, FBC_BX, 40);
+    fbc(qts, FBC_BH, 7);                    /* 5 + (10 & 3) */
+    fbc(qts, FBC_BX, 44);                   /* 40 + (20 & 7) */
     g_assert_cmphex(pix(qts, 20, 10), ==, 0x00123456);
     g_assert_cmphex(pix(qts, 59, 14), ==, 0x00123456);
     g_assert_cmphex(pix(qts, 60, 14), ==, 0);
     g_assert_cmphex(pix(qts, 59, 15), ==, 0);
     g_assert_cmphex(pix(qts, 0, 0), ==, 0);
+    qtest_quit(qts);
+}
+
+/* The right margin of the Solaris 9 greeter, including its WID. */
+static void test_fastfill_edges(void)
+{
+    QTestState *qts = start();
+
+    setup_2d(qts);
+    fbc(qts, FBC_PPC, 0x0c);                /* X from FG */
+    fbc(qts, FBC_FBC, 0x201c75aa);
+    fbc(qts, FBC_XPMASK, 0xff);
+    fbc(qts, FBC_ROP, 0x8383);
+    fbc(qts, FBC_FG, 0x01020304);
+    fbc(qts, FBC_DRAWOP, 9);
+    fbc(qts, FBC_BY, 2);
+    fbc(qts, FBC_DY, 477);
+    fbc(qts, FBC_DX, 1479);
+    fbc(qts, FBC_BH, 246);
+    fbc(qts, FBC_BX, 22);
+    g_assert_cmphex(pix(qts, 1478, 477), ==, 0);
+    g_assert_cmphex(pix(qts, 1479, 476), ==, 0);
+    g_assert_cmphex(pix(qts, 1479, 477), ==, 0x01020304);
+    g_assert_cmphex(pix(qts, 1493, 721), ==, 0x01020304);
+    g_assert_cmphex(pix(qts, 1494, 721), ==, 0);
+    g_assert_cmphex(pix(qts, 1493, 722), ==, 0);
     qtest_quit(qts);
 }
 
@@ -1224,7 +1250,12 @@ static void test_aadot(void)
     qtest_quit(qts);
 }
 
-/* FASTFILL BLOCK also starts with BW, the width (a GL window's edge) */
+/*
+ * FASTFILL BLOCK also starts with BW. As with BX, the extents count from
+ * the 8 by 4 aligned origin: Sun's OpenGL clears the left edge of a window
+ * at (180, 600) up to a page fill at x = 240 with BW = 64, and the right
+ * edge of one at (720, 570), 70 by 60 pixels, with BW = 70 and BH = 62.
+ */
 static void test_fastfill_bw(void)
 {
     QTestState *qts = start();
@@ -1234,14 +1265,25 @@ static void test_fastfill_bw(void)
     fbc(qts, FBC_FG, 0x00654321);
     fbc(qts, FBC_DRAWOP, 0x09);
     fbc(qts, FBC_BY, 2);
-    fbc(qts, FBC_DY, 0);
-    fbc(qts, FBC_DX, 100);
-    fbc(qts, FBC_BH, 6);
-    fbc(qts, FBC_BW, 20);
-    g_assert_cmphex(pix(qts, 100, 0), ==, 0x00654321);
-    g_assert_cmphex(pix(qts, 119, 5), ==, 0x00654321);
-    g_assert_cmphex(pix(qts, 120, 5), ==, 0);
-    g_assert_cmphex(pix(qts, 119, 6), ==, 0);
+    fbc(qts, FBC_DY, 600);
+    fbc(qts, FBC_DX, 180);
+    fbc(qts, FBC_BH, 60);
+    fbc(qts, FBC_BW, 64);
+    g_assert_cmphex(pix(qts, 180, 600), ==, 0x00654321);
+    g_assert_cmphex(pix(qts, 239, 659), ==, 0x00654321);
+    g_assert_cmphex(pix(qts, 240, 600), ==, 0);
+    g_assert_cmphex(pix(qts, 180, 660), ==, 0);
+
+    fbc(qts, FBC_DY, 570);
+    fbc(qts, FBC_DX, 720);
+    fbc(qts, FBC_BH, 62);
+    fbc(qts, FBC_BW, 70);
+    g_assert_cmphex(pix(qts, 720, 570), ==, 0x00654321);
+    g_assert_cmphex(pix(qts, 789, 629), ==, 0x00654321);
+    g_assert_cmphex(pix(qts, 790, 629), ==, 0);
+    /* below the window: its frame */
+    g_assert_cmphex(pix(qts, 720, 630), ==, 0);
+    g_assert_cmphex(pix(qts, 789, 631), ==, 0);
     qtest_quit(qts);
 }
 
@@ -1782,6 +1824,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sun4u/ffb/views", test_views);
     qtest_add_func("/sun4u/ffb/blend", test_blend);
     qtest_add_func("/sun4u/ffb/fastfill", test_fastfill);
+    qtest_add_func("/sun4u/ffb/fastfill-edges", test_fastfill_edges);
     qtest_add_func("/sun4u/ffb/pattern", test_pattern);
     qtest_add_func("/sun4u/ffb/lines", test_lines);
     qtest_add_func("/sun4u/ffb/auxclip", test_auxclip);
