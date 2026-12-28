@@ -549,6 +549,8 @@ static const uint16_t mcp_cp437[256] = {
  */
 #define MCP_TEXT_POLL_MS        25
 #define MCP_TEXT_POLL_GFX_MS    250
+/* a screen in a graphics mode all this time may never show text */
+#define MCP_TEXT_GFX_GRACE_MS   30000
 
 /* Background colour of a console_ch_t cell: see ATTR2CHTYPE() */
 static int mcp_cell_bg(uint32_t ch)
@@ -816,17 +818,24 @@ static McpWaitInfo *coroutine_fn mcp_co_text_wait(QemuConsole *con,
     int64_t start = mcp_now_ms(), left;
     McpTextMatch *m = NULL;
     McpWaitInfo *w;
+    bool seen_text = false, gave_up = false;
 
     for (;;) {
         bool is_text;
 
         g_clear_pointer(&why, g_free);
         is_text = mcp_text_read(con, &t, &why);
+        seen_text |= is_text;
         if (is_text && mcp_text_find(&t, want, &m)) {
             break;
         }
         left = timeout_ms - (mcp_now_ms() - start);
         if (left <= 0) {
+            break;
+        }
+        if (!seen_text && mcp_now_ms() - start >= MCP_TEXT_GFX_GRACE_MS) {
+            /* a TOS or X desktop on a VGA-like card never shows text */
+            gave_up = true;
             break;
         }
         if (!mcp_co_sleep(ctx, MIN(left, is_text ? MCP_TEXT_POLL_MS
@@ -851,6 +860,12 @@ static McpWaitInfo *coroutine_fn mcp_co_text_wait(QemuConsole *con,
                                " ms", what, want->text, w->elapsed_ms);
         if (why) {
             g_string_append_printf(summary, ": %s", why);
+        }
+        if (gave_up) {
+            g_string_append_printf(summary, "; no text mode for %d s, so"
+                                   " the wait ended early: use until"
+                                   " change-then-stable and screenshot",
+                                   MCP_TEXT_GFX_GRACE_MS / 1000);
         }
     }
     return w;
