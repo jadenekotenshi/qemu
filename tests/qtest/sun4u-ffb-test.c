@@ -4,7 +4,7 @@
  * The DAC's indirect registers (device ID, auto-increment, the window
  * lookup transfer), the board's strapping bits, the FBC's FIFO status and
  * its operations (rectangle fill and invert, VSCROLL, the FONT register),
- * the frame buffer views (dfb8 byte lanes, dfb24, dfb32) and alpha
+ * the views (dfb8 byte lanes, dfb24 by bytes too, dfb32) and alpha
  * blending through sfb32, read back through dfb32; what Solaris's Xsun
  * draws with: FASTFILL, the area pattern, lines, dots and polygons, the
  * PPC and FBC fields a write leaves alone, the window ID planes; what
@@ -285,6 +285,36 @@ static void test_views(void)
     g_assert_cmphex(pix(qts, 7, 7), ==, 0x04);
     qtest_writel(qts, DFB24 + (7 * 2048 + 3) * 4, 0xffabcdef);
     g_assert_cmphex(pix(qts, 3, 7), ==, 0x11abcdef);
+    qtest_quit(qts);
+}
+
+/*
+ * dfb24 a byte and a halfword at a time, as Linux's write() on /dev/fb0
+ * goes through it: each reaches only its own bytes, never the X byte
+ */
+static void test_dfb24_bytes(void)
+{
+    QTestState *qts = start();
+    uint64_t a = DFB24 + (5 * 2048 + 9) * 4;
+
+    set_pix(qts, 9, 5, 0x5a000000);
+    qtest_writeb(qts, a + 1, 0x11);
+    qtest_writeb(qts, a + 3, 0x33);
+    g_assert_cmphex(pix(qts, 9, 5), ==, 0x5a110033);
+    qtest_writeb(qts, a + 2, 0x22);
+    qtest_writeb(qts, a, 0xff);
+    g_assert_cmphex(pix(qts, 9, 5), ==, 0x5a112233);
+    qtest_writew(qts, a, 0xffab);
+    g_assert_cmphex(pix(qts, 9, 5), ==, 0x5aab2233);
+    qtest_writew(qts, a + 2, 0xcdef);
+    g_assert_cmphex(pix(qts, 9, 5), ==, 0x5aabcdef);
+    g_assert_cmphex(qtest_readb(qts, a), ==, 0);
+    g_assert_cmphex(qtest_readb(qts, a + 1), ==, 0xab);
+    g_assert_cmphex(qtest_readb(qts, a + 3), ==, 0xef);
+    g_assert_cmphex(qtest_readw(qts, a + 2), ==, 0xcdef);
+    g_assert_cmphex(qtest_readl(qts, a), ==, 0x00abcdef);
+    /* the next pixel is untouched */
+    g_assert_cmphex(pix(qts, 10, 5), ==, 0);
     qtest_quit(qts);
 }
 
@@ -1641,6 +1671,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sun4u/ffb/fill", test_fill);
     qtest_add_func("/sun4u/ffb/vscroll", test_vscroll);
     qtest_add_func("/sun4u/ffb/font", test_font);
+    qtest_add_func("/sun4u/ffb/dfb24-bytes", test_dfb24_bytes);
     qtest_add_func("/sun4u/ffb/views", test_views);
     qtest_add_func("/sun4u/ffb/blend", test_blend);
     qtest_add_func("/sun4u/ffb/fastfill", test_fastfill);
