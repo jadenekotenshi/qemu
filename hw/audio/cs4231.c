@@ -93,20 +93,31 @@
  * dropped, and nothing of the failed read is played. The APC does not
  * read the same address again on every audio callback.
  *
- * Capture is not done: its registers keep what is written, and the
- * capture pipe always reads as empty.
+ * Capture works the same way with the capture registers: a next buffer
+ * loaded while the current one is empty moves into it at once (the next
+ * registers are free again, CD), and the codec's samples are written to
+ * the current buffer as it records them. When it is full the next one
+ * moves in, with CI; with none loaded the pipe runs empty, with CMI, and
+ * what the codec records is dropped until another buffer is loaded. A
+ * moved buffer's CI comes when its first sample is written: NetBSD and
+ * Linux load two buffers before capture starts and count a CI with the
+ * next registers free as a full buffer. CI and CMI set the codec's CI
+ * in I24 and INT, which Linux needs. The capture DMA off, or CEN off
+ * while the capture DMA is paused (NetBSD's halt), drops the buffers. A
+ * buffer the APC cannot write stops the capture DMA with EI.
+ *
+ * The codec itself, its registers, formats and volume and the playback
+ * clock with the FIFO the APC fills, is in cs4231-codec.c.
  */
 
 #include "qemu/osdep.h"
 #include "hw/core/sysbus.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/audio/cs4231-codec.h"
 #include "hw/sparc/sun4m_iommu.h"
 #include "migration/vmstate.h"
 #include "qapi/error.h"
-#include "qemu/audio.h"
-#include "qemu/bswap.h"
-#include "qemu/host-utils.h"
 #include "qemu/module.h"
 #include "qemu/timer.h"
 #include "system/address-spaces.h"
@@ -115,17 +126,14 @@
 #include "qom/object.h"
 
 #define CS_SIZE 0x40
-#define CS_DRAIN_NS (200 * SCALE_MS)   /* well past the 50 ms taken ahead */
-#define CS_FIFO 16384                   /* bytes: > 50 ms at 48 kHz stereo */
 #define CS_REGS 16
-#define CS_DREGS 32
-#define CS_MAXDREG (CS_DREGS - 1)
 
-/* Registers, as offset / 4 */
-#define CS_IAR      0       /* codec index */
-#define CS_IDR      1       /* codec data */
-#define CS_STATUS   2       /* codec status */
+/* APC registers, as offset / 4; 0-3 are the codec's */
 #define CS_CSR      4       /* APC control and status */
+#define CS_CVA      8       /* capture address */
+#define CS_CC       9       /* capture count */
+#define CS_CNVA     10      /* next capture address */
+#define CS_CNC      11      /* next capture count */
 #define CS_PVA      12      /* playback address */
 #define CS_PC       13      /* playback count */
 #define CS_PNVA     14      /* next playback address */
@@ -158,28 +166,6 @@
 #define APC_RW      (APC_IE | APC_PIE | APC_CIE | APC_EIE | APC_PMIE | \
                      APC_CMIE | 0xff)
 
-/* Codec indirect registers */
-#define CS_LDAC     6       /* left DAC output: mute, attenuation */
-#define CS_RDAC     7       /* right DAC output */
-#define CS_PFMT     8       /* playback format and rate */
-#define CS_ICONF    9       /* interface configuration */
-#define CS_MODE     12      /* mode and ID */
-#define CS_IRQSTAT  24      /* alternate feature status: PI, CI, TI */
-#define CS_DAC_MUTE 0x80
-#define CS_PEN      0x01    /* playback on (in CS_ICONF) */
-#define CS_MODE2    0x40
-#define CS_IRQ_PI   0x10    /* playback interrupt (in CS_IRQSTAT) */
-#define CS_IRQ_ALL  0x70    /* PI, CI and TI */
-#define CS_INT      0x01    /* an interrupt flag is set (in CS_STATUS) */
-
-/* Playback formats, bits 7-5 of CS_PFMT */
-#define CS_FMT_U8       0
-#define CS_FMT_ULAW     1
-#define CS_FMT_S16LE    2
-#define CS_FMT_ALAW     3
-#define CS_FMT_ADPCM    5
-#define CS_FMT_S16BE    6
-
 #define TYPE_CS4231 "sun-CS4231"
 typedef struct CSState CSState;
 DECLARE_INSTANCE_CHECKER(CSState, CS4231,
@@ -191,30 +177,22 @@ struct CSState {
     MemoryRegion iomem;
     qemu_irq irq;
     IOMMUState *iommu;
-    AudioBackend *audio_be;
-    SWVoiceOut *voice;
-    uint32_t regs[CS_REGS];
-    uint8_t dregs[CS_DREGS];
+    CS4231Codec codec;
+    uint32_t regs[CS_REGS]; /* the APC's; 0-3 are in the codec */
     bool play_next;         /* the next playback registers are loaded */
-    int play_fmt;           /* from CS_PFMT */
-    int play_channels;
-    int play_freq;
-    bool play_running;      /* since play_start, without a gap */
-    int64_t play_start;     /* QEMU_CLOCK_VIRTUAL ns */
-    uint64_t play_units;    /* taken since play_start */
-    int64_t play_drain;     /* the voice stays on until then */
-    int64_t play_end;       /* what was taken has been played by then */
-    int16_t fifo[CS_FIFO / 2];  /* taken, converted, not yet played */
-    uint32_t fifo_len;      /* bytes in fifo; it ends at play_end */
     uint32_t buf_taken;     /* bytes taken from the current buffer */
-    int64_t pi_at;          /* PI is due then, or -1 */
+    int64_t pi_at;          /* PI is due then, CS_PI_AT_START, or -1 */
     int64_t pmi_at;         /* PMI is due then, or -1 */
     QEMUTimer *irq_timer;   /* raises them when they are due */
+    bool cap_next;          /* the next capture registers are loaded */
+    bool cap_moved;         /* the current one moved in, its CI not yet */
 };
 
-#define CS_RAP(s) ((s)->regs[CS_IAR] & CS_MAXDREG)
-#define CS_VER 0xa0
-#define CS_CDC_VER 0x8a
+/*
+ * pi_at for a buffer moved from the next registers into empty current
+ * ones: its PI is due when the codec starts it, which isn't known yet
+ */
+#define CS_PI_AT_START INT64_MAX
 
 static AddressSpace *cs_dma_as(CSState *s)
 {
@@ -240,7 +218,12 @@ static bool cs_play_go(CSState *s)
  */
 static bool cs_play_fetch(CSState *s)
 {
-    return cs_play_go(s) && (s->dregs[CS_ICONF] & CS_PEN);
+    return cs_play_go(s) && cs4231_codec_pen(&s->codec);
+}
+
+static bool cs_cap_go(CSState *s)
+{
+    return (s->regs[CS_CSR] & (APC_CDMA_GO | APC_CPAUSE)) == APC_CDMA_GO;
 }
 
 /* There is a buffer to play, or one to take. */
@@ -272,7 +255,16 @@ static uint32_t cs_read_csr(CSState *s)
     if (!cs_play_go(s)) {
         csr |= APC_PM;
     }
-    return csr | APC_CM | APC_CD;
+    if (!s->cap_next) {
+        csr |= APC_CD;
+        if (s->regs[CS_CC] == 0) {
+            csr |= APC_CM;
+        }
+    }
+    if (!cs_cap_go(s)) {
+        csr |= APC_CM;
+    }
+    return csr;
 }
 
 static void cs_update_irq(CSState *s)
@@ -288,19 +280,6 @@ static void cs_update_irq(CSState *s)
     qemu_set_irq(s->irq, level);
 }
 
-/* units a second: one sample of each channel, two for ADPCM */
-static uint64_t cs_play_rate(CSState *s)
-{
-    return s->play_freq / (s->play_fmt == CS_FMT_ADPCM ? 2 : 1);
-}
-
-/* The codec's flags for an APC playback interrupt; see the top */
-static void cs_codec_play_irq(CSState *s)
-{
-    s->dregs[CS_IRQSTAT] |= CS_IRQ_PI;
-    s->regs[CS_STATUS] |= CS_INT;
-}
-
 /* Raise the PI and PMI that are due, and set the timer for the others */
 static void cs_play_irqs(CSState *s)
 {
@@ -314,7 +293,7 @@ static void cs_play_irqs(CSState *s)
         if (s->pi_at >= 0) {
             if (now >= s->pi_at) {
                 s->regs[CS_CSR] |= APC_PI;
-                cs_codec_play_irq(s);
+                cs4231_codec_play_irq(&s->codec);
                 s->pi_at = -1;
             } else {
                 next = s->pi_at;
@@ -328,7 +307,7 @@ static void cs_play_irqs(CSState *s)
         if (s->pmi_at >= 0 && !pi_pending && !s->play_next) {
             if (now >= s->pmi_at) {
                 s->regs[CS_CSR] |= APC_PMI;
-                cs_codec_play_irq(s);
+                cs4231_codec_play_irq(&s->codec);
                 s->pmi_at = -1;
                 trace_cs4231_play_empty();
             } else {
@@ -355,7 +334,8 @@ static void cs_irq_timer(void *opaque)
  */
 static void cs_play_next(CSState *s)
 {
-    int64_t at = MAX(s->play_end, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    int64_t at = MAX(s->codec.play_end,
+                     qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 
     if (s->play_next) {
         s->regs[CS_PVA] = s->regs[CS_PNVA];
@@ -367,6 +347,10 @@ static void cs_play_next(CSState *s)
         if (s->pi_at < 0) {
             s->pi_at = at;
         }
+        if (s->regs[CS_PC] == 0) {
+            /* the empty pair of cs_play_end_load: the pipe is empty then */
+            s->pmi_at = at;
+        }
         trace_cs4231_play_next(s->regs[CS_PVA], s->regs[CS_PC]);
     } else {
         s->pmi_at = at;
@@ -374,121 +358,28 @@ static void cs_play_next(CSState *s)
     cs_play_irqs(s);
 }
 
-/* Playback stopped: let the audiodev play what was taken ahead */
-static void cs_play_stopped(CSState *s, int64_t now)
+/*
+ * A next count of 0 written while no next buffer is loaded and the
+ * current one is still being taken: the APC loads the empty pair, and
+ * takes it at the end of the current buffer like any other: its PI
+ * (with PD) when the codec gets there, then PMI once that PI is
+ * cleared. Linux 2.2's driver writes the next address and count as 0
+ * when it has nothing more to play, and frees the last buffer only on
+ * a PI with PD and without PMI: a close, which waits for that, hung
+ * when the pipe just ran empty. Known limit: a last buffer that was all
+ * taken already (shorter than the codec's FIFO) gets no such PI.
+ */
+static bool cs_play_end_load(CSState *s)
 {
-    s->play_running = false;
-    s->play_drain = now + CS_DRAIN_NS;
+    return cs_play_go(s) && !s->play_next && s->regs[CS_PC] != 0 &&
+           s->pi_at != CS_PI_AT_START;
 }
 
 static void cs_play_update(CSState *s)
 {
-    bool run = cs_play_active(s);
-    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-
-    if (run && !s->play_running) {
-        /* the codec goes on after what it still has to play */
-        s->play_start = MAX(now, s->play_end);
-        s->play_end = s->play_start;
-        s->play_units = 0;
-    } else if (!run && s->play_running) {
-        cs_play_stopped(s, now);
-    }
-    s->play_running = run;
-    if (s->voice) {
-        audio_be_set_active_out(s->audio_be, s->voice,
-                                run || now < s->play_drain);
-    }
+    cs4231_codec_play_run(&s->codec, cs_play_active(s),
+                          qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
     cs_update_irq(s);
-}
-
-/* G.711 decoders, after Sun's public domain g711.c */
-static int16_t cs_ulaw(uint8_t u)
-{
-    int t;
-
-    u = ~u;
-    t = (((u & 0x0f) << 3) + 0x84) << ((u & 0x70) >> 4);
-    return (u & 0x80) ? 0x84 - t : t - 0x84;
-}
-
-static int16_t cs_alaw(uint8_t a)
-{
-    int t, seg;
-
-    a ^= 0x55;
-    t = (a & 0x0f) << 4;
-    seg = (a & 0x70) >> 4;
-    if (seg == 0) {
-        t += 8;
-    } else {
-        t = (t + 0x108) << (seg - 1);
-    }
-    return (a & 0x80) ? t : -t;
-}
-
-/*
- * Guest bytes per unit and host bytes per unit: a unit is one sample of
- * each channel, or two of them for 4-bit ADPCM. The host side is always
- * 16-bit signed.
- */
-static void cs_play_units(CSState *s, uint32_t *in, uint32_t *out)
-{
-    uint32_t ch = s->play_channels;
-
-    switch (s->play_fmt) {
-    case CS_FMT_S16LE:
-    case CS_FMT_S16BE:
-        *in = 2 * ch;
-        *out = 2 * ch;
-        break;
-    case CS_FMT_ADPCM:
-        *in = ch;
-        *out = 4 * ch;
-        break;
-    default:
-        *in = ch;
-        *out = 2 * ch;
-        break;
-    }
-}
-
-static void cs_convert(CSState *s, const uint8_t *in, int16_t *out,
-                       uint32_t units)
-{
-    uint32_t i, n = units * s->play_channels;
-
-    switch (s->play_fmt) {
-    case CS_FMT_U8:
-        for (i = 0; i < n; i++) {
-            out[i] = (in[i] - 128) * 256;
-        }
-        break;
-    case CS_FMT_ULAW:
-        for (i = 0; i < n; i++) {
-            out[i] = cs_ulaw(in[i]);
-        }
-        break;
-    case CS_FMT_ALAW:
-        for (i = 0; i < n; i++) {
-            out[i] = cs_alaw(in[i]);
-        }
-        break;
-    case CS_FMT_S16LE:
-        for (i = 0; i < n; i++) {
-            out[i] = lduw_le_p(in + 2 * i);
-        }
-        break;
-    case CS_FMT_S16BE:
-        for (i = 0; i < n; i++) {
-            out[i] = lduw_be_p(in + 2 * i);
-        }
-        break;
-    default:
-        /* ADPCM and the reserved formats: silence at the right rate */
-        memset(out, 0, units * 4 * s->play_channels);
-        break;
-    }
 }
 
 /*
@@ -506,26 +397,16 @@ static void cs_play_dma_error(CSState *s)
     cs_update_irq(s);
 }
 
-/* Take samples from the DMA buffers into the FIFO */
-static void cs_play_feed(CSState *s, int64_t now)
+/* Take samples from the DMA buffers into the codec's FIFO */
+static void cs_play_feed(void *opaque, int64_t now)
 {
+    CSState *s = opaque;
     uint8_t in[1024];
     uint32_t unit_in, unit_out;
-    uint64_t rate, due, budget;
-    int64_t ahead;
+    uint64_t budget;
 
-    /* the codec starts when it asks for its first samples: now */
-    if (s->play_units == 0 && now > s->play_start) {
-        s->play_start = now;
-        s->play_end = now;
-    }
-    /* up to 50 ms ahead of the codec, which may start in the future */
-    rate = cs_play_rate(s);
-    ahead = now - s->play_start + NANOSECONDS_PER_SECOND / 20;
-    due = ahead > 0 ? muldiv64(ahead, rate, NANOSECONDS_PER_SECOND) : 0;
-    budget = due > s->play_units ? due - s->play_units : 0;
-
-    cs_play_units(s, &unit_in, &unit_out);
+    budget = cs4231_codec_play_budget(&s->codec, now);
+    cs4231_codec_play_units(&s->codec, &unit_in, &unit_out);
     while (cs_play_fetch(s)) {
         uint32_t pc = s->regs[CS_PC];
         uint32_t units;
@@ -538,13 +419,24 @@ static void cs_play_feed(CSState *s, int64_t now)
             cs_play_next(s);
             continue;
         }
+        if (s->pi_at == CS_PI_AT_START) {
+            /*
+             * The codec gets to a buffer that was moved into the current
+             * registers when it was loaded: its PI then, and the pipe
+             * hasn't run empty
+             */
+            s->pi_at = MAX(s->codec.play_end, now);
+            s->pmi_at = -1;
+            trace_cs4231_play_next(s->regs[CS_PVA], pc);
+            cs_play_irqs(s);
+        }
         if (pc < unit_in) {
             /* a partial sample at the end of a buffer: skip it */
             s->regs[CS_PVA] += pc;
             s->regs[CS_PC] = 0;
             s->buf_taken += pc;
         } else {
-            units = MIN(pc / unit_in, (CS_FIFO - s->fifo_len) / unit_out);
+            units = MIN(pc / unit_in, cs4231_codec_play_room(&s->codec));
             units = MIN(units, sizeof(in) / unit_in);
             units = MIN(units, budget);
             if (units == 0) {
@@ -556,15 +448,11 @@ static void cs_play_feed(CSState *s, int64_t now)
                 cs_play_dma_error(s);
                 break;
             }
-            cs_convert(s, in, s->fifo + s->fifo_len / 2, units);
-            s->fifo_len += units * unit_out;
+            cs4231_codec_play_push(&s->codec, in, units);
             s->regs[CS_PVA] += units * unit_in;
             s->regs[CS_PC] -= units * unit_in;
             s->buf_taken += units * unit_in;
             budget -= units;
-            s->play_units += units;
-            s->play_end = s->play_start +
-                muldiv64(s->play_units, NANOSECONDS_PER_SECOND, rate);
         }
         if (s->regs[CS_PC] == 0) {
             cs_play_next(s);
@@ -572,51 +460,8 @@ static void cs_play_feed(CSState *s, int64_t now)
     }
     /* after a gap the clock starts again with the next buffer */
     if (!cs_play_active(s)) {
-        cs_play_stopped(s, now);
+        cs4231_codec_play_stopped(&s->codec, now);
     }
-}
-
-/* Units in the FIFO that the codec has not got to yet */
-static uint32_t cs_fifo_ahead(CSState *s, int64_t now, uint32_t unit_out)
-{
-    uint64_t ahead;
-
-    if (s->play_end <= now) {
-        return 0;
-    }
-    ahead = muldiv64(s->play_end - now, cs_play_rate(s),
-                     NANOSECONDS_PER_SECOND);
-    return MIN(ahead, s->fifo_len / unit_out);
-}
-
-/* Give the audiodev, which has room for room bytes, what the codec plays */
-static void cs_play_out(CSState *s, uint32_t room, int64_t now)
-{
-    uint32_t unit_in, unit_out, units, len;
-
-    cs_play_units(s, &unit_in, &unit_out);
-    units = s->fifo_len / unit_out - cs_fifo_ahead(s, now, unit_out);
-    len = MIN(units, room / unit_out) * unit_out;
-    if (len == 0) {
-        return;
-    }
-    len = audio_be_write(s->audio_be, s->voice, s->fifo, len);
-    len -= len % unit_out;
-    s->fifo_len -= len;
-    memmove(s->fifo, s->fifo + len / 2, s->fifo_len);
-}
-
-/*
- * The driver stopped playback before the codec got to the end of what
- * the APC took: drop what lies past the codec's position.
- */
-static void cs_play_drop(CSState *s, int64_t now)
-{
-    uint32_t unit_in, unit_out;
-
-    cs_play_units(s, &unit_in, &unit_out);
-    s->fifo_len -= cs_fifo_ahead(s, now, unit_out) * unit_out;
-    s->play_end = MIN(s->play_end, now);
 }
 
 /* The driver stopped playback: drop the buffers and what was taken ahead */
@@ -626,7 +471,7 @@ static void cs_play_abort(CSState *s)
     s->play_next = false;
     s->pi_at = -1;
     s->pmi_at = -1;
-    cs_play_drop(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    cs4231_codec_play_drop(&s->codec, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 }
 
 /*
@@ -639,105 +484,152 @@ static void cs_play_abort(CSState *s)
  */
 static uint32_t cs_play_back(CSState *s)
 {
-    uint32_t unit_in, unit_out;
-    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    uint32_t unit_in, unit_out, ahead;
 
-    if (!s->voice) {
+    if (!s->codec.voice) {
         return 0;
     }
-    cs_play_units(s, &unit_in, &unit_out);
-    return MIN(cs_fifo_ahead(s, now, unit_out) * unit_in, s->buf_taken);
+    cs4231_codec_play_units(&s->codec, &unit_in, &unit_out);
+    ahead = cs4231_codec_play_ahead(&s->codec,
+                                    qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    return MIN(ahead * unit_in, s->buf_taken);
 }
 
-/* The audiodev has room for avail bytes */
-static void cs_audio_callback(void *opaque, int avail)
+/* Capture runs while the DMA is on and not paused, and CEN is set */
+static void cs_cap_update(CSState *s)
+{
+    cs4231_codec_capture_run(&s->codec,
+                             cs_cap_go(s) && cs4231_codec_cen(&s->codec));
+}
+
+static void cs_cap_irq(CSState *s, uint32_t bit)
+{
+    s->regs[CS_CSR] |= bit;
+    cs4231_codec_capture_irq(&s->codec);
+    cs_update_irq(s);
+}
+
+/* The driver stopped capture: drop the buffers */
+static void cs_cap_abort(CSState *s)
+{
+    s->regs[CS_CC] = 0;
+    s->cap_next = false;
+    s->cap_moved = false;
+}
+
+/* The current capture buffer is full: the next one moves in, or none */
+static void cs_cap_next(CSState *s)
+{
+    if (s->cap_next) {
+        s->regs[CS_CVA] = s->regs[CS_CNVA];
+        s->regs[CS_CC] = s->regs[CS_CNC];
+        s->cap_next = false;
+        trace_cs4231_capture_next(s->regs[CS_CVA], s->regs[CS_CC]);
+        cs_cap_irq(s, APC_CI);
+    } else {
+        trace_cs4231_capture_empty();
+        cs_cap_irq(s, APC_CMI);
+    }
+}
+
+/*
+ * The codec recorded len bytes: write them to the capture buffers. The
+ * write is a DMA outside an MMIO access of the chip; mark the device
+ * busy, as the memory core does for one, so a buffer on the chip's own
+ * registers cannot reset it in the middle.
+ */
+static void cs_capture(void *opaque, const uint8_t *data, uint32_t len)
 {
     CSState *s = opaque;
-    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    MemReentrancyGuard *g = &DEVICE(s)->mem_reentrancy_guard;
+    bool busy = g->engaged_in_io;
+    uint32_t n;
 
-    if (s->play_running) {
-        cs_play_feed(s, now);
+    g->engaged_in_io = true;
+    while (len && cs_cap_go(s)) {
+        if (s->regs[CS_CC] == 0) {
+            /* the pipe is empty: the samples are lost */
+            break;
+        }
+        if (s->cap_moved) {
+            /* the codec gets to a buffer moved in when it was loaded */
+            s->cap_moved = false;
+            trace_cs4231_capture_next(s->regs[CS_CVA], s->regs[CS_CC]);
+            cs_cap_irq(s, APC_CI);
+        }
+        n = MIN(len, s->regs[CS_CC]);
+        if (dma_memory_write(cs_dma_as(s), s->regs[CS_CVA], data, n,
+                             MEMTXATTRS_UNSPECIFIED) != MEMTX_OK) {
+            trace_cs4231_capture_dma_error(s->regs[CS_CVA], s->regs[CS_CC]);
+            cs_cap_abort(s);
+            s->regs[CS_CSR] |= APC_EI;
+            cs_update_irq(s);
+            break;
+        }
+        s->regs[CS_CVA] += n;
+        s->regs[CS_CC] -= n;
+        data += n;
+        len -= n;
+        if (s->regs[CS_CC] == 0) {
+            cs_cap_next(s);
+        }
     }
-    cs_play_out(s, MAX(avail, 0), now);
-    /* stopped: the voice is on only to play out the last samples */
-    if (!s->play_running && now >= s->play_drain) {
-        s->fifo_len = 0;
-        audio_be_set_active_out(s->audio_be, s->voice, false);
-    }
+    g->engaged_in_io = busy;
 }
 
-/* DAC attenuation is 1.5 dB a step; the mixer wants 0-255 */
-static uint8_t cs_dac_level(uint8_t reg)
+/* The codec's register reg was written: what it means for the APC */
+static void cs_reg_written(void *opaque, int reg, uint8_t old)
 {
-    uint32_t i, v = 255 << 8;
+    CSState *s = opaque;
 
-    if (reg & CS_DAC_MUTE) {
-        return 0;
+    switch (reg) {
+    case CS4231_PFMT:
+        cs_play_update(s);
+        cs_cap_update(s);
+        break;
+    case CS4231_ICONF:
+        if ((old & CS4231_PEN) && !cs4231_codec_pen(&s->codec) &&
+            (s->regs[CS_CSR] & APC_PPAUSE) &&
+            (s->regs[CS_PC] != 0 || s->play_next)) {
+            /* SunOS's abort of a play; see the top */
+            cs_play_abort(s);
+            cs_play_irqs(s);
+        }
+        cs_play_update(s);
+        if ((old & CS4231_CEN) && !cs4231_codec_cen(&s->codec) &&
+            (s->regs[CS_CSR] & APC_CPAUSE) &&
+            (s->regs[CS_CC] != 0 || s->cap_next)) {
+            /* NetBSD's halt of a capture; see the top */
+            cs_cap_abort(s);
+        }
+        cs_cap_update(s);
+        break;
+    case CS4231_MODE:
+    case CS4231_CFMT:
+        cs_cap_update(s);
+        break;
     }
-    for (i = 0; i < (reg & 0x3f); i++) {
-        v = v * 215 / 256;
-    }
-    return v >> 8;
 }
 
-static void cs_set_volume(CSState *s)
-{
-    uint8_t l = s->dregs[CS_LDAC], r = s->dregs[CS_RDAC];
-
-    if (s->voice) {
-        audio_be_set_volume_out_lr(s->audio_be, s->voice,
-                                   (l & r & CS_DAC_MUTE) != 0,
-                                   cs_dac_level(l), cs_dac_level(r));
-    }
-}
-
-/* (Re)open the voice for the codec's playback format and rate */
-static void cs_play_setup(CSState *s)
-{
-    static const int divide[8] = { 3072, 1536, 896, 768, 448, 384, 512, 2560 };
-    uint8_t val = s->dregs[CS_PFMT];
-    struct audsettings as;
-    int fmt;
-
-    as.freq = ((val & 1) ? 16934400 : 24576000) / divide[(val >> 1) & 7];
-    as.nchannels = (val & 0x10) ? 2 : 1;
-    as.fmt = AUDIO_FORMAT_S16;
-    as.big_endian = HOST_BIG_ENDIAN;
-    fmt = (val >> 5) & ((s->dregs[CS_MODE] & CS_MODE2) ? 7 : 3);
-    if (fmt != s->play_fmt || as.nchannels != s->play_channels) {
-        /* what the FIFO holds is in the old layout */
-        s->fifo_len = 0;
-    }
-    s->play_channels = as.nchannels;
-    s->play_freq = as.freq;
-    s->play_fmt = fmt;
-    trace_cs4231_play_format(as.freq, as.nchannels, s->play_fmt);
-    if (!s->audio_be) {
-        return;
-    }
-    s->voice = audio_be_open_out(s->audio_be, s->voice, "cs4231", s,
-                                 cs_audio_callback, &as);
-    cs_set_volume(s);
-}
+static const CS4231CodecOps cs_codec_ops = {
+    .reg_written = cs_reg_written,
+    .play_feed = cs_play_feed,
+    .capture = cs_capture,
+};
 
 static void cs_reset(DeviceState *d)
 {
     CSState *s = CS4231(d);
 
     memset(s->regs, 0, CS_REGS * 4);
-    memset(s->dregs, 0, CS_DREGS);
-    s->dregs[12] = CS_CDC_VER;
-    s->dregs[25] = CS_VER;
+    cs4231_codec_reset(&s->codec);
     s->play_next = false;
-    s->play_running = false;
-    s->play_drain = 0;
-    s->play_end = 0;
-    s->fifo_len = 0;
     s->buf_taken = 0;
     s->pi_at = -1;
     s->pmi_at = -1;
+    s->cap_next = false;
+    s->cap_moved = false;
     timer_del(s->irq_timer);
-    cs_play_setup(s);
     cs_play_update(s);
 }
 
@@ -749,27 +641,22 @@ static uint64_t cs_mem_read(void *opaque, hwaddr addr,
 
     saddr = addr >> 2;
     switch (saddr) {
-    case CS_IDR:
-        ret = s->dregs[CS_RAP(s)];
-        trace_cs4231_mem_readl_dreg(CS_RAP(s), ret);
-        break;
+    case CS4231_IAR ... CS4231_PIO:
+        return cs4231_codec_read(&s->codec, saddr);
     case CS_CSR:
         ret = cs_read_csr(s);
-        trace_cs4231_mem_readl_reg(saddr, ret);
         break;
     case CS_PVA:
         ret = s->regs[CS_PVA] - cs_play_back(s);
-        trace_cs4231_mem_readl_reg(saddr, ret);
         break;
     case CS_PC:
         ret = s->regs[CS_PC] + cs_play_back(s);
-        trace_cs4231_mem_readl_reg(saddr, ret);
         break;
     default:
         ret = s->regs[saddr];
-        trace_cs4231_mem_readl_reg(saddr, ret);
         break;
     }
+    trace_cs4231_mem_readl_reg(saddr, ret);
     return ret;
 }
 
@@ -778,73 +665,25 @@ static void cs_mem_write(void *opaque, hwaddr addr,
 {
     CSState *s = opaque;
     uint32_t saddr, csr;
-    bool was_go, was_on, feed;
+    bool was_go, was_cgo, was_on, feed;
     int64_t now;
 
     saddr = addr >> 2;
+    if (saddr <= CS4231_PIO) {
+        cs4231_codec_write(&s->codec, saddr, val);
+        return;
+    }
     trace_cs4231_mem_writel_reg(saddr, s->regs[saddr], val);
     switch (saddr) {
-    case CS_IDR:
-        trace_cs4231_mem_writel_dreg(CS_RAP(s), s->dregs[CS_RAP(s)], val);
-        switch(CS_RAP(s)) {
-        case 11:
-        case 25: // Read only
-            break;
-        case 12:
-            val &= 0x40;
-            val |= CS_CDC_VER; // Codec version
-            s->dregs[CS_RAP(s)] = val;
-            cs_play_setup(s);
-            break;
-        case CS_LDAC:
-        case CS_RDAC:
-            s->dregs[CS_RAP(s)] = val;
-            cs_set_volume(s);
-            break;
-        case CS_PFMT:
-            s->dregs[CS_RAP(s)] = val;
-            cs_play_setup(s);
-            cs_play_update(s);
-            break;
-        case CS_ICONF:
-            was_on = s->dregs[CS_ICONF] & CS_PEN;
-            s->dregs[CS_RAP(s)] = val;
-            if (was_on && !(val & CS_PEN) &&
-                (s->regs[CS_CSR] & APC_PPAUSE) &&
-                (s->regs[CS_PC] != 0 || s->play_next)) {
-                /* SunOS's abort of a play; see the top */
-                cs_play_abort(s);
-                cs_play_irqs(s);
-            }
-            cs_play_update(s);
-            break;
-        case CS_IRQSTAT:
-            /* 0s clear the flags; INT goes when none is left */
-            s->dregs[CS_IRQSTAT] &= val;
-            if (!(s->dregs[CS_IRQSTAT] & CS_IRQ_ALL)) {
-                s->regs[CS_STATUS] &= ~CS_INT;
-            }
-            break;
-        default:
-            s->dregs[CS_RAP(s)] = val;
-            break;
-        }
-        break;
-    case CS_STATUS:
-        /*
-         * A write clears INT and PI, CI and TI in I24, as the datasheet
-         * says; the other bits are read only
-         */
-        s->dregs[CS_IRQSTAT] &= ~CS_IRQ_ALL;
-        s->regs[CS_STATUS] &= ~CS_INT;
-        break;
     case CS_CSR:
         csr = s->regs[CS_CSR];
         was_go = csr & APC_PDMA_GO;
+        was_cgo = csr & APC_CDMA_GO;
         if (val & APC_RESET) {
             cs_reset(DEVICE(s));
             csr = 0;
             was_go = false;
+            was_cgo = false;
         }
         /* 1s clear the interrupt bits; the read only bits are not kept */
         csr = (csr & APC_INTS & ~val) | (val & APC_RW);
@@ -853,30 +692,94 @@ static void cs_mem_write(void *opaque, hwaddr addr,
             /* playback DMA off: drop what it still had */
             cs_play_abort(s);
         }
+        if (was_cgo && !(csr & APC_CDMA_GO)) {
+            /* capture DMA off: drop its buffers */
+            cs_cap_abort(s);
+        }
         cs_play_update(s);
+        cs_cap_update(s);
         /* a PMI may have waited for this PI to be cleared */
         cs_play_irqs(s);
+        break;
+    case CS_CNC:
+        /* as the playback's next count, without a clock to wait for */
+        s->regs[saddr] = val;
+        s->cap_next = val != 0;
+        if (val == 0 && s->cap_moved) {
+            /* unloaded: also a buffer moved in that got no sample yet */
+            s->regs[CS_CC] = 0;
+            s->cap_moved = false;
+        }
+        if (s->cap_next && s->regs[CS_CC] == 0) {
+            s->regs[CS_CVA] = s->regs[CS_CNVA];
+            s->regs[CS_CC] = s->regs[CS_CNC];
+            s->cap_next = false;
+            s->cap_moved = true;
+        }
         break;
     case CS_PVA:
         s->regs[saddr] = val;
         s->buf_taken = 0;
         break;
     case CS_PC:
-        was_on = s->play_running;
+        was_on = s->codec.play_running;
         s->regs[saddr] = val;
         s->buf_taken = 0;
+        if (val == 0 && s->pi_at == CS_PI_AT_START) {
+            /* a moved buffer dropped before the codec got to it */
+            s->pi_at = -1;
+        }
         cs_play_update(s);
-        if (was_on && !s->play_running) {
+        if (was_on && !s->codec.play_running) {
             /* the count zeroed in the middle of a buffer: a stop */
-            cs_play_drop(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+            cs4231_codec_play_drop(&s->codec,
+                                   qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
         }
         break;
     case CS_PNC:
-        /* the count loads the next buffer; a count of 0 unloads it */
+        if (val != 0 && s->pi_at == CS_PI_AT_START && !s->play_next &&
+            s->regs[CS_PVA] == s->regs[CS_PNVA] && s->regs[CS_PC] == val) {
+            /*
+             * The buffer just moved into the current registers, written
+             * again before the codec got to it: it stays loaded once.
+             * Linux 2.2 loads its next buffer in the PI of the empty pair
+             * (cs_play_end_load), and on the PMI that follows writes the
+             * same address and count again.
+             */
+            s->regs[saddr] = val;
+            break;
+        }
+        /*
+         * The count loads the next buffer; a count of 0 unloads it, or
+         * loads an empty pair at the end of the current one
+         */
+        s->play_next = val != 0 || cs_play_end_load(s);
         s->regs[saddr] = val;
-        s->play_next = val != 0;
         now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-        feed = s->play_next && s->regs[CS_PC] == 0 && now < s->play_end;
+        if (val == 0 && s->pi_at == CS_PI_AT_START) {
+            /* unloaded: also a buffer moved on before the codec got to it */
+            s->regs[CS_PC] = 0;
+            s->pi_at = -1;
+        }
+        feed = s->play_next && s->regs[CS_PC] == 0 &&
+               now < s->codec.play_end;
+        if (s->play_next && s->regs[CS_PC] == 0 && s->pi_at < 0) {
+            /*
+             * The current registers are empty and no PI is due: the pair
+             * moves into them at once, and the next registers wait for
+             * another buffer. Solaris loads two before GO; with one pair
+             * of registers the second replaced the first. The DMA engines
+             * Sun documents (DMA2, PCIO's ebus DMA) copy a next address
+             * into empty current registers this way. Nothing is taken and
+             * no PI comes before the codec asks for samples: PD stays clear
+             * and a PMI still due waits until it gets to this buffer.
+             */
+            s->regs[CS_PVA] = s->regs[CS_PNVA];
+            s->regs[CS_PC] = s->regs[CS_PNC];
+            s->buf_taken = 0;
+            s->play_next = false;
+            s->pi_at = CS_PI_AT_START;
+        }
         cs_play_update(s);
         /*
          * Loaded while the codec still plays the end of the last buffer:
@@ -886,7 +789,7 @@ static void cs_mem_write(void *opaque, hwaddr addr,
          * it. After the pipe ran dry the codec asks again at the next
          * callback, as after PEN.
          */
-        if (feed && s->voice && s->play_running) {
+        if (feed && s->codec.voice && s->codec.play_running) {
             cs_play_feed(s, now);
         }
         /* a PMI still due waits while a next buffer is loaded */
@@ -909,32 +812,27 @@ static int cs_pre_load(void *opaque)
 {
     CSState *s = opaque;
 
-    s->play_end = 0;
-    s->fifo_len = 0;
+    s->codec.play_end = 0;
+    s->codec.fifo_len = 0;
     s->buf_taken = 0;
     s->pi_at = -1;
     s->pmi_at = -1;
+    s->cap_next = false;
+    s->cap_moved = false;
     return 0;
 }
 
 static int cs_post_load(void *opaque, int version_id)
 {
     CSState *s = opaque;
-    uint32_t fifo_len = s->fifo_len;
+    uint32_t fifo_len = s->codec.fifo_len;
 
-    if (fifo_len > CS_FIFO || fifo_len % 2) {
+    if (fifo_len > CS4231_FIFO || fifo_len % 2) {
         return -EINVAL;
     }
-    s->play_running = false;
-    s->play_drain = 0;
-    /* it compares the layout with the defaults here and would empty it */
-    cs_play_setup(s);
-    s->fifo_len = fifo_len;
-    if (fifo_len) {
-        /* the codec still has these to play, also when the pipe is empty */
-        s->play_drain = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + CS_DRAIN_NS;
-    }
+    cs4231_codec_post_load(&s->codec);
     cs_play_update(s);
+    cs_cap_update(s);
     /* a PI or PMI still due: set the timer again */
     cs_play_irqs(s);
     return 0;
@@ -954,7 +852,7 @@ static const VMStateDescription vmstate_cs4231_irqs = {
     .minimum_version_id = 1,
     .needed = cs_irqs_needed,
     .fields = (const VMStateField[]) {
-        VMSTATE_INT64(play_end, CSState),
+        VMSTATE_INT64(codec.play_end, CSState),
         VMSTATE_INT64(pi_at, CSState),
         VMSTATE_INT64(pmi_at, CSState),
         VMSTATE_END_OF_LIST()
@@ -971,7 +869,7 @@ static bool cs_fifo_needed(void *opaque)
 {
     CSState *s = opaque;
 
-    return s->fifo_len > 0;
+    return s->codec.fifo_len > 0;
 }
 
 static const VMStateDescription vmstate_cs4231_fifo = {
@@ -980,14 +878,39 @@ static const VMStateDescription vmstate_cs4231_fifo = {
     .minimum_version_id = 1,
     .needed = cs_fifo_needed,
     .fields = (const VMStateField[]) {
-        VMSTATE_INT64(play_end, CSState),
+        VMSTATE_INT64(codec.play_end, CSState),
         VMSTATE_UINT32(buf_taken, CSState),
-        VMSTATE_UINT32(fifo_len, CSState),
-        VMSTATE_INT16_ARRAY(fifo, CSState, CS_FIFO / 2),
+        VMSTATE_UINT32(codec.fifo_len, CSState),
+        VMSTATE_INT16_ARRAY(codec.fifo, CSState, CS4231_FIFO / 2),
         VMSTATE_END_OF_LIST()
     }
 };
 
+/* A loaded next capture buffer, or a moved one still due its CI */
+static bool cs_capture_needed(void *opaque)
+{
+    CSState *s = opaque;
+
+    return s->cap_next || s->cap_moved;
+}
+
+static const VMStateDescription vmstate_cs4231_capture = {
+    .name = "cs4231/capture",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = cs_capture_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BOOL(cap_next, CSState),
+        VMSTATE_BOOL(cap_moved, CSState),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+/*
+ * The stream is the one from before the codec was split out: the sixteen
+ * registers (the codec's four, then the APC's) and the codec's indirect
+ * registers
+ */
 static const VMStateDescription vmstate_cs4231 = {
     .name ="cs4231",
     .version_id = 2,
@@ -995,14 +918,17 @@ static const VMStateDescription vmstate_cs4231 = {
     .pre_load = cs_pre_load,
     .post_load = cs_post_load,
     .fields = (const VMStateField[]) {
-        VMSTATE_UINT32_ARRAY(regs, CSState, CS_REGS),
-        VMSTATE_UINT8_ARRAY(dregs, CSState, CS_DREGS),
+        VMSTATE_UINT32_ARRAY(codec.regs, CSState, CS4231_REGS),
+        VMSTATE_UINT32_SUB_ARRAY(regs, CSState, CS4231_REGS,
+                                 CS_REGS - CS4231_REGS),
+        VMSTATE_UINT8_ARRAY(codec.dregs, CSState, CS4231_DREGS),
         VMSTATE_BOOL_V(play_next, CSState, 2),
         VMSTATE_END_OF_LIST()
     },
     .subsections = (const VMStateDescription * const []) {
         &vmstate_cs4231_irqs,
         &vmstate_cs4231_fifo,
+        &vmstate_cs4231_capture,
         NULL
     }
 };
@@ -1016,6 +942,7 @@ static void cs4231_init(Object *obj)
                           CS_SIZE);
     sysbus_init_mmio(dev, &s->iomem);
     sysbus_init_irq(dev, &s->irq);
+    cs4231_codec_init(&s->codec, &cs_codec_ops, s);
     s->irq_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, cs_irq_timer, s);
     s->pi_at = -1;
     s->pmi_at = -1;
@@ -1027,28 +954,16 @@ static void cs4231_finalize(Object *obj)
     CSState *s = CS4231(obj);
 
     timer_free(s->irq_timer);
+    cs4231_codec_finalize(&s->codec);
 }
 
 static void cs4231_realize(DeviceState *dev, Error **errp)
 {
-    CSState *s = CS4231(dev);
-    Error *err = NULL;
-
-    /*
-     * Without an audiodev the codec takes the default backend. The codec
-     * is on the board, so if there is none the machine still starts: the
-     * codec keeps its registers and plays nothing.
-     */
-    if (!audio_be_check(&s->audio_be, &err)) {
-        error_prepend(&err, "cs4231: no sound: ");
-        warn_report_err(err);
-        return;
-    }
-    cs_play_setup(s);
+    cs4231_codec_realize(&CS4231(dev)->codec);
 }
 
 static const Property cs4231_properties[] = {
-    DEFINE_AUDIO_PROPERTIES(CSState, audio_be),
+    DEFINE_AUDIO_PROPERTIES(CSState, codec.audio_be),
     DEFINE_PROP_LINK("iommu", CSState, iommu, TYPE_SUN4M_IOMMU,
                      IOMMUState *),
 };
