@@ -30,8 +30,9 @@ Start
   title, then click the item. A click on the title closes the menu.
 - The first menu lists the running programs: pick one to bring it to
   the front. Keys go to the program in front.
-- The desktop has icons for NetSurf, TosWin2 and HighWire.
-- A shell: open TosWin2, then its File > Start shell (bash).
+- The desktop has icons for NetSurf, Shell and HighWire. Shell opens
+  bash in a window of TosWin2, the terminal (it runs from the start).
+  Also: TosWin2 in the first menu, then its File > Start shell.
 - Shut down: in TeraDesk, File > Quit/Shutdown (Ctrl-Q) > Shutdown.
   Wait for "System halted", then close the window. halt in the shell
   does nothing under XaAES. A hard stop leaves F: unclean; the next boot
@@ -47,14 +48,15 @@ Screen
   ./run.sh        run.cmd        the Crazy Dots II colour card, 2 windows
   ./run.sh high   run.cmd high   TT high, 1280x960 mono
 
-- XaAES runs on the card (the first window), in 1024x768 with 65536
+- XaAES runs on the card (the first window), in 1280x1024 with 256
   colours. The second window is the TT's own screen.
 - The NVDI resolution menu shows for 5 seconds at each boot: pick
   colours and size, or wait for the last choice. Left Shift skips it.
   Modes: 1024x768, 1152x864, 1280x768, 1280x800, 1280x1024 and
   1600x1200 in 256 colours, 800x600 and 1024x768 in 32K and 65K,
   640x480 in 16M.
-  NetSurf needs 32K or 65K.
+- NetSurf needs 32K or 65K colours: pick 65K and 1024x768 in the menu.
+  In 256 colours its text is unreadable. HighWire works in 256 too.
 - This card has 2 MB (the real one 1 MB): -M ataritt,vme-video-mb=2.
 
 
@@ -72,8 +74,9 @@ mint.qcow2 has 4 partitions; the hard disk driver is CBHD 5.02.
 - F: (ext2, 3 GB) the Unix tree: /bin, /etc, /usr, /opt, /root, /tmp...
   are links to F:. ext2 has long names, upper and lower case and Unix
   permissions; the FAT drives have 8.3 names.
-- /opt/GEM: TeraDesk, TosWin2 (terminal), QED (editor), NetSurf (web
-  browser), COPS, GlueSTiK, gemkfat, fsetter, nohog2, mgw.
+- /opt/GEM: TeraDesk, TosWin2 (terminal; shell.tos starts bash in
+  it), QED (editor), NetSurf (web browser), COPS, GlueSTiK, gemkfat,
+  fsetter, nohog2, mgw.
 
 
 Software
@@ -100,7 +103,7 @@ Network
   run.sh makes QEMU's NAT use this net, whatever your own network is.
   192.168.1.1 also reaches your computer's own 127.0.0.1.
 - sshd runs. At the first boot it makes its host keys first, in the
-  background (about 4 minutes). Set a root password with passwd, then
+  background (about 7 minutes). Set a root password with passwd, then
   FWD=tcp:127.0.0.1:2222-:22 ./run.sh and ssh -p 2222 root@127.0.0.1.
   Comma separate more forwards.
 
