@@ -4323,8 +4323,18 @@ static void gen_op_alignaddrl(TCGv dst, TCGv s1, TCGv s2)
 #endif
 }
 
-TRANS(ALIGNADDR, VIS1, do_rrr, a, gen_op_alignaddr)
-TRANS(ALIGNADDRL, VIS1, do_rrr, a, gen_op_alignaddrl)
+/* These write %gsr, so they trap with the FPU off like the other VIS insns. */
+static bool do_rrr_gsr(DisasContext *dc, arg_r_r_r *a,
+                       void (*func)(TCGv, TCGv, TCGv))
+{
+    if (gen_trap_ifnofpu(dc)) {
+        return true;
+    }
+    return do_rrr(dc, a, func);
+}
+
+TRANS(ALIGNADDR, VIS1, do_rrr_gsr, a, gen_op_alignaddr)
+TRANS(ALIGNADDRL, VIS1, do_rrr_gsr, a, gen_op_alignaddrl)
 
 static void gen_op_bmask(TCGv dst, TCGv s1, TCGv s2)
 {
@@ -4336,7 +4346,7 @@ static void gen_op_bmask(TCGv dst, TCGv s1, TCGv s2)
 #endif
 }
 
-TRANS(BMASK, VIS2, do_rrr, a, gen_op_bmask)
+TRANS(BMASK, VIS2, do_rrr_gsr, a, gen_op_bmask)
 
 static bool do_cmask(DisasContext *dc, int rs2, void (*func)(TCGv, TCGv, TCGv))
 {
