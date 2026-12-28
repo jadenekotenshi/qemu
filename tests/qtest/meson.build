@@ -100,6 +100,7 @@ qtests_i386 = \
   (config_all_devices.has_key('CONFIG_HDA') ? ['intel-hda-test'] : []) +                    \
   (config_all_devices.has_key('CONFIG_GUS') ? ['gus-test'] : []) +                          \
   (config_all_devices.has_key('CONFIG_IBM8514') ? ['ibm8514-test'] : []) +                  \
+  (config_all_devices.has_key('CONFIG_PCNET_VL') ? ['pcnet-vl-test'] : []) +                \
   (config_all_devices.has_key('CONFIG_WD8003') ? ['wd8003-test'] : []) +                    \
   (config_all_devices.has_key('CONFIG_SEQUENT') and slirp.found() ?                         \
    ['sequent-test'] : []) +                                                                 \
