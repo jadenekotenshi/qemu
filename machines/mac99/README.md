@@ -97,7 +97,14 @@ of [../release](../release/README.md):
   mouse: it decouples the Mac cursor (CrsrCouple 0) and reads motion
   itself. With `abs-mouse=off` the pointer moves; keys still don't reach
   the X clients. It was the same with `via=pmu` and USB (where the
-  pointer moved 0.1 pixel a count).
+  pointer moved 0.1 pixel a count). X gets no events at all: no keys,
+  clicks or motion in xev. Mac OS posts the keys and an application takes
+  them from the event queue at once, but they reach neither the X server
+  nor the tty of its terminal window (`/dev/wina0`). Tenon's Mac OS 9.1
+  update (new MachLib, SocketLib, OTSocketLib) is on the disk. A report
+  from 2004 (comp.unix.machten) has the same on a real G4 with Mac OS 9,
+  so it is MachTen's, not QEMU's; Tenon gave Mac OS 8.5 on a G3 as the
+  best host.
 - Once X has run, quitting MachTen (`halt`, or File > Quit) hangs the VM;
   `startX` from telnet hangs at once. `startX` from the console terminal
   window works, and so do X clients started from telnet. After X: `sync`,
