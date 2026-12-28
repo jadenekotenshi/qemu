@@ -8,16 +8,20 @@
  * views, with the card's FCode PROM at the start of its UPA space.
  *
  * Only what the OpenBoot console (drawn by the FCode), the NetBSD, OpenBSD
- * and Linux consoles and Solaris's driver and X server use is modelled: the
- * FBC fills and inverts rectangles (also through the area pattern and with
- * FASTFILL), scrolls (VSCROLL, done as a general copy), draws lines, dots,
- * polygons and glyphs (the FONT register) and blends through the smart 32
- * bit view with alpha; line patterns, triangles, anti-aliasing, the Z and Y
- * buffers and the second buffer of a double-buffered card are not (writes
- * to the other buffers change only the window IDs). A pixel's X byte holds
- * its window ID, which picks the active window lookup table entry: true
- * colour, or pseudo colour through one of the four colour tables from one of
- * the bytes. At reset every entry is true colour.
+ * and Linux consoles, Solaris's driver and X server and Sun's OpenGL
+ * (its Creator pipeline) use is modelled: the FBC fills and inverts
+ * rectangles (also through the area pattern and with FASTFILL), scrolls
+ * (VSCROLL, done as a general copy), draws lines, dots, polygons and glyphs
+ * (the FONT register), blends through the smart 32 bit view with alpha, and
+ * draws Gouraud shaded triangles (strips and fans) and lines (DDLINE) with
+ * a Z test into the three buffers of a Creator3D: A and B (colour, double
+ * buffered) and C (28 bits of Z and 4 of Y). Line patterns,
+ * anti-aliasing, depth cueing, blending of triangles and the stencil
+ * functions are not. A pixel's X byte holds its window ID (the buffers
+ * share it), which picks the active window lookup table entry: true
+ * colour, or pseudo colour through one of the four colour tables from one
+ * of the bytes, and the buffer shown, A or B. At reset every entry is true
+ * colour from buffer A.
  *
  * The register layout is the one the open drivers use: NetBSD's ffbreg.h,
  * OpenBSD's creatorreg.h, Linux's ffb.c and XFree86's sunffb.
@@ -116,6 +120,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(FFBState, SUN_FFB)
 #define WLUT_PTBL(e)        (((e) >> 4) & 3)
 #define WLUT_PCS(e)         (((e) >> 12) & 3)
 #define WLUT_TRUECOLOR      0x4000
+#define WLUT_BUFFER_B       0x8000
 
 /* The cursor's registers, through the second port */
 #define DAC_CUR_BITS        0x000           /* 2 planes of 64x64, 0x80 each */
@@ -125,6 +130,17 @@ OBJECT_DECLARE_SIMPLE_TYPE(FFBState, SUN_FFB)
 #define CUR_SIZE            64
 
 /* FBC registers (byte offsets) */
+#define FBC_ALPHA           0x00c           /* a vertex: colour, depth */
+#define FBC_RED             0x010
+#define FBC_GREEN           0x014
+#define FBC_BLUE            0x018
+#define FBC_Z               0x01c
+#define FBC_Y               0x020           /* and its position */
+#define FBC_X               0x024
+#define FBC_RYF             0x030
+#define FBC_RXF             0x034
+#define FBC_DMYF            0x040
+#define FBC_DMXF            0x044
 #define FBC_EBY             0x050
 #define FBC_EBX             0x054
 #define FBC_BY              0x060
@@ -137,14 +153,23 @@ OBJECT_DECLARE_SIMPLE_TYPE(FFBState, SUN_FFB)
 #define FBC_WID             0x204
 #define FBC_FG              0x208
 #define FBC_BG              0x20c
+#define FBC_CONSTY          0x210
+#define FBC_CONSTZ          0x214
 #define FBC_VCLIPMIN        0x220
 #define FBC_VCLIPMAX        0x224
 #define FBC_BLENDC          0x244
 #define FBC_FBC             0x254
 #define FBC_ROP             0x258
+#define FBC_CMP             0x25c
+#define FBC_MATCHAB         0x260
+#define FBC_MATCHC          0x264
+#define FBC_MAGNAB          0x268
+#define FBC_MAGNC           0x26c
 #define FBC_FBCFG0          0x270
 #define FBC_PMASK           0x290
 #define FBC_XPMASK          0x294
+#define FBC_YPMASK          0x298
+#define FBC_ZPMASK          0x29c
 #define FBC_FBRAMID         0x2fc
 #define FBC_DRAWOP          0x300
 #define FBC_LPAT            0x30c
@@ -163,10 +188,16 @@ OBJECT_DECLARE_SIMPLE_TYPE(FFBState, SUN_FFB)
 #define PPC_VCE_DIS         0x001000
 #define PPC_ABE_MASK        0x00c000
 #define PPC_ABE_ENA         0x00c000
+#define PPC_DCE_MASK        0x030000
+#define PPC_DCE_ENA         0x030000
 #define PPC_APE_MASK        0x000c00
 #define PPC_APE_ENA         0x000c00
 #define PPC_TBE_MASK        0x000300
 #define PPC_TBE_TRANSPARENT 0x000300
+#define PPC_ZS_MASK         0x0000c0
+#define PPC_ZS_CONST        0x0000c0
+#define PPC_YS_MASK         0x000030
+#define PPC_YS_CONST        0x000030
 #define PPC_XS_MASK         0x00000c
 #define PPC_XS_WID          0x000004
 #define PPC_XS_CONST        0x00000c
@@ -175,6 +206,11 @@ OBJECT_DECLARE_SIMPLE_TYPE(FFBState, SUN_FFB)
 
 #define FBCR_WB_MASK        0xe0000000
 #define FBCR_WB_A           0x20000000
+#define FBCR_WB_B           0x40000000
+#define FBCR_WB_C           0x80000000
+#define FBCR_RB_SHIFT       14              /* read buffer: 1 A, 2 B, 3 C */
+#define FBCR_ZE_SHIFT       10              /* 2 bit enables: 01 off */
+#define FBCR_YE_SHIFT       8
 #define FBCR_XE_MASK        0x000000c0
 #define FBCR_XE_OFF         0x00000040
 #define FBCR_XE_WIDPMASK    0x000000c0
@@ -184,6 +220,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(FFBState, SUN_FFB)
 #define DRAWOP_DOT          0x00
 #define DRAWOP_BRLINECAP    0x02
 #define DRAWOP_BRLINEOPEN   0x03
+#define DRAWOP_DDLINE       0x04
+#define DRAWOP_TRIANGLE     0x06
 #define DRAWOP_POLYGON      0x07
 #define DRAWOP_RECTANGLE    0x08
 #define DRAWOP_FASTFILL     0x09
@@ -204,6 +242,15 @@ OBJECT_DECLARE_SIMPLE_TYPE(FFBState, SUN_FFB)
 /* The most vertices one POLYGON takes here */
 #define FFB_POLY_MAX        32
 
+/*
+ * Buffer C: Z in the low 28 bits, Y (the stencil planes) in the top 4. A
+ * vertex's Z and colours are fixed point with 30 bits of fraction (1.0 is
+ * 0x40000000), its X and Y have 16.
+ */
+#define FFB_Z_MASK          0x0fffffff
+#define FFB_Y_SHIFT         28
+#define FFB_ONE             0x40000000
+
 struct FFBState {
     SysBusDevice parent_obj;
 
@@ -212,8 +259,10 @@ struct FFBState {
     MemoryRegion unimp;
     MemoryRegion prom, exp, dac, fbc, kreg;
     MemoryRegion dfb8, dfb24, dfb32, sfb8, sfb32, sfb64;
-    MemoryRegion vram;
-    uint8_t *v;                 /* the pixels */
+    MemoryRegion vram, vram_b, vram_c;
+    uint8_t *v;                 /* the pixels: buffer A with the X bytes */
+    uint8_t *vb;                /* buffer B's colours */
+    uint8_t *vc;                /* buffer C: Z and Y */
     uint8_t *rom;
     uint32_t rom_len;
 
@@ -238,9 +287,14 @@ struct FFBState {
     uint32_t kregs[FBC_NREGS];
     int16_t poly_x[FFB_POLY_MAX], poly_y[FFB_POLY_MAX];
     uint32_t poly_n;
+    /* the triangle's vertices: oldest first; how many since the restart */
+    int32_t tri_x[3], tri_y[3];
+    uint32_t tri_z[3], tri_r[3], tri_g[3], tri_b[3];
+    uint32_t tri_n;
 
     /* display */
     bool truecolor;             /* every active window lookup is true colour */
+    bool buffer_b;              /* and some show buffer B */
     bool redraw;
     int cur_y_drawn;            /* top line of the cursor last drawn */
 };
@@ -304,18 +358,39 @@ static inline uint32_t ffb_rop4(unsigned rop, uint32_t src, uint32_t dst)
     }
 }
 
+static inline uint32_t *ffb_pix_b(FFBState *s, uint32_t idx)
+{
+    return (uint32_t *)(s->vb + (idx & (FFB_STRIDE * FFB_LINES - 1)) * 4);
+}
+
+static inline uint32_t *ffb_pix_c(FFBState *s, uint32_t idx)
+{
+    return (uint32_t *)(s->vc + (idx & (FFB_STRIDE * FFB_LINES - 1)) * 4);
+}
+
+/* A 2 bit enable of the FBC register: 01 is off, 10 (and 11) on */
+static inline bool ffb_fbc_on(FFBState *s, int shift)
+{
+    return ((s->fbc_regs[FBC_FBC / 4] >> shift) & 3) >= 2;
+}
+
+/* The buffers written; none named is buffer A */
+static inline uint32_t ffb_write_buffers(FFBState *s)
+{
+    uint32_t wb = s->fbc_regs[FBC_FBC / 4] & FBCR_WB_MASK;
+
+    return wb ? wb : FBCR_WB_A;
+}
+
 /*
- * The bits of a pixel the pixel processor may change: two bits per channel
- * in the FBC register, where 01 turns writing it off, then the plane masks.
- * With 11 the X channel (the window ID) also goes through the WID plane
- * mask. Only one buffer is modelled, the one on screen (A): a write to the
- * other buffers alone changes only the X channel, whose window IDs the
- * buffers share.
+ * The colour bits of a pixel the pixel processor may change: two bits per
+ * channel in the FBC register, where 01 turns writing it off, then the
+ * plane mask.
  */
-static inline uint32_t ffb_write_mask(FFBState *s)
+static inline uint32_t ffb_rgb_mask(FFBState *s)
 {
     uint32_t fbc = s->fbc_regs[FBC_FBC / 4];
-    uint32_t m = 0, xm;
+    uint32_t m = 0;
 
     if ((fbc & 0x03) != 0x01) {
         m |= 0x000000ff;
@@ -326,37 +401,129 @@ static inline uint32_t ffb_write_mask(FFBState *s)
     if (((fbc >> 4) & 0x03) != 0x01) {
         m |= 0x00ff0000;
     }
-    if ((fbc & FBCR_WB_MASK) && !(fbc & FBCR_WB_A)) {
-        m = 0;
-    }
-    m &= s->fbc_regs[FBC_PMASK / 4] & 0x00ffffff;
+    return m & s->fbc_regs[FBC_PMASK / 4] & 0x00ffffff;
+}
+
+/*
+ * The X channel (the window IDs, which the buffers share): its plane mask,
+ * with 11 also the WID plane mask.
+ */
+static inline uint32_t ffb_x_mask(FFBState *s)
+{
+    uint32_t fbc = s->fbc_regs[FBC_FBC / 4];
+    uint32_t xm = 0;
+
     if ((fbc & FBCR_XE_MASK) && (fbc & FBCR_XE_MASK) != FBCR_XE_OFF) {
         xm = s->fbc_regs[FBC_XPMASK / 4] & 0xff;
         if ((fbc & FBCR_XE_MASK) == FBCR_XE_WIDPMASK) {
             xm &= s->fbc_regs[FBC_WIDPMASK / 4];
         }
-        m |= xm << 24;
     }
-    return m;
+    return xm << 24;
 }
 
 /*
- * One pixel through the pixel processor: the raster operations (the X byte
- * has its own), the plane masks and the enabled channels.
+ * What a write through the pixel processor changes in buffer A (the X byte
+ * included): the dfb views and the copies use it as it is.
  */
-static void ffb_pp_write(FFBState *s, uint32_t idx, uint32_t src)
+static inline uint32_t ffb_write_mask(FFBState *s)
+{
+    return ((ffb_write_buffers(s) & FBCR_WB_A) ? ffb_rgb_mask(s) : 0) |
+           ffb_x_mask(s);
+}
+
+/*
+ * A magnitude test of the CMP register (an 8 bit field; without its edit
+ * bit, or 0x80, the pixel passes): the new value against the old one.
+ */
+static bool ffb_magn(unsigned f, uint32_t new, uint32_t old)
+{
+    if (!(f & 0x80)) {
+        return true;
+    }
+    switch (f & 7) {
+    case 1:  return new > old;
+    case 2:  return new == old;
+    case 3:  return new >= old;
+    case 4:  return false;
+    case 5:  return new <= old;
+    case 6:  return new != old;
+    case 7:  return new < old;
+    default: return true;
+    }
+}
+
+/*
+ * The tests of the CMP register on buffer C, before anything is written:
+ * the magnitude of Z (the depth test) and the match of Y, each through its
+ * mask register. The A and B tests are not modelled (always passes).
+ */
+static bool ffb_cmp_pass(FFBState *s, uint32_t cnew, uint32_t cold)
+{
+    uint32_t cmp = s->fbc_regs[FBC_CMP / 4];
+    uint32_t magnc = s->fbc_regs[FBC_MAGNC / 4];
+    uint32_t matchc = s->fbc_regs[FBC_MATCHC / 4];
+    unsigned mc = cmp >> 24;
+    unsigned ab;
+
+    if (!ffb_magn((cmp >> 16) & 0xff, cnew & magnc, cold & magnc)) {
+        return false;
+    }
+    if ((mc & 0x80) && (mc & 3)) {
+        bool eq = (cnew & matchc) == (cold & matchc);
+
+        switch (mc & 3) {
+        case 1: return false;
+        case 2: if (!eq) return false; break;
+        case 3: if (eq) return false; break;
+        }
+    }
+    for (ab = cmp & 0xffff; ab; ab >>= 8) {
+        if ((ab & 0x80) && (ab & 0x0f)) {
+            qemu_log_mask(LOG_UNIMP, "ffb: buffer A/B compare 0x%x not "
+                          "implemented\n", cmp & 0xffff);
+            break;
+        }
+    }
+    return true;
+}
+
+/*
+ * One pixel through the pixel processor, with the Z the source has (the
+ * interpolated one of a triangle, the data written through sfb32): the
+ * tests on buffer C, then the raster operations (the X byte has its own),
+ * the plane masks and the enabled channels into each buffer written. A
+ * write to buffer B changes B's colours and the shared X byte.
+ */
+static void ffb_pp_write_z(FFBState *s, uint32_t idx, uint32_t src,
+                           uint32_t z)
 {
     uint32_t rop = s->fbc_regs[FBC_ROP / 4];
     uint32_t ppc = s->fbc_regs[FBC_PPC / 4];
-    uint32_t old = ffb_get(s, idx);
-    uint32_t mask = ffb_write_mask(s);
-    uint32_t res = old;
+    uint32_t wb = ffb_write_buffers(s);
+    uint32_t rgbm = ffb_rgb_mask(s);
+    uint32_t xm = ffb_x_mask(s);
+    uint32_t y = s->fbc_regs[FBC_CONSTY / 4] & 0xf;
+    uint32_t cold = ldl_be_p(ffb_pix_c(s, idx));
+    uint32_t cnew, old, res, mask;
+
+    if ((ppc & PPC_ZS_MASK) == PPC_ZS_CONST) {
+        z = s->fbc_regs[FBC_CONSTZ / 4];
+    }
+    cnew = (y << FFB_Y_SHIFT) | (z & FFB_Z_MASK);
+    if (!ffb_cmp_pass(s, cnew, cold)) {
+        return;
+    }
 
     if ((ppc & PPC_XS_MASK) == PPC_XS_WID) {
         src = (src & 0x00ffffff) | (s->fbc_regs[FBC_WID / 4] << 24);
     } else if ((ppc & PPC_XS_MASK) == PPC_XS_CONST) {
         src = (src & 0x00ffffff) | (s->fbc_regs[FBC_FG / 4] & 0xff000000);
     }
+
+    /* buffer A, and the X byte whichever buffer is written */
+    old = ffb_get(s, idx);
+    res = old;
     if (rop & ROP_EDIT) {
         res = (res & 0xff000000) |
               (ffb_rop4(rop, src, old) & 0x00ffffff);
@@ -365,10 +532,37 @@ static void ffb_pp_write(FFBState *s, uint32_t idx, uint32_t src)
         res = (res & 0x00ffffff) |
               (ffb_rop4(rop >> 8, src, old) & 0xff000000);
     }
+    mask = ((wb & FBCR_WB_A) ? rgbm : 0) | xm;
     res = (old & ~mask) | (res & mask);
     if (res != old) {
         ffb_put(s, idx, res);
     }
+
+    if ((wb & FBCR_WB_B) && (rop & ROP_EDIT) && rgbm) {
+        uint32_t *pb = ffb_pix_b(s, idx);
+
+        old = ldl_be_p(pb);
+        res = ffb_rop4(rop, src, old);
+        stl_be_p(pb, (old & ~rgbm) | (res & rgbm));
+    }
+
+    if (wb & FBCR_WB_C) {
+        mask = 0;
+        if (ffb_fbc_on(s, FBCR_ZE_SHIFT)) {
+            mask |= s->fbc_regs[FBC_ZPMASK / 4] & FFB_Z_MASK;
+        }
+        if (ffb_fbc_on(s, FBCR_YE_SHIFT)) {
+            mask |= (s->fbc_regs[FBC_YPMASK / 4] & 0xf) << FFB_Y_SHIFT;
+        }
+        if (mask) {
+            stl_be_p(ffb_pix_c(s, idx), (cold & ~mask) | (cnew & mask));
+        }
+    }
+}
+
+static void ffb_pp_write(FFBState *s, uint32_t idx, uint32_t src)
+{
+    ffb_pp_write_z(s, idx, src, s->fbc_regs[FBC_CONSTZ / 4]);
 }
 
 static bool ffb_clipped(FFBState *s, int x, int y)
@@ -430,11 +624,12 @@ static void ffb_fill(FFBState *s)
  * FASTFILL: the operation is in BY. COLOR_BLK loads the foreground into the
  * 3D-RAM's block fill colour (a 4x32 block, BH and BW) and draws nothing;
  * PAGE, BLOCK and BLOCK_X fill the rectangle at (DX, DY), BH high and BX
- * wide, the write of BX starting them. Each fills whole pages or blocks on
- * the card; the drivers give them aligned rectangles, so all three are
- * done as one fill here.
+ * wide, the write of BX starting them; BLOCK also starts with BW as its
+ * width (Sun's OpenGL clears a window's unaligned edge so). Each fills
+ * whole pages or blocks on the card; the drivers give them aligned
+ * rectangles, so all three are done as one fill here.
  */
-static void ffb_fastfill(FFBState *s)
+static void ffb_fastfill(FFBState *s, uint32_t wreg)
 {
     switch (s->fbc_regs[FBC_BY / 4]) {
     case FASTFILL_PAGE:
@@ -442,7 +637,7 @@ static void ffb_fastfill(FFBState *s)
     case FASTFILL_BLOCK_X:
         ffb_fill_rect(s, (int16_t)s->fbc_regs[FBC_DX / 4],
                       (int16_t)s->fbc_regs[FBC_DY / 4],
-                      s->fbc_regs[FBC_BX / 4] & 0xfff,
+                      s->fbc_regs[wreg / 4] & 0xfff,
                       s->fbc_regs[FBC_BH / 4] & 0xfff);
         break;
     default:
@@ -623,6 +818,253 @@ static void ffb_polygon(FFBState *s)
     }
 }
 
+/*
+ * TRIANGLE: each vertex is its colour (RED, GREEN, BLUE) and Z, written
+ * first, then its Y and X (16.16 fixed point, the screen's pixels), the X
+ * adding it. RYF, RXF starts a new strip or fan with this vertex; Y, X
+ * (DOYF, DOXF) replaces the oldest of the three, DMYF, DMXF the middle one
+ * (a fan, or the fourth vertex of a quadrilateral). Each vertex from the
+ * third on draws the triangle of the three.
+ */
+static void ffb_tri_vertex(FFBState *s, uint32_t yreg, uint32_t x, bool mid)
+{
+    int i = s->tri_n < 3 ? s->tri_n : 2;
+
+    if (s->tri_n >= 3) {
+        /* the strip drops its oldest vertex, the fan its middle one */
+        int from = mid ? 1 : 0;
+
+        memmove(&s->tri_x[from], &s->tri_x[from + 1],
+                (2 - from) * sizeof(s->tri_x[0]));
+        memmove(&s->tri_y[from], &s->tri_y[from + 1],
+                (2 - from) * sizeof(s->tri_y[0]));
+        memmove(&s->tri_z[from], &s->tri_z[from + 1],
+                (2 - from) * sizeof(s->tri_z[0]));
+        memmove(&s->tri_r[from], &s->tri_r[from + 1],
+                (2 - from) * sizeof(s->tri_r[0]));
+        memmove(&s->tri_g[from], &s->tri_g[from + 1],
+                (2 - from) * sizeof(s->tri_g[0]));
+        memmove(&s->tri_b[from], &s->tri_b[from + 1],
+                (2 - from) * sizeof(s->tri_b[0]));
+    }
+    s->tri_x[i] = x;
+    s->tri_y[i] = s->fbc_regs[yreg / 4];
+    s->tri_z[i] = s->fbc_regs[FBC_Z / 4];
+    s->tri_r[i] = s->fbc_regs[FBC_RED / 4];
+    s->tri_g[i] = s->fbc_regs[FBC_GREEN / 4];
+    s->tri_b[i] = s->fbc_regs[FBC_BLUE / 4];
+    if (s->tri_n < 3) {
+        s->tri_n++;
+    }
+}
+
+/* A colour of 30 bits of fraction as a byte (1.0 and above are 255) */
+static inline uint32_t ffb_color_byte(double c)
+{
+    if (c <= 0) {
+        return 0;
+    }
+    return c >= (double)FFB_ONE ? 255 : (uint32_t)(c / (1 << 22)) & 0xff;
+}
+
+/*
+ * The edge function of a to b at p: positive on its left in screen
+ * coordinates (Y down), in 16.16 units squared.
+ */
+static inline int64_t ffb_edge(int64_t ax, int64_t ay, int64_t bx, int64_t by,
+                               int64_t px, int64_t py)
+{
+    return (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+}
+
+/*
+ * A pixel is drawn when its sample point is inside: (x, y + 1/8), as Mesa's
+ * ffb driver has it (it puts the centres of OpenGL's pixels there), with
+ * the top and left edges included. Colours (with PPC's colour source
+ * variable) and Z (Z source variable) are interpolated linearly across it;
+ * Z goes to buffer C's 28 bits.
+ */
+static void ffb_triangle(FFBState *s)
+{
+    int64_t x[3], y[3], area, e[3], ex[3], ey[3];
+    uint32_t ppc = s->fbc_regs[FBC_PPC / 4];
+    bool cvar = (ppc & PPC_CS_MASK) != PPC_CS_CONST;
+    int i, px, py, xmin, xmax, ymin, ymax;
+    int o[3] = { 0, 1, 2 };
+
+    for (i = 0; i < 3; i++) {
+        x[i] = s->tri_x[i];
+        y[i] = s->tri_y[i];
+    }
+    area = ffb_edge(x[0], y[0], x[1], y[1], x[2], y[2]);
+    if (area == 0) {
+        return;
+    }
+    if (area < 0) {
+        /* wound the other way: the same triangle with two vertices swapped */
+        o[1] = 2;
+        o[2] = 1;
+        area = -area;
+    }
+    trace_ffb_triangle(x[0] >> 16, y[0] >> 16, x[1] >> 16, y[1] >> 16,
+                       x[2] >> 16, y[2] >> 16, s->fbc_regs[FBC_FBC / 4],
+                       s->fbc_regs[FBC_CMP / 4]);
+    if ((ppc & PPC_DCE_MASK) == PPC_DCE_ENA ||
+        (ppc & PPC_ABE_MASK) == PPC_ABE_ENA) {
+        qemu_log_mask(LOG_UNIMP, "ffb: triangle with depth cueing or "
+                      "blending (ppc 0x%x) not implemented\n", ppc);
+    }
+
+    /* edge i is the one opposite vertex o[i] */
+    for (i = 0; i < 3; i++) {
+        int a = o[(i + 1) % 3], b = o[(i + 2) % 3];
+
+        ex[i] = x[b] - x[a];
+        ey[i] = y[b] - y[a];
+    }
+
+    xmin = MAX(0, (int)(MIN(MIN(x[0], x[1]), x[2]) >> 16));
+    xmax = MIN(FFB_STRIDE - 1, (int)(MAX(MAX(x[0], x[1]), x[2]) >> 16) + 1);
+    ymin = MAX(0, (int)(MIN(MIN(y[0], y[1]), y[2]) >> 16) - 1);
+    ymax = MIN(FFB_LINES - 1, (int)(MAX(MAX(y[0], y[1]), y[2]) >> 16) + 1);
+
+    for (py = ymin; py <= ymax; py++) {
+        int64_t sy = ((int64_t)py << 16) + 0x2000;
+
+        for (px = xmin; px <= xmax; px++) {
+            int64_t sx = (int64_t)px << 16;
+            double l[3], z = 0, r = 0, g = 0, b = 0;
+            uint32_t src;
+            bool in = true;
+
+            for (i = 0; i < 3; i++) {
+                int a = o[(i + 1) % 3];
+
+                e[i] = ex[i] * (sy - y[a]) - ey[i] * (sx - x[a]);
+                /*
+                 * e > 0 inside; on the edge, the top edge (going right) and
+                 * the left ones (going up) are inside
+                 */
+                if (e[i] < 0 ||
+                    (e[i] == 0 && !(ey[i] < 0 || (ey[i] == 0 && ex[i] > 0)))) {
+                    in = false;
+                    break;
+                }
+            }
+            if (!in || ffb_clipped(s, px, py)) {
+                continue;
+            }
+            for (i = 0; i < 3; i++) {
+                int v = o[i];
+
+                l[i] = (double)e[i] / (double)area;
+                z += l[i] * s->tri_z[v];
+                r += l[i] * (int32_t)s->tri_r[v];
+                g += l[i] * (int32_t)s->tri_g[v];
+                b += l[i] * (int32_t)s->tri_b[v];
+            }
+            src = cvar ? ffb_color_byte(r) | ffb_color_byte(g) << 8 |
+                         ffb_color_byte(b) << 16
+                       : s->fbc_regs[FBC_FG / 4];
+            ffb_pp_write_z(s, py * FFB_STRIDE + px, src,
+                           z <= 0 ? 0 : MIN((uint64_t)z >> 2, FFB_Z_MASK));
+        }
+    }
+    ffb_dirty_lines(s, ymin, ymax - ymin + 1);
+}
+
+/*
+ * DDLINE: a line of a pixel's width between two vertices given as for a
+ * triangle (16.16 X and Y, colours and Z), RYF, RXF starting a line and
+ * Y, X drawing one from the last vertex (a strip goes on with Y, X). One
+ * pixel for each column (or row, when steeper) the line crosses, nearest
+ * to it at the sample point; the last one is left out, as OpenGL leaves
+ * it, so a strip draws each joint once. Colours and Z are interpolated
+ * along it and the Z test applies as for triangles. Line patterns (LPAT)
+ * are not modelled.
+ */
+static void ffb_ddline(FFBState *s)
+{
+    /* Y less 1/8: the rows' sample points are then whole numbers */
+    int64_t x0 = s->tri_x[0], y0 = s->tri_y[0] - 0x2000;
+    int64_t x1 = s->tri_x[1], y1 = s->tri_y[1] - 0x2000;
+    int64_t dx, dy;
+    bool cvar = (s->fbc_regs[FBC_PPC / 4] & PPC_CS_MASK) != PPC_CS_CONST;
+    bool xmajor;
+    int64_t a, b, step, i;
+    int ylo = FFB_LINES, yhi = -1;
+
+    dx = x1 - x0;
+    dy = y1 - y0;
+    xmajor = llabs(dx) >= llabs(dy);
+    if (dx == 0 && dy == 0) {
+        return;
+    }
+    if (s->fbc_regs[FBC_LPAT / 4]) {
+        qemu_log_mask(LOG_UNIMP, "ffb: line pattern 0x%x not implemented\n",
+                      s->fbc_regs[FBC_LPAT / 4]);
+    }
+    trace_ffb_triangle(x0 >> 16, y0 >> 16, x1 >> 16, y1 >> 16, -1, -1,
+                       s->fbc_regs[FBC_FBC / 4], s->fbc_regs[FBC_CMP / 4]);
+    /*
+     * the whole numbers along the major axis from the start (in) to the end
+     * (out): a pixel's sample point is on its whole number
+     */
+    if (xmajor) {
+        a = x0;
+        b = x1;
+    } else {
+        a = y0;
+        b = y1;
+    }
+    if (b > a) {
+        step = 1;
+        a = (a + 0xffff) >> 16;
+        b = (b + 0xffff) >> 16;
+    } else {
+        step = -1;
+        a >>= 16;
+        b >>= 16;
+    }
+    for (i = a; i != b; i += step) {
+        double t = xmajor ? ((double)(i << 16) - x0) / dx
+                          : ((double)(i << 16) - y0) / dy;
+        double z, r, g, bl;
+        int px, py;
+        uint32_t src;
+
+        t = MIN(MAX(t, 0.0), 1.0);
+        if (xmajor) {
+            px = i;
+            py = (int)((y0 + (int64_t)(t * dy) + 0x8000) >> 16);
+        } else {
+            py = i;
+            px = (int)((x0 + (int64_t)(t * dx) + 0x8000) >> 16);
+        }
+        if (px < 0 || px >= FFB_STRIDE || py < 0 || py >= FFB_LINES ||
+            ffb_clipped(s, px, py)) {
+            continue;
+        }
+        z = s->tri_z[0] + t * ((double)s->tri_z[1] - s->tri_z[0]);
+        r = (int32_t)s->tri_r[0] +
+            t * ((double)(int32_t)s->tri_r[1] - (int32_t)s->tri_r[0]);
+        g = (int32_t)s->tri_g[0] +
+            t * ((double)(int32_t)s->tri_g[1] - (int32_t)s->tri_g[0]);
+        bl = (int32_t)s->tri_b[0] +
+             t * ((double)(int32_t)s->tri_b[1] - (int32_t)s->tri_b[0]);
+        src = cvar ? ffb_color_byte(r) | ffb_color_byte(g) << 8 |
+                     ffb_color_byte(bl) << 16
+                   : s->fbc_regs[FBC_FG / 4];
+        ffb_pp_write_z(s, py * FFB_STRIDE + px, src,
+                       z <= 0 ? 0 : MIN((uint64_t)z >> 2, FFB_Z_MASK));
+        ylo = MIN(ylo, py);
+        yhi = MAX(yhi, py);
+    }
+    if (yhi >= ylo) {
+        ffb_dirty_lines(s, ylo, yhi - ylo + 1);
+    }
+}
+
 /* One line of a glyph: FONTW pixels from the top bits of val */
 static void ffb_font(FFBState *s, uint32_t val)
 {
@@ -722,6 +1164,54 @@ static void ffb_fbc_write(void *opaque, hwaddr addr, uint64_t val,
         break;
     }
     s->fbc_regs[(addr & (FFB_REGS_SIZE - 1)) / 4] = val;
+    if ((s->fbc_regs[FBC_DRAWOP / 4] & 0xff) == DRAWOP_TRIANGLE) {
+        switch (addr) {
+        case FBC_RXF:
+            s->tri_n = 0;
+            ffb_tri_vertex(s, FBC_RYF, val, false);
+            break;
+        case FBC_X:
+        case FBC_DMXF:
+            ffb_tri_vertex(s, addr == FBC_X ? FBC_Y : FBC_DMYF, val,
+                           addr == FBC_DMXF);
+            if (s->tri_n == 3) {
+                ffb_triangle(s);
+            }
+            break;
+        }
+        return;
+    }
+    if ((s->fbc_regs[FBC_DRAWOP / 4] & 0xff) == DRAWOP_DDLINE) {
+        switch (addr) {
+        case FBC_RXF:
+            s->tri_n = 0;
+            ffb_tri_vertex(s, FBC_RYF, val, false);
+            break;
+        case FBC_X:
+        case FBC_DMXF:
+            if (s->tri_n == 2) {
+                /* a strip: the end of the last line starts this one */
+                s->tri_n = 1;
+                s->tri_x[0] = s->tri_x[1];
+                s->tri_y[0] = s->tri_y[1];
+                s->tri_z[0] = s->tri_z[1];
+                s->tri_r[0] = s->tri_r[1];
+                s->tri_g[0] = s->tri_g[1];
+                s->tri_b[0] = s->tri_b[1];
+            }
+            ffb_tri_vertex(s, addr == FBC_X ? FBC_Y : FBC_DMYF, val, false);
+            if (s->tri_n == 2) {
+                ffb_ddline(s);
+            }
+            break;
+        }
+        return;
+    }
+    if (addr == FBC_RXF || addr == FBC_X || addr == FBC_DMXF) {
+        qemu_log_mask(LOG_UNIMP, "ffb: drawop 0x%x not implemented\n",
+                      s->fbc_regs[FBC_DRAWOP / 4]);
+        return;
+    }
     if ((s->fbc_regs[FBC_DRAWOP / 4] & 0xff) == DRAWOP_POLYGON) {
         switch (addr) {
         case FBC_BX:
@@ -746,7 +1236,7 @@ static void ffb_fbc_write(void *opaque, hwaddr addr, uint64_t val,
                        (int16_t)s->fbc_regs[FBC_DY / 4], val,
                        s->fbc_regs[FBC_BH / 4], s->fbc_regs[FBC_PPC / 4],
                        s->fbc_regs[FBC_FBC / 4], s->fbc_regs[FBC_ROP / 4]);
-        ffb_fastfill(s);
+        ffb_fastfill(s, FBC_BX);
         return;
     }
     if (addr == FBC_BW) {
@@ -770,7 +1260,10 @@ static void ffb_fbc_write(void *opaque, hwaddr addr, uint64_t val,
             ffb_fill(s);
             break;
         case DRAWOP_FASTFILL:
-            /* started by BX */
+            /* started by BX, BLOCK also by BW */
+            if (s->fbc_regs[FBC_BY / 4] == FASTFILL_BLOCK) {
+                ffb_fastfill(s, FBC_BW);
+            }
             break;
         case DRAWOP_BCOPY:
         case DRAWOP_VSCROLL:
@@ -826,9 +1319,13 @@ static void ffb_dac_check_truecolor(FFBState *s)
     int i;
 
     s->truecolor = true;
+    s->buffer_b = false;
     for (i = 0; i < 64; i++) {
         if (!(s->dac_apwlut[i] & WLUT_TRUECOLOR)) {
             s->truecolor = false;
+        }
+        if (s->dac_apwlut[i] & WLUT_BUFFER_B) {
+            s->buffer_b = true;
         }
     }
     s->redraw = true;
@@ -1161,15 +1658,30 @@ static void ffb_sfb32_write(void *opaque, hwaddr addr, uint64_t val,
             val = (val & 0xff000000) |
                   (s->fbc_regs[FBC_FG / 4] & 0x00ffffff);
         }
-        ffb_pp_write(s, idx, val);
+        /* the data is also the Z written to buffer C, Z source variable */
+        ffb_pp_write_z(s, idx, val, val);
     }
     ffb_dirty(s, idx, 1);
 }
 
+/* Reads through the smart views come from the read buffer FBC picks */
 static uint64_t ffb_sfb32_read(void *opaque, hwaddr addr, unsigned size)
 {
     FFBState *s = opaque;
-    uint32_t val = ffb_get(s, addr / 4);
+    uint32_t idx = addr / 4, val;
+
+    switch ((s->fbc_regs[FBC_FBC / 4] >> FBCR_RB_SHIFT) & 3) {
+    case 2:
+        val = (ffb_get(s, idx) & 0xff000000) |
+              (ldl_be_p(ffb_pix_b(s, idx)) & 0x00ffffff);
+        break;
+    case 3:
+        val = ldl_be_p(ffb_pix_c(s, idx));
+        break;
+    default:
+        val = ffb_get(s, idx);
+        break;
+    }
 
     trace_ffb_view_read("sfb32", addr, size, val);
     return val;
@@ -1206,22 +1718,29 @@ static const MemoryRegionOps ffb_unimp_ops = {
 
 /* ---- display ----------------------------------------------------------- */
 
-static uint32_t ffb_color(FFBState *s, uint32_t p)
+/*
+ * A pixel of buffer A (idx) as shown: its window lookup entry, from the X
+ * byte, picks the buffer whose colours are shown and how.
+ */
+static uint32_t ffb_color(FFBState *s, uint32_t p, uint32_t idx)
 {
     uint32_t e, c;
 
-    if (!s->truecolor) {
+    if (!s->truecolor || s->buffer_b) {
         e = s->dac_apwlut[PIX_X(p) & 0x3f];
+        if (e & WLUT_BUFFER_B) {
+            p = (p & 0xff000000) | (ldl_be_p(ffb_pix_b(s, idx)) & 0x00ffffff);
+        }
         if (!(e & WLUT_TRUECOLOR)) {
-            uint8_t idx;
+            uint8_t ci;
 
             switch (WLUT_PCS(e)) {
-            case 0:  idx = PIX_X(p); break;
-            case 1:  idx = PIX_R(p); break;
-            case 2:  idx = PIX_G(p); break;
-            default: idx = PIX_B(p); break;
+            case 0:  ci = PIX_X(p); break;
+            case 1:  ci = PIX_R(p); break;
+            case 2:  ci = PIX_G(p); break;
+            default: ci = PIX_B(p); break;
             }
-            c = s->dac_clut[WLUT_PTBL(e) * 256 + idx];
+            c = s->dac_clut[WLUT_PTBL(e) * 256 + ci];
             return rgb_to_pixel32(PIX_R(c), PIX_G(c), PIX_B(c));
         }
     }
@@ -1303,7 +1822,8 @@ static bool ffb_update_display(void *opaque)
                 memset(p, 0, s->width * 4);
             } else {
                 for (x = 0; x < s->width; x++) {
-                    p[x] = ffb_color(s, ldl_be_p(src + x * 4));
+                    p[x] = ffb_color(s, ldl_be_p(src + x * 4),
+                                     y * FFB_STRIDE + x);
                 }
             }
             if (y0 < 0) {
@@ -1425,6 +1945,17 @@ static void ffb_realize(DeviceState *dev, Error **errp)
     }
     memory_region_set_log(&s->vram, true, DIRTY_MEMORY_VGA);
     s->v = memory_region_get_ram_ptr(&s->vram);
+    /* buffers B and C are reached only through the pixel processor */
+    memory_region_init_ram(&s->vram_b, obj, "ffb.vram-b", FFB_VRAM_SIZE, errp);
+    if (*errp) {
+        return;
+    }
+    s->vb = memory_region_get_ram_ptr(&s->vram_b);
+    memory_region_init_ram(&s->vram_c, obj, "ffb.vram-c", FFB_VRAM_SIZE, errp);
+    if (*errp) {
+        return;
+    }
+    s->vc = memory_region_get_ram_ptr(&s->vram_c);
     /* dfb32 is the buffer itself */
     memory_region_add_subregion(&s->slot, FFB_DFB32, &s->vram);
 
@@ -1494,9 +2025,11 @@ static void ffb_reset(DeviceState *dev)
     s->fbc_regs[FBC_FBCFG0 / 4] = FBCFG0_RES_STD;
     memset(s->kregs, 0, sizeof(s->kregs));
     s->poly_n = 0;
+    s->tri_n = 0;
     s->kregs[FBC_FBCFG0 / 4] = FBCFG0_RES_STD;
 
     s->truecolor = true;
+    s->buffer_b = false;
     s->redraw = true;
     s->cur_y_drawn = INT_MIN / 2;
 }
@@ -1506,7 +2039,7 @@ static int ffb_post_load(void *opaque, int version_id)
     FFBState *s = opaque;
 
     if (s->dac_addr > 0xffff || s->dac_addr2 > 0xfff ||
-        s->poly_n > FFB_POLY_MAX) {
+        s->poly_n > FFB_POLY_MAX || s->tri_n > 3) {
         return -EINVAL;
     }
     ffb_dac_check_truecolor(s);
@@ -1516,7 +2049,7 @@ static int ffb_post_load(void *opaque, int version_id)
 
 static const VMStateDescription vmstate_ffb = {
     .name = "sun-ffb",
-    .version_id = 2,
+    .version_id = 3,
     .minimum_version_id = 1,
     .post_load = ffb_post_load,
     .fields = (const VMStateField[]) {
@@ -1548,6 +2081,13 @@ static const VMStateDescription vmstate_ffb = {
         VMSTATE_INT16_ARRAY_V(poly_x, FFBState, FFB_POLY_MAX, 2),
         VMSTATE_INT16_ARRAY_V(poly_y, FFBState, FFB_POLY_MAX, 2),
         VMSTATE_UINT32_V(poly_n, FFBState, 2),
+        VMSTATE_INT32_ARRAY_V(tri_x, FFBState, 3, 3),
+        VMSTATE_INT32_ARRAY_V(tri_y, FFBState, 3, 3),
+        VMSTATE_UINT32_ARRAY_V(tri_z, FFBState, 3, 3),
+        VMSTATE_UINT32_ARRAY_V(tri_r, FFBState, 3, 3),
+        VMSTATE_UINT32_ARRAY_V(tri_g, FFBState, 3, 3),
+        VMSTATE_UINT32_ARRAY_V(tri_b, FFBState, 3, 3),
+        VMSTATE_UINT32_V(tri_n, FFBState, 3),
         VMSTATE_END_OF_LIST()
     }
 };
