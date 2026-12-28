@@ -1735,9 +1735,16 @@ static DisasASI resolve_asi(DisasContext *dc, int asi, MemOp memop)
         case ASI_PST16_SL:
         case ASI_PST32_S:
         case ASI_PST32_SL:
+            /*
+             * An explicit secondary ASI names the secondary context at
+             * any trap level; only the implicit ASI is the nucleus at
+             * TL > 0.  Linux 2.4's TLB miss handlers load the virtually
+             * mapped page table with ASI_S at TL 1.
+             */
             if (mem_idx == MMU_USER_IDX) {
                 mem_idx = MMU_USER_SECONDARY_IDX;
-            } else if (mem_idx == MMU_KERNEL_IDX) {
+            } else if (mem_idx == MMU_KERNEL_IDX ||
+                       mem_idx == MMU_NUCLEUS_IDX) {
                 mem_idx = MMU_KERNEL_SECONDARY_IDX;
             }
             break;
@@ -1753,6 +1760,16 @@ static DisasASI resolve_asi(DisasContext *dc, int asi, MemOp memop)
         case ASI_FL16_P:
         case ASI_FL16_PL:
         case ASI_MON_P:
+        case ASI_PST8_P:
+        case ASI_PST8_PL:
+        case ASI_PST16_P:
+        case ASI_PST16_PL:
+        case ASI_PST32_P:
+        case ASI_PST32_PL:
+            /* likewise, an explicit primary ASI names the primary context */
+            if (mem_idx == MMU_NUCLEUS_IDX) {
+                mem_idx = MMU_KERNEL_IDX;
+            }
             break;
         }
         switch (asi) {
