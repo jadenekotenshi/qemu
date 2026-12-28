@@ -14,7 +14,7 @@
  * double-buffered window); the video modes: the start mode as the PROM
  * leaves it (PLL, pixel format, timing generator, FBCFG0), the screen's
  * size following the timing generator, and the high resolution modes'
- * one buffer (B part of A, no Z); the vertical retrace interrupt (kernel
+ * physical and extended buffer layouts; the vertical retrace interrupt (kernel
  * register 0x900, the Sabre's graphics ino 0x33) at the mode's refresh,
  * and across a migration.
  *
@@ -967,7 +967,8 @@ static void test_mode_follow(void)
 static void test_res_high(void)
 {
     QTestState *qts = qtest_init("-M sun4u -vga ffb -global sun-ffb.width=1600 "
-                                 "-global sun-ffb.height=1200");
+                                 "-global sun-ffb.height=1200 "
+                                 "-global sun-ffb.hires-3d=off");
 
     setup_2d(qts);
     fbc(qts, FBC_ROP, 0x83);
@@ -1033,6 +1034,57 @@ static void test_res_high(void)
     fbc(qts, FBC_FBC, 0x600000d5);
     rect(qts, 8, 20, 0, 4, 4);
     g_assert_cmphex(pix(qts, 21, 1) >> 24, ==, 0);
+    qtest_quit(qts);
+}
+
+/*
+ * Exercise all three buffers at a pixel beyond the standard resolution.
+ * The rear fragment must lose the depth test and neither draw nor change C.
+ */
+static void test_hires_3d(void)
+{
+    QTestState *qts = qtest_init("-M sun4u -vga ffb -global sun-ffb.width=1920 "
+                                 "-global sun-ffb.height=1200 "
+                                 "-global sun-ffb.hires-3d=on");
+    const int x = 1917, y = 1197;
+    const uint64_t pixel = SFB32 + (y * 2048 + x) * 4;
+
+    g_assert_cmphex(qtest_readb(qts, EXP), ==, 0x33);
+    g_assert_cmphex(qtest_readl(qts, FBC + FBC_FBCFG0), ==, 0x20);
+    g_assert_cmphex(qtest_readl(qts, FBC + KREG_FBCFG0), ==, 0x20);
+    qtest_writel(qts, FBC + KREG_FBCFG0, 0x130);
+    g_assert_cmphex(qtest_readl(qts, FBC + FBC_FBCFG0), ==, 0x120);
+    qtest_writel(qts, FBC + FBC_FBCFG0, 0x30);
+    g_assert_cmphex(qtest_readl(qts, FBC + KREG_FBCFG0), ==, 0x20);
+    g_assert_cmphex(dac_read(qts, DAC_PFC), ==, 0x03);
+    g_assert_cmphex(dac_read(qts, DAC_UCTRL) & 0xff, ==, 0x0c);
+
+    setup_2d(qts);
+    set_pix(qts, x, y, 0x000000ff);          /* A red */
+    fbc(qts, FBC_FBC, 0xc0000a6a);          /* B and C, RGB and Z */
+    fbc(qts, FBC_ZPMASK, 0x0fffffff);
+    fbc(qts, FBC_MAGNC, 0x0fffffff);
+    fbc(qts, FBC_CONSTZ, 0x1000);
+    fbc(qts, FBC_FG, 0x0000ff00);           /* B green */
+    rect(qts, 8, x, y, 1, 1);
+
+    fbc(qts, FBC_CMP, CMP_Z_LT);
+    fbc(qts, FBC_CONSTZ, 0x2000);
+    fbc(qts, FBC_FG, 0x00ff0000);           /* farther blue */
+    rect(qts, 8, x, y, 1, 1);
+
+    fbc(qts, FBC_FBC, RB_B);
+    g_assert_cmphex(qtest_readl(qts, pixel), ==, 0x0000ff00);
+    fbc(qts, FBC_FBC, RB_C);
+    g_assert_cmphex(qtest_readl(qts, pixel), ==, 0x1000);
+    g_assert_cmphex(pix(qts, x, y), ==, 0x000000ff);
+    g_assert_cmphex(screen_pixel(qts, x, y), ==, 0x0000ff);
+    dac_write(qts, 0x3200, 0xc000);          /* WID 0: show B */
+    dac_write(qts, 0x3150, 2);
+    g_assert_cmphex(screen_pixel(qts, x, y), ==, 0x00ff00);
+    dac_write(qts, 0x3200, 0x4000);          /* WID 0: show A */
+    dac_write(qts, 0x3150, 2);
+    g_assert_cmphex(screen_pixel(qts, x, y), ==, 0x0000ff);
     qtest_quit(qts);
 }
 
@@ -1304,6 +1356,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sun4u/ffb/mode-refused", test_mode_refused);
     qtest_add_func("/sun4u/ffb/mode-follow", test_mode_follow);
     qtest_add_func("/sun4u/ffb/res-high", test_res_high);
+    qtest_add_func("/sun4u/ffb/hires-3d", test_hires_3d);
     qtest_add_func("/sun4u/ffb/wamask", test_wamask);
     qtest_add_func("/sun4u/ffb/vblank", test_vblank);
     qtest_add_func("/sun4u/ffb/vblank-rate", test_vblank_rate);
