@@ -7418,6 +7418,17 @@ static void ppc_cpu_reset_hold(Object *obj, ResetType type)
 #if !defined(CONFIG_USER_ONLY)
     env->nip = env->hreset_vector | env->excp_prefix;
 
+    /*
+     * BATs and segment registers live outside env->spr[], so the loop at
+     * the end does not reset them. Firmware that expects the power-on
+     * state (OpenBIOS does not clear the BATs) then runs through the
+     * mappings the last OS left: after a Mac OS 9 restart, OpenBIOS wrote
+     * its data through a stale BAT to the ROM and hung.
+     */
+    memset(env->IBAT, 0, sizeof(env->IBAT));
+    memset(env->DBAT, 0, sizeof(env->DBAT));
+    memset(env->sr, 0, sizeof(env->sr));
+
     if (tcg_enabled()) {
         cpu_breakpoint_remove_all(cs, BP_CPU);
         cpu_watchpoint_remove_all(cs, BP_CPU);

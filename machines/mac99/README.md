@@ -32,7 +32,9 @@ of [../release](../release/README.md):
 | `-nic ...,model=sungem` | Open Transport has a driver for the Sun GEM. |
 | `if=ide,index=0` | The disk on the first IDE channel. `index=2` is the CD. |
 
-- Mac OS "Restart" hangs in OpenBIOS: shut down and start QEMU again.
+- Mac OS "Restart" works since LEMU clears the BATs and segment registers
+  in the CPU reset (`target/ppc/cpu_init.c`). Before, OpenBIOS ran through
+  the BATs Mac OS left, wrote its data to the ROM and hung.
 - Drive Setup 2.x of Mac OS 9.1 and up sends ATA SET FEATURES 0x88 (and
   other ATA-1 and ATA-2 subcommands) before it initializes a disk. LEMU
   accepts them (`hw/ide/core.c`); upstream QEMU aborts the command and
