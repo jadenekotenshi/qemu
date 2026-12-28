@@ -7,13 +7,18 @@
  * the frame buffer views (dfb8 byte lanes, dfb24, dfb32) and alpha
  * blending through sfb32, read back through dfb32; what Solaris's Xsun
  * draws with: FASTFILL, the area pattern, lines, dots and polygons, the
- * PPC and FBC fields a write leaves alone, the window ID planes.
+ * PPC and FBC fields a write leaves alone, the window ID planes; what
+ * Sun's OpenGL (its Creator pipeline) draws with: Gouraud shaded triangle
+ * strips and fans with the Z test in buffer C, buffer B, read back through
+ * sfb32's read buffer, and shown by a window lookup entry (the swap of a
+ * double-buffered window).
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
 #include "qemu/osdep.h"
 #include "libqtest.h"
+#include "qobject/qdict.h"
 
 #define FFB         0x1fc00000000ULL    /* UPA port 0x1e */
 #define EXP         (FFB + 0x200000)
@@ -28,6 +33,16 @@
 #define DAC_TYPE    0x0
 #define DAC_VALUE   0x4
 
+#define FBC_RED     0x010
+#define FBC_GREEN   0x014
+#define FBC_BLUE    0x018
+#define FBC_Z       0x01c
+#define FBC_Y       0x020
+#define FBC_X       0x024
+#define FBC_RYF     0x030
+#define FBC_RXF     0x034
+#define FBC_DMYF    0x040
+#define FBC_DMXF    0x044
 #define FBC_EBY     0x050
 #define FBC_EBX     0x054
 #define FBC_BY      0x060
@@ -39,11 +54,15 @@
 #define FBC_PPC     0x200
 #define FBC_FG      0x208
 #define FBC_BG      0x20c
+#define FBC_CONSTZ  0x214
 #define FBC_BLENDC  0x244
 #define FBC_FBC     0x254
 #define FBC_ROP     0x258
+#define FBC_CMP     0x25c
+#define FBC_MAGNC   0x26c
 #define FBC_PMASK   0x290
 #define FBC_XPMASK  0x294
+#define FBC_ZPMASK  0x29c
 #define FBC_DRAWOP  0x300
 #define FBC_FONTXY  0x314
 #define FBC_FONTW   0x318
@@ -57,6 +76,14 @@
 #define PPC_2D      0x00041a07
 #define PPC_BLEND   0x0004d207
 #define FBC_RGB     0x2000707f      /* buffer A, X off, RGB on */
+
+/* colour and Z variable (interpolated), no clip, blend or depth cue */
+#define PPC_3D      0x00069082
+#define ONE         0x40000000u     /* 1.0 of a colour or Z */
+#define FBC_AC_Z    0xa0000a6a      /* buffers A and C: RGB on, Z on, X off */
+#define CMP_Z_LT    0x80878080      /* pass when the new Z is less */
+#define RB_B        0x00008000
+#define RB_C        0x0000c000
 
 static QTestState *start(void)
 {
@@ -438,6 +465,277 @@ static void test_fields(void)
     qtest_quit(qts);
 }
 
+/* A vertex: its colour and Z, then Y and X (whole pixels here) */
+static void vertex(QTestState *qts, int yreg, int y, int x, uint32_t r,
+                   uint32_t g, uint32_t b, uint32_t z)
+{
+    fbc(qts, FBC_RED, r);
+    fbc(qts, FBC_GREEN, g);
+    fbc(qts, FBC_BLUE, b);
+    fbc(qts, FBC_Z, z);
+    fbc(qts, yreg, y << 16);
+    fbc(qts, yreg + 4, x << 16);
+}
+
+/* One flat triangle in a colour (1.0 per channel set in rgb) at depth z */
+static void triangle(QTestState *qts, int x0, int y0, int x1, int y1,
+                     int x2, int y2, int rgb, uint32_t z)
+{
+    uint32_t r = (rgb & 1) ? ONE : 0, g = (rgb & 2) ? ONE : 0;
+    uint32_t b = (rgb & 4) ? ONE : 0;
+
+    fbc(qts, FBC_DRAWOP, 0x06);
+    vertex(qts, FBC_RYF, y0, x0, r, g, b, z);
+    vertex(qts, FBC_Y, y1, x1, r, g, b, z);
+    vertex(qts, FBC_Y, y2, x2, r, g, b, z);
+}
+
+/* Buffer C (Z) cleared to far through a rectangle with constant Z */
+static void clear_z(QTestState *qts)
+{
+    fbc(qts, FBC_PPC, PPC_2D | 0xc0);       /* Z source constant */
+    fbc(qts, FBC_FBC, 0x80000815);          /* buffer C, Z on, RGB off */
+    fbc(qts, FBC_ZPMASK, 0x0fffffff);
+    fbc(qts, FBC_CMP, 0x80808080);
+    fbc(qts, FBC_CONSTZ, 0x0fffffff);
+    fbc(qts, FBC_ROP, 0x83);
+    rect(qts, 8, 0, 0, 128, 128);
+}
+
+static void setup_3d(QTestState *qts)
+{
+    clear_z(qts);
+    fbc(qts, FBC_PPC, PPC_3D);
+    fbc(qts, FBC_FBC, FBC_AC_Z);
+    fbc(qts, FBC_PMASK, 0xffffffff);
+    fbc(qts, FBC_MAGNC, 0x0fffffff);
+    fbc(qts, FBC_CMP, CMP_Z_LT);
+}
+
+/*
+ * TRIANGLE with the Z test: a red triangle, a nearer green one over part
+ * of it, a farther blue one hidden behind both. Z goes to buffer C as 28
+ * bits (the vertex's 30 bits of fraction, shifted), read back through
+ * sfb32 with C as the read buffer. The top and left edges are drawn, the
+ * others not.
+ */
+static void test_triangle_z(void)
+{
+    QTestState *qts = start();
+
+    setup_3d(qts);
+    triangle(qts, 10, 10, 50, 10, 10, 50, 1, ONE / 2);
+    g_assert_cmphex(pix(qts, 10, 10), ==, 0x000000ff);
+    g_assert_cmphex(pix(qts, 20, 20), ==, 0x000000ff);
+    g_assert_cmphex(pix(qts, 9, 20), ==, 0);
+    g_assert_cmphex(pix(qts, 20, 9), ==, 0);
+    g_assert_cmphex(pix(qts, 40, 40), ==, 0);
+    g_assert_cmphex(pix(qts, 30, 20), ==, 0x000000ff);
+    g_assert_cmphex(pix(qts, 30, 30), ==, 0);    /* the diagonal */
+    fbc(qts, FBC_FBC, RB_C);
+    g_assert_cmphex(qtest_readl(qts, SFB32 + (20 * 2048 + 20) * 4) &
+                    0x0fffffff, ==, (ONE / 2) >> 2);
+    g_assert_cmphex(qtest_readl(qts, SFB32 + (60 * 2048 + 60) * 4) &
+                    0x0fffffff, ==, 0x0fffffff);
+    fbc(qts, FBC_FBC, FBC_AC_Z);
+
+    triangle(qts, 20, 20, 60, 20, 20, 60, 2, ONE / 4);
+    g_assert_cmphex(pix(qts, 25, 25), ==, 0x0000ff00);
+    g_assert_cmphex(pix(qts, 15, 15), ==, 0x000000ff);
+    triangle(qts, 0, 0, 100, 0, 0, 100, 4, ONE * 3 / 4);
+    g_assert_cmphex(pix(qts, 25, 25), ==, 0x0000ff00);
+    g_assert_cmphex(pix(qts, 15, 15), ==, 0x000000ff);
+    g_assert_cmphex(pix(qts, 5, 5), ==, 0x00ff0000);
+    qtest_quit(qts);
+}
+
+/*
+ * Gouraud shading: the colours interpolated linearly across the triangle,
+ * at the sample point (x, y + 1/8); 1.0 is 255.
+ */
+static void test_gouraud(void)
+{
+    QTestState *qts = start();
+    uint32_t p;
+
+    setup_3d(qts);
+    fbc(qts, FBC_DRAWOP, 0x06);
+    vertex(qts, FBC_RYF, 0, 0, ONE, 0, 0, 0);
+    vertex(qts, FBC_Y, 0, 64, 0, ONE, 0, 0);
+    vertex(qts, FBC_Y, 64, 0, 0, 0, ONE, 0);
+    g_assert_cmphex(pix(qts, 0, 0), ==, 0x000000ff);
+    /* (32, 0.125): red 1/2 - 1/512, green 1/2, blue 1/512 */
+    g_assert_cmphex(pix(qts, 32, 0), ==, 0x0000807f);
+    /* (0, 32.125): red 1/2 - 1/512, blue 1/2 + 1/512 */
+    g_assert_cmphex(pix(qts, 0, 32), ==, 0x0080007f);
+    p = pix(qts, 16, 16);
+    g_assert_cmphex(p & 0xff, ==, 0x7f);           /* 1/2 - 1/512 */
+    g_assert_cmphex((p >> 8) & 0xff, ==, 0x40);
+    g_assert_cmphex((p >> 16) & 0xff, ==, 0x40);
+    qtest_quit(qts);
+}
+
+/*
+ * Strips and fans: RYF, RXF starts with one vertex; Y, X replaces the
+ * oldest of three (a strip), DMYF, DMXF the middle one (a fan, the fourth
+ * vertex of a quadrilateral); each from the third draws.
+ */
+static void test_strip_fan(void)
+{
+    QTestState *qts = start();
+
+    setup_3d(qts);
+    fbc(qts, FBC_CMP, 0x80808080);
+    fbc(qts, FBC_DRAWOP, 0x06);
+    /* a quadrilateral: (10,10) (30,10) (30,30), then (10,30) as a fan */
+    vertex(qts, FBC_RYF, 10, 10, ONE, 0, 0, 0);
+    vertex(qts, FBC_Y, 10, 30, ONE, 0, 0, 0);
+    g_assert_cmphex(pix(qts, 25, 12), ==, 0);
+    vertex(qts, FBC_Y, 30, 30, ONE, 0, 0, 0);
+    g_assert_cmphex(pix(qts, 25, 12), ==, 0x000000ff);
+    g_assert_cmphex(pix(qts, 12, 25), ==, 0);
+    vertex(qts, FBC_DMYF, 30, 10, 0, ONE, 0, 0);
+    g_assert_cmphex(pix(qts, 12, 25) & 0x00ff00, !=, 0);
+    /* a strip: (40,10) (40,30) (60,10) (60,30) */
+    vertex(qts, FBC_RYF, 10, 40, 0, 0, ONE, 0);
+    vertex(qts, FBC_Y, 30, 40, 0, 0, ONE, 0);
+    vertex(qts, FBC_Y, 10, 60, 0, 0, ONE, 0);
+    g_assert_cmphex(pix(qts, 42, 12), ==, 0x00ff0000);
+    g_assert_cmphex(pix(qts, 58, 28), ==, 0);
+    vertex(qts, FBC_Y, 30, 60, 0, 0, ONE, 0);
+    g_assert_cmphex(pix(qts, 58, 28), ==, 0x00ff0000);
+    /* the first strip triangle is still there: the oldest vertex went */
+    g_assert_cmphex(pix(qts, 42, 12), ==, 0x00ff0000);
+    qtest_quit(qts);
+}
+
+static uint32_t dac_read(QTestState *qts, uint32_t reg)
+{
+    qtest_writel(qts, DAC + DAC_TYPE, reg);
+    return qtest_readl(qts, DAC + DAC_VALUE);
+}
+
+static void dac_write(QTestState *qts, uint32_t reg, uint32_t val)
+{
+    qtest_writel(qts, DAC + DAC_TYPE, reg);
+    qtest_writel(qts, DAC + DAC_VALUE, val);
+}
+
+/* The colour of a pixel of the screen, from a screendump (PPM) */
+static uint32_t screen_pixel(QTestState *qts, int x, int y)
+{
+    g_autofree char *path = NULL, *data = NULL;
+    QDict *resp;
+    gsize len;
+    int w, h, max, n = 0;
+    const uint8_t *p;
+    int fd = g_file_open_tmp("ffb-screen-XXXXXX.ppm", &path, NULL);
+
+    g_assert(fd >= 0);
+    close(fd);
+    resp = qtest_qmp(qts, "{'execute': 'screendump', "
+                     "'arguments': {'filename': %s}}", path);
+    g_assert(qdict_haskey(resp, "return"));
+    qobject_unref(resp);
+    g_assert(g_file_get_contents(path, &data, &len, NULL));
+    unlink(path);
+    g_assert(sscanf(data, "P6 %d %d %d%n", &w, &h, &max, &n) == 3);
+    g_assert(x < w && y < h);
+    p = (const uint8_t *)data + n + 1 + (y * w + x) * 3;
+    return p[0] | (p[1] << 8) | (p[2] << 16);
+}
+
+/*
+ * Buffer B: written with WB B (the X byte, shared, goes to A's), read back
+ * with RB B; the screen shows it where the pixel's window lookup entry has
+ * the buffer bit, after the transfer (a double-buffered window's swap).
+ */
+static void test_buffers(void)
+{
+    QTestState *qts = start();
+
+    setup_2d(qts);
+    fbc(qts, FBC_ROP, 0x83);
+    fbc(qts, FBC_FG, 0x000000ff);
+    rect(qts, 8, 0, 0, 4, 4);                   /* A red */
+    fbc(qts, FBC_FBC, 0x4000707f);              /* B green */
+    fbc(qts, FBC_FG, 0x0000ff00);
+    rect(qts, 8, 0, 0, 4, 4);
+    g_assert_cmphex(pix(qts, 1, 1), ==, 0x000000ff);
+    fbc(qts, FBC_FBC, RB_B);
+    g_assert_cmphex(qtest_readl(qts, SFB32 + (1 * 2048 + 1) * 4), ==,
+                    0x0000ff00);
+    fbc(qts, FBC_FBC, 0x00004000);              /* RB A */
+    g_assert_cmphex(qtest_readl(qts, SFB32 + (1 * 2048 + 1) * 4), ==,
+                    0x000000ff);
+
+    g_assert_cmphex(screen_pixel(qts, 1, 1), ==, 0x0000ff);
+    dac_write(qts, 0x3200, 0xc000);             /* WID 0: true colour, B */
+    dac_write(qts, 0x3150, 2);
+    g_assert_cmphex(dac_read(qts, 0x3240), ==, 0xc000);
+    g_assert_cmphex(screen_pixel(qts, 1, 1), ==, 0x00ff00);
+    dac_write(qts, 0x3200, 0x4000);             /* and back to A */
+    dac_write(qts, 0x3150, 2);
+    g_assert_cmphex(screen_pixel(qts, 1, 1), ==, 0x0000ff);
+    qtest_quit(qts);
+}
+
+/*
+ * DDLINE: RYF, RXF starts a line, Y, X draws it (from vertex to vertex, the
+ * last pixel out), and Y, X again goes on from there; colour interpolated,
+ * the Z test as for triangles.
+ */
+static void test_ddline(void)
+{
+    QTestState *qts = start();
+
+    setup_3d(qts);
+    fbc(qts, FBC_DRAWOP, 0x04);
+    /* (10,20) to (20,20): red to green, Z near */
+    vertex(qts, FBC_RYF, 20, 10, ONE, 0, 0, ONE / 4);
+    g_assert_cmphex(pix(qts, 10, 20), ==, 0);
+    vertex(qts, FBC_Y, 20, 20, 0, ONE, 0, ONE / 4);
+    g_assert_cmphex(pix(qts, 10, 20), ==, 0x000000ff);
+    g_assert_cmphex(pix(qts, 15, 20), ==, 0x00008080);
+    g_assert_cmphex(pix(qts, 19, 20), ==, 0x0000e619);
+    g_assert_cmphex(pix(qts, 20, 20), ==, 0);
+    g_assert_cmphex(pix(qts, 15, 19) | pix(qts, 15, 21), ==, 0);
+    /* on to (20,30), steep: one pixel a row */
+    vertex(qts, FBC_Y, 30, 20, 0, 0, ONE, ONE / 4);
+    /* sampled 1/8 below the vertex: nearly all green */
+    g_assert_cmphex(pix(qts, 20, 20), ==, 0x0003fc00);
+    g_assert_cmphex(pix(qts, 20, 29), ==, 0x00e91600);
+    g_assert_cmphex(pix(qts, 20, 30), ==, 0);
+    g_assert_cmphex(pix(qts, 21, 25) | pix(qts, 19, 25), ==, 0);
+    /* a farther white line across the first: behind it, so not drawn there */
+    vertex(qts, FBC_RYF, 20, 15, ONE, ONE, ONE, ONE / 2);
+    vertex(qts, FBC_Y, 20, 5, ONE, ONE, ONE, ONE / 2);
+    g_assert_cmphex(pix(qts, 15, 20), ==, 0x00008080);
+    g_assert_cmphex(pix(qts, 8, 20), ==, 0x00ffffff);
+    qtest_quit(qts);
+}
+
+/* FASTFILL BLOCK also starts with BW, the width (a GL window's edge) */
+static void test_fastfill_bw(void)
+{
+    QTestState *qts = start();
+
+    setup_2d(qts);
+    fbc(qts, FBC_ROP, 0x83);
+    fbc(qts, FBC_FG, 0x00654321);
+    fbc(qts, FBC_DRAWOP, 0x09);
+    fbc(qts, FBC_BY, 2);
+    fbc(qts, FBC_DY, 0);
+    fbc(qts, FBC_DX, 100);
+    fbc(qts, FBC_BH, 6);
+    fbc(qts, FBC_BW, 20);
+    g_assert_cmphex(pix(qts, 100, 0), ==, 0x00654321);
+    g_assert_cmphex(pix(qts, 119, 5), ==, 0x00654321);
+    g_assert_cmphex(pix(qts, 120, 5), ==, 0);
+    g_assert_cmphex(pix(qts, 119, 6), ==, 0);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -454,5 +752,11 @@ int main(int argc, char **argv)
     qtest_add_func("/sun4u/ffb/lines", test_lines);
     qtest_add_func("/sun4u/ffb/polygon", test_polygon);
     qtest_add_func("/sun4u/ffb/fields", test_fields);
+    qtest_add_func("/sun4u/ffb/triangle-z", test_triangle_z);
+    qtest_add_func("/sun4u/ffb/gouraud", test_gouraud);
+    qtest_add_func("/sun4u/ffb/strip-fan", test_strip_fan);
+    qtest_add_func("/sun4u/ffb/buffers", test_buffers);
+    qtest_add_func("/sun4u/ffb/fastfill-bw", test_fastfill_bw);
+    qtest_add_func("/sun4u/ffb/ddline", test_ddline);
     return g_test_run();
 }
