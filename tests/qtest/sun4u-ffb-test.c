@@ -1285,6 +1285,41 @@ static void test_cursor(void)
 }
 
 /*
+ * The DAC's asynchronous blank (user control, bit 1) blanks the picture and
+ * leaves the buffer alone. The timing generator's vertical counter is the
+ * line the picture is at, for a driver that waits for the vertical blank
+ * without the interrupt.
+ */
+static void test_blank_line(void)
+{
+    QTestState *qts = start();
+    uint32_t uctrl, total, a, b;
+
+    setup_2d(qts);
+    fbc(qts, FBC_ROP, 0x83);
+    fbc(qts, FBC_FG, 0x000000ff);
+    rect(qts, 8, 0, 0, 4, 4);
+    g_assert_cmphex(screen_pixel(qts, 1, 1), ==, 0xff);
+    uctrl = dac_read(qts, 0x1001) & 0xff;
+    dac_write(qts, 0x1001, uctrl | 2);
+    g_assert_cmphex(screen_pixel(qts, 1, 1), ==, 0);
+    g_assert_cmphex(pix(qts, 1, 1) & 0xffffff, ==, 0xff);
+    dac_write(qts, 0x1001, uctrl);
+    g_assert_cmphex(screen_pixel(qts, 1, 1), ==, 0xff);
+
+    /* 1152x900 at 66 Hz: a frame is a little over 15 ms */
+    total = dac_read(qts, 0x6004) + 1;
+    a = dac_read(qts, 0x600f);
+    qtest_clock_step(qts, 5 * 1000 * 1000);
+    b = dac_read(qts, 0x600f);
+    g_assert_cmpuint(a, <, total);
+    g_assert_cmpuint(b, <, total);
+    g_assert_cmpuint((b + total - a) % total, >, total / 4);
+    g_assert_cmpuint((b + total - a) % total, <, total / 2);
+    qtest_quit(qts);
+}
+
+/*
  * Buffer B: written with WB B (the X byte, shared, goes to A's), read back
  * with RB B; the screen shows it where the pixel's window lookup entry has
  * the buffer bit, after the transfer (a double-buffered window's swap).
@@ -2001,6 +2036,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sun4u/ffb/polygon", test_polygon);
     qtest_add_func("/sun4u/ffb/fields", test_fields);
     qtest_add_func("/sun4u/ffb/sfb8-wid", test_sfb8_wid);
+    qtest_add_func("/sun4u/ffb/blank-line", test_blank_line);
     qtest_add_func("/sun4u/ffb/rgb-mask", test_rgb_mask);
     qtest_add_func("/sun4u/ffb/triangle-z", test_triangle_z);
     qtest_add_func("/sun4u/ffb/triangle-blend", test_triangle_blend);

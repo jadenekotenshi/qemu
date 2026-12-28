@@ -144,6 +144,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(FFBState, SUN_FFB)
 
 #define DAC_DID_PAC2        0xa236e1ad      /* rev 10, part 0x236e, Brooktree */
 #define DAC_UCTRL_MANREV    0x00000300      /* manufacturing revision 3 */
+#define DAC_UCTRL_ABLANK    0x02            /* the picture is blanked */
 #define DAC_UCTRL_DOUBLE    0x04            /* double buffering */
 #define DAC_UCTRL_OVERLAY   0x08
 #define DAC_UCTRL_WMODE     0x30
@@ -2153,6 +2154,12 @@ static uint64_t ffb_dac_read(void *opaque, hwaddr addr, unsigned size)
         } else if (s->dac_addr == DAC_MPSENSE) {
             /* nothing on the monitor's DDC lines but our own levels */
             val = s->dac_mpdata & 3;
+        } else if (s->dac_addr == DAC_TGEN + TG_TVC) {
+            /* the line, for who waits for the vertical blank */
+            int64_t frame = ffb_frame_ns(s);
+            int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) % frame;
+
+            val = now * ((uint64_t)s->dac_timing[TG_VSS] + 1) / frame;
         } else if ((r = ffb_dac_reg(s, s->dac_addr))) {
             val = *r;
             if (s->dac_addr == DAC_UCTRL) {
@@ -2739,7 +2746,8 @@ static void ffb_render(FFBState *s)
     DisplaySurface *surface = qemu_console_surface(s->con);
     uint8_t *d = surface_data(surface);
     int stride = surface_stride(surface);
-    bool video = s->dac_timing[0] & DAC_TGEN_VIDE;
+    bool video = (s->dac_timing[0] & DAC_TGEN_VIDE) &&
+                 !(s->dac_uctrl & DAC_UCTRL_ABLANK);
     bool cursor = (s->cur_ctrl & 3) != 3;
     int cur_y = ffb_cursor_coord(s->cur_pos >> 16);
     DirtyBitmapSnapshot *snap;
