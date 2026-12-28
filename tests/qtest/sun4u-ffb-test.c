@@ -61,7 +61,14 @@
 #define FBC_FG      0x208
 #define FBC_BG      0x20c
 #define FBC_CONSTZ  0x214
+#define FBC_DCSS    0x21c
+#define FBC_DCSF    0x230
+#define FBC_DCSB    0x234
+#define FBC_DCZF    0x238
+#define FBC_DCZB    0x23c
 #define FBC_BLENDC  0x244
+#define FBC_BLENDC1 0x248
+#define FBC_BLENDC2 0x24c
 #define FBC_FBC     0x254
 #define FBC_ROP     0x258
 #define FBC_CMP     0x25c
@@ -74,7 +81,10 @@
 #define FBC_FONTW   0x318
 #define FBC_FONTINC 0x31c
 #define FBC_FONT    0x320
+#define FBC_DCSS1   0x350
 #define FBC_WIDPMASK 0x35c
+#define FBC_DCS2    0x360
+#define FBC_DCD2    0x370
 #define FBC_PATTERN 0x380
 #define FBC_UCSR    0x900
 
@@ -551,6 +561,74 @@ static void test_triangle_blend(void)
     fbc(qts, FBC_FBC, RB_B);
     g_assert_cmphex(qtest_readl(qts, SFB32 + (11 * 2048 + 14) * 4), ==,
                     0x00002080);
+    qtest_quit(qts);
+}
+
+static void test_triangle_depth_cue(void)
+{
+    static const struct {
+        uint32_t z;
+        uint32_t pixel;
+    } sample[] = {
+        { 0x01000000, 0x000000ff }, /* before the front bound */
+        { 0x04000000, 0x001800df }, /* midway through the first interval */
+        { 0x06000000, 0x003000bf }, /* at the end of the first interval */
+        { 0x07000000, 0x00600080 },
+        { 0x09000000, 0x009c0030 },
+        { 0x0b000000, 0x00b40010 },
+        { 0x0d000000, 0x00c00000 }, /* beyond the back bound */
+    };
+    QTestState *qts = start();
+
+    setup_2d(qts);
+    fbc(qts, FBC_FBC, 0x4000707f);          /* B */
+    fbc(qts, FBC_FG, 0x00004000);
+    rect(qts, 8, 10, 20, 4, 4);
+
+    setup_3d(qts);
+    /* Four intervals with scales 256, 192, 64, 32 and 0. */
+    fbc(qts, FBC_DCZF, 0x02000000);
+    fbc(qts, FBC_DCZB, 0x06000000);
+    fbc(qts, FBC_DCD2, 0x08000000);
+    fbc(qts, FBC_DCD2 + 4, 0x0a000000);
+    fbc(qts, FBC_DCD2 + 8, 0x0c000000);
+    fbc(qts, FBC_DCSF, 256);
+    fbc(qts, FBC_DCSB, 192);
+    fbc(qts, FBC_DCS2, 64);
+    fbc(qts, FBC_DCS2 + 4, 32);
+    fbc(qts, FBC_DCSS, 0x40000000);
+    fbc(qts, FBC_DCSS1, 0x40000002);
+    fbc(qts, FBC_DCSS1 + 4, 0x40000000);
+    fbc(qts, FBC_DCSS1 + 8, 0x40000000);
+    fbc(qts, FBC_BLENDC1, 0x05000000);     /* blue -192, signed 1:8 */
+    fbc(qts, FBC_BLENDC2, 0x03000000);     /* blue +192 */
+    fbc(qts, FBC_PPC, 0x00030000);         /* depth cue enable */
+
+    for (int i = 0; i < ARRAY_SIZE(sample); i++) {
+        int x = 20 + 5 * i;
+
+        triangle(qts, x, 10, x + 4, 10, x, 14, 1, sample[i].z << 2);
+        g_assert_cmphex(pix(qts, x + 1, 11), ==, sample[i].pixel);
+    }
+
+    fbc(qts, FBC_DRAWOP, 6);
+    vertex(qts, FBC_RYF, 30, 10, ONE, 0, 0, 0x08000000);
+    vertex(qts, FBC_Y, 30, 26, ONE, 0, 0, 0x18000000);
+    vertex(qts, FBC_Y, 45, 10, ONE, 0, 0, 0x08000000);
+    g_assert_cmphex(pix(qts, 18, 31), ==, 0x001800df);
+
+    /* The fogged colour feeds blending against each destination after Z. */
+    set_pix(qts, 11, 21, 0x00400000);
+    fbc(qts, FBC_FBC, 0xe0000a6a);         /* A, B and C */
+    fbc(qts, FBC_PPC, 0x0000c008);         /* alpha blend, variable alpha */
+    fbc(qts, FBC_BLENDC, 0x1b);
+    fbc(qts, FBC_ALPHA, ONE / 2);
+    triangle(qts, 10, 20, 14, 20, 10, 24, 1, 0x1c000000);
+    triangle(qts, 10, 20, 14, 20, 10, 24, 2, 0x38000000);
+    g_assert_cmphex(pix(qts, 11, 21), ==, 0x00500040);
+    fbc(qts, FBC_FBC, RB_B);
+    g_assert_cmphex(qtest_readl(qts, SFB32 + (21 * 2048 + 11) * 4), ==,
+                    0x00302040);
     qtest_quit(qts);
 }
 
@@ -1445,6 +1523,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sun4u/ffb/fields", test_fields);
     qtest_add_func("/sun4u/ffb/triangle-z", test_triangle_z);
     qtest_add_func("/sun4u/ffb/triangle-blend", test_triangle_blend);
+    qtest_add_func("/sun4u/ffb/triangle-depth-cue", test_triangle_depth_cue);
     qtest_add_func("/sun4u/ffb/triangle-clip-z", test_triangle_clip_z);
     qtest_add_func("/sun4u/ffb/gouraud", test_gouraud);
     qtest_add_func("/sun4u/ffb/strip-fan", test_strip_fan);
