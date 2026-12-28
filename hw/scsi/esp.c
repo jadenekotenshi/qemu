@@ -228,6 +228,17 @@ static void esp_fifo_push_buf(ESPState *s, uint8_t *buf, int len)
     esp_update_drq(s);
 }
 
+/*
+ * The FAS366's FIFO holds 16-bit words. The CPU writes each byte with a pad
+ * byte after it, which does not go into s->fifo; what comes from the bus is
+ * packed, and a last odd byte waits in the "shuttle". A word that the CPU
+ * has read half of still counts.
+ */
+static uint32_t fas366_fifo_bytes(ESPState *s)
+{
+    return fifo8_num_used(&s->fifo) + s->fifo_rd_half;
+}
+
 static uint8_t esp_fifo_pop(ESPState *s)
 {
     uint8_t val;
@@ -306,7 +317,7 @@ static int esp_select(ESPState *s)
 {
     int target;
 
-    target = s->wregs[ESP_WBUSID] & BUSID_DID;
+    target = s->wregs[ESP_WBUSID] & (s->fas366 ? BUSID_DID_WIDE : BUSID_DID);
 
     s->ti_size = 0;
     s->rregs[ESP_RSEQ] = SEQ_0;
@@ -1188,6 +1199,8 @@ void esp_hard_reset(ESPState *s)
     s->ti_size = 0;
     s->async_len = 0;
     fifo8_reset(&s->fifo);
+    s->fifo_wr_half = false;
+    s->fifo_rd_half = false;
     fifo8_reset(&s->cmdfifo);
     s->dma = 0;
     s->dma_cb = NULL;
@@ -1391,6 +1404,8 @@ uint64_t esp_reg_read(ESPState *s, uint32_t saddr)
     switch (saddr) {
     case ESP_FIFO:
         s->rregs[ESP_FIFO] = esp_fifo_pop(s);
+        s->fifo_rd_half = s->fas366 && !s->fifo_rd_half &&
+                          !fifo8_is_empty(&s->fifo);
         val = s->rregs[ESP_FIFO];
         break;
     case ESP_RINTR:
@@ -1422,7 +1437,16 @@ uint64_t esp_reg_read(ESPState *s, uint32_t saddr)
         break;
      case ESP_RFLAGS:
         /* Bottom 5 bits indicate number of bytes in FIFO */
-        val = fifo8_num_used(&s->fifo);
+        val = s->fas366 ? fas366_fifo_bytes(s) / 2 : fifo8_num_used(&s->fifo);
+        break;
+    case ESP_RRES1:
+        val = s->rregs[saddr];
+        if (s->fas366) {
+            uint32_t used = fas366_fifo_bytes(s);
+
+            val = (used < 2 ? STAT2_EMPTY : 0) |
+                  (used & 1 ? STAT2_ISHUTTLE : 0);
+        }
         break;
     default:
         val = s->rregs[saddr];
@@ -1445,6 +1469,12 @@ void esp_reg_write(ESPState *s, uint32_t saddr, uint64_t val)
         s->rregs[ESP_RSTAT] &= ~STAT_TC;
         break;
     case ESP_FIFO:
+        if (s->fas366) {
+            s->fifo_wr_half = !s->fifo_wr_half;
+            if (!s->fifo_wr_half) {
+                break;
+            }
+        }
         if (!fifo8_is_full(&s->fifo)) {
             esp_fifo_push(s, val);
         }
@@ -1452,6 +1482,8 @@ void esp_reg_write(ESPState *s, uint32_t saddr, uint64_t val)
         break;
     case ESP_CMD:
         s->rregs[saddr] = val;
+        s->fifo_wr_half = false;
+        s->fifo_rd_half = false;
         if (esp_target_test(s) && esp_run_target_test_cmd(s, val)) {
             break;
         }

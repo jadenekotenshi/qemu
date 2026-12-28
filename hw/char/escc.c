@@ -406,11 +406,15 @@ uint8_t escc_iack(ESCCState *s)
  */
 static void escc_update_irq(ESCCChannelState *s)
 {
+    /* channel B is the first of the two */
+    ESCCState *serial = s->chn == escc_chn_a ?
+                        container_of(s, ESCCState, chn[1]) :
+                        container_of(s, ESCCState, chn[0]);
     int irq;
 
     escc_update_intr_regs(s);
 
-    irq = escc_update_irq_chn(s);
+    irq = escc_update_irq_chn(s) && (serial->mie || !serial->master_ie);
     /*
      * The pending bits in RR3 do not need MIE, the INT line does. FreeMiNT's
      * scc.xdd polls RR3 for the BRG zero count with MIE off, before it has
@@ -448,10 +452,11 @@ static void escc_update_ext(ESCCChannelState *s)
 
 /*
  * A break ends one character time after it began (the chardev gives no
- * length), but not before the guest has reset the interrupt that showed
- * its start: the guest must see the bit go to 1 and back to 0. The line
- * back at mark leaves a NUL character in the receiver, as on a real SCC;
- * the drivers take it as part of the break.
+ * length), or the time the property break-ms says for a guest that polls
+ * for it now and then, but not before the guest has reset the interrupt
+ * that showed its start: the guest must see the bit go to 1 and back to 0.
+ * The line back at mark leaves a NUL character in the receiver, as on a
+ * real SCC; the drivers take it as part of the break.
  */
 static void escc_break_end(ESCCChannelState *s)
 {
@@ -554,6 +559,7 @@ static void escc_reset_chn(ESCCChannelState *s)
     s->rx = s->tx = 0;
     s->rxint = s->txint = 0;
     s->rxint_under_svc = s->txint_under_svc = 0;
+    s->txint_seen = s->txint_unseen = false;
     s->e0_mode = s->led_mode = 0;
     bitmap_zero(s->sunkbd_down, ESCC_SUNKBD_KEYS);
     memset(s->sunkbd_count, 0, sizeof(s->sunkbd_count));
@@ -620,6 +626,8 @@ static void escc_reset(DeviceState *d)
     ESCCState *s = ESCC(d);
     int i, j;
 
+    s->mie = false;
+
     for (i = 0; i < 2; i++) {
         ESCCChannelState *cs = &s->chn[i];
 
@@ -651,6 +659,13 @@ static void escc_reset(DeviceState *d)
              */
             cs->rregs[R_STATUS] |= STATUS_DCD | STATUS_SYNC | STATUS_CTS;
         }
+
+        /*
+         * RR1 is 0x07 after a reset: nothing is left to send. The OpenBoot of
+         * the Ultra 2 waits for "all sent" when a guest restarts the machine,
+         * before it sets the port up.
+         */
+        cs->rregs[R_SPEC] |= SPEC_ALLSENT | SPEC_BITS8;
 
         cs->brk = cs->brk_wait = cs->ext_ip = false;
         timer_del(cs->brk_timer);
@@ -781,6 +796,31 @@ static int64_t escc_char_time_ns(ESCCChannelState *s)
 }
 
 /* The character has left the Tx buffer: it is empty, and asks for the next */
+/* The guest reads which interrupts are pending */
+static void escc_txint_read(ESCCChannelState *s)
+{
+    if (escc_tx_ip(s)) {
+        s->txint_seen = true;
+        s->txint_unseen = false;
+    }
+}
+
+/*
+ * Reset Tx Int Pending is for the interrupt the guest has read. With two
+ * CPUs one can write a character between the other's read and its reset. On
+ * the wire that takes a millisecond; here it is gone at once, and the reset
+ * would drop its interrupt, which FreeBSD then waits for forever.
+ */
+static void escc_reset_txint(ESCCChannelState *s)
+{
+    bool keep = s->txint_seen && s->txint_unseen;
+
+    s->txint_seen = s->txint_unseen = false;
+    if (!keep) {
+        clr_txint(s);
+    }
+}
+
 static void escc_tx_done(ESCCChannelState *s)
 {
     s->rregs[R_STATUS] |= STATUS_TXEMPTY;
@@ -821,7 +861,7 @@ static void escc_mem_write(void *opaque, hwaddr addr,
                 escc_reset_ext(s);
                 break;
             case CMD_CLR_TXINT:
-                clr_txint(s);
+                escc_reset_txint(s);
                 break;
             case CMD_CLR_IUS:
                 if (s->rxint_under_svc) {
@@ -900,6 +940,12 @@ static void escc_mem_write(void *opaque, hwaddr addr,
             escc_update_brg(s);
             break;
         case W_MINTR:
+            serial->mie = (val & MINTR_MIE) &&
+                          (val & MINTR_RST_MASK) != MINTR_RST_ALL;
+            if (serial->master_ie) {
+                escc_update_irq(&serial->chn[0]);
+                escc_update_irq(&serial->chn[1]);
+            }
             switch (val & MINTR_RST_MASK) {
             case 0:
             default:
@@ -943,6 +989,7 @@ static void escc_mem_write(void *opaque, hwaddr addr,
          * the Tx buffer becomes empty below.
          */
         s->txint = 0;
+        s->txint_unseen = s->txint_seen;
         escc_update_irq(s);
         s->tx = val;
         if (s->wregs[W_TXCTRL2] & TXCTRL2_TXEN) { /* tx enabled */
@@ -1002,6 +1049,12 @@ static uint64_t escc_mem_read(void *opaque, hwaddr addr,
         if (s->reg == R_IVEC || s->reg == R_INTR) {
             /* The guest may have changed which interrupts are enabled */
             escc_update_intr_regs(s);
+            escc_txint_read(s);
+            escc_txint_read(s->otherchn);
+        } else if (s->reg == R_STATUS &&
+                   (s->rregs[R_STATUS] & STATUS_TXEMPTY)) {
+            /* it has seen that the last character is out */
+            s->txint_unseen = false;
         }
         trace_escc_mem_readb_ctrl(CHN_C(s), s->reg, s->rregs[s->reg]);
         ret = s->rregs[s->reg];
@@ -1073,7 +1126,8 @@ static void serial_receive_break(ESCCChannelState *s)
         escc_update_ext(s);
     }
     timer_mod(s->brk_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-                            escc_char_time_ns(s));
+                            (s->brk_ms ? s->brk_ms * (int64_t)SCALE_MS :
+                                         escc_char_time_ns(s)));
 }
 
 static void serial_receive1(void *opaque, const uint8_t *buf, int size)
@@ -1172,6 +1226,24 @@ static const VMStateDescription vmstate_escc_chn = {
     }
 };
 
+static bool escc_mie_needed(void *opaque)
+{
+    ESCCState *s = opaque;
+
+    return s->master_ie;
+}
+
+static const VMStateDescription vmstate_escc_mie = {
+    .name = "escc/mie",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = escc_mie_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BOOL(mie, ESCCState),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static const VMStateDescription vmstate_escc = {
     .name = "escc",
     .version_id = 2,
@@ -1180,6 +1252,10 @@ static const VMStateDescription vmstate_escc = {
         VMSTATE_STRUCT_ARRAY(chn, ESCCState, 2, 2, vmstate_escc_chn,
                              ESCCChannelState),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_escc_mie,
+        NULL
     }
 };
 
@@ -1412,9 +1488,26 @@ static void sunmouse_handle_event(DeviceState *dev, QemuConsole *src,
  * get_queue() sends what waited, and what did not fit in one packet, once
  * the guest has read everything.
  */
+/*
+ * Split a movement of -127 to 127 over the two pairs of a packet. Linux
+ * expects the second pair to go on like the first: if it is empty, the
+ * pointer goes half as far again and then back, and where the screen ends
+ * only the way back is seen. Two thirds and one third avoid that, and leave
+ * little for Linux to correct with the next packet.
+ *
+ * NetBSD takes 0x80 to 0x8f and 0xc0 to 0xcf for the first byte of a packet
+ * wherever they come, and is then out of step: neither part is one of them.
+ */
+static int sunmouse_first(int d)
+{
+    int first = d - d / 3;
+
+    return first <= -49 && first >= -64 ? -48 : first;
+}
+
 static void sunmouse_send(ESCCChannelState *s)
 {
-    int ch;
+    int ch, dx, dy;
 
     if (s->sunmouse_dx == 0 && s->sunmouse_dy == 0 &&
         (s->sunmouse_buttons & 0x80) == 0) {
@@ -1438,20 +1531,16 @@ static void sunmouse_send(ESCCChannelState *s)
     ch ^= s->sunmouse_buttons;
     put_queue(s, ch);
 
-    ch = MAX(-127, MIN(127, s->sunmouse_dx));
-    put_queue(s, ch & 0xff);
-    s->sunmouse_dx -= ch;
+    /* SunOS adds both pairs in one signed byte: 127 is the most it takes */
+    dx = MAX(-127, MIN(127, s->sunmouse_dx));
+    dy = MAX(-127, MIN(127, s->sunmouse_dy));
+    s->sunmouse_dx -= dx;
+    s->sunmouse_dy -= dy;
 
-    ch = MAX(-127, MIN(127, s->sunmouse_dy));
-    put_queue(s, ch & 0xff);
-    s->sunmouse_dy -= ch;
-
-    /*
-     * The second pair stays empty: SunOS adds both pairs of a packet in
-     * one signed byte and stops at 127, so it would lose what is more.
-     */
-    put_queue(s, 0);
-    put_queue(s, 0);
+    put_queue(s, sunmouse_first(dx) & 0xff);
+    put_queue(s, sunmouse_first(dy) & 0xff);
+    put_queue(s, (dx - sunmouse_first(dx)) & 0xff);
+    put_queue(s, (dy - sunmouse_first(dy)) & 0xff);
 }
 
 static void sunmouse_sync(DeviceState *dev)
@@ -1489,6 +1578,8 @@ static void escc_realize(DeviceState *dev, Error **errp)
 
     s->chn[0].disabled = s->disabled;
     s->chn[1].disabled = s->disabled;
+    s->chn[0].brk_ms = s->break_ms;
+    s->chn[1].brk_ms = s->break_ms;
     s->chn[0].vector_readback = s->vector_readback;
     s->chn[1].vector_readback = s->vector_readback;
     s->chn[0].honor_mie = s->honor_mie;
@@ -1541,7 +1632,9 @@ static const Property escc_properties[] = {
     /* a port with a character device has a terminal: DCD, SYNC and CTS on */
     DEFINE_PROP_BOOL("modem-lines", ESCCState, modem_lines, false),
     DEFINE_PROP_BOOL("txint-follows-ie", ESCCState, txint_follows_ie, false),
+    DEFINE_PROP_BOOL("master-ie", ESCCState, master_ie, false),
     DEFINE_PROP_UINT64("tx-pace-ns", ESCCState, tx_pace_ns, 0),
+    DEFINE_PROP_UINT32("break-ms",  ESCCState, break_ms, 0),
     DEFINE_PROP_BOOL("brg-zero-count", ESCCState, brg_zero_count, false),
     DEFINE_PROP_BOOL("honor-mie", ESCCState, honor_mie, false),
     DEFINE_PROP_UINT32("chnBtype",  ESCCState, chn[0].type, 0),

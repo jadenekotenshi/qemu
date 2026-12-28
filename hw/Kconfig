@@ -31,6 +31,7 @@ source pci-host/Kconfig
 source pci/Kconfig
 source remote/Kconfig
 source rtc/Kconfig
+source sbus/Kconfig
 source scsi/Kconfig
 source sd/Kconfig
 source sensor/Kconfig

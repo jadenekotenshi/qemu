@@ -126,6 +126,8 @@
 #include "qom/object.h"
 
 #define CS_SIZE 0x40
+#define CS_LATE_NS  (5 * SCALE_MS)      /* a buffer this late leaves no gap */
+#define CS_LATE_PI_NS (2 * SCALE_MS)    /* its PI, after it is loaded */
 #define CS_REGS 16
 
 /* APC registers, as offset / 4; 0-3 are the codec's */
@@ -176,11 +178,14 @@ struct CSState {
 
     MemoryRegion iomem;
     qemu_irq irq;
-    IOMMUState *iommu;
+    IOMMUState *iommu;      /* sun4m: what DMA addresses refer to */
+    MemoryRegion *dma_mr;   /* the same as a memory region, elsewhere */
+    AddressSpace dma_as;
     CS4231Codec codec;
     uint32_t regs[CS_REGS]; /* the APC's; 0-3 are in the codec */
     bool play_next;         /* the next playback registers are loaded */
     uint32_t buf_taken;     /* bytes taken from the current buffer */
+    bool play_late;         /* taking a buffer loaded just after PMI */
     int64_t pi_at;          /* PI is due then, CS_PI_AT_START, or -1 */
     int64_t pmi_at;         /* PMI is due then, or -1 */
     QEMUTimer *irq_timer;   /* raises them when they are due */
@@ -196,6 +201,9 @@ struct CSState {
 
 static AddressSpace *cs_dma_as(CSState *s)
 {
+    if (s->dma_mr) {
+        return &s->dma_as;
+    }
     return s->iommu ? &s->iommu->iommu_as : &address_space_memory;
 }
 
@@ -345,7 +353,7 @@ static void cs_play_next(CSState *s)
         /* loaded before the pipe ran empty: no PMI, the PI then */
         s->pmi_at = -1;
         if (s->pi_at < 0) {
-            s->pi_at = at;
+            s->pi_at = at + (s->play_late ? CS_LATE_PI_NS : 0);
         }
         if (s->regs[CS_PC] == 0) {
             /* the empty pair of cs_play_end_load: the pipe is empty then */
@@ -425,7 +433,9 @@ static void cs_play_feed(void *opaque, int64_t now)
              * registers when it was loaded: its PI then, and the pipe
              * hasn't run empty
              */
-            s->pi_at = MAX(s->codec.play_end, now);
+            s->pi_at = MAX(s->codec.play_end,
+                           qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)) +
+                       (s->play_late ? CS_LATE_PI_NS : 0);
             s->pmi_at = -1;
             trace_cs4231_play_next(s->regs[CS_PVA], pc);
             cs_play_irqs(s);
@@ -665,8 +675,8 @@ static void cs_mem_write(void *opaque, hwaddr addr,
 {
     CSState *s = opaque;
     uint32_t saddr, csr;
-    bool was_go, was_cgo, was_on, feed;
-    int64_t now;
+    bool was_go, was_cgo, was_on, feed, late;
+    int64_t now, play_end;
 
     saddr = addr >> 2;
     if (saddr <= CS4231_PIO) {
@@ -761,8 +771,15 @@ static void cs_mem_write(void *opaque, hwaddr addr,
             s->regs[CS_PC] = 0;
             s->pi_at = -1;
         }
+        play_end = s->codec.play_end;
+        /*
+         * Late only once the driver has cleared the PMI, as OpenBSD's does
+         * first. Linux 2.2 loads before that, and the same buffer again on
+         * the PMI: taken at once, it would play twice.
+         */
+        late = s->pmi_at < 0 && !(s->regs[CS_CSR] & APC_PMI);
         feed = s->play_next && s->regs[CS_PC] == 0 &&
-               now < s->codec.play_end;
+               now < play_end + (late ? CS_LATE_NS : 0);
         if (s->play_next && s->regs[CS_PC] == 0 && s->pi_at < 0) {
             /*
              * The current registers are empty and no PI is due: the pair
@@ -786,11 +803,26 @@ static void cs_mem_write(void *opaque, hwaddr addr,
          * take it now, for the codec to go on without a gap. At the next
          * audio callback a buffer shorter than the callback's period
          * would be late every time. The PI comes when the codec gets to
-         * it. After the pipe ran dry the codec asks again at the next
-         * callback, as after PEN.
+         * it.
+         *
+         * OpenBSD loads each buffer only on the PMI of the one before,
+         * a moment after the pipe ran dry. The codec asks for samples
+         * all the time, so on the real chip that is no gap to hear:
+         * go on from where the last buffer ended. The PI then waits a
+         * little, for the driver to be out of its write; see
+         * cs_play_fetch(). Any later, and the codec asks again at the
+         * next callback, as after PEN.
          */
         if (feed && s->codec.voice && s->codec.play_running) {
+            s->play_late = now >= play_end;
+            if (s->play_late) {
+                now = play_end;
+                s->codec.play_start = now;
+                s->codec.play_end = now;
+                s->codec.play_units = 0;
+            }
             cs_play_feed(s, now);
+            s->play_late = false;
         }
         /* a PMI still due waits while a next buffer is loaded */
         cs_play_irqs(s);
@@ -959,13 +991,20 @@ static void cs4231_finalize(Object *obj)
 
 static void cs4231_realize(DeviceState *dev, Error **errp)
 {
-    cs4231_codec_realize(&CS4231(dev)->codec);
+    CSState *s = CS4231(dev);
+
+    if (s->dma_mr) {
+        address_space_init(&s->dma_as, s->dma_mr, "cs4231-dma");
+    }
+    cs4231_codec_realize(&s->codec);
 }
 
 static const Property cs4231_properties[] = {
     DEFINE_AUDIO_PROPERTIES(CSState, codec.audio_be),
     DEFINE_PROP_LINK("iommu", CSState, iommu, TYPE_SUN4M_IOMMU,
                      IOMMUState *),
+    DEFINE_PROP_LINK("dma-mr", CSState, dma_mr, TYPE_MEMORY_REGION,
+                     MemoryRegion *),
 };
 
 static void cs4231_class_init(ObjectClass *klass, const void *data)

@@ -31,6 +31,7 @@
 #include "target/sparc/cpu.h"
 #include "exec/target_page.h"
 #include "hw/core/sysbus.h"
+#include "hw/sbus/sbus_card.h"
 #include "qemu/error-report.h"
 #include "qemu/timer.h"
 #include "hw/sparc/sun4m_iommu.h"
@@ -2053,9 +2054,9 @@ enum {
 };
 
 /*
- * Add-on SBus cards (-device sun-hme-sbus,slot=N): the machine maps them
- * into their slot, hands them the IOMMU to DMA through and wires their
- * interrupt level to the system interrupt controller.
+ * Add-on SBus cards (-device sun-hme-sbus,slot=N and the like): the machine
+ * maps them into their slot, hands them the IOMMU to DMA through and wires
+ * their interrupt levels to the system interrupt controller.
  */
 static hwaddr sun4m_sbus_slot_base(const struct sun4m_hwdef *hwdef,
                                    unsigned slot)
@@ -2067,10 +2068,22 @@ static hwaddr sun4m_sbus_slot_base(const struct sun4m_hwdef *hwdef,
     return base + ((hwaddr)slot << 28);
 }
 
+/* the slots share a line for each level: a bit for each slot that pulls it */
+static uint8_t sun4m_sbus_lines[SBUS_LEVELS + 1];
+
+static void sun4m_sbus_irq(void *opaque, int n, int on)
+{
+    unsigned slot = n >> 3, level = n & 7;
+
+    sun4m_sbus_lines[level] = deposit32(sun4m_sbus_lines[level], slot, 1, on);
+    /* SBus levels 1..7 are system interrupt bits 7..13 */
+    qemu_set_irq(sun4m_slavio_irq[6 + level], sun4m_sbus_lines[level] != 0);
+}
+
 static const HotplugHandler *
 sun4m_get_hotplug_handler(MachineState *machine, DeviceState *dev)
 {
-    if (object_dynamic_cast(OBJECT(dev), "sun-hme-sbus")) {
+    if (object_dynamic_cast(OBJECT(dev), TYPE_SBUS_CARD)) {
         return HOTPLUG_HANDLER(machine);
     }
     return NULL;
@@ -2079,8 +2092,18 @@ sun4m_get_hotplug_handler(MachineState *machine, DeviceState *dev)
 static void sun4m_machine_pre_plug(const HotplugHandler *hotplug_dev,
                                    DeviceState *dev, Error **errp)
 {
-    object_property_set_link(OBJECT(dev), "iommu", OBJECT(sun4m_iommu_dev),
-                             errp);
+    SBusCard *card = SBUS_CARD(dev);
+
+    if (card->slot == SBUS_SLOT_AUTO) {
+        card->slot = 1;
+    }
+    if (card->slot > 3) {
+        error_setg(errp, "SBus slot must be 0..3");
+        return;
+    }
+    card->obp2_intr = true;
+    object_property_set_link(OBJECT(dev), "dma-mr",
+                             OBJECT(&sun4m_iommu_dev->iommu), errp);
 }
 
 static void sun4m_machine_plug(const HotplugHandler *hotplug_dev,
@@ -2088,19 +2111,14 @@ static void sun4m_machine_plug(const HotplugHandler *hotplug_dev,
 {
     Sun4mMachineClass *smc = SUN4M_MACHINE_GET_CLASS(OBJECT(hotplug_dev));
     SysBusDevice *sbd = SYS_BUS_DEVICE(dev);
-    unsigned slot = object_property_get_uint(OBJECT(dev), "slot", errp);
-    unsigned level = object_property_get_uint(OBJECT(dev), "irq-level", errp);
+    unsigned slot = SBUS_CARD(dev)->slot;
 
-    if (*errp) {
-        return;
-    }
-    if (slot > 3) {
-        error_setg(errp, "SBus slot must be 0..3");
-        return;
-    }
     sysbus_mmio_map(sbd, 0, sun4m_sbus_slot_base(smc->hwdef, slot));
-    /* SBus levels 1..7 are system interrupt bits 7..13 */
-    sysbus_connect_irq(sbd, 0, sun4m_slavio_irq[6 + level]);
+    for (int level = 1; level <= SBUS_LEVELS; level++) {
+        sysbus_connect_irq(sbd, level - 1,
+                           qemu_allocate_irq(sun4m_sbus_irq, NULL,
+                                             slot << 3 | level));
+    }
 }
 
 /*
@@ -2179,7 +2197,7 @@ static void sun4m_machine_class_init(ObjectClass *oc, const void *data)
     mc->get_hotplug_handler = sun4m_get_hotplug_handler;
     hc->pre_plug = sun4m_machine_pre_plug;
     hc->plug = sun4m_machine_plug;
-    machine_class_allow_dynamic_sysbus_dev(mc, "sun-hme-sbus");
+    machine_class_allow_dynamic_sysbus_dev(mc, TYPE_SBUS_CARD);
 }
 
 static void ss5_class_init(ObjectClass *oc, const void *data)

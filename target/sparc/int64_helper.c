@@ -149,12 +149,12 @@ void cpu_check_irqs(CPUSPARCState *env)
                 int old_interrupt = env->interrupt_index;
                 int new_interrupt = TT_EXTINT | i;
 
-                if (unlikely(env->tl > 0 && cpu_tsptr(env)->tt > new_interrupt
-                  && ((cpu_tsptr(env)->tt & 0x1f0) == TT_EXTINT))) {
-                    trace_sparc64_cpu_check_irqs_noset_irq(env->tl,
-                                                      cpu_tsptr(env)->tt,
-                                                      new_interrupt);
-                } else if (old_interrupt != new_interrupt) {
+                /*
+                 * Only PSTATE.IE and PIL hold an interrupt back. The trap
+                 * type at this trap level does not: FreeBSD runs its kernel
+                 * at TL 1, where TT may be of a tick interrupt long done.
+                 */
+                if (old_interrupt != new_interrupt) {
                     env->interrupt_index = new_interrupt;
                     trace_sparc64_cpu_check_irqs_set_irq(i, old_interrupt,
                                                          new_interrupt);

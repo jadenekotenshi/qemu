@@ -41,6 +41,8 @@ typedef struct {
 typedef struct ESCCChannelState {
     qemu_irq irq;
     uint32_t rxint, txint, rxint_under_svc, txint_under_svc;
+    bool txint_seen;            /* the guest read RR3 or the vector with it */
+    bool txint_unseen;          /* and another character has gone out since */
     struct ESCCChannelState *otherchn;
     uint32_t reg;
     uint8_t wregs[ESCC_SERIAL_REGS], rregs[ESCC_SERIAL_REGS];
@@ -66,6 +68,7 @@ typedef struct ESCCChannelState {
     /* a break on the line, and the latched external/status interrupt */
     bool brk;
     bool brk_wait;
+    uint32_t brk_ms;        /* how long a break lasts, 0: one character */
     bool ext_ip;
     QEMUTimer *brk_timer;
     QEMUTimer *kbd_timer;
@@ -91,7 +94,10 @@ struct ESCCState {
     uint32_t disabled;
     bool modem_lines;
     uint32_t frequency;
+    uint32_t break_ms;
     bool txint_follows_ie;      /* clearing WR1 Tx IE drops a pending one */
+    bool master_ie;             /* no interrupts without WR9's MIE */
+    bool mie;                   /* that bit, the same for both channels */
     uint64_t tx_pace_ns;        /* serial Tx buffer busy this long, 0: never */
     bool brg_zero_count;        /* the BRG counts down and interrupts at 0 */
     bool honor_mie;             /* WR9 MIE gates the interrupt line */

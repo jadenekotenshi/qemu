@@ -125,6 +125,9 @@ config CG14
 config CG6
     bool
 
+config SUN_FFB
+    bool
+
 config ARTIST
     bool
     depends on PCI

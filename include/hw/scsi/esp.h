@@ -39,6 +39,9 @@ struct ESPState {
     uint8_t cfg2_mask;      /* the bits configuration register 2 keeps */
     bool target_test;       /* target data commands in chip test mode */
     bool cdb_lun;           /* no IDENTIFY: the LUN from the CDB */
+    bool fas366;            /* 16 IDs, a FIFO of words, a second status */
+    bool fifo_wr_half;      /* FAS366: the CPU's next write is a pad byte */
+    bool fifo_rd_half;      /* FAS366: the CPU has read half a word */
     bool lun_from_cdb;      /* this selection had no IDENTIFY */
     bool tchi_written;
     int32_t ti_size;
@@ -165,6 +168,11 @@ struct SysBusESPState {
 #define STAT_INT 0x80
 
 #define BUSID_DID 0x07
+#define BUSID_DID_WIDE 0x0f
+
+/* the second status register of the FAS366, read at ESP_RRES1 */
+#define STAT2_ISHUTTLE 0x20     /* one byte more than the FIFO words */
+#define STAT2_EMPTY    0x80
 
 #define INTR_FC 0x08
 #define INTR_BS 0x10

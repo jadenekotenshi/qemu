@@ -469,7 +469,19 @@ wd33c93_read(uint8_t reg, uint8_t val) "read reg 0x%02x = 0x%02x"
 wd33c93_write(uint8_t reg, uint8_t val) "write reg 0x%02x = 0x%02x"
 wd33c93_cdb10(uint8_t op, uint32_t lba, uint32_t len) "  op 0x%02x lba %u len %u"
 
+# fas366.c
+sun_fas366_dma(uint32_t addr, int len, int to_memory) "addr 0x%08x len %d to memory %d"
+sun_fas366_dma_regs_read(uint64_t addr, uint32_t val) "reg 0x%"PRIx64" -> 0x%08x"
+sun_fas366_dma_regs_write(uint64_t addr, uint64_t val) "reg 0x%"PRIx64" <- 0x%08"PRIx64
+
 # scsi-tape.c
 scsi_tape_command(uint8_t op, uint8_t flags, uint32_t count, uint64_t pos, uint32_t block) "op 0x%02x flags 0x%02x count %u, at %" PRIu64 " block %u"
 scsi_tape_blocksize(int size) "%d"
 scsi_tape_unknown(uint8_t op) "op 0x%02x"
+
+# isp1000.c
+sun_isp_read(uint32_t addr, uint32_t val) "0x%03x -> 0x%04x"
+sun_isp_write(uint32_t addr, uint32_t val) "0x%03x <- 0x%04x"
+sun_isp_mailbox(uint32_t cmd, uint32_t a, uint32_t b, uint32_t c, uint32_t status) "command 0x%02x (0x%04x 0x%04x 0x%04x) -> 0x%04x"
+sun_isp_command(uint32_t handle, uint32_t target, uint32_t lun, uint32_t op, uint32_t len) "handle 0x%x target %u lun %u op 0x%02x, %u bytes"
+sun_isp_response(uint32_t handle, uint32_t completion, uint32_t status, uint32_t residual) "handle 0x%x completion 0x%x status 0x%x residual %u"

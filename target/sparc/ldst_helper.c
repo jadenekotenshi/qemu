@@ -23,8 +23,12 @@
 #include "qemu/range.h"
 #include "qemu/main-loop.h"
 #include "hw/core/irq.h"
+#if defined(TARGET_SPARC64) && !defined(CONFIG_USER_ONLY)
+#include "hw/sparc/sparc64.h"
+#endif
 #include "cpu.h"
 #include "tcg/tcg.h"
+#include "accel/tcg/cpu-loop.h"
 #include "exec/helper-proto.h"
 #include "exec/cputlb.h"
 #include "exec/page-protection.h"
@@ -1745,8 +1749,11 @@ uint64_t HELPER(ld_asi)(CPUSPARCState *env, target_ulong addr,
         g_assert_not_reached();
 
     case ASI_UPA_CONFIG: /* UPA config */
-        /* reads back as written: OpenBoot sets ELIM and checks it */
-        ret = env->upa_config;
+        /*
+         * Reads back as written: OpenBoot sets ELIM and checks it. But the
+         * CPU's UPA port is fixed.
+         */
+        ret = deposit64(env->upa_config, 17, 5, env_cpu(env)->cpu_index);
         break;
     case ASI_LSU_CONTROL: /* LSU */
         ret = env->lsu;
@@ -1870,6 +1877,7 @@ uint64_t HELPER(ld_asi)(CPUSPARCState *env, target_ulong addr,
             break;
         }
     case ASI_INTR_DISPATCH_STAT: /* Interrupt dispatch, RO */
+        ret = env->ivec_out_status;
         break;
     case ASI_INTR_RECEIVE: /* Interrupt data receive */
         ret = env->ivec_status;
@@ -2265,6 +2273,9 @@ void HELPER(st_asi)(CPUSPARCState *env, target_ulong addr, target_ulong val,
             bool taken = (env->ivec_status & 0x20) && !(val & 0x20);
 
             env->ivec_status = val & 0x20;
+            if (taken) {
+                sparc64_cpu_next_ivec(env_archcpu(env));
+            }
             if (taken && env->ivec_taken) {
                 qemu_irq_pulse(env->ivec_taken);
             }
@@ -2278,11 +2289,64 @@ void HELPER(st_asi)(CPUSPARCState *env, target_ulong addr, target_ulong val,
         case 0x38: /* SDBL control */
             env->sdb_control[1] = val;
             break;
+        case 0x40:
+        case 0x50:
+        case 0x60:
+            env->ivec_out[((addr & 0x7f) - 0x40) >> 4] = val;
+            break;
+        case 0x70: /* send them, to the CPU at the UPA port in the address */
+            {
+                CPUState *to = qemu_get_cpu(extract64(addr, 14, 5));
+                CPUState *cs = env_cpu(env);
+                uint64_t *data = env->ivec_out;
+                int64_t now = g_get_monotonic_time();
+                bool sent = false;
+
+                if (!env->ivec_out_since) {
+                    env->ivec_out_since = now;
+                }
+                bql_lock();
+                /*
+                 * Give the other CPU a moment to take the vector it holds,
+                 * so that the guest does not get far ahead of the vectors
+                 * it sent. Then the vector waits in the other CPU's queue.
+                 * With that full, wait on. If something wants this CPU to
+                 * stop meanwhile, do so, and run this instruction again.
+                 *
+                 * It is never busy. NACK, for the guest to try again, is
+                 * only for a CPU that isn't there or that has taken nothing
+                 * for a second, such as one that waits for this one here.
+                 */
+                while (to && !(sent = sparc64_cpu_send_ivec(SPARC_CPU(to),
+                                                            data[0], data[1],
+                                                            data[2]))) {
+                    int64_t waited = now - env->ivec_out_since;
+                    bool stop = qatomic_read(&cs->exit_request);
+
+                    if (to == cs || stop || waited >= 1000) {
+                        sent = sparc64_cpu_queue_ivec(SPARC_CPU(to), data[0],
+                                                      data[1], data[2]);
+                    }
+                    if (sent || to == cs || waited >= G_USEC_PER_SEC) {
+                        break;
+                    }
+                    bql_unlock();
+                    if (stop) {
+                        cpu_loop_exit_restore(cs, GETPC());
+                    }
+                    g_usleep(10);
+                    now = g_get_monotonic_time();
+                    bql_lock();
+                }
+                bql_unlock();
+                env->ivec_out_since = 0;
+                env->ivec_out_status = sent ? 0 : 2;
+            }
+            break;
         default:
             /*
              * The SDB error registers (0x00, 0x18), cleared by writing
-             * their bits, never have an error here; the dispatch data and
-             * command (0x40-0x70) have no other CPU to go to.
+             * their bits, never have an error here.
              */
             break;
         }

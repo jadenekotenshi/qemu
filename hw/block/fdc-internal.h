@@ -100,6 +100,15 @@ struct FDCtrl {
     QEMUTimer *seek_timer;
     uint32_t seek_latency_us;
     uint32_t dma_latency_us;
+    /* the same for the interrupt after a reset */
+    QEMUTimer *reset_timer;
+    uint32_t reset_latency_us;
+    /*
+     * ends a transfer through the FIFO with an overrun when the guest stops
+     * between two sectors for this long; 0 waits for ever
+     */
+    QEMUTimer *overrun_timer;
+    uint32_t overrun_us;
     int dma_chann;
     uint8_t phase;
     IsaDma *dma;
@@ -115,6 +124,16 @@ struct FDCtrl {
     bool cmd_drops_irq;
     /* RECALIBRATE with no drive ends with an equipment check */
     bool recal_eqpmt_check;
+    /*
+     * The DOR alone selects the drive, as on the chip: the unit in a command
+     * only comes back in the status. Off, the unit in the command does.
+     */
+    bool dor_selects_drive;
+    /*
+     * Suns have a drive with a motor that ejects the disk. The line of the
+     * motor of drive 3 in the DOR starts it, for the drive that is selected.
+     */
+    bool dor_ejects;
     /* Controller's identification */
     uint8_t version;
     /* HW */
@@ -166,6 +185,7 @@ void fdctrl_write(void *opaque, uint32_t reg, uint32_t value);
 void fdctrl_reset(FDCtrl *fdctrl, int do_irq);
 void fdctrl_realize_common(DeviceState *dev, FDCtrl *fdctrl, Error **errp);
 
+void fdctrl_terminal_count(FDCtrl *fdctrl);
 int fdctrl_transfer_handler(void *opaque, int nchan, int dma_pos, int dma_len);
 
 void fdctrl_init_drives(FloppyBus *bus, DriveInfo **fds);
