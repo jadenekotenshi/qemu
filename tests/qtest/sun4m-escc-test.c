@@ -100,6 +100,19 @@ static int kbd_read(QTestState *qts, uint8_t *buf, int len)
     return n;
 }
 
+/* RR1 after a reset: nothing is left to send, on both channels */
+static void test_all_sent(void)
+{
+    QTestState *qts = qtest_init("-machine SS-5 -display none");
+
+    g_assert_cmphex(rreg(qts, KBD_CTRL, 1), ==, 0x07);
+    g_assert_cmphex(rreg(qts, MS_CTRL, 1), ==, 0x07);
+    qtest_system_reset(qts);
+    g_assert_cmphex(rreg(qts, KBD_CTRL, 1), ==, 0x07);
+    g_assert_cmphex(rreg(qts, MS_CTRL, 1), ==, 0x07);
+    qtest_quit(qts);
+}
+
 /* Read a packet of the mouse, with motion in x only, and return the motion */
 static int packet(QTestState *qts, int *first, int *second)
 {
@@ -304,6 +317,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sun4m/escc/kbd-and-mouse", test_kbd_and_mouse);
     qtest_add_func("/sun4m/escc/keys", test_keys);
     qtest_add_func("/sun4m/escc/mouse-packets", test_mouse_packets);
+    qtest_add_func("/sun4m/escc/all-sent", test_all_sent);
     qtest_add_func("/sun4m/escc/mouse-pairs", test_mouse_pairs);
     qtest_add_func("/sun4m/escc/channel-reset", test_channel_reset);
 
