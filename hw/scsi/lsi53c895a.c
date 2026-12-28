@@ -1033,7 +1033,8 @@ static void lsi_command_complete(SCSIRequest *req, size_t resid)
         p->done = true;
         p->status = req->status;
         lsi_kick_deferred(s);
-        if (!lsi_queue_req(s, req, 1)) {
+        if (!lsi_queue_req(s, req, 1) && s->waiting) {
+            /* SCRIPTS that are stopped stay so: the driver has RSL */
             lsi_resume_script(s);
         }
         return;

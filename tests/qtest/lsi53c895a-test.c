@@ -20,6 +20,8 @@
 #define SCNTL1          0x01
 #define  SCNTL1_RST     0x08
 #define  SCNTL1_CON     0x10
+#define SCID            0x04
+#define  SCID_RRE       0x40
 #define SSID            0x0a
 #define DSTAT           0x0c
 #define  DSTAT_SIR      0x04
@@ -31,7 +33,9 @@
 #define  ISTAT0_SRST    0x40
 #define DSP             0x2c
 #define DSPS            0x30
+#define SIEN0           0x40
 #define SIST0           0x42
+#define  SIST0_RSL      0x10
 #define SIST1           0x43
 
 /* SCRIPTS instructions, first word */
@@ -459,6 +463,68 @@ static void test_error_reset(const void *data)
 }
 
 /*
+ * The bad disk behind a throttle filter: one request passes, and the next
+ * waits until the test moves the clock.
+ */
+#define SLOW_BAD_DISK \
+    "-object throttle-group,id=tg,x-iops-total=1 " \
+    "-blockdev null-co,node-name=null0,size=1048576 " \
+    "-blockdev driver=blkdebug,node-name=bad0,image=null0," \
+    "inject-error.0.event=none,inject-error.0.iotype=read," \
+    "inject-error.0.errno=5 " \
+    "-blockdev driver=throttle,node-name=bad,throttle-group=tg,file=bad0 " \
+    "-device scsi-hd,drive=bad,scsi-id=0"
+
+/*
+ * The read fails when the SCRIPTS are stopped and the driver has taken their
+ * interrupt. The reselection raises its own interrupt, and the SCRIPTS stay
+ * stopped until the driver starts them.
+ */
+static void test_error_stopped(const void *data)
+{
+    const char *props = data;
+    uint32_t dsp;
+    Hba h;
+
+    hba_start(&h, props, SLOW_BAD_DISK);
+    test_unit_ready(&h, 0);
+
+    /* the first read takes what the throttle lets through */
+    script_bad_read(&h);
+    script_bad_status(&h);
+    g_assert_cmphex(script_run(&h), ==, 0);
+    check_bad_status(&h);
+
+    reg_write(&h, SIEN0, SIST0_RSL);
+    reg_write(&h, SCID, SCID_RRE | 7);
+    script_bad_read(&h);
+    script(&h, INT, 0x600d);
+    g_assert_cmphex(script_run(&h), ==, 0x600d);
+    dsp = qpci_io_readl(h.dev, h.bar, DSP);
+    g_assert_cmpuint(disk_stat(&h, "bad", "failed_rd_operations"), ==, 1);
+    g_assert_cmphex(reg_read(&h, ISTAT0) & (ISTAT0_DIP | ISTAT0_SIP), ==, 0);
+
+    qtest_clock_step(h.qts, 2000 * 1000 * 1000);
+    wait_read_error(&h, 2);
+    g_assert_cmphex(reg_read(&h, ISTAT0) & (ISTAT0_DIP | ISTAT0_SIP), ==,
+                    ISTAT0_SIP);
+    g_assert_cmphex(qpci_io_readl(h.dev, h.bar, DSP), ==, dsp);
+    g_assert_cmphex(reg_read(&h, SIST0), ==, SIST0_RSL);
+    g_assert_cmphex(reg_read(&h, SIST1), ==, 0);
+    g_assert_cmphex(reg_read(&h, SCNTL1) & SCNTL1_CON, ==, SCNTL1_CON);
+
+    /* the driver's answer: take IDENTIFY and the status */
+    qtest_writeb(h.qts, MSGIN_PA + 8, 0xff);
+    qtest_writeb(h.qts, STATUS_PA, 0xff);
+    script_new(&h);
+    script(&h, MOVE(PHASE_MI, 1), MSGIN_PA + 8);
+    script_status(&h);
+    g_assert_cmphex(script_run(&h), ==, 0);
+    check_bad_status(&h);
+    hba_stop(&h);
+}
+
+/*
  * A reset while two disks work: the I/O that one disk ends while the other
  * has its reset must not make the SCRIPTS send the next command.
  */
@@ -556,6 +622,7 @@ static void add_tests(const char *prefix, const char *props)
         { "error/status", test_error_status },
         { "error/other-target", test_error_other_target },
         { "error/reset", test_error_reset },
+        { "error/stopped", test_error_stopped },
         { "reset-busy", test_reset_busy },
         { "dstat-intf", test_dstat_intf },
     };
