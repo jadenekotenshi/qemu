@@ -2211,11 +2211,19 @@ static const MemoryRegionOps ffb_sfb8_ops = {
     .impl = { .min_access_size = 1, .max_access_size = 4 },
 };
 
-/* dfb24: the colour bytes of 32 bit pixels; the X byte is left alone */
+/*
+ * dfb24: the colour bytes of 32 bit pixels; the X byte is left alone. A
+ * byte or halfword reaches only the bytes of the pixel it addresses, as
+ * the UPA bus's byte mask does: Linux's ffb driver goes through this view
+ * a byte at a time in read() and write() on /dev/fb0 (fb_io_write() and
+ * sbus_memcpy_toio()).
+ */
 static uint64_t ffb_dfb24_read(void *opaque, hwaddr addr, unsigned size)
 {
     FFBState *s = opaque;
-    uint32_t val = ffb_get(s, addr / 4) & 0x00ffffff;
+    int shift = (4 - (addr & 3) - size) * 8;
+    uint32_t val = ((ffb_get(s, addr / 4) & 0x00ffffff) >> shift) &
+                   MAKE_64BIT_MASK(0, size * 8);
 
     trace_ffb_view_read("dfb24", addr, size, val);
     return val;
@@ -2225,8 +2233,10 @@ static void ffb_dfb24_write(void *opaque, hwaddr addr, uint64_t val,
                             unsigned size)
 {
     FFBState *s = opaque;
+    int shift = (4 - (addr & 3) - size) * 8;
+    uint32_t mask = MAKE_64BIT_MASK(shift, size * 8) & 0x00ffffff;
     uint32_t old = ffb_get(s, addr / 4);
-    uint32_t new = (old & 0xff000000) | (val & 0x00ffffff);
+    uint32_t new = (old & ~mask) | ((val << shift) & mask);
 
     trace_ffb_view_write("dfb24", addr, size, val);
     if (new != old) {
@@ -2239,8 +2249,8 @@ static const MemoryRegionOps ffb_dfb24_ops = {
     .read = ffb_dfb24_read,
     .write = ffb_dfb24_write,
     .endianness = DEVICE_BIG_ENDIAN,
-    .valid = { .min_access_size = 4, .max_access_size = 8 },
-    .impl = { .min_access_size = 4, .max_access_size = 4 },
+    .valid = { .min_access_size = 1, .max_access_size = 8 },
+    .impl = { .min_access_size = 1, .max_access_size = 4 },
 };
 
 /*
