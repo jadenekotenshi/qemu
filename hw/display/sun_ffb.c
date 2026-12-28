@@ -585,21 +585,22 @@ static inline uint32_t ffb_rgb_mask(FFBState *s)
 
 /*
  * The X channel (the window IDs, which the buffers share): its plane mask,
- * with 11 also the WID plane mask, but at high resolution, where A and B
- * are one buffer, only the X plane mask: Solaris's X server writes window
- * IDs there with XE 11, the WID plane mask 0 and the X plane mask 0xff
- * (at standard resolution the WID plane mask 0x3f or 0xc0).
+ * with 11 the WID plane mask instead, but at high resolution, where A and
+ * B are one buffer, the X plane mask: Solaris's X server writes window IDs
+ * there with XE 11, the WID plane mask 0 and the X plane mask 0xff. At
+ * standard resolution it writes them in two passes, the WID plane mask
+ * 0xc0 then 0x3f; the X plane mask is then 0xff for its fills, but 0 when
+ * it repaints a moved window's IDs through sfb8's X lane.
  */
 static inline uint32_t ffb_x_mask(FFBState *s)
 {
     uint32_t fbc = s->fbc_regs[FBC_FBC / 4];
     uint32_t xm = 0;
 
-    if ((fbc & FBCR_XE_MASK) && (fbc & FBCR_XE_MASK) != FBCR_XE_OFF) {
+    if ((fbc & FBCR_XE_MASK) == FBCR_XE_WIDPMASK && !ffb_res_high(s)) {
+        xm = s->fbc_regs[FBC_WIDPMASK / 4] & 0xff;
+    } else if ((fbc & FBCR_XE_MASK) && (fbc & FBCR_XE_MASK) != FBCR_XE_OFF) {
         xm = s->fbc_regs[FBC_XPMASK / 4] & 0xff;
-        if ((fbc & FBCR_XE_MASK) == FBCR_XE_WIDPMASK && !ffb_res_high(s)) {
-            xm &= s->fbc_regs[FBC_WIDPMASK / 4];
-        }
     }
     return xm << 24;
 }
@@ -2206,8 +2207,13 @@ static void ffb_fb8_write_common(FFBState *s, hwaddr addr, uint64_t val,
 
     trace_ffb_view_write(smart ? "sfb8" : "dfb8", addr, size, val);
     if (smart) {
-        mask &= (s->fbc_regs[FBC_PMASK / 4] & 0x00ffffff) |
-                (s->fbc_regs[FBC_XPMASK / 4] << 24);
+        uint32_t xm = s->fbc_regs[FBC_XPMASK / 4] << 24;
+
+        /* with XE 11 the window IDs go through the WID plane mask */
+        if ((s->fbc_regs[FBC_FBC / 4] & FBCR_XE_MASK) == FBCR_XE_WIDPMASK) {
+            xm = ffb_x_mask(s);
+        }
+        mask &= (s->fbc_regs[FBC_PMASK / 4] & 0x00ffffff) | xm;
     }
     for (i = 0; i < size; i++) {
         uint32_t b = (val >> ((size - 1 - i) * 8)) & 0xff;

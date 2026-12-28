@@ -33,6 +33,7 @@
 #define DFB8X       (FFB + 0x1c00000)
 #define DFB24       (FFB + 0x2000000)
 #define DFB32       (FFB + 0x3000000)
+#define SFB8X       (FFB + 0x4c00000)
 #define SFB32       (FFB + 0x5000000)
 #define SFB64       (FFB + 0x6000000)
 
@@ -616,6 +617,43 @@ static void test_fields(void)
     fbc(qts, FBC_FG, 0x01000000);
     rect(qts, 8, 0, 0, 1, 1);
     g_assert_cmphex(pix(qts, 0, 0), ==, 0x51445566);
+    qtest_quit(qts);
+}
+
+/*
+ * Window IDs through sfb8's X lane as Solaris 10's X server repaints them
+ * after a window moves: XE 11, the X plane mask 0 and two passes of the
+ * WID plane mask (0xc0, then 0x3f). A frame that had been under an OpenGL
+ * window (ID 3) kept its ID, showing the OpenGL window's buffer.
+ */
+static void test_sfb8_wid(void)
+{
+    QTestState *qts = start();
+    int x;
+
+    for (x = 120; x < 128; x++) {
+        set_pix(qts, x, 128, 0x03000002);
+    }
+    fbc(qts, FBC_PPC, 0x00869808);
+    fbc(qts, FBC_ROP, 0x8300);
+    fbc(qts, FBC_PMASK, 0xffffffff);
+    fbc(qts, FBC_XPMASK, 0);
+    fbc(qts, FBC_FBC, 0x403cb0d5);              /* B, XE 11 */
+    fbc(qts, FBC_WIDPMASK, 0xc0);
+    qtest_writel(qts, SFB8X + 128 * 2048 + 120, 0x01010101);
+    qtest_writel(qts, SFB8X + 128 * 2048 + 124, 0x01010303);
+    fbc(qts, FBC_WIDPMASK, 0x3f);
+    qtest_writel(qts, SFB8X + 128 * 2048 + 120, 0x01010101);
+    qtest_writel(qts, SFB8X + 128 * 2048 + 124, 0x01010303);
+    g_assert_cmphex(pix(qts, 120, 128), ==, 0x01000002);
+    g_assert_cmphex(pix(qts, 123, 128), ==, 0x01000002);
+    g_assert_cmphex(pix(qts, 125, 128), ==, 0x01000002);
+    g_assert_cmphex(pix(qts, 126, 128), ==, 0x03000002);
+
+    /* the WID plane mask 0 still holds them back */
+    fbc(qts, FBC_WIDPMASK, 0);
+    qtest_writel(qts, SFB8X + 128 * 2048 + 120, 0x05050505);
+    g_assert_cmphex(pix(qts, 121, 128), ==, 0x01000002);
     qtest_quit(qts);
 }
 
@@ -1892,6 +1930,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sun4u/ffb/triangle-auxclip", test_triangle_auxclip);
     qtest_add_func("/sun4u/ffb/polygon", test_polygon);
     qtest_add_func("/sun4u/ffb/fields", test_fields);
+    qtest_add_func("/sun4u/ffb/sfb8-wid", test_sfb8_wid);
     qtest_add_func("/sun4u/ffb/rgb-mask", test_rgb_mask);
     qtest_add_func("/sun4u/ffb/triangle-z", test_triangle_z);
     qtest_add_func("/sun4u/ffb/triangle-blend", test_triangle_blend);
