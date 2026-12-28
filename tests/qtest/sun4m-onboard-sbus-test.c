@@ -80,6 +80,20 @@ static void test_ss5_no_lx_devices(void)
     qtest_quit(qts);
 }
 
+static void test_ss10_bpp(void)
+{
+    QTestState *qts = qtest_init("-machine SS-10 -m 64");
+    g_autofree char *mtree = qtest_hmp(qts, "info mtree");
+
+    /* slot f at 0x4800000, where the SS-10 PROM puts its SUNW,bpp node */
+    g_assert_true(has_region(mtree, "0000000ef4800000-0000000ef480001f",
+                             "prio 0, i/o", "sun-bpp"));
+    /* the L64854's device ID in the CSR, which NetBSD's bpp reads at attach */
+    g_assert_cmphex(qtest_readl(qts, 0xef4800000ULL) & 0xf0000000, ==,
+                    0xa0000000);
+    qtest_quit(qts);
+}
+
 static void test_dbri_fcode(const void *data)
 {
     const DbriCase *c = data;
@@ -131,6 +145,7 @@ int main(int argc, char **argv)
 
     qtest_add_func("sun4m-onboard-sbus/lx/regions", test_lx_regions);
     qtest_add_func("sun4m-onboard-sbus/ss5/no-lx-devices", test_ss5_no_lx_devices);
+    qtest_add_func("sun4m-onboard-sbus/ss10/bpp", test_ss10_bpp);
     qtest_add_data_func("sun4m-onboard-sbus/lx/dbri-fcode", &lx,
                         test_dbri_fcode);
     qtest_add_data_func("sun4m-onboard-sbus/ss20/dbri-fcode", &ss20,

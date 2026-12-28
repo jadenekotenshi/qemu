@@ -2238,6 +2238,12 @@ static void ss10_class_init(ObjectClass *oc, const void *data)
         .dma_base     = 0xef0400000ULL,
         .esp_base     = 0xef0800000ULL,
         .le_base      = 0xef0c00000ULL,
+        /*
+         * The parallel port in slot f at 0x4800000, as on the SS-20: Sun's
+         * SS-10 PROM makes its SUNW,bpp node, and NetBSD faults at attach
+         * reading the registers of a slot nothing backs
+         */
+        .bpp_base     = 0xef4800000ULL,
         .apc_base     = 0xefa000000ULL, /* XXX should not exist */
         .aux1_base    = 0xff1800000ULL,
         .aux2_base    = 0xff1a01000ULL,
