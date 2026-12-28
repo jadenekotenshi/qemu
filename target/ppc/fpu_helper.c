@@ -814,8 +814,6 @@ float64 HELPER(name)(CPUPPCState *env, float64 arg)                           \
     }                                                                         \
     if (unlikely(flags & float_flag_divbyzero)) {                             \
         float_zero_divide_excp(env, GETPC());                                 \
-        /* For FPSCR.ZE == 0, the result is 1/2.  */                          \
-        ret = float64_set_sign(float64_half, float64_is_neg(arg));            \
     }                                                                         \
                                                                               \
     return ret;                                                               \
