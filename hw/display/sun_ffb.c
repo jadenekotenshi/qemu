@@ -16,8 +16,8 @@
  * draws Gouraud shaded triangles (strips and fans) and lines (DDLINE) with
  * a Z test into the three buffers of a Creator3D: A and B (colour, double
  * buffered) and C (28 bits of Z and 4 of Y). AALINE and AADOT apply
- * subpixel coverage. Line patterns, depth cueing and stencil operations
- * are not modelled.
+ * subpixel coverage. The 3D primitives support depth cueing. Line
+ * patterns and stencil operations are not modelled.
  * Triangles support additive blending with source-alpha factors.
  * A pixel's X byte holds its window ID (the buffers
  * share it), which picks the active window lookup table entry: true
@@ -62,6 +62,7 @@
 #include "qemu/units.h"
 #include "qemu/log.h"
 #include "qemu/datadir.h"
+#include "qemu/bitops.h"
 #include "qemu/error-report.h"
 #include "qemu/timer.h"
 #include "qapi/error.h"
@@ -209,9 +210,16 @@ OBJECT_DECLARE_SIMPLE_TYPE(FFBState, SUN_FFB)
 #define FBC_BG              0x20c
 #define FBC_CONSTY          0x210
 #define FBC_CONSTZ          0x214
+#define FBC_DCSS            0x21c
 #define FBC_VCLIPMIN        0x220
 #define FBC_VCLIPMAX        0x224
+#define FBC_DCSF            0x230
+#define FBC_DCSB            0x234
+#define FBC_DCZF            0x238
+#define FBC_DCZB            0x23c
 #define FBC_BLENDC          0x244
+#define FBC_BLENDC1         0x248
+#define FBC_BLENDC2         0x24c
 #define FBC_FBC             0x254
 #define FBC_ROP             0x258
 #define FBC_CMP             0x25c
@@ -231,7 +239,10 @@ OBJECT_DECLARE_SIMPLE_TYPE(FFBState, SUN_FFB)
 #define FBC_FONTW           0x318
 #define FBC_FONTINC         0x31c
 #define FBC_FONT            0x320
+#define FBC_DCSS1           0x350          /* three more slopes on FFB2+ */
 #define FBC_WIDPMASK        0x35c
+#define FBC_DCS2            0x360          /* three more scale bounds */
+#define FBC_DCD2            0x370          /* three more Z bounds */
 #define FBC_PATTERN         0x380           /* 32 lines of 32 bits */
 #define FBC_DEVID           0x800
 #define FBC_UCSR            0x900
@@ -612,6 +623,14 @@ static bool ffb_magn(unsigned f, uint32_t new, uint32_t old)
     }
 }
 
+typedef struct FFBDepthCue {
+    uint32_t depth[5];
+    unsigned scale[5];
+    double slope[4];
+    int color1[3], color2[3];
+    int last;
+} FFBDepthCue;
+
 /*
  * The pixel processor's state for one primitive (a rectangle, a line, a
  * triangle, a glyph's line, an sfb32 write), decoded once from the
@@ -621,6 +640,7 @@ typedef struct FFBPP {
     uint32_t rop, wb, rgbm, xm, y, cmp, magnc, matchc, cmask;
     uint32_t xs, wid, fgx, constz, blendc;
     bool zconst, test, b_on;
+    const FFBDepthCue *cue;
 } FFBPP;
 
 static void ffb_pp_prepare(FFBState *s, FFBPP *p)
@@ -630,6 +650,7 @@ static void ffb_pp_prepare(FFBState *s, FFBPP *p)
 
     p->rop = s->fbc_regs[FBC_ROP / 4];
     p->blendc = 0;
+    p->cue = NULL;
     p->wb = ffb_write_buffers(s);
     p->rgbm = ffb_rgb_mask(s);
     p->xm = ffb_x_mask(s);
@@ -668,6 +689,81 @@ static void ffb_pp_prepare(FFBState *s, FFBPP *p)
             break;
         }
     }
+}
+
+/*
+ * Decode the four FFB2+ intervals once per primitive. Sun OpenGL writes
+ * scales in units of 1/256 and the breakpoints in buffer C's 28-bit Z units.
+ * The slope words put the signed mantissa at the top and the power of two
+ * at the bottom. Comparing the programmed scales and breakpoints gives
+ * a mantissa scaled by 2^(exponent - 28) per unit of Z.
+ */
+static void ffb_pp_prepare_3d(FFBState *s, FFBPP *p, FFBDepthCue *cue)
+{
+    const uint32_t *regs = s->fbc_regs;
+
+    ffb_pp_prepare(s, p);
+    if ((regs[FBC_PPC / 4] & PPC_DCE_MASK) != PPC_DCE_ENA) {
+        return;
+    }
+    p->cue = cue;
+    cue->depth[0] = regs[FBC_DCZF / 4] & FFB_Z_MASK;
+    cue->depth[1] = regs[FBC_DCZB / 4] & FFB_Z_MASK;
+    cue->scale[0] = regs[FBC_DCSF / 4] & 0x1ff;
+    cue->scale[1] = regs[FBC_DCSB / 4] & 0x1ff;
+    cue->last = 1;
+    for (int i = 2; i < ARRAY_SIZE(cue->depth); i++) {
+        uint32_t depth = regs[FBC_DCD2 / 4 + i - 2] & FFB_Z_MASK;
+
+        if (depth <= cue->depth[i - 1]) {
+            break;
+        }
+        cue->depth[i] = depth;
+        cue->scale[i] = regs[FBC_DCS2 / 4 + i - 2] & 0x1ff;
+        cue->last = i;
+    }
+    for (int i = 0; i < cue->last; i++) {
+        uint32_t word = regs[i ? FBC_DCSS1 / 4 + i - 1 : FBC_DCSS / 4];
+
+        cue->slope[i] = (double)sextract32(word, 22, 10) /
+                        (1u << (28 - (word & 0xf)));
+    }
+    for (int i = 0; i < 3; i++) {
+        cue->color1[i] = sextract32(regs[FBC_BLENDC1 / 4], 9 * i, 9);
+        cue->color2[i] = sextract32(regs[FBC_BLENDC2 / 4], 9 * i, 9);
+    }
+}
+
+static uint32_t ffb_depth_cue(const FFBDepthCue *cue, uint32_t src, uint32_t z)
+{
+    double scale = cue->scale[0];
+    uint32_t color = src & 0xff000000;
+
+    if (z > cue->depth[0]) {
+        int i = 1;
+
+        while (i < cue->last && z > cue->depth[i]) {
+            i++;
+        }
+        scale = cue->scale[i];
+        if (z < cue->depth[i]) {
+            scale += cue->slope[i - 1] * (cue->depth[i] - z);
+        }
+    }
+    scale = MIN(MAX(scale, 0), 256) / 256;
+
+    /*
+     * BLENDC1 and BLENDC2 supply signed 1:8 RGB offsets. With -fog
+     * and +fog respectively this is src * scale + fog * (1 - scale).
+     */
+    for (int i = 0; i < 3; i++) {
+        unsigned channel = extract32(src, 8 * i, 8);
+        int value = ((int)channel + cue->color1[i]) * scale +
+                    cue->color2[i] + 0.5;
+
+        color |= (uint32_t)MIN(MAX(value, 0), 255) << (8 * i);
+    }
+    return color;
 }
 
 /*
@@ -750,6 +846,9 @@ static inline void ffb_pp_put_coverage(FFBState *s, const FFBPP *p,
         return;
     }
 
+    if (p->cue) {
+        src = ffb_depth_cue(p->cue, src, z & FFB_Z_MASK);
+    }
     if (p->xs == PPC_XS_WID) {
         src = (src & 0x00ffffff) | (p->wid << 24);
     } else if (p->xs == PPC_XS_CONST) {
@@ -1168,6 +1267,7 @@ static void ffb_triangle(FFBState *s)
     int i, px, py, xmin, xmax, ymin, ymax;
     int o[3] = { 0, 1, 2 };
     FFBPP pp;
+    FFBDepthCue cue;
 
     for (i = 0; i < 3; i++) {
         x[i] = s->tri_x[i];
@@ -1206,7 +1306,7 @@ static void ffb_triangle(FFBState *s)
     if (!ffb_clip_box(s, &xmin, &ymin, &xmax, &ymax)) {
         return;
     }
-    ffb_pp_prepare(s, &pp);
+    ffb_pp_prepare_3d(s, &pp, &cue);
     if ((ppc & PPC_ABE_MASK) == PPC_ABE_ENA) {
         uint32_t blendc = s->fbc_regs[FBC_BLENDC / 4];
 
@@ -1303,8 +1403,9 @@ static void ffb_aadot(FFBState *s, int32_t x, int32_t y)
     uint32_t src = s->fbc_regs[FBC_FG / 4];
     uint32_t z = MIN(s->fbc_regs[FBC_Z / 4] >> 2, FFB_Z_MASK);
     FFBPP pp;
+    FFBDepthCue cue;
 
-    ffb_pp_prepare(s, &pp);
+    ffb_pp_prepare_3d(s, &pp, &cue);
     for (int row = 0; row < 2; row++) {
         unsigned wy = row ? fy : 0x10000 - fy;
 
@@ -1338,6 +1439,7 @@ static void ffb_3dline(FFBState *s, bool aa)
     int64_t a, b, step, i;
     int ylo = FFB_LINES, yhi = -1;
     FFBPP pp;
+    FFBDepthCue cue;
 
     dx = x1 - x0;
     dy = y1 - y0;
@@ -1351,7 +1453,7 @@ static void ffb_3dline(FFBState *s, bool aa)
     }
     trace_ffb_triangle(x0 >> 16, y0 >> 16, x1 >> 16, y1 >> 16, -1, -1,
                        s->fbc_regs[FBC_FBC / 4], s->fbc_regs[FBC_CMP / 4]);
-    ffb_pp_prepare(s, &pp);
+    ffb_pp_prepare_3d(s, &pp, &cue);
     /*
      * the whole numbers along the major axis from the start (in) to the end
      * (out): a pixel's sample point is on its whole number
