@@ -48,6 +48,12 @@ static void cpu_kick_irq(SPARCCPU *cpu)
     qemu_cpu_kick(cs);
 }
 
+/*
+ * An interrupt vector for the CPU, irq its ino. level is the vector's
+ * interrupt number (INR, the mondo's first data word), as the Sabre sends
+ * it from the ino's mapping register; 1 means the Sabre's group (IGN
+ * 0x1f) and the ino.
+ */
 void sparc64_cpu_set_ivec_irq(void *opaque, int irq, int level)
 {
     SPARCCPU *cpu = opaque;
@@ -61,7 +67,7 @@ void sparc64_cpu_set_ivec_irq(void *opaque, int irq, int level)
             cs->halted = 0;
             env->interrupt_index = TT_IVEC;
             env->ivec_status |= 0x20;
-            env->ivec_data[0] = (0x1f << 6) | irq;
+            env->ivec_data[0] = level > 1 ? level : (0x1f << 6) | irq;
             env->ivec_data[1] = 0;
             env->ivec_data[2] = 0;
             cpu_interrupt(cs, CPU_INTERRUPT_HARD);

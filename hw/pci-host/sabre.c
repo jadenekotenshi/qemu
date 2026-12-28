@@ -88,6 +88,20 @@
  */
 #define SABRE_EDGE_INOS ((1ULL << 0x32) | (1ULL << 0x33))
 
+/*
+ * The vector an ino sends carries the interrupt number (INR) of its
+ * mapping register: the interrupt group (IGN, bits 10:6) and the ino.
+ * The IGN is the Sabre's own (0x1f) and read-only, but for the two
+ * graphics inos, which stand in for the UPA64S card: there the guest
+ * writes it. Solaris 8 gives the Creator3D's interrupt the card's UPA
+ * port id (IGN 0x1e, INR 0x7b3) and registers its handler there; Solaris
+ * 9 and 10 use the Sabre's (0x7f3).
+ */
+#define SABRE_GFX_INOS      ((1ULL << 0x32) | (1ULL << 0x33))
+#define PBM_IMR_IGN         0x7c0
+#define PBM_IMR_INR         0x7ff
+#define SABRE_OBIO_INR(i)   (((0x1f << 6) | 0x20) + (i))
+
 static inline bool sabre_ino_waiting(SabreState *s, unsigned int ino)
 {
     return s->irq_request == ino || (s->ino_pending & (1ULL << ino));
@@ -101,12 +115,24 @@ static inline bool sabre_ino_enabled(SabreState *s, unsigned int ino)
     return s->obio_irq_map[ino - 32] & PBM_PCI_IMR_ENABLED;
 }
 
+/* The INR of an ino's vector: a PCI slot's register has its first ino */
+static inline unsigned int sabre_ino_inr(SabreState *s, unsigned int ino)
+{
+    if (ino < 32) {
+        return (s->pci_irq_map[ino >> 2] & (PBM_IMR_INR & ~3)) | (ino & 3);
+    }
+    return s->obio_irq_map[ino - 32] & PBM_IMR_INR;
+}
+
+/* The line's level is the vector's INR (see sparc64_cpu_set_ivec_irq) */
 static inline void sabre_set_request(SabreState *s, unsigned int irq_num)
 {
-    trace_sabre_set_request(irq_num);
+    unsigned int inr = sabre_ino_inr(s, irq_num);
+
+    trace_sabre_set_request(irq_num, inr);
     s->irq_request = irq_num;
     s->irq_last = irq_num;
-    qemu_set_irq(s->ivec_irqs[irq_num], 1);
+    qemu_set_irq(s->ivec_irqs[irq_num], inr);
 }
 
 static inline void sabre_check_irqs(SabreState *s)
@@ -219,6 +245,10 @@ static void sabre_config_write(void *opaque, hwaddr addr,
             unsigned int ino = ((addr & 0xff) >> 3);
             s->obio_irq_map[ino] &= PBM_PCI_IMR_MASK;
             s->obio_irq_map[ino] |= val & ~PBM_PCI_IMR_MASK;
+            if (SABRE_GFX_INOS & (1ULL << (ino | 0x20))) {
+                s->obio_irq_map[ino] &= ~PBM_IMR_IGN;
+                s->obio_irq_map[ino] |= val & PBM_IMR_IGN;
+            }
             if (sabre_ino_waiting(s, ino | 0x20)
                  && !(val & ~PBM_PCI_IMR_MASK)) {
                 sabre_clear_request(s, ino | 0x20);
@@ -455,7 +485,8 @@ static void sabre_reset(DeviceState *d)
         s->pci_irq_map[i] &= PBM_PCI_IMR_MASK;
     }
     for (i = 0; i < 32; i++) {
-        s->obio_irq_map[i] &= PBM_PCI_IMR_MASK;
+        /* disabled; the graphics inos' IGN back to the Sabre's */
+        s->obio_irq_map[i] = SABRE_OBIO_INR(i);
     }
 
     s->irq_request = NO_IRQ_REQUEST;
@@ -543,7 +574,7 @@ static void sabre_init(Object *obj)
         s->pci_err_irq_map[i] = (0x1f << 6) | 0x30;
     }
     for (i = 0; i < 32; i++) {
-        s->obio_irq_map[i] = ((0x1f << 6) | 0x20) + i;
+        s->obio_irq_map[i] = SABRE_OBIO_INR(i);
     }
     qdev_init_gpio_in_named(DEVICE(s), pci_sabre_set_irq, "pbm-irq", MAX_IVEC);
     qdev_init_gpio_out_named(DEVICE(s), s->ivec_irqs, "ivec-irq", MAX_IVEC);
