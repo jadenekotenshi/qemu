@@ -31,7 +31,9 @@
  * resolution field 3; single buffered, no Z): there a write to buffer B goes
  * to A, the Z buffer is neither tested nor written, window IDs are written
  * through the X plane mask alone (not the WID plane mask) and the window
- * lookup's buffer B bit shows A. The start mode (properties width, height
+ * lookup's buffer B bit shows A. The hires-3d property lets the emulated
+ * board use the standard-resolution FBC buffer layout with these timings.
+ * The start mode (properties width, height
  * and refresh) is set up at reset as the card's PROM sets it: the DAC's PLL,
  * pixel format, user control and timing generator, and FBCFG0; the FCode
  * gives the size and refresh as the node's width, height and v_freq. The
@@ -390,6 +392,8 @@ struct FFBState {
 
     /* the start mode (properties), and the size the screen has now */
     uint16_t cfg_width, cfg_height, cfg_refresh;
+    bool cfg_hires_3d;
+    bool hires_3d;
     const FFBMode *mode;
     uint16_t width, height;
 
@@ -433,6 +437,16 @@ struct FFBState {
 static inline bool ffb_res_high(FFBState *s)
 {
     return (s->fbc_regs[FBC_FBCFG0 / 4] & FBCFG0_RES_MASK) == FBCFG0_RES_HIGH;
+}
+
+/* One FBCFG0 is visible through the user and kernel register sets. */
+static void ffb_write_fbcfg0(FFBState *s, uint32_t val)
+{
+    if (s->hires_3d && (val & FBCFG0_RES_MASK) == FBCFG0_RES_HIGH) {
+        val = (val & ~FBCFG0_RES_MASK) | FBCFG0_RES_STD;
+    }
+    s->fbc_regs[FBC_FBCFG0 / 4] = s->kregs[FBC_FBCFG0 / 4] = val;
+    s->redraw = true;
 }
 
 /* ---- pixels ------------------------------------------------------------ */
@@ -1391,9 +1405,8 @@ static void ffb_fbc_write(void *opaque, hwaddr addr, uint64_t val,
         s->poly_n = 0;
         break;
     case FBC_FBCFG0:
-        s->kregs[FBC_FBCFG0 / 4] = val;
-        s->redraw = true;
-        break;
+        ffb_write_fbcfg0(s, val);
+        return;
     }
     s->fbc_regs[(addr & (FFB_REGS_SIZE - 1)) / 4] = val;
     if ((s->fbc_regs[FBC_DRAWOP / 4] & 0xff) == DRAWOP_TRIANGLE) {
@@ -1607,9 +1620,7 @@ static void ffb_kreg_write(void *opaque, hwaddr addr, uint64_t val,
     trace_ffb_kreg_write(addr, val);
     s->kregs[(addr & (FFB_REGS_SIZE - 1)) / 4] = val;
     if (addr == FBC_FBCFG0) {
-        /* one configuration register, seen in both sets */
-        s->fbc_regs[FBC_FBCFG0 / 4] = val;
-        s->redraw = true;
+        ffb_write_fbcfg0(s, val);
     } else if ((addr & (FFB_REGS_SIZE - 1)) == KREG_VINT) {
         s->kregs[KREG_VINT / 4] &= ~KREG_VINT_SEEN;
         if (val & KREG_VINT_SEEN) {
@@ -2183,8 +2194,10 @@ static void ffb_set_mode(FFBState *s, const FFBMode *m)
 
     s->dac_ppll = ffb_pll_value(m->hz * htotal * vtotal);
     s->dac_pfctrl = high ? DAC_PFC_821 : DAC_PFC_421;
-    s->dac_uctrl = DAC_UCTRL_OVERLAY |
-                   (high ? 0 : DAC_UCTRL_DOUBLE | DAC_UCTRL_WMODE_S8);
+    s->dac_uctrl = DAC_UCTRL_OVERLAY | (high ? 0 : DAC_UCTRL_WMODE_S8);
+    if (!high || s->hires_3d) {
+        s->dac_uctrl |= DAC_UCTRL_DOUBLE;
+    }
     t[TG_VBE] = m->vsync - 1 + m->vbp;
     t[TG_VBS] = t[TG_VBE] + m->h;
     t[TG_VSE] = m->vsync - 1;
@@ -2196,8 +2209,7 @@ static void ffb_set_mode(FFBState *s, const FFBMode *m)
     t[TG_HRE] = t[TG_HSS] - t[TG_HSE] - 1;
     t[TG_HCE] = t[TG_HBS] - 4;
     t[TG_HCS] = t[TG_HBE] - 4;
-    s->fbc_regs[FBC_FBCFG0 / 4] = s->kregs[FBC_FBCFG0 / 4] =
-        high ? FBCFG0_RES_HIGH : FBCFG0_RES_STD;
+    ffb_write_fbcfg0(s, high ? FBCFG0_RES_HIGH : FBCFG0_RES_STD);
 }
 
 /*
@@ -2501,6 +2513,7 @@ static void ffb_reset(DeviceState *dev)
     qemu_irq_lower(s->vbl_irq);
     s->poly_n = 0;
     s->tri_n = 0;
+    s->hires_3d = s->cfg_hires_3d;
     /* the start mode, as the PROM sets it up */
     ffb_set_mode(s, s->mode);
     ffb_follow_timing(s);
@@ -2517,6 +2530,8 @@ static int ffb_pre_load(void *opaque)
 
     timer_del(s->vbl_timer);
     s->vbl_seen = false;
+    /* Streams from before hires-3d used the physical buffer layout. */
+    s->hires_3d = false;
     return 0;
 }
 
@@ -2553,6 +2568,24 @@ static const VMStateDescription vmstate_ffb_vblank = {
     .fields = (const VMStateField[]) {
         VMSTATE_BOOL(vbl_seen, FFBState),
         VMSTATE_TIMER_PTR(vbl_timer, FFBState),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static bool ffb_hires_3d_needed(void *opaque)
+{
+    FFBState *s = opaque;
+
+    return s->hires_3d;
+}
+
+static const VMStateDescription vmstate_ffb_hires_3d = {
+    .name = "sun-ffb/hires-3d",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = ffb_hires_3d_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BOOL(hires_3d, FFBState),
         VMSTATE_END_OF_LIST()
     }
 };
@@ -2603,6 +2636,7 @@ static const VMStateDescription vmstate_ffb = {
     },
     .subsections = (const VMStateDescription * const []) {
         &vmstate_ffb_vblank,
+        &vmstate_ffb_hires_3d,
         NULL
     }
 };
@@ -2612,6 +2646,7 @@ static const Property ffb_properties[] = {
     DEFINE_PROP_UINT16("height", FFBState, cfg_height, 900),
     /* 0: 66 Hz at 1152x900 (Sun's default), else the size's highest rate */
     DEFINE_PROP_UINT16("refresh", FFBState, cfg_refresh, 0),
+    DEFINE_PROP_BOOL("hires-3d", FFBState, cfg_hires_3d, false),
 };
 
 static void ffb_class_init(ObjectClass *klass, const void *data)
