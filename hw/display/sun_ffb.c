@@ -15,8 +15,9 @@
  * (the FONT register), blends through the smart 32 bit view with alpha, and
  * draws Gouraud shaded triangles (strips and fans) and lines (DDLINE) with
  * a Z test into the three buffers of a Creator3D: A and B (colour, double
- * buffered) and C (28 bits of Z and 4 of Y). Line patterns,
- * anti-aliasing, depth cueing and stencil operations are not modelled.
+ * buffered) and C (28 bits of Z and 4 of Y). AALINE and AADOT apply
+ * subpixel coverage. Line patterns, depth cueing and stencil operations
+ * are not modelled.
  * Triangles support additive blending with source-alpha factors.
  * A pixel's X byte holds its window ID (the buffers
  * share it), which picks the active window lookup table entry: true
@@ -270,11 +271,14 @@ OBJECT_DECLARE_SIMPLE_TYPE(FFBState, SUN_FFB)
 
 #define ROP_EDIT            0x80
 #define BLENDC_ALPHA        0x10
+#define BLENDC_COVERAGE     0x1b            /* coverage, one minus coverage */
 
 #define DRAWOP_DOT          0x00
+#define DRAWOP_AADOT        0x01
 #define DRAWOP_BRLINECAP    0x02
 #define DRAWOP_BRLINEOPEN   0x03
 #define DRAWOP_DDLINE       0x04
+#define DRAWOP_AALINE       0x05
 #define DRAWOP_TRIANGLE     0x06
 #define DRAWOP_POLYGON      0x07
 #define DRAWOP_RECTANGLE    0x08
@@ -711,6 +715,17 @@ static uint32_t ffb_blend(uint32_t control, uint32_t src, uint32_t dst,
     return color;
 }
 
+static inline uint32_t ffb_pp_color(const FFBPP *p, uint32_t src,
+                                    uint32_t dst, unsigned alpha,
+                                    unsigned coverage)
+{
+    uint32_t color = p->blendc ? ffb_blend(p->blendc, src, dst, alpha) :
+                                ffb_rop4(p->rop, src, dst);
+
+    return coverage < 255 ? ffb_blend(BLENDC_COVERAGE, color, dst, coverage) :
+                            color;
+}
+
 /*
  * One pixel through the pixel processor, with the Z the source has (the
  * interpolated one of a triangle, the data written through sfb32): the
@@ -718,8 +733,9 @@ static uint32_t ffb_blend(uint32_t control, uint32_t src, uint32_t dst,
  * the plane masks and the enabled channels into each buffer written. A
  * write to buffer B changes B's colours and the shared X byte.
  */
-static inline void ffb_pp_put(FFBState *s, const FFBPP *p, uint32_t idx,
-                              uint32_t src, uint32_t z)
+static inline void ffb_pp_put_coverage(FFBState *s, const FFBPP *p,
+                                       uint32_t idx, uint32_t src,
+                                       uint32_t z, unsigned coverage)
 {
     uint32_t *pc = ffb_pix_c(s, idx);
     uint32_t cold = ldl_be_p(pc);
@@ -744,8 +760,7 @@ static inline void ffb_pp_put(FFBState *s, const FFBPP *p, uint32_t idx,
     old = ffb_get(s, idx);
     res = old;
     if ((p->wb & FBCR_WB_A) && (p->rop & ROP_EDIT)) {
-        uint32_t color = p->blendc ? ffb_blend(p->blendc, src, old, alpha) :
-                                   ffb_rop4(p->rop, src, old);
+        uint32_t color = ffb_pp_color(p, src, old, alpha, coverage);
 
         res = (res & 0xff000000) | (color & 0x00ffffff);
     }
@@ -763,14 +778,19 @@ static inline void ffb_pp_put(FFBState *s, const FFBPP *p, uint32_t idx,
         uint32_t *pb = ffb_pix_b(s, idx);
 
         old = ldl_be_p(pb);
-        res = p->blendc ? ffb_blend(p->blendc, src, old, alpha) :
-                          ffb_rop4(p->rop, src, old);
+        res = ffb_pp_color(p, src, old, alpha, coverage);
         stl_be_p(pb, (old & ~p->rgbm) | (res & p->rgbm));
     }
 
     if (p->cmask) {
         stl_be_p(pc, (cold & ~p->cmask) | (cnew & p->cmask));
     }
+}
+
+static inline void ffb_pp_put(FFBState *s, const FFBPP *p, uint32_t idx,
+                              uint32_t src, uint32_t z)
+{
+    ffb_pp_put_coverage(s, p, idx, src, z, 255);
 }
 
 static void ffb_pp_write_z(FFBState *s, uint32_t idx, uint32_t src,
@@ -1261,6 +1281,42 @@ static void ffb_triangle(FFBState *s)
 }
 
 /*
+ * The open drivers specify the AA drawops and vertex formats, but do not
+ * expose the coverage table. Use linear weights across a line's minor
+ * axis and separable weights for a one-pixel dot.
+ */
+static void ffb_aa_pixel(FFBState *s, const FFBPP *pp, int x, int y,
+                         uint32_t src, uint32_t z, unsigned weight)
+{
+    unsigned coverage = (weight * 255 + 0x8000) >> 16;
+
+    if (coverage && !ffb_clipped(s, x, y)) {
+        ffb_pp_put_coverage(s, pp, y * FFB_STRIDE + x, src, z, coverage);
+    }
+}
+
+static void ffb_aadot(FFBState *s, int32_t x, int32_t y)
+{
+    int64_t adjusted_y = (int64_t)y - 0x2000;
+    int px = x >> 16, py = adjusted_y >> 16;
+    unsigned fx = x & 0xffff, fy = adjusted_y & 0xffff;
+    uint32_t src = s->fbc_regs[FBC_FG / 4];
+    uint32_t z = MIN(s->fbc_regs[FBC_Z / 4] >> 2, FFB_Z_MASK);
+    FFBPP pp;
+
+    ffb_pp_prepare(s, &pp);
+    for (int row = 0; row < 2; row++) {
+        unsigned wy = row ? fy : 0x10000 - fy;
+
+        ffb_aa_pixel(s, &pp, px, py + row, src, z,
+                     ((uint64_t)(0x10000 - fx) * wy) >> 16);
+        ffb_aa_pixel(s, &pp, px + 1, py + row, src, z,
+                     ((uint64_t)fx * wy) >> 16);
+    }
+    ffb_dirty_lines(s, py, 2);
+}
+
+/*
  * DDLINE: a line of a pixel's width between two vertices given as for a
  * triangle (16.16 X and Y, colours and Z), RYF, RXF starting a line and
  * Y, X drawing one from the last vertex (a strip goes on with Y, X). One
@@ -1268,13 +1324,14 @@ static void ffb_triangle(FFBState *s)
  * to it at the sample point; the last one is left out, as OpenGL leaves
  * it, so a strip draws each joint once. Colours and Z are interpolated
  * along it and the Z test applies as for triangles. Line patterns (LPAT)
- * are not modelled.
+ * are not modelled. AALINE uses the same vertex stream and sample
+ * positions, and distributes coverage across the minor axis.
  */
-static void ffb_ddline(FFBState *s)
+static void ffb_3dline(FFBState *s, bool aa)
 {
     /* Y less 1/8: the rows' sample points are then whole numbers */
-    int64_t x0 = s->tri_x[0], y0 = s->tri_y[0] - 0x2000;
-    int64_t x1 = s->tri_x[1], y1 = s->tri_y[1] - 0x2000;
+    int64_t x0 = s->tri_x[0], y0 = (int64_t)s->tri_y[0] - 0x2000;
+    int64_t x1 = s->tri_x[1], y1 = (int64_t)s->tri_y[1] - 0x2000;
     int64_t dx, dy;
     bool cvar = (s->fbc_regs[FBC_PPC / 4] & PPC_CS_MASK) != PPC_CS_CONST;
     bool xmajor;
@@ -1316,22 +1373,19 @@ static void ffb_ddline(FFBState *s)
         b >>= 16;
     }
     for (i = a; i != b; i += step) {
-        double t = xmajor ? ((double)(i << 16) - x0) / dx
-                          : ((double)(i << 16) - y0) / dy;
+        double t = xmajor ? (i * 65536.0 - x0) / dx
+                          : (i * 65536.0 - y0) / dy;
         double z, r, g, bl;
+        int64_t minor;
         int px, py;
-        uint32_t src;
+        uint32_t src, depth;
 
         t = MIN(MAX(t, 0.0), 1.0);
-        if (xmajor) {
-            px = i;
-            py = (int)((y0 + (int64_t)(t * dy) + 0x8000) >> 16);
-        } else {
-            py = i;
-            px = (int)((x0 + (int64_t)(t * dx) + 0x8000) >> 16);
-        }
-        if (px < 0 || px >= FFB_STRIDE || py < 0 || py >= FFB_LINES ||
-            ffb_clipped(s, px, py)) {
+        minor = xmajor ? y0 + (int64_t)(t * dy) : x0 + (int64_t)(t * dx);
+        minor += aa ? 0 : 0x8000;
+        px = xmajor ? i : minor >> 16;
+        py = xmajor ? minor >> 16 : i;
+        if (!aa && ffb_clipped(s, px, py)) {
             continue;
         }
         z = s->tri_z[0] + t * ((double)s->tri_z[1] - s->tri_z[0]);
@@ -1344,10 +1398,18 @@ static void ffb_ddline(FFBState *s)
         src = cvar ? ffb_color_byte(r) | ffb_color_byte(g) << 8 |
                      ffb_color_byte(bl) << 16
                    : s->fbc_regs[FBC_FG / 4];
-        ffb_pp_put(s, &pp, py * FFB_STRIDE + px, src,
-                   z <= 0 ? 0 : MIN((uint64_t)z >> 2, FFB_Z_MASK));
+        depth = z <= 0 ? 0 : MIN((uint64_t)z >> 2, FFB_Z_MASK);
+        if (aa) {
+            unsigned fraction = minor & 0xffff;
+
+            ffb_aa_pixel(s, &pp, px, py, src, depth, 0x10000 - fraction);
+            ffb_aa_pixel(s, &pp, px + !xmajor, py + xmajor, src, depth,
+                         fraction);
+        } else {
+            ffb_pp_put(s, &pp, py * FFB_STRIDE + px, src, depth);
+        }
         ylo = MIN(ylo, py);
-        yhi = MAX(yhi, py);
+        yhi = MAX(yhi, py + (aa && xmajor));
     }
     if (yhi >= ylo) {
         ffb_dirty_lines(s, ylo, yhi - ylo + 1);
@@ -1429,6 +1491,7 @@ static void ffb_fbc_write(void *opaque, hwaddr addr, uint64_t val,
                           unsigned size)
 {
     FFBState *s = opaque;
+    unsigned drawop;
 
     trace_ffb_fbc_write(addr, val);
     switch (addr) {
@@ -1458,7 +1521,8 @@ static void ffb_fbc_write(void *opaque, hwaddr addr, uint64_t val,
         return;
     }
     s->fbc_regs[(addr & (FFB_REGS_SIZE - 1)) / 4] = val;
-    if ((s->fbc_regs[FBC_DRAWOP / 4] & 0xff) == DRAWOP_TRIANGLE) {
+    drawop = s->fbc_regs[FBC_DRAWOP / 4] & 0xff;
+    if (drawop == DRAWOP_TRIANGLE) {
         switch (addr) {
         case FBC_RXF:
             s->tri_n = 0;
@@ -1475,7 +1539,7 @@ static void ffb_fbc_write(void *opaque, hwaddr addr, uint64_t val,
         }
         return;
     }
-    if ((s->fbc_regs[FBC_DRAWOP / 4] & 0xff) == DRAWOP_DDLINE) {
+    if (drawop == DRAWOP_DDLINE || drawop == DRAWOP_AALINE) {
         switch (addr) {
         case FBC_RXF:
             s->tri_n = 0;
@@ -1495,10 +1559,14 @@ static void ffb_fbc_write(void *opaque, hwaddr addr, uint64_t val,
             }
             ffb_tri_vertex(s, addr == FBC_X ? FBC_Y : FBC_DMYF, val, false);
             if (s->tri_n == 2) {
-                ffb_ddline(s);
+                ffb_3dline(s, drawop == DRAWOP_AALINE);
             }
             break;
         }
+        return;
+    }
+    if (drawop == DRAWOP_AADOT && addr == FBC_X) {
+        ffb_aadot(s, val, s->fbc_regs[FBC_Y / 4]);
         return;
     }
     if (addr == FBC_RXF || addr == FBC_X || addr == FBC_DMXF) {
