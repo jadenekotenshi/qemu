@@ -200,6 +200,7 @@ ffb_view_read(const char *view, uint64_t addr, unsigned size, uint64_t val) "%s 
 ffb_view_write(const char *view, uint64_t addr, unsigned size, uint64_t val) "%s 0x%07" PRIx64 " (%u) <- 0x%" PRIx64
 ffb_draw(uint32_t drawop, int x, int y, int w, int h, uint32_t ppc, uint32_t fbc, uint32_t rop) "drawop 0x%x %d,%d %dx%d ppc 0x%x fbc 0x%x rop 0x%x"
 ffb_triangle(int x0, int y0, int x1, int y1, int x2, int y2, uint32_t fbc, uint32_t cmp) "%d,%d %d,%d %d,%d fbc 0x%x cmp 0x%x"
+ffb_resize(int w, int h, uint32_t pclk) "%dx%d, pixel clock %u Hz"
 
 # dpcd.c
 dpcd_read(uint32_t addr, uint8_t val) "read addr:0x%"PRIx32" val:0x%02x"
