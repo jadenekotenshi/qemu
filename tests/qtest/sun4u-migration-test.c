@@ -392,6 +392,94 @@ static void test_sabre_bad_request(void)
     unlink(path);
 }
 
+/*
+ * A guest that writes its RAM while it is saved. The page it writes is dirty
+ * again after it was sent, and the next sync of the dirty bitmap tells TCG
+ * so. The RAM block of sun4u comes after the PROM's, and that call took the
+ * offset in the block for its address: QEMU ended with an assertion in
+ * tlb_reset_dirty_range_all().
+ *
+ * The PROM counts in a doubleword of RAM, from power-on reset: RED state,
+ * MMU off. On the other side the count goes on.
+ */
+#define RAM_COUNT       0x800ULL
+#define PROM_WORDS      0x100
+#define PROM_RESET      (0x20 / 4)      /* power-on reset: prom + 0x20 */
+
+static const uint32_t count_code[] = {
+    0xa0102000,     /*        mov   0, %l0 */
+    0xa0042001,     /* loop:  inc   %l0 */
+    0xe0702800,     /*        stx   %l0, [%g0 + 0x800] */
+    0x10bffffe,     /*        ba    loop */
+    0x01000000,     /*         nop */
+};
+
+static char *write_count_prom(void)
+{
+    uint32_t be[PROM_WORDS];
+    char *path = NULL;
+    int fd, i;
+
+    /* Anything else: b . */
+    for (i = 0; i < PROM_WORDS; i++) {
+        be[i] = cpu_to_be32(0x10800000);
+    }
+    for (i = 0; i < ARRAY_SIZE(count_code); i++) {
+        be[PROM_RESET + i] = cpu_to_be32(count_code[i]);
+    }
+    fd = g_file_open_tmp("sun4u-migration-prom-XXXXXX", &path, NULL);
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(write(fd, be, sizeof(be)), ==, sizeof(be));
+    close(fd);
+    return path;
+}
+
+/* The count is past what it was, within 10 s */
+static uint64_t wait_count(QTestState *qts, uint64_t was)
+{
+    uint64_t count;
+    int i;
+
+    for (i = 0; i < 1000; i++) {
+        count = qtest_readq(qts, RAM_COUNT);
+        if (count > was) {
+            return count;
+        }
+        g_usleep(10 * 1000);
+    }
+    g_assert_not_reached();
+}
+
+static void test_dirty_ram(void)
+{
+    g_autofree char *prom = write_count_prom();
+    g_autofree char *path = NULL;
+    g_autofree char *uri = NULL;
+    QTestState *src, *dst;
+    uint64_t count;
+    int fd;
+
+    fd = g_file_open_tmp("sun4u-migration-XXXXXX.mig", &path, NULL);
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    uri = g_strdup_printf("file:%s", path);
+
+    src = qtest_initf("-machine sun4u -accel tcg -nodefaults -bios %s", prom);
+    wait_count(src, 0);
+    migrate_to_file(src, uri);
+    count = qtest_readq(src, RAM_COUNT);
+    qtest_quit(src);
+
+    dst = qtest_initf("-machine sun4u -accel tcg -nodefaults -bios %s "
+                      "-incoming %s", prom, uri);
+    wait_running(dst);
+    g_assert_cmpuint(qtest_readq(dst, RAM_COUNT), >=, count);
+    wait_count(dst, count);
+    qtest_quit(dst);
+    unlink(path);
+    unlink(prom);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -400,6 +488,9 @@ int main(int argc, char **argv)
     qtest_add_func("sun4u-migration/sabre-bad-request", test_sabre_bad_request);
     qtest_add_func("sun4u-migration/iommu", test_iommu);
     qtest_add_func("sun4u-migration/pci-config", test_pci_config);
+    if (qtest_has_accel("tcg")) {
+        qtest_add_func("sun4u-migration/dirty-ram", test_dirty_ram);
+    }
 
     return g_test_run();
 }
