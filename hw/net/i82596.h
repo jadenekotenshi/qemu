@@ -80,6 +80,8 @@ struct I82596State_st {
     uint32_t last_good_rfa;
     uint32_t rbd_p;         /* next free RBD, loaded from the first RFD at RU start */
     bool rx_take_el;        /* hold timed out: fill the last RFD or RBD */
+    bool rx_el_stays;       /* a hold did not make the driver move EL on */
+    uint32_t rx_last_rfd;   /* the RFD with EL that the RU waits on, or 0 */
     uint32_t rfd_p;         /* next RFD, loaded from the SCB at RU start */
     int64_t rx_hold_start;  /* frames held since (virtual ns), 0 if not */
     uint8_t packet_queue[PACKET_QUEUE_SIZE][PKT_BUF_SZ];

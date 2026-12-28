@@ -165,6 +165,59 @@ static void test_timeout(void)
     lan_stop(&lan);
 }
 
+/*
+ * A driver that leaves EL alone until the RU stops pays for one hold only.
+ * Once it moves EL on while the RU waits on the last RFD, frames are held
+ * again.
+ */
+static void test_adaptive(void)
+{
+    Lan lan = lan_start(0);
+
+    for (int i = 0; i < 3; i++) {
+        send_frame(&lan, 0xd0 + i);
+    }
+    wait_frame(&lan, 1, 0xd1);
+    g_usleep(50 * 1000);
+    for (int i = 0; i < 30; i++) {
+        qtest_clock_step(lan.qts, 1000 * 1000);
+    }
+    wait_frame(&lan, 2, 0xd2);
+    g_assert_true(rnr(&lan));
+
+    /* the clock stands still: a hold would not end */
+    set_rfd(lan.qts, 0, 1, 0);
+    set_rfd(lan.qts, 1, 2, 0);
+    set_rfd(lan.qts, 2, 0, CMD_EL);
+    ru_start(lan.qts, 0);
+    for (int i = 0; i < 3; i++) {
+        send_frame(&lan, 0xe0 + i);
+    }
+    wait_frame(&lan, 2, 0xe2);
+    g_assert_true(rnr(&lan));
+
+    /* the RU waits on RFD 2 when the driver moves EL on to RFD 1 */
+    set_rfd(lan.qts, 0, 1, 0);
+    set_rfd(lan.qts, 1, 2, 0);
+    set_rfd(lan.qts, 2, 0, CMD_EL);
+    ru_start(lan.qts, 0);
+    send_frame(&lan, 0xf0);
+    send_frame(&lan, 0xf1);
+    wait_frame(&lan, 1, 0xf1);
+    set_rfd(lan.qts, 0, 1, 0);
+    set_rfd(lan.qts, 1, 2, CMD_EL);
+    qtest_writew(lan.qts, RFD(2) + 2, CMD_FLEX);
+    for (int i = 2; i < 5; i++) {
+        send_frame(&lan, 0xf0 + i);
+    }
+    wait_frame(&lan, 2, 0xf2);
+    wait_frame(&lan, 0, 0xf3);
+    g_usleep(50 * 1000);
+    g_assert_false(rfd_done(&lan, 1));
+    g_assert_false(rnr(&lan));
+    lan_stop(&lan);
+}
+
 /* An RFD the RU is started on is filled at once, also with EL */
 static void test_single(void)
 {
@@ -186,6 +239,7 @@ int main(int argc, char **argv)
     g_test_init(&argc, &argv, NULL);
     qtest_add_func("/hppa/i82596/rx-hold-last", test_hold);
     qtest_add_func("/hppa/i82596/rx-timeout", test_timeout);
+    qtest_add_func("/hppa/i82596/rx-adaptive", test_adaptive);
     qtest_add_func("/hppa/i82596/rx-single", test_single);
     return g_test_run();
 }
