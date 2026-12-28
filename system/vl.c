@@ -1046,6 +1046,11 @@ static const VGAInterfaceInfo vga_interfaces[VGA_TYPE_MAX] = {
         .name = "CG6 framebuffer",
         .class_names = { "sun-cg6" },
     },
+    [VGA_FFB] = {
+        .opt_name = "ffb",
+        .name = "Creator3D (FFB) framebuffer",
+        .class_names = { "sun-ffb" },
+    },
 #ifdef CONFIG_XEN_BACKEND
     [VGA_XENFB] = {
         .opt_name = "xenfb",
