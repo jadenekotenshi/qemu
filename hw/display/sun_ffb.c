@@ -1,816 +1,454 @@
 /*
- * Sun Creator3D Series 2 (SUNW,ffb: an FFB2+), the UPA graphics card of the
- * Ultra 1, 2, 30 and 60
+ * QEMU Sun FFB (Creator, Creator3D) UPA framebuffer
  *
- * The registers are those of the NetBSD, OpenBSD, Linux and X.Org drivers;
- * the IDs are those in the device tree of a real one (501-4788).
+ * A 24 bit UPA graphics card: the Brooktree "Pacifica 2" DAC (window
+ * lookup tables, colour tables, 64x64 cursor), the FBC rendering engine and
+ * one buffer of 2048x2048 32 bit pixels (X, blue, green, red) seen through
+ * the dumb (direct) and smart (through the pixel processor) frame buffer
+ * views, with the card's FCode PROM at the start of its UPA space.
  *
- * Each pixel has two buffers (A and B) of 24 bits with 8 bits of X planes
- * each, and 4 bits of Y and 28 of Z planes. A pixel in the 32-bit apertures
- * is X, B, G, R from the top. A's X planes have the window ID; with the
- * separate window modes, which Solaris' X server uses, A's have the overlay
- * and B's the window ID.
+ * Only what the OpenBoot console (drawn by the FCode), the NetBSD, OpenBSD
+ * and Linux consoles and the Solaris driver use is modelled: the FBC fills
+ * and inverts rectangles, scrolls (VSCROLL, done as a general copy), draws
+ * glyphs through the FONT register and blends through the smart 32 bit view
+ * with alpha; lines, triangles, polygons, the Z and Y buffers and the second
+ * buffer of a double-buffered card are not. A pixel's X byte holds its
+ * window ID, which picks the active window lookup table entry: true colour,
+ * or pseudo colour through one of the four colour tables from one of the
+ * bytes. At reset every entry is true colour.
  *
- * Not modelled: 3D (triangles, lines with fractions, depth, blending, fog),
- * the 4:2:2 apertures and stereo.
+ * The register layout is the one the open drivers use: NetBSD's ffbreg.h,
+ * OpenBSD's creatorreg.h, Linux's ffb.c and XFree86's sunffb.
+ *
+ * Copyright (c) 2026 Hans Christian Winther-Sorensen
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
 #include "qemu/osdep.h"
-#include "qapi/error.h"
-#include "qemu/bitmap.h"
+#include "qemu/units.h"
+#include "qemu/log.h"
 #include "qemu/datadir.h"
 #include "qemu/error-report.h"
-#include "qemu/log.h"
-#include "qemu/timer.h"
-#include "qemu/units.h"
-#include "hw/core/irq.h"
-#include "hw/core/loader.h"
-#include "hw/core/qdev-properties.h"
-#include "hw/core/sysbus.h"
-#include "migration/vmstate.h"
-#include "qom/object.h"
+#include "qapi/error.h"
 #include "ui/console.h"
 #include "ui/pixel_ops.h"
-#include "system/memory.h"
-#include "trace.h"
+#include "hw/core/sysbus.h"
+#include "hw/core/qdev-properties.h"
+#include "migration/vmstate.h"
+#include "qom/object.h"
 
 #define TYPE_SUN_FFB "sun-ffb"
 OBJECT_DECLARE_SIMPLE_TYPE(FFBState, SUN_FFB)
 
-#define FFB_ROM_FILE    "QEMU,ffb.bin"
-#define FFB_ROM_SIZE    (64 * KiB)
-#define FFB_SIZE        0x10000000
+#define FFB_ROM_FILE        "QEMU,ffb.bin"
 
-/* the frame buffer: 2048 pixels to a line in every aperture */
-#define FFB_STRIDE      2048
-#define FFB_LINES       2048
-#define FFB_PIXELS      (FFB_STRIDE * FFB_LINES)
-#define FFB_LINE_MASK   (FFB_LINES - 1)
+/* The card's UPA space: offsets of its parts */
+#define FFB_SLOT_SIZE       0x10000000ULL
+#define FFB_PROM            0x00000000
+#define FFB_PROM_SIZE       0x00200000
+#define FFB_EXP             0x00200000      /* board strapping bits */
+#define FFB_DAC             0x00400000
+#define FFB_FBC             0x00600000      /* user registers */
+#define FFB_KREG            0x00610000      /* kernel registers */
+#define FFB_REGS_SIZE       0x2000
+#define FFB_DFB8            0x01000000      /* dfb8r, g, b, x */
+#define FFB_DFB24           0x02000000
+#define FFB_DFB32           0x03000000
+#define FFB_SFB8            0x04000000      /* sfb8r, g, b, x */
+#define FFB_SFB32           0x05000000
+#define FFB_SFB64           0x06000000
+#define FFB_SFB64_SIZE      0x02000000
+#define FFB_VIEW_SIZE       0x01000000
+#define FFB_LANE_SIZE       0x00400000      /* one byte lane of an 8 bit view */
 
-#define FFB_DAC_BASE    0x00400000
-#define FFB_EXP_BASE    0x00200000
-#define FFB_FBC_BASE    0x00600000
-#define FFB_FBC_SIZE    0x00012000
+/* Every view has lines of 2048 pixels; the buffer has 2048 of them */
+#define FFB_STRIDE          2048
+#define FFB_LINES           2048
+#define FFB_VRAM_SIZE       (FFB_STRIDE * FFB_LINES * 4)
 
-#define FFB_BOARD_TYPE  0x33            /* FFB2+/vertical, Z, two buffers */
-#define FFB_FBC_ID      0x3241906d
-#define FFB_DAC_ID      0x1236e1ad      /* a Bt498 */
-#define FFB_FIFO_FREE   0x80
-#define FFB_VFREQ       76              /* Hz: as v_freq in the FCode */
-#define FFB_HOLD_NS     (100 * SCALE_MS)
+/* Pixels, as stored (big endian words, so dfb32 can be plain RAM) */
+#define PIX_R(p)            ((p) & 0xff)
+#define PIX_G(p)            (((p) >> 8) & 0xff)
+#define PIX_B(p)            (((p) >> 16) & 0xff)
+#define PIX_X(p)            ((p) >> 24)
 
-/* the FBC's registers */
-#define FBC_DY          0x068
-#define FBC_DX          0x06c
-#define FBC_EBY         0x050
-#define FBC_EBX         0x054
-#define FBC_BY          0x060
-#define FBC_BX          0x064
-#define FBC_BH          0x070
-#define FBC_BW          0x074
-#define FBC_PPC         0x200
-#define FBC_WID         0x204
-#define FBC_FG          0x208
-#define FBC_BG          0x20c
-#define FBC_VCLIPMIN    0x220
-#define FBC_VCLIPMAX    0x224
-#define FBC_BLENDC      0x244
-#define FBC_FBC         0x254
-#define FBC_ROP         0x258
-#define FBC_FBCFG0      0x270
-#define FBC_PMASK       0x290
-#define FBC_XPMASK      0x294
-#define FBC_CLIP0MIN    0x2a0
-#define FBC_DRAWOP      0x300
-#define FBC_WIDPMASK    0x35c
-#define FBC_FONTXY      0x314
-#define FBC_FONTW       0x318
-#define FBC_FONTINC     0x31c
-#define FBC_FONT        0x320
-#define FBC_PATTERN     0x380
-#define FBC_DEVID       0x800
-#define FBC_UCSR        0x900
-#define FBC_KREGS       0x10000
+/* Strapping: FFB2+ vertical, double buffered, Z buffer (a Creator3D) */
+#define FFB_STRAP_CREATOR3D 0x33
 
-/*
- * The retrace interrupt in the UCSR. Written, two bits are an order: 01
- * turns it off and forgets a pending one, 10 turns it on, anything else
- * leaves it alone. Read, one says that it is on and one that it is pending.
- */
-#define UCSR_VINT_MASK  0x0000000c
-#define UCSR_VINT_OFF   0x00000004
-#define UCSR_VINT_ON    0x00000008
-#define UCSR_VINT_PEND  0x00000004
+/* DAC: indirect registers through an address and a data port, twice */
+#define DAC_TYPE            0x0
+#define DAC_VALUE           0x4
+#define DAC_TYPE2           0x8
+#define DAC_VALUE2          0xc
 
-#define FBC_WB_A        0x20000000
-#define FBC_WB_B        0x40000000
-#define FBC_WM_MASK     0x000c0000
-#define FBC_WM_SEPARATE 0x000c0000
-#define FBC_RB_MASK     0x0000c000
-#define FBC_RB_B        0x00008000
-#define FBC_XE_ON       0x00000080
-#define FBC_BE_ON       0x00000020
-#define FBC_GE_ON       0x00000008
-#define FBC_RE_ON       0x00000002
+#define DAC_PPLL            0x0000
+#define DAC_GPLL            0x0001
+#define DAC_PFCTRL          0x1000
+#define DAC_UCTRL           0x1001
+#define DAC_CLUT            0x2000          /* 4 tables of 256 */
+#define DAC_CLUT_END        0x2400
+#define DAC_SOVWLUT         0x3100          /* 4 shadow overlay lookups */
+#define DAC_WTCTRL          0x3150
+#define DAC_TMCTRL          0x3151
+#define DAC_TCOLORKEY       0x3152
+#define DAC_WAMASK          0x3153
+#define DAC_SPWLUT          0x3200          /* 64 shadow window lookups */
+#define DAC_AOVWLUT         0x3210          /* 4 active overlay lookups */
+#define DAC_APWLUT          0x3240          /* 64 active window lookups */
+#define DAC_SANAL           0x5000
+#define DAC_DACCTRL         0x5001
+#define DAC_TGEN            0x6000          /* to 0x6010, timing */
+#define DAC_TIMING_END      0x6011
+#define DAC_DID             0x8000
+#define DAC_MPDATA          0x8001
+#define DAC_MPSENSE         0x8002
 
-#define PPC_ACE_MASK    0x000c0000
-#define PPC_ACE_DISABLE 0x00040000
-#define PPC_ACE_SUB     0x00080000
-#define PPC_ACE_ADD     0x000c0000
-#define PPC_ABE_MASK    0x0000c000
-#define PPC_ABE_ENABLE  0x0000c000
-#define PPC_VCE_MASK    0x00003000
-#define PPC_VCE_DISABLE 0x00001000
-#define PPC_APE_MASK    0x00000c00
-#define PPC_APE_ENABLE  0x00000c00
-#define PPC_TBE_MASK    0x00000300
-#define PPC_TBE_TRANSP  0x00000300
-#define PPC_XS_MASK     0x0000000c
-#define PPC_XS_WID      0x00000004
-#define PPC_XS_CONST    0x0000000c
-#define PPC_CS_MASK     0x00000003
-#define PPC_CS_CONST    0x00000003
+#define DAC_DID_PAC2        0xa236e1ad      /* rev 10, part 0x236e, Brooktree */
+#define DAC_UCTRL_MANREV    0x00000300      /* manufacturing revision 3 */
+#define DAC_WTCTRL_TCMD     0x2
+#define DAC_TGEN_VIDE       0x1
+#define DAC_TGEN_TGE        0x2
 
-/* what the source and the destination are multiplied with */
-#define BLENDC_SF_SHIFT 0
-#define BLENDC_DF_SHIFT 2
-#define BLEND_ONE       1
+#define WLUT_PTBL(e)        (((e) >> 4) & 3)
+#define WLUT_PCS(e)         (((e) >> 12) & 3)
+#define WLUT_TRUECOLOR      0x4000
 
-#define ROP_EDIT        0x80
-#define ROP_NEW         0x03
+/* The cursor's registers, through the second port */
+#define DAC_CUR_BITS        0x000           /* 2 planes of 64x64, 0x80 each */
+#define DAC_CUR_CTRL        0x100           /* a set bit hides that plane */
+#define DAC_CUR_COLOR       0x101           /* colours 1 to 3 */
+#define DAC_CUR_POS         0x104
+#define CUR_SIZE            64
 
-#define DRAWOP_DOT          0x00
-#define DRAWOP_BRLINECAP    0x02
-#define DRAWOP_BRLINEOPEN   0x03
-#define DRAWOP_POLYGON      0x07
+/* FBC registers (byte offsets) */
+#define FBC_BY              0x060
+#define FBC_BX              0x064
+#define FBC_DY              0x068
+#define FBC_DX              0x06c
+#define FBC_BH              0x070
+#define FBC_BW              0x074
+#define FBC_PPC             0x200
+#define FBC_WID             0x204
+#define FBC_FG              0x208
+#define FBC_BG              0x20c
+#define FBC_VCLIPMIN        0x220
+#define FBC_VCLIPMAX        0x224
+#define FBC_BLENDC          0x244
+#define FBC_FBC             0x254
+#define FBC_ROP             0x258
+#define FBC_FBCFG0          0x270
+#define FBC_PMASK           0x290
+#define FBC_XPMASK          0x294
+#define FBC_FBRAMID         0x2fc
+#define FBC_DRAWOP          0x300
+#define FBC_FONTXY          0x314
+#define FBC_FONTW           0x318
+#define FBC_FONTINC         0x31c
+#define FBC_FONT            0x320
+#define FBC_DEVID           0x800
+#define FBC_UCSR            0x900
+#define FBC_AFB_FEM         0x1540
+#define FBC_NREGS           (FFB_REGS_SIZE / 4)
+
+#define PPC_VCE_MASK        0x003000
+#define PPC_VCE_DIS         0x001000
+#define PPC_ABE_MASK        0x00c000
+#define PPC_ABE_ENA         0x00c000
+#define PPC_TBE_MASK        0x000300
+#define PPC_TBE_TRANSPARENT 0x000300
+#define PPC_XS_MASK         0x00000c
+#define PPC_XS_WID          0x000004
+#define PPC_XS_CONST        0x00000c
+#define PPC_CS_MASK         0x000003
+#define PPC_CS_CONST        0x000003
+
+#define FBCR_XE_MASK        0x000000c0
+#define FBCR_XE_ON          0x00000080
+
+#define ROP_EDIT            0x80
+
 #define DRAWOP_RECTANGLE    0x08
 #define DRAWOP_FASTFILL     0x09
 #define DRAWOP_BCOPY        0x0a
 #define DRAWOP_VSCROLL      0x0b
-#define FASTFILL_COLOR_BLK  0x03
 
-/* the DAC's registers, behind an address and a data register */
-#define DAC_UCTRL       0x1001
-#define DAC_CLUT        0x2000
-#define DAC_CLUT_SIZE   0x400
-#define DAC_SOVWLUT     0x3100
-#define DAC_WTCTRL      0x3150
-#define DAC_TMCTRL      0x3151
-#define DAC_TCOLORKEY   0x3152
-#define DAC_WAMASK      0x3153
-/*
- * X.Org's ffb_dac.h has the active overlay table at 0x3210, in the middle of
- * the shadow table here. Only the latter is modelled.
- */
-#define DAC_SPWLUT      0x3200
-#define DAC_APWLUT      0x3240
-#define DAC_WLUT_SIZE   64
-#define DAC_TGEN        0x6000
-#define DAC_TGVC        0x600f
-#define DAC_DID         0x8000
-#define DAC_MPSENSE     0x8002
-#define DAC_REGS        0x8010
+#define UCSR_FIFO_FREE      0x00000100      /* always room, never busy */
+#define UCSR_ERRORS         0xc0000000
 
-#define UCTRL_ABLANK    0x02
-#define UCTRL_OVENAB    0x08
-#define UCTRL_WMODE     0x30
-#define UCTRL_WM_S4     0x10
-#define UCTRL_WM_S8     0x20
-#define WTCTRL_TCMD     0x02
-#define TGEN_VIDE       0x01
-
-#define WLUT_PTBL_SHIFT 4
-#define WLUT_LKUP       0x0100
-#define WLUT_PCS_SHIFT  12
-#define WLUT_TRUECOLOR  0x4000
-#define WLUT_DB         0x8000
-#define OVWLUT_TYPE     0x0c00
-#define OVWLUT_TRANSP   0x0400
-
-#define DAC_CUR_CTRL    0x100
-#define DAC_CUR_COLOR0  0x101
-#define DAC_CUR_POS     0x104
-#define DAC_CUR_REGS    0x105
-#define CUR_CTRL_OFF    0x3
-#define CUR_SIZE        64
-
-/* the apertures: which planes, and through the pixel processor or not */
-typedef enum {
-    AP_8R, AP_8G, AP_8B, AP_8X, AP_24, AP_32, AP_64,
-} FFBApertureKind;
-
-typedef struct FFBAperture {
-    FFBState *ffb;
-    MemoryRegion mr;
-    uint8_t kind;
-    bool smart;
-} FFBAperture;
-
-static const struct {
-    const char *name;
-    uint32_t base;
-    uint32_t size;
-    uint8_t kind;
-    bool smart;
-} ffb_apertures[] = {
-    { "ffb.dfb8r", 0x01000000, 0x00400000, AP_8R, false },
-    { "ffb.dfb8g", 0x01400000, 0x00400000, AP_8G, false },
-    { "ffb.dfb8b", 0x01800000, 0x00400000, AP_8B, false },
-    { "ffb.dfb8x", 0x01c00000, 0x00400000, AP_8X, false },
-    { "ffb.dfb24", 0x02000000, 0x01000000, AP_24, false },
-    { "ffb.dfb32", 0x03000000, 0x01000000, AP_32, false },
-    { "ffb.sfb8r", 0x04000000, 0x00400000, AP_8R, true },
-    { "ffb.sfb8g", 0x04400000, 0x00400000, AP_8G, true },
-    { "ffb.sfb8b", 0x04800000, 0x00400000, AP_8B, true },
-    { "ffb.sfb8x", 0x04c00000, 0x00400000, AP_8X, true },
-    { "ffb.sfb32", 0x05000000, 0x01000000, AP_32, true },
-    { "ffb.sfb64", 0x06000000, 0x02000000, AP_64, true },
-};
+#define FBCFG0_RES_STD      0x00000020
 
 struct FFBState {
     SysBusDevice parent_obj;
 
-    MemoryRegion card;
-    MemoryRegion vram;
-    MemoryRegion rom;
-    MemoryRegion exp;
-    MemoryRegion dac_mr;
-    MemoryRegion fbc_mr;
-    FFBAperture ap[ARRAY_SIZE(ffb_apertures)];
     QemuConsole *con;
-    QEMUTimer *vtimer;
-    qemu_irq irq;
+    MemoryRegion slot;
+    MemoryRegion unimp;
+    MemoryRegion prom, exp, dac, fbc, kreg;
+    MemoryRegion dfb8, dfb24, dfb32, sfb8, sfb32, sfb64;
+    MemoryRegion vram;
+    uint8_t *v;                 /* the pixels */
+    uint8_t *rom;
+    uint32_t rom_len;
 
-    /* A and B with their X planes in the top byte, and the Y and Z planes */
-    uint32_t *buf[2];
-    uint32_t *yz;
+    uint16_t width, height;
 
-    uint32_t fbc[FFB_FBC_SIZE / 4];
-    uint32_t poly_n;        /* a polygon's vertices so far */
-    int32_t poly[4];        /* ... the first and the last of them */
-    uint32_t dac[DAC_REGS];
-    uint32_t ovwlut[4];     /* the active overlay table */
-    uint32_t cur_bits[2][CUR_SIZE * 2];
-    uint32_t cur[DAC_CUR_REGS - DAC_CUR_CTRL];
-    uint32_t dac_addr;
-    uint32_t cur_addr;
-    uint32_t vint;          /* UCSR_VINT_ON and UCSR_VINT_PEND */
+    /* DAC */
+    uint32_t dac_addr, dac_addr2;
+    uint32_t dac_ppll, dac_gpll, dac_pfctrl, dac_uctrl;
+    uint32_t dac_clut[4 * 256];
+    uint32_t dac_sovwlut[4], dac_aovwlut[4];
+    uint32_t dac_spwlut[64], dac_apwlut[64];
+    uint32_t dac_wtctrl, dac_tmctrl, dac_tcolorkey, dac_wamask;
+    uint32_t dac_sanal, dac_dacctrl, dac_mpdata;
+    uint32_t dac_timing[DAC_TIMING_END - DAC_TGEN];
+    uint32_t cur_bits[2][128];
+    uint32_t cur_ctrl;
+    uint32_t cur_color[3];
+    uint32_t cur_pos;
 
-    DECLARE_BITMAP(dirty, FFB_LINES);
+    /* FBC */
+    uint32_t fbc_regs[FBC_NREGS];
+    uint32_t kregs[FBC_NREGS];
 
-    /* for the display only: see ffb_drawn() */
-    DECLARE_BITMAP(held, FFB_LINES);    /* new window IDs, but no colors yet */
-    DECLARE_BITMAP(rendered, FFB_LINES);
-    uint32_t n_held;
-    int64_t held_until;
-    bool new_wid;           /* what the drawing since the last call did */
-    bool new_color;
-
-    uint16_t width;
-    uint16_t height;
+    /* display */
+    bool truecolor;             /* every active window lookup is true colour */
+    bool redraw;
+    int cur_y_drawn;            /* top line of the cursor last drawn */
 };
 
-/* what a drawing operation needs of the registers, looked up once */
-typedef struct FFBClip {
-    int32_t x0, y0, x1, y1; /* the last pixels are in it */
-} FFBClip;
+/* ---- pixels ------------------------------------------------------------ */
 
-typedef struct FFBDraw {
-    uint32_t mask[2];       /* the planes that change, by buffer */
-    uint32_t fg, bg;
-    FFBClip clip;           /* the view clip */
-    FFBClip aux[4];         /* more of it, or holes in it */
-    uint32_t ace;
-    uint8_t rop, xrop;
-    bool pattern;
-    bool transparent;
-    bool blend;
-    uint8_t sf, df;
-} FFBDraw;
-
-static inline uint32_t fbc_reg(FFBState *s, unsigned reg)
+static inline uint32_t *ffb_pix(FFBState *s, uint32_t idx)
 {
-    return s->fbc[reg / 4];
+    return (uint32_t *)(s->v + (idx & (FFB_STRIDE * FFB_LINES - 1)) * 4);
 }
 
-static void ffb_dirty(FFBState *s, uint32_t y, uint32_t n)
+static inline uint32_t ffb_get(FFBState *s, uint32_t idx)
 {
-    if (y < FFB_LINES) {
-        bitmap_set(s->dirty, y, MIN(n, FFB_LINES - y));
+    return ldl_be_p(ffb_pix(s, idx));
+}
+
+static inline void ffb_put(FFBState *s, uint32_t idx, uint32_t val)
+{
+    stl_be_p(ffb_pix(s, idx), val);
+}
+
+/* Pixels the device changed: for the display and for migration */
+static void ffb_dirty(FFBState *s, uint32_t idx, uint32_t n)
+{
+    idx &= FFB_STRIDE * FFB_LINES - 1;
+    n = MIN(n, FFB_STRIDE * FFB_LINES - idx);
+    memory_region_set_dirty(&s->vram, (hwaddr)idx * 4, (hwaddr)n * 4);
+}
+
+static void ffb_dirty_lines(FFBState *s, int y, int h)
+{
+    if (y < 0) {
+        h += y;
+        y = 0;
+    }
+    if (h > 0 && y < FFB_LINES) {
+        ffb_dirty(s, y * FFB_STRIDE, MIN(h, FFB_LINES - y) * FFB_STRIDE);
     }
 }
 
-static void ffb_render(FFBState *s);
+/* An X11 style raster operation of 4 bits, per bit */
+static inline uint32_t ffb_rop4(unsigned rop, uint32_t src, uint32_t dst)
+{
+    switch (rop & 0xf) {
+    case 0x0: return 0;
+    case 0x1: return src & dst;
+    case 0x2: return src & ~dst;
+    case 0x3: return src;
+    case 0x4: return ~src & dst;
+    case 0x5: return dst;
+    case 0x6: return src ^ dst;
+    case 0x7: return src | dst;
+    case 0x8: return ~(src | dst);
+    case 0x9: return ~(src ^ dst);
+    case 0xa: return ~dst;
+    case 0xb: return src | ~dst;
+    case 0xc: return ~src;
+    case 0xd: return ~src | dst;
+    case 0xe: return ~(src & dst);
+    default:  return ~0;
+    }
+}
+
+/* Two bits per channel in the FBC register: 01 turns writing it off */
+static inline uint32_t ffb_write_mask(FFBState *s)
+{
+    uint32_t fbc = s->fbc_regs[FBC_FBC / 4];
+    uint32_t m = 0;
+
+    if ((fbc & 0x03) != 0x01) {
+        m |= 0x000000ff;
+    }
+    if (((fbc >> 2) & 0x03) != 0x01) {
+        m |= 0x0000ff00;
+    }
+    if (((fbc >> 4) & 0x03) != 0x01) {
+        m |= 0x00ff0000;
+    }
+    if ((fbc & FBCR_XE_MASK) == FBCR_XE_ON) {
+        m |= 0xff000000;
+    }
+    return m;
+}
 
 /*
- * After drawing. To move a window, Solaris copies the window IDs of all of it,
- * and then the colors. The CPU does that, which takes a card a moment and us a
- * few refreshes: what was there before would show in the wrong colors, such as
- * the index of an 8-bit pixel as a shade of red, and lines of the old and the
- * new place side by side. So the picture as it was before the window IDs stays
- * on the screen until each line with a new one has got colors, or until none
- * did for FFB_HOLD_NS. The guest sees none of this.
+ * One pixel through the pixel processor: the raster operations (the X byte
+ * has its own), the plane masks and the enabled channels.
  */
-static void ffb_drawn(FFBState *s, uint32_t y, uint32_t n)
+static void ffb_pp_write(FFBState *s, uint32_t idx, uint32_t src)
 {
-    uint32_t end = MIN((uint64_t)y + n, FFB_LINES);
+    uint32_t rop = s->fbc_regs[FBC_ROP / 4];
+    uint32_t ppc = s->fbc_regs[FBC_PPC / 4];
+    uint32_t old = ffb_get(s, idx);
+    uint32_t mask = ffb_write_mask(s);
+    uint32_t res = old;
 
-    if (s->new_color && s->n_held) {
-        for (uint32_t i = y; i < end; i++) {
-            if (test_and_clear_bit(i, s->held)) {
-                s->n_held--;
-                s->held_until = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-                                FFB_HOLD_NS;
-            }
-        }
-    } else if (s->new_wid && !s->new_color) {
-        if (!s->n_held) {
-            s->held_until = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-                            FFB_HOLD_NS;
-        }
-        for (uint32_t i = y; i < end; i++) {
-            s->n_held += !test_and_set_bit(i, s->held);
-        }
-    }
-    s->new_wid = s->new_color = false;
-    ffb_dirty(s, y, n);
-}
-
-static void ffb_unhold(FFBState *s)
-{
-    bitmap_zero(s->held, FFB_LINES);
-    s->n_held = 0;
-}
-
-static void ffb_all_dirty(FFBState *s)
-{
-    bitmap_fill(s->dirty, FFB_LINES);
-}
-
-static uint32_t ffb_rop(uint8_t rop, uint32_t new, uint32_t old)
-{
-    uint32_t val = 0;
-
-    val |= rop & 1 ? new & old : 0;
-    val |= rop & 2 ? new & ~old : 0;
-    val |= rop & 4 ? ~new & old : 0;
-    val |= rop & 8 ? ~new & ~old : 0;
-    return val;
-}
-
-static FFBClip ffb_clip(FFBState *s, unsigned reg)
-{
-    uint32_t min = fbc_reg(s, reg), max = fbc_reg(s, reg + 4);
-
-    return (FFBClip) { min & 0xffff, min >> 16,
-                       MIN(max & 0xffff, FFB_STRIDE - 1),
-                       MIN(max >> 16, FFB_LINES - 1) };
-}
-
-/* The planes that the plane groups' enables and the masks let change */
-static void ffb_draw_start(FFBState *s, FFBDraw *d)
-{
-    uint32_t fbc = fbc_reg(s, FBC_FBC);
-    uint32_t ppc = fbc_reg(s, FBC_PPC);
-    uint32_t rop = fbc_reg(s, FBC_ROP);
-    uint32_t rgb = 0;
-    uint32_t x;
-
-    rgb |= fbc & FBC_RE_ON ? 0x0000ff : 0;
-    rgb |= fbc & FBC_GE_ON ? 0x00ff00 : 0;
-    rgb |= fbc & FBC_BE_ON ? 0xff0000 : 0;
-    rgb &= fbc_reg(s, FBC_PMASK);
-    d->mask[0] = fbc & FBC_WB_A ? rgb : 0;
-    d->mask[1] = fbc & FBC_WB_B ? rgb : 0;
-    if (fbc & FBC_XE_ON) {
-        x = fbc_reg(s, FBC_XPMASK) << 24;
-        d->mask[0] |= fbc & FBC_WB_A ? x : 0;
-        if ((fbc & FBC_WM_MASK) == FBC_WM_SEPARATE) {
-            /* B's are the window ID, which has a mask of its own */
-            x = fbc_reg(s, FBC_WIDPMASK) << 24;
-        }
-        d->mask[1] |= fbc & FBC_WB_B ? x : 0;
-    }
-
-    d->fg = fbc_reg(s, FBC_FG);
-    d->bg = fbc_reg(s, FBC_BG);
     if ((ppc & PPC_XS_MASK) == PPC_XS_WID) {
-        x = fbc_reg(s, FBC_WID) << 24;
-        d->fg = (d->fg & 0xffffff) | x;
-        d->bg = (d->bg & 0xffffff) | x;
+        src = (src & 0x00ffffff) | (s->fbc_regs[FBC_WID / 4] << 24);
+    } else if ((ppc & PPC_XS_MASK) == PPC_XS_CONST) {
+        src = (src & 0x00ffffff) | (s->fbc_regs[FBC_FG / 4] & 0xff000000);
     }
-    d->rop = rop & 0xf;
-    d->xrop = (rop >> 8) & 0xf;
-    d->pattern = (ppc & PPC_APE_MASK) == PPC_APE_ENABLE;
-    d->transparent = (ppc & PPC_TBE_MASK) == PPC_TBE_TRANSP;
-    d->blend = (ppc & PPC_ABE_MASK) == PPC_ABE_ENABLE;
-    d->sf = extract32(fbc_reg(s, FBC_BLENDC), BLENDC_SF_SHIFT, 2);
-    d->df = extract32(fbc_reg(s, FBC_BLENDC), BLENDC_DF_SHIFT, 2);
+    if (rop & ROP_EDIT) {
+        res = (res & 0xff000000) |
+              (ffb_rop4(rop, src, old) & 0x00ffffff);
+    }
+    if ((rop >> 8) & ROP_EDIT) {
+        res = (res & 0x00ffffff) |
+              (ffb_rop4(rop >> 8, src, old) & 0xff000000);
+    }
+    mask &= (s->fbc_regs[FBC_PMASK / 4] & 0x00ffffff) |
+            (s->fbc_regs[FBC_XPMASK / 4] << 24);
+    res = (old & ~mask) | (res & mask);
+    if (res != old) {
+        ffb_put(s, idx, res);
+    }
+}
 
-    d->clip = (FFBClip) { 0, 0, FFB_STRIDE - 1, FFB_LINES - 1 };
-    d->ace = PPC_ACE_DISABLE;
-    if ((ppc & PPC_VCE_MASK) > PPC_VCE_DISABLE) {
-        d->clip = ffb_clip(s, FBC_VCLIPMIN);
-        d->ace = ppc & PPC_ACE_MASK;
-        if (d->ace > PPC_ACE_DISABLE) {
-            for (int i = 0; i < ARRAY_SIZE(d->aux); i++) {
-                d->aux[i] = ffb_clip(s, FBC_CLIP0MIN + i * 8);
+static bool ffb_clipped(FFBState *s, int x, int y)
+{
+    uint32_t lo, hi;
+
+    if (x < 0 || y < 0 || x >= FFB_STRIDE || y >= FFB_LINES) {
+        return true;
+    }
+    if ((s->fbc_regs[FBC_PPC / 4] & PPC_VCE_MASK) == PPC_VCE_DIS ||
+        !(s->fbc_regs[FBC_PPC / 4] & PPC_VCE_MASK)) {
+        return false;
+    }
+    lo = s->fbc_regs[FBC_VCLIPMIN / 4];
+    hi = s->fbc_regs[FBC_VCLIPMAX / 4];
+    return x < (int)(lo & 0xfff) || y < (int)((lo >> 16) & 0xfff) ||
+           x > (int)(hi & 0xfff) || y > (int)((hi >> 16) & 0xfff);
+}
+
+/* ---- FBC operations ---------------------------------------------------- */
+
+static void ffb_fill(FFBState *s)
+{
+    int y0 = (int16_t)s->fbc_regs[FBC_BY / 4];
+    int x0 = (int16_t)s->fbc_regs[FBC_BX / 4];
+    int h = s->fbc_regs[FBC_BH / 4] & 0xfff;
+    int w = s->fbc_regs[FBC_BW / 4] & 0xfff;
+    uint32_t fg = s->fbc_regs[FBC_FG / 4];
+    int x, y;
+
+    for (y = y0; y < y0 + h; y++) {
+        for (x = x0; x < x0 + w; x++) {
+            if (!ffb_clipped(s, x, y)) {
+                ffb_pp_write(s, y * FFB_STRIDE + x, fg);
             }
         }
     }
+    ffb_dirty_lines(s, y0, h);
 }
 
-/* The factors: 0, 1, and one each with the alpha of the source, 0xff being 1 */
-static uint32_t ffb_blend(const FFBDraw *d, uint32_t new, uint32_t old)
+/*
+ * The source is (BX, BY), the destination (DX, DY); they may overlap. The
+ * pixels are copied as they are (drivers set the raster op to OLD for it),
+ * through the plane masks and the enabled channels.
+ */
+static void ffb_copy(FFBState *s)
 {
-    uint32_t a = new >> 24;
-    uint32_t sf = d->sf <= BLEND_ONE ? d->sf * 255 : d->sf == 2 ? 255 - a : a;
-    uint32_t df = d->df <= BLEND_ONE ? d->df * 255 : d->df == 2 ? 255 - a : a;
-    uint32_t val = new & 0xff000000;
+    int sy = (int16_t)s->fbc_regs[FBC_BY / 4];
+    int sx = (int16_t)s->fbc_regs[FBC_BX / 4];
+    int dy = (int16_t)s->fbc_regs[FBC_DY / 4];
+    int dx = (int16_t)s->fbc_regs[FBC_DX / 4];
+    int h = s->fbc_regs[FBC_BH / 4] & 0xfff;
+    int w = s->fbc_regs[FBC_BW / 4] & 0xfff;
+    uint32_t mask = ffb_write_mask(s) &
+        ((s->fbc_regs[FBC_PMASK / 4] & 0x00ffffff) |
+         (s->fbc_regs[FBC_XPMASK / 4] << 24));
+    uint32_t d, old;
+    int i, j, ystep, xstep, ys, xs;
 
-    for (int i = 0; i < 24; i += 8) {
-        uint32_t c = extract32(new, i, 8) * sf + extract32(old, i, 8) * df;
-
-        val |= MIN((c + 127) / 255, 255) << i;
-    }
-    return val;
-}
-
-static inline void ffb_put(FFBState *s, const FFBDraw *d, uint32_t i,
-                           uint32_t val)
-{
-    for (int b = 0; b < 2; b++) {
-        uint32_t mask = d->mask[b];
-        uint32_t old, new;
-
-        if (!mask) {
-            continue;
-        }
-        old = s->buf[b][i];
-        new = d->blend ? ffb_blend(d, val, old) : val;
-        if (d->rop != ROP_NEW || d->xrop != ROP_NEW) {
-            new = (ffb_rop(d->rop, new, old) & 0xffffff) |
-                  (ffb_rop(d->xrop, new, old) & 0xff000000);
-        }
-        new = (old & ~mask) | (new & mask);
-        /* B's X planes are the window ID, if the DAC has 8 bits of it */
-        if (b == 0 || (mask & 0xffffff)) {
-            s->new_color = true;
-        } else if (new != old && !s->new_wid &&
-                   (s->dac[DAC_UCTRL] & UCTRL_WMODE) == UCTRL_WM_S8) {
-            s->new_wid = true;
-            if (!s->n_held) {
-                ffb_render(s);
-            }
-        }
-        s->buf[b][i] = new;
-    }
-}
-
-static inline bool ffb_in_clip(const FFBClip *c, int32_t x, int32_t y)
-{
-    return x >= c->x0 && x <= c->x1 && y >= c->y0 && y <= c->y1;
-}
-
-/* A region is the view clip with four rectangles added, or taken out */
-static bool ffb_clipped(const FFBDraw *d, int32_t x, int32_t y)
-{
-    bool in = ffb_in_clip(&d->clip, x, y);
-
-    if (d->ace > PPC_ACE_DISABLE && in == (d->ace == PPC_ACE_SUB)) {
-        for (int i = 0; i < ARRAY_SIZE(d->aux); i++) {
-            if (ffb_in_clip(&d->aux[i], x, y)) {
-                return in;
-            }
-        }
-    }
-    return !in;
-}
-
-/* A pixel in the foreground colour, or as the area pattern has it */
-static void ffb_plot(FFBState *s, const FFBDraw *d, int32_t x, int32_t y)
-{
-    uint32_t val = d->fg;
-
-    if (ffb_clipped(d, x, y)) {
+    if (h <= 0 || w <= 0) {
         return;
     }
-    if (d->pattern &&
-        !(fbc_reg(s, FBC_PATTERN + (y & 31) * 4) & (0x80000000U >> (x & 31)))) {
-        if (d->transparent) {
-            return;
-        }
-        val = d->bg;
-    }
-    ffb_put(s, d, y * FFB_STRIDE + x, val);
-}
-
-static void ffb_rectangle(FFBState *s, int32_t x, int32_t y, uint32_t w,
-                          uint32_t h)
-{
-    FFBDraw d;
-    int32_t x1, y1;
-
-    ffb_draw_start(s, &d);
-    x1 = MIN((int64_t)x + w, FFB_STRIDE);
-    y1 = MIN((int64_t)y + h, FFB_LINES);
-    x = MAX(x, 0);
-    y = MAX(y, 0);
-    if (x >= x1 || y >= y1) {
-        return;
-    }
-    for (int32_t j = y; j < y1; j++) {
-        for (int32_t i = x; i < x1; i++) {
-            ffb_plot(s, &d, i, j);
-        }
-    }
-    ffb_drawn(s, y, y1 - y);
-}
-
-static void ffb_line(FFBState *s, int32_t x0, int32_t y0, int32_t x1,
-                     int32_t y1, bool cap)
-{
-    FFBDraw d;
-    int32_t dx = ABS(x1 - x0), dy = -ABS(y1 - y0);
-    int32_t sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
-    int32_t err = dx + dy;
-    int32_t top = MIN(y0, y1), end = MAX(y0, y1) + 1;
-
-    ffb_draw_start(s, &d);
-    while (x0 != x1 || y0 != y1) {
-        int32_t e2 = 2 * err;
-
-        ffb_plot(s, &d, x0, y0);
-        if (e2 >= dy) {
-            err += dy;
-            x0 += sx;
-        }
-        if (e2 <= dx) {
-            err += dx;
-            y0 += sy;
-        }
-    }
-    if (cap) {
-        ffb_plot(s, &d, x1, y1);
-    }
-    if (end > 0) {
-        ffb_drawn(s, MAX(top, 0), end - MAX(top, 0));
-    }
-}
-
-/* A copy from the read buffer, in the order that keeps an overlap whole */
-static void ffb_copy(FFBState *s, int32_t sx, int32_t sy, int32_t dx,
-                     int32_t dy, uint32_t w, uint32_t h)
-{
-    uint32_t *src = s->buf[(fbc_reg(s, FBC_FBC) & FBC_RB_MASK) == FBC_RB_B];
-    bool back = dy > sy || (dy == sy && dx > sx);
-    FFBDraw d;
-
-    ffb_draw_start(s, &d);
-    /* the ROP is "old": the source, which is the old pixel at (sx, sy) */
-    d.rop = d.xrop = ROP_NEW;
-    d.blend = false;
-    w = MIN(w, FFB_STRIDE);
-    h = MIN(h, FFB_LINES);
-    for (uint32_t n = 0; n < h; n++) {
-        int32_t j = back ? h - 1 - n : n;
-
-        if (sy + j < 0 || sy + j >= FFB_LINES) {
-            continue;
-        }
-        for (uint32_t m = 0; m < w; m++) {
-            int32_t i = back ? w - 1 - m : m;
-            uint32_t from, val;
-
-            if (sx + i < 0 || sx + i >= FFB_STRIDE ||
-                ffb_clipped(&d, dx + i, dy + j)) {
+    ystep = dy > sy ? -1 : 1;
+    xstep = dx > sx ? -1 : 1;
+    for (i = 0; i < h; i++) {
+        ys = ystep > 0 ? i : h - 1 - i;
+        for (j = 0; j < w; j++) {
+            xs = xstep > 0 ? j : w - 1 - j;
+            if (ffb_clipped(s, sx + xs, sy + ys) ||
+                ffb_clipped(s, dx + xs, dy + ys)) {
                 continue;
             }
-            from = (sy + j) * FFB_STRIDE + sx + i;
-            val = src[from];
-            ffb_put(s, &d, (dy + j) * FFB_STRIDE + dx + i, val);
+            d = (dy + ys) * FFB_STRIDE + dx + xs;
+            old = ffb_get(s, d);
+            ffb_put(s, d, (old & ~mask) |
+                    (ffb_get(s, (sy + ys) * FFB_STRIDE + sx + xs) & mask));
         }
     }
-    if (dy + (int32_t)h > 0) {
-        ffb_drawn(s, MAX(dy, 0), dy + (int32_t)h - MAX(dy, 0));
-    }
+    ffb_dirty_lines(s, dy, h);
 }
 
-static void ffb_font(FFBState *s, uint32_t bits)
+/* One line of a glyph: FONTW pixels from the top bits of val */
+static void ffb_font(FFBState *s, uint32_t val)
 {
-    uint32_t xy = fbc_reg(s, FBC_FONTXY);
-    uint32_t inc = fbc_reg(s, FBC_FONTINC);
-    uint32_t w = MIN(fbc_reg(s, FBC_FONTW) & 0x3f, 32);
-    int32_t x = xy & 0xffff, y = xy >> 16;
-    FFBDraw d;
+    uint32_t xy = s->fbc_regs[FBC_FONTXY / 4];
+    uint32_t inc = s->fbc_regs[FBC_FONTINC / 4];
+    int y = (int16_t)(xy >> 16);
+    int x = (int16_t)xy;
+    int w = s->fbc_regs[FBC_FONTW / 4] & 0x3f;
+    bool opaque = (s->fbc_regs[FBC_PPC / 4] & PPC_TBE_MASK) !=
+                  PPC_TBE_TRANSPARENT;
+    int i;
 
-    ffb_draw_start(s, &d);
-    for (uint32_t i = 0; i < w; i++) {
-        bool set = bits & (0x80000000U >> i);
+    if (w > 32) {
+        w = 32;
+    }
+    for (i = 0; i < w; i++) {
+        bool on = val & (0x80000000u >> i);
 
-        if ((set || !d.transparent) && !ffb_clipped(&d, x + i, y)) {
-            ffb_put(s, &d, y * FFB_STRIDE + x + i, set ? d.fg : d.bg);
+        if ((on || opaque) && !ffb_clipped(s, x + i, y)) {
+            ffb_pp_write(s, y * FFB_STRIDE + x + i,
+                         s->fbc_regs[(on ? FBC_FG : FBC_BG) / 4]);
         }
     }
-    ffb_drawn(s, y, 1);
-    s->fbc[FBC_FONTXY / 4] = (((xy >> 16) + (inc >> 16)) << 16) |
-                             ((xy + inc) & 0xffff);
+    ffb_dirty_lines(s, y, 1);
+    y += (int16_t)(inc >> 16);
+    x += (int16_t)inc;
+    s->fbc_regs[FBC_FONTXY / 4] = ((uint32_t)(y & 0xffff) << 16) | (x & 0xffff);
 }
-
-/* Where the edge from A to B crosses line Y: the first pixel at or after it */
-static int32_t ffb_edge(const int32_t *a, const int32_t *b, int32_t y)
-{
-    int64_t num, den;
-
-    if (a[1] > b[1]) {
-        const int32_t *t = a;
-        a = b;
-        b = t;
-    }
-    den = b[1] - a[1];
-    num = (int64_t)(b[0] - a[0]) * (y - a[1]);
-    return a[0] + (num >= 0 ? (num + den - 1) / den : -(-num / den));
-}
-
-/* Pixels on the left and top edges are in it, on the right and bottom not */
-static void ffb_triangle(FFBState *s, const int32_t *a, const int32_t *b,
-                         const int32_t *c)
-{
-    const int32_t *v[] = { a, b, c, a };
-    int32_t y0 = MAX(MIN(MIN(a[1], b[1]), c[1]), 0);
-    int32_t y1 = MIN(MAX(MAX(a[1], b[1]), c[1]), FFB_LINES);
-    FFBDraw d;
-
-    if (y0 >= y1) {
-        return;
-    }
-    ffb_draw_start(s, &d);
-    for (int32_t y = y0; y < y1; y++) {
-        int32_t x0 = INT32_MAX, x1 = INT32_MIN;
-
-        for (int i = 0; i < 3; i++) {
-            if ((v[i][1] <= y) != (v[i + 1][1] <= y)) {
-                int32_t x = ffb_edge(v[i], v[i + 1], y);
-
-                x0 = MIN(x0, x);
-                x1 = MAX(x1, x);
-            }
-        }
-        for (int32_t x = MAX(x0, 0); x < MIN(x1, FFB_STRIDE); x++) {
-            ffb_plot(s, &d, x, y);
-        }
-    }
-    ffb_drawn(s, y0, y1 - y0);
-}
-
-/* A polygon's next vertex: with the first and the last one, a triangle */
-static void ffb_vertex(FFBState *s, int32_t x, int32_t y)
-{
-    int32_t v[2] = { x, y };
-
-    if (ABS((int64_t)x) >= 0x8000 || ABS((int64_t)y) >= 0x8000) {
-        return;
-    }
-    if (s->poly_n == 0) {
-        memcpy(s->poly, v, sizeof(v));
-    } else if (s->poly_n > 1) {
-        ffb_triangle(s, s->poly, s->poly + 2, v);
-    }
-    memcpy(s->poly + 2, v, sizeof(v));
-    s->poly_n = MIN(s->poly_n + 1, 2);
-}
-
-/*
- * The write of the width starts the operation. For a fast fill that is BX, as
- * Solaris has it. The size counts from the start of the block of 8 by 4 pixels
- * that DX and DY are in; BY has the kind of fill, one of which loads the colour only.
- */
-static void ffb_draw(FFBState *s)
-{
-    int32_t by = fbc_reg(s, FBC_BY), bx = fbc_reg(s, FBC_BX);
-    int32_t dy = fbc_reg(s, FBC_DY), dx = fbc_reg(s, FBC_DX);
-    int32_t bh = fbc_reg(s, FBC_BH), bw = fbc_reg(s, FBC_BW);
-    uint32_t op = fbc_reg(s, FBC_DRAWOP) & 0xf;
-
-    trace_sun_ffb_draw(op, bx, by, dx, dy, bw, bh);
-    switch (op) {
-    case DRAWOP_DOT:
-        ffb_rectangle(s, bw, bh, 1, 1);
-        break;
-    case DRAWOP_BRLINECAP:
-    case DRAWOP_BRLINEOPEN:
-        if (MAX(MAX(ABS(bx), ABS(by)), MAX(ABS(bw), ABS(bh))) < 0x8000) {
-            ffb_line(s, bx, by, bw, bh, op == DRAWOP_BRLINECAP);
-        }
-        break;
-    case DRAWOP_POLYGON:
-        ffb_vertex(s, bw, bh);
-        break;
-    case DRAWOP_RECTANGLE:
-        ffb_rectangle(s, bx, by, bw, bh);
-        break;
-    case DRAWOP_FASTFILL:
-        if (by != FASTFILL_COLOR_BLK) {
-            ffb_rectangle(s, dx, dy, bx - (dx & 7), bh - (dy & 3));
-        }
-        break;
-    case DRAWOP_BCOPY:
-    case DRAWOP_VSCROLL:
-        ffb_copy(s, bx, by, dx, dy, bw, bh);
-        break;
-    default:
-        qemu_log_mask(LOG_UNIMP, "sun-ffb: drawing operation %u\n", op);
-        break;
-    }
-}
-
-/* A field of these registers with no bit set stays as it was */
-static uint32_t ffb_merge(uint32_t old, uint32_t val, const uint32_t *fields)
-{
-    for (; *fields; fields++) {
-        if (val & *fields) {
-            old = (old & ~*fields) | (val & *fields);
-        }
-    }
-    return old;
-}
-
-/*
- * Write buffer C, which is not modelled, is a field apart from A and B. For a
- * process that maps the card Solaris loads registers that are all 0, and
- * writes C and then 0 here: A has to stay, for a program that only uses the
- * dumb apertures, as SunPC does.
- */
-static const uint32_t ffb_fbc_fields[] = {
-    0x80000000, 0x60000000, 0x00300000, 0x000c0000, 0x0000c000, 0x00003000,
-    0x00000c00, 0x00000300, 0x000000c0, 0x00000030, 0x0000000c, 0x00000003, 0
-};
-
-static const uint32_t ffb_ppc_fields[] = {
-    0x00c00000, 0x000c0000, 0x00030000, 0x0000c000, 0x00003000, 0x00000c00,
-    0x00000300, 0x000000c0, 0x00000030, 0x0000000c, 0x00000003, 0
-};
 
 static uint64_t ffb_fbc_read(void *opaque, hwaddr addr, unsigned size)
 {
     FFBState *s = opaque;
-    uint32_t val;
 
     switch (addr) {
-    case FBC_DEVID:
-        val = FFB_FBC_ID;
-        break;
     case FBC_UCSR:
-    case FBC_KREGS + FBC_UCSR:
-        /* never busy, and no error */
-        val = FFB_FIFO_FREE | s->vint;
-        break;
+        return UCSR_FIFO_FREE | (s->fbc_regs[FBC_UCSR / 4] & UCSR_ERRORS);
+    case FBC_AFB_FEM:
+        return 0;
     default:
-        val = s->fbc[addr / 4];
-        break;
-    }
-    trace_sun_ffb_fbc_read(addr, val);
-    return val;
-}
-
-/* Wake up at the next retrace, but only while the guest wants to know of it */
-static void ffb_vtimer_arm(FFBState *s)
-{
-    int64_t period = NANOSECONDS_PER_SECOND / FFB_VFREQ;
-    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-
-    timer_mod(s->vtimer, now - now % period + period);
-}
-
-static void ffb_vtimer_cb(void *opaque)
-{
-    FFBState *s = opaque;
-
-    if (s->vint & UCSR_VINT_ON) {
-        trace_sun_ffb_retrace();
-        s->vint |= UCSR_VINT_PEND;
-        qemu_irq_pulse(s->irq);
-        ffb_vtimer_arm(s);
-    }
-}
-
-static void ffb_ucsr_write(FFBState *s, uint32_t val)
-{
-    switch (val & UCSR_VINT_MASK) {
-    case UCSR_VINT_OFF:
-        s->vint = 0;
-        timer_del(s->vtimer);
-        break;
-    case UCSR_VINT_ON:
-        if (!(s->vint & UCSR_VINT_ON)) {
-            s->vint = UCSR_VINT_ON;
-            ffb_vtimer_arm(s);
-        }
-        break;
-    default:
-        break;
+        return s->fbc_regs[(addr & (FFB_REGS_SIZE - 1)) / 4];
     }
 }
 
@@ -818,60 +456,35 @@ static void ffb_fbc_write(void *opaque, hwaddr addr, uint64_t val,
                           unsigned size)
 {
     FFBState *s = opaque;
-    uint32_t *reg = &s->fbc[addr / 4];
 
-    trace_sun_ffb_fbc_write(addr, val);
     switch (addr) {
-    case FBC_FBC:
-        *reg = ffb_merge(*reg, val, ffb_fbc_fields);
-        break;
-    case FBC_PPC:
-        *reg = ffb_merge(*reg, val, ffb_ppc_fields);
-        break;
-    case FBC_ROP:
-        for (int i = 0; i < 24; i += 8) {
-            if (val & (ROP_EDIT << i)) {
-                *reg = deposit32(*reg, i, 8, val >> i);
-            }
-        }
-        break;
-    case FBC_DRAWOP:
-        *reg = val;
-        s->poly_n = 0;
-        break;
-    case FBC_EBX:
-        *reg = val;
-        if ((fbc_reg(s, FBC_DRAWOP) & 0xf) == DRAWOP_POLYGON) {
-            ffb_vertex(s, val, fbc_reg(s, FBC_EBY));
-            s->poly_n = 0;
-        }
-        break;
-    case FBC_BX:
-        *reg = val;
-        if ((fbc_reg(s, FBC_DRAWOP) & 0xf) == DRAWOP_POLYGON) {
-            ffb_vertex(s, val, fbc_reg(s, FBC_BY));
-        }
-        if ((fbc_reg(s, FBC_DRAWOP) & 0xf) == DRAWOP_FASTFILL) {
-            ffb_draw(s);
-        }
-        break;
-    case FBC_BW:
-        *reg = val;
-        if ((fbc_reg(s, FBC_DRAWOP) & 0xf) != DRAWOP_FASTFILL) {
-            ffb_draw(s);
-        }
-        break;
-    case FBC_FONT:
-        *reg = val;
-        ffb_font(s, val);
-        break;
     case FBC_UCSR:
-    case FBC_KREGS + FBC_UCSR:
-        ffb_ucsr_write(s, val);
-        break;
-    default:
-        *reg = val;
-        break;
+        /* writing an error bit clears it */
+        s->fbc_regs[FBC_UCSR / 4] &= ~(val & UCSR_ERRORS);
+        return;
+    case FBC_FONT:
+        ffb_font(s, val);
+        return;
+    case FBC_DEVID:
+    case FBC_AFB_FEM:
+        return;
+    }
+    s->fbc_regs[(addr & (FFB_REGS_SIZE - 1)) / 4] = val;
+    if (addr == FBC_BW) {
+        switch (s->fbc_regs[FBC_DRAWOP / 4] & 0xff) {
+        case DRAWOP_RECTANGLE:
+        case DRAWOP_FASTFILL:
+            ffb_fill(s);
+            break;
+        case DRAWOP_BCOPY:
+        case DRAWOP_VSCROLL:
+            ffb_copy(s);
+            break;
+        default:
+            qemu_log_mask(LOG_UNIMP, "ffb: drawop 0x%x not implemented\n",
+                          s->fbc_regs[FBC_DRAWOP / 4]);
+            break;
+        }
     }
 }
 
@@ -879,129 +492,174 @@ static const MemoryRegionOps ffb_fbc_ops = {
     .read = ffb_fbc_read,
     .write = ffb_fbc_write,
     .endianness = DEVICE_BIG_ENDIAN,
-    /* a pair of registers, such as BH and BW, goes in 8 bytes: in order */
-    .valid.min_access_size = 1,
-    .valid.max_access_size = 8,
-    .impl.min_access_size = 4,
-    .impl.max_access_size = 4,
+    .valid = { .min_access_size = 4, .max_access_size = 8 },
+    .impl = { .min_access_size = 4, .max_access_size = 4 },
 };
 
-static uint32_t ffb_dac_reg_read(FFBState *s, uint32_t reg)
+/* The kernel registers: kept, the configuration ones read back */
+static uint64_t ffb_kreg_read(void *opaque, hwaddr addr, unsigned size)
 {
-    int64_t us;
+    FFBState *s = opaque;
 
-    switch (reg) {
-    case DAC_DID:
-        return FFB_DAC_ID;
-    case DAC_MPSENSE:
-        /* no monitor pulls the DDC lines down */
-        return 3;
-    case DAC_TGVC:
-        /* the line, at 76 Hz, for who waits for the vertical blank */
-        us = qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) % 13157;
-        return us * (s->height + 42) / 13157;
-    default:
-        return reg < DAC_REGS ? s->dac[reg] : 0;
-    }
+    return s->kregs[(addr & (FFB_REGS_SIZE - 1)) / 4];
 }
 
-static void ffb_dac_reg_write(FFBState *s, uint32_t reg, uint32_t val)
+static void ffb_kreg_write(void *opaque, hwaddr addr, uint64_t val,
+                           unsigned size)
 {
-    if (reg >= DAC_REGS || reg == DAC_DID) {
-        return;
-    }
-    if (reg == DAC_WTCTRL) {
-        /* the shadow tables become the active ones, at once */
-        if (val & WTCTRL_TCMD) {
-            memcpy(s->ovwlut, &s->dac[DAC_SOVWLUT], sizeof(s->ovwlut));
-            memcpy(&s->dac[DAC_APWLUT], &s->dac[DAC_SPWLUT],
-                   DAC_WLUT_SIZE * sizeof(uint32_t));
+    FFBState *s = opaque;
+
+    s->kregs[(addr & (FFB_REGS_SIZE - 1)) / 4] = val;
+}
+
+static const MemoryRegionOps ffb_kreg_ops = {
+    .read = ffb_kreg_read,
+    .write = ffb_kreg_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 8 },
+    .impl = { .min_access_size = 4, .max_access_size = 4 },
+};
+
+/* ---- DAC --------------------------------------------------------------- */
+
+static void ffb_dac_check_truecolor(FFBState *s)
+{
+    int i;
+
+    s->truecolor = true;
+    for (i = 0; i < 64; i++) {
+        if (!(s->dac_apwlut[i] & WLUT_TRUECOLOR)) {
+            s->truecolor = false;
         }
-        val = 0;
     }
-    s->dac[reg] = val;
-    ffb_all_dirty(s);
+    s->redraw = true;
 }
 
-static void ffb_cursor_dirty(FFBState *s)
+static uint32_t *ffb_dac_reg(FFBState *s, uint32_t a)
 {
-    int32_t y = sextract32(s->cur[DAC_CUR_POS - DAC_CUR_CTRL], 16, 16);
-
-    if (y > -CUR_SIZE) {
-        ffb_dirty(s, MAX(y, 0), CUR_SIZE);
+    if (a >= DAC_CLUT && a < DAC_CLUT_END) {
+        return &s->dac_clut[a - DAC_CLUT];
     }
+    if (a >= DAC_SOVWLUT && a < DAC_SOVWLUT + 4) {
+        return &s->dac_sovwlut[a - DAC_SOVWLUT];
+    }
+    /* the active overlay lookups (0x3210) sit among these, unreachable */
+    if (a >= DAC_SPWLUT && a < DAC_SPWLUT + 64) {
+        return &s->dac_spwlut[a - DAC_SPWLUT];
+    }
+    if (a >= DAC_APWLUT && a < DAC_APWLUT + 64) {
+        return &s->dac_apwlut[a - DAC_APWLUT];
+    }
+    if (a >= DAC_TGEN && a < DAC_TIMING_END) {
+        return &s->dac_timing[a - DAC_TGEN];
+    }
+    switch (a) {
+    case DAC_PPLL:      return &s->dac_ppll;
+    case DAC_GPLL:      return &s->dac_gpll;
+    case DAC_PFCTRL:    return &s->dac_pfctrl;
+    case DAC_UCTRL:     return &s->dac_uctrl;
+    case DAC_WTCTRL:    return &s->dac_wtctrl;
+    case DAC_TMCTRL:    return &s->dac_tmctrl;
+    case DAC_TCOLORKEY: return &s->dac_tcolorkey;
+    case DAC_WAMASK:    return &s->dac_wamask;
+    case DAC_SANAL:     return &s->dac_sanal;
+    case DAC_DACCTRL:   return &s->dac_dacctrl;
+    case DAC_MPDATA:    return &s->dac_mpdata;
+    }
+    return NULL;
 }
 
-static uint32_t ffb_cur_reg_read(FFBState *s, uint32_t reg)
+static uint32_t *ffb_cur_reg(FFBState *s, uint32_t a)
 {
-    if (reg < 2 * CUR_SIZE * 2) {
-        return s->cur_bits[reg / (CUR_SIZE * 2)][reg % (CUR_SIZE * 2)];
+    if (a < DAC_CUR_CTRL) {
+        return &s->cur_bits[a >> 7][a & 0x7f];
     }
-    if (reg >= DAC_CUR_CTRL && reg < DAC_CUR_REGS) {
-        return s->cur[reg - DAC_CUR_CTRL];
+    if (a == DAC_CUR_CTRL) {
+        return &s->cur_ctrl;
     }
-    return 0;
+    if (a >= DAC_CUR_COLOR && a < DAC_CUR_COLOR + 3) {
+        return &s->cur_color[a - DAC_CUR_COLOR];
+    }
+    if (a == DAC_CUR_POS) {
+        return &s->cur_pos;
+    }
+    return NULL;
 }
 
-static void ffb_cur_reg_write(FFBState *s, uint32_t reg, uint32_t val)
-{
-    ffb_cursor_dirty(s);
-    if (reg < 2 * CUR_SIZE * 2) {
-        s->cur_bits[reg / (CUR_SIZE * 2)][reg % (CUR_SIZE * 2)] = val;
-    } else if (reg >= DAC_CUR_CTRL && reg < DAC_CUR_REGS) {
-        s->cur[reg - DAC_CUR_CTRL] = val;
-    }
-    ffb_cursor_dirty(s);
-}
-
-/* An address and a data register for each half; the address counts up */
 static uint64_t ffb_dac_read(void *opaque, hwaddr addr, unsigned size)
 {
     FFBState *s = opaque;
-    uint32_t val = 0;
+    uint32_t *r, val = 0;
 
     switch (addr) {
-    case 0x0:
-        val = s->dac_addr;
-        break;
-    case 0x4:
-        val = ffb_dac_reg_read(s, s->dac_addr);
-        trace_sun_ffb_dac_read(s->dac_addr, val);
+    case DAC_TYPE:
+        return s->dac_addr;
+    case DAC_TYPE2:
+        return s->dac_addr2;
+    case DAC_VALUE:
+        if (s->dac_addr == DAC_DID) {
+            val = DAC_DID_PAC2;
+        } else if (s->dac_addr == DAC_MPSENSE) {
+            /* nothing on the monitor's DDC lines but our own levels */
+            val = s->dac_mpdata & 3;
+        } else if ((r = ffb_dac_reg(s, s->dac_addr))) {
+            val = *r;
+            if (s->dac_addr == DAC_UCTRL) {
+                val |= DAC_UCTRL_MANREV;
+            }
+        }
         s->dac_addr = (s->dac_addr + 1) & 0xffff;
-        break;
-    case 0x8:
-        val = s->cur_addr;
-        break;
-    case 0xc:
-        val = ffb_cur_reg_read(s, s->cur_addr);
-        s->cur_addr = (s->cur_addr + 1) & 0xffff;
-        break;
+        return val;
+    case DAC_VALUE2:
+        if ((r = ffb_cur_reg(s, s->dac_addr2))) {
+            val = *r;
+        }
+        s->dac_addr2 = (s->dac_addr2 + 1) & 0xfff;
+        return val;
     }
-    return val;
+    return 0;
 }
 
 static void ffb_dac_write(void *opaque, hwaddr addr, uint64_t val,
                           unsigned size)
 {
     FFBState *s = opaque;
+    uint32_t *r;
 
     switch (addr) {
-    case 0x0:
+    case DAC_TYPE:
         s->dac_addr = val & 0xffff;
-        break;
-    case 0x4:
-        trace_sun_ffb_dac_write(s->dac_addr, val);
-        ffb_dac_reg_write(s, s->dac_addr, val);
+        return;
+    case DAC_TYPE2:
+        s->dac_addr2 = val & 0xfff;
+        return;
+    case DAC_VALUE:
+        if (s->dac_addr == DAC_WTCTRL) {
+            if (val & DAC_WTCTRL_TCMD) {
+                /* the shadow window lookups become the active ones */
+                memcpy(s->dac_apwlut, s->dac_spwlut, sizeof(s->dac_apwlut));
+                memcpy(s->dac_aovwlut, s->dac_sovwlut,
+                       sizeof(s->dac_aovwlut));
+                ffb_dac_check_truecolor(s);
+            }
+            s->dac_wtctrl = val & ~(DAC_WTCTRL_TCMD | 1);
+        } else if ((r = ffb_dac_reg(s, s->dac_addr))) {
+            *r = val;
+            if (s->dac_addr >= DAC_APWLUT && s->dac_addr < DAC_APWLUT + 64) {
+                ffb_dac_check_truecolor(s);
+            } else if (s->dac_addr < DAC_SOVWLUT ||
+                       s->dac_addr == DAC_TGEN) {
+                s->redraw = true;
+            }
+        }
         s->dac_addr = (s->dac_addr + 1) & 0xffff;
-        break;
-    case 0x8:
-        s->cur_addr = val & 0xffff;
-        break;
-    case 0xc:
-        trace_sun_ffb_cur_write(s->cur_addr, val);
-        ffb_cur_reg_write(s, s->cur_addr, val);
-        s->cur_addr = (s->cur_addr + 1) & 0xffff;
-        break;
+        return;
+    case DAC_VALUE2:
+        if ((r = ffb_cur_reg(s, s->dac_addr2))) {
+            *r = val;
+        }
+        s->dac_addr2 = (s->dac_addr2 + 1) & 0xfff;
+        return;
     }
 }
 
@@ -1009,16 +667,42 @@ static const MemoryRegionOps ffb_dac_ops = {
     .read = ffb_dac_read,
     .write = ffb_dac_write,
     .endianness = DEVICE_BIG_ENDIAN,
-    .valid.min_access_size = 4,
-    .valid.max_access_size = 8,
-    .impl.min_access_size = 4,
-    .impl.max_access_size = 4,
+    .valid = { .min_access_size = 4, .max_access_size = 4 },
+    .impl = { .min_access_size = 4, .max_access_size = 4 },
 };
 
-/* The board type is on the expansion bus: straps, in every byte */
+/* ---- PROM and strapping ------------------------------------------------ */
+
+static uint64_t ffb_prom_read(void *opaque, hwaddr addr, unsigned size)
+{
+    FFBState *s = opaque;
+    uint64_t val = 0;
+    unsigned i;
+
+    for (i = 0; i < size; i++) {
+        val = (val << 8) | (addr + i < s->rom_len ? s->rom[addr + i] : 0);
+    }
+    return val;
+}
+
+static void ffb_prom_write(void *opaque, hwaddr addr, uint64_t val,
+                           unsigned size)
+{
+    qemu_log_mask(LOG_GUEST_ERROR, "ffb: write to the PROM at 0x%" HWADDR_PRIx
+                  "\n", addr);
+}
+
+static const MemoryRegionOps ffb_prom_ops = {
+    .read = ffb_prom_read,
+    .write = ffb_prom_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 8 },
+    .impl = { .min_access_size = 1, .max_access_size = 8 },
+};
+
 static uint64_t ffb_exp_read(void *opaque, hwaddr addr, unsigned size)
 {
-    return FFB_BOARD_TYPE * 0x01010101U;
+    return addr == 0 ? FFB_STRAP_CREATOR3D : 0;
 }
 
 static void ffb_exp_write(void *opaque, hwaddr addr, uint64_t val,
@@ -1030,253 +714,243 @@ static const MemoryRegionOps ffb_exp_ops = {
     .read = ffb_exp_read,
     .write = ffb_exp_write,
     .endianness = DEVICE_BIG_ENDIAN,
-    .valid.min_access_size = 1,
-    .valid.max_access_size = 8,
-    .impl.max_access_size = 4,
+    .valid = { .min_access_size = 1, .max_access_size = 8 },
+    .impl = { .min_access_size = 1, .max_access_size = 1 },
 };
 
-static uint32_t *ffb_read_buffer(FFBState *s)
-{
-    return s->buf[(fbc_reg(s, FBC_FBC) & FBC_RB_MASK) == FBC_RB_B];
-}
+/* ---- the frame buffer views -------------------------------------------- */
 
-static uint32_t ffb_pixel(FFBState *s, uint32_t i)
-{
-    return ffb_read_buffer(s)[i];
-}
+/* dfb8 and sfb8: one byte per pixel; which byte is the lane */
+static const int ffb_lane_shift[4] = { 0, 8, 16, 24 };   /* r, g, b, x */
 
-static uint64_t ffb_ap_read(void *opaque, hwaddr addr, unsigned size)
+static uint64_t ffb_fb8_read(void *opaque, hwaddr addr, unsigned size)
 {
-    FFBAperture *ap = opaque;
-    FFBState *s = ap->ffb;
+    FFBState *s = opaque;
+    int shift = ffb_lane_shift[addr / FFB_LANE_SIZE];
+    uint32_t idx = addr % FFB_LANE_SIZE;
     uint64_t val = 0;
+    unsigned i;
 
-    for (unsigned n = 0; n < size; n++, addr++) {
-        uint32_t byte;
-
-        switch (ap->kind) {
-        case AP_8R:
-        case AP_8G:
-        case AP_8B:
-        case AP_8X:
-            byte = ffb_pixel(s, addr) >> ((ap->kind - AP_8R) * 8);
-            break;
-        case AP_64:
-            byte = (addr & 4 ? ffb_pixel(s, addr / 8) : s->yz[addr / 8]) >>
-                   ((3 - (addr & 3)) * 8);
-            break;
-        default:
-            byte = ffb_pixel(s, addr / 4) >> ((3 - (addr & 3)) * 8);
-            break;
-        }
-        val = (val << 8) | (byte & 0xff);
+    for (i = 0; i < size; i++) {
+        val = (val << 8) | ((ffb_get(s, idx + i) >> shift) & 0xff);
     }
     return val;
 }
 
-/*
- * The "dumb" apertures write the planes they are for to the buffers that the
- * FBC register has as targets. The "smart" ones go through the pixel
- * processor: the window ID, the plane masks, the ROP and the clipping.
- */
-static void ffb_ap_put(FFBAperture *ap, FFBDraw *d, uint32_t i, uint32_t val,
-                       uint32_t planes)
+static void ffb_fb8_write_common(FFBState *s, hwaddr addr, uint64_t val,
+                                 unsigned size, bool smart)
 {
-    FFBState *s = ap->ffb;
-    FFBDraw p = *d;
-    uint32_t ppc = fbc_reg(s, FBC_PPC);
+    int shift = ffb_lane_shift[addr / FFB_LANE_SIZE];
+    uint32_t idx = addr % FFB_LANE_SIZE;
+    uint32_t mask = 0xffu << shift;
+    unsigned i;
 
-    if (ap->smart) {
-        if (ffb_clipped(d, i % FFB_STRIDE, i / FFB_STRIDE)) {
-            return;
-        }
-        if ((ppc & PPC_CS_MASK) == PPC_CS_CONST) {
-            val = (val & 0xff000000) | (d->fg & 0xffffff);
-        }
-        if ((ppc & PPC_XS_MASK) == PPC_XS_WID ||
-            (ppc & PPC_XS_MASK) == PPC_XS_CONST) {
-            val = (val & 0xffffff) | (d->fg & 0xff000000);
-            /* these planes come with any pixel, whatever the aperture */
-            planes |= 0xff000000;
-        }
-        p.mask[0] &= planes;
-        p.mask[1] &= planes;
-    } else {
-        uint32_t fbc = fbc_reg(s, FBC_FBC);
-
-        p.rop = p.xrop = ROP_NEW;
-        p.blend = false;
-        p.mask[0] = fbc & FBC_WB_A ? planes : 0;
-        p.mask[1] = fbc & FBC_WB_B ? planes : 0;
+    if (smart) {
+        mask &= (s->fbc_regs[FBC_PMASK / 4] & 0x00ffffff) |
+                (s->fbc_regs[FBC_XPMASK / 4] << 24);
     }
-    ffb_put(s, &p, i, val);
-}
+    for (i = 0; i < size; i++) {
+        uint32_t b = (val >> ((size - 1 - i) * 8)) & 0xff;
+        uint32_t old = ffb_get(s, idx + i);
+        uint32_t new = (old & ~mask) | ((b << shift) & mask);
 
-static void ffb_ap_write(void *opaque, hwaddr addr, uint64_t val,
-                         unsigned size)
-{
-    FFBAperture *ap = opaque;
-    FFBState *s = ap->ffb;
-    unsigned bpp = ap->kind == AP_64 ? 8 : ap->kind >= AP_24 ? 4 : 1;
-    uint32_t i = addr / bpp;
-    FFBDraw d;
-
-    ffb_draw_start(s, &d);
-    if (bpp == 1) {
-        for (unsigned n = 0; n < size; n++) {
-            uint32_t byte = extract64(val, (size - 1 - n) * 8, 8);
-
-            /* the byte is the source of each colour, one of which changes */
-            ffb_ap_put(ap, &d, i + n, byte * 0x01010101U,
-                       0xffU << ((ap->kind - AP_8R) * 8));
-        }
-    } else {
-        /* the bytes from addr on, each in the plane group it is for */
-        for (unsigned n = 0; n < size; ) {
-            unsigned word = (addr + n) & 3;
-            unsigned len = MIN(4 - word, size - n);
-            uint32_t part = extract64(val, (size - n - len) * 8, len * 8);
-            unsigned shift = (4 - word - len) * 8;
-            uint32_t planes = MAKE_64BIT_MASK(shift, len * 8);
-
-            i = (addr + n) / bpp;
-            part <<= shift;
-            if (ap->kind == AP_64 && !((addr + n) & 4)) {
-                s->yz[i] = (s->yz[i] & ~planes) | part;
-            } else {
-                if (ap->kind == AP_24) {
-                    planes &= 0xffffff;
-                }
-                ffb_ap_put(ap, &d, i, part, planes);
-            }
-            n += len;
+        if (new != old) {
+            ffb_put(s, idx + i, new);
         }
     }
-    ffb_drawn(s, addr / bpp / FFB_STRIDE, 1);
+    ffb_dirty(s, idx, size);
 }
 
-static const MemoryRegionOps ffb_ap_ops = {
-    .read = ffb_ap_read,
-    .write = ffb_ap_write,
+static void ffb_dfb8_write(void *opaque, hwaddr addr, uint64_t val,
+                           unsigned size)
+{
+    ffb_fb8_write_common(opaque, addr, val, size, false);
+}
+
+static void ffb_sfb8_write(void *opaque, hwaddr addr, uint64_t val,
+                           unsigned size)
+{
+    ffb_fb8_write_common(opaque, addr, val, size, true);
+}
+
+static const MemoryRegionOps ffb_dfb8_ops = {
+    .read = ffb_fb8_read,
+    .write = ffb_dfb8_write,
     .endianness = DEVICE_BIG_ENDIAN,
-    .valid.min_access_size = 1,
-    .valid.max_access_size = 8,
-    .impl.min_access_size = 1,
-    .impl.max_access_size = 8,
+    .valid = { .min_access_size = 1, .max_access_size = 8 },
+    .impl = { .min_access_size = 1, .max_access_size = 4 },
 };
 
-/* What the DAC makes of a pixel: x8b8g8r8, as the planes have it */
-static uint32_t ffb_dac_pixel(FFBState *s, uint32_t i, uint32_t mode)
+static const MemoryRegionOps ffb_sfb8_ops = {
+    .read = ffb_fb8_read,
+    .write = ffb_sfb8_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 8 },
+    .impl = { .min_access_size = 1, .max_access_size = 4 },
+};
+
+/* dfb24: the colour bytes of 32 bit pixels; the X byte is left alone */
+static uint64_t ffb_dfb24_read(void *opaque, hwaddr addr, unsigned size)
 {
-    uint32_t x = s->buf[0][i] >> 24;
-    uint32_t wid, wlut, pix, idx;
-    const uint32_t *clut;
+    FFBState *s = opaque;
 
-    switch (mode & UCTRL_WMODE) {
-    case UCTRL_WM_S8:
-        wid = s->buf[1][i] >> 24;
-        break;
-    case UCTRL_WM_S4:
-        wid = x >> 4;
-        x &= 0xf;
-        break;
-    default:
-        wid = x;
-        break;
-    }
-    if ((mode & UCTRL_OVENAB) && (mode & UCTRL_WMODE)) {
-        /* the top bits of the window ID */
-        uint32_t ov = s->ovwlut[(wid >> 6) & (s->dac[DAC_WAMASK] >> 8) & 3];
-        bool clear = ((x ^ s->dac[DAC_TCOLORKEY]) & s->dac[DAC_TMCTRL] &
-                      0xff) == 0;
-
-        if ((ov & OVWLUT_TYPE) &&
-            !((ov & OVWLUT_TYPE) == OVWLUT_TRANSP && clear)) {
-            return s->dac[DAC_CLUT + ((ov >> WLUT_PTBL_SHIFT) & 3) * 256 + x];
-        }
-    }
-
-    wlut = s->dac[DAC_APWLUT + (wid & s->dac[DAC_WAMASK] & 0x3f)];
-    pix = s->buf[!!(wlut & WLUT_DB)][i];
-    clut = &s->dac[DAC_CLUT + ((wlut >> WLUT_PTBL_SHIFT) & 3) * 256];
-    if (wlut & WLUT_TRUECOLOR) {
-        if (!(wlut & WLUT_LKUP)) {
-            return pix;
-        }
-        return (clut[pix & 0xff] & 0x0000ff) |
-               (clut[(pix >> 8) & 0xff] & 0x00ff00) |
-               (clut[(pix >> 16) & 0xff] & 0xff0000);
-    }
-    switch ((wlut >> WLUT_PCS_SHIFT) & 3) {
-    case 0:
-        idx = x;
-        break;
-    case 1:
-        idx = pix & 0xff;
-        break;
-    case 2:
-        idx = (pix >> 8) & 0xff;
-        break;
-    default:
-        idx = (pix >> 16) & 0xff;
-        break;
-    }
-    return wlut & WLUT_LKUP ? clut[idx] : idx * 0x010101;
+    return ffb_get(s, addr / 4) & 0x00ffffff;
 }
 
-static void ffb_draw_cursor(FFBState *s, uint32_t *line, int32_t y)
+static void ffb_dfb24_write(void *opaque, hwaddr addr, uint64_t val,
+                            unsigned size)
 {
-    uint32_t ctrl = s->cur[0];
-    uint32_t pos = s->cur[DAC_CUR_POS - DAC_CUR_CTRL];
-    int32_t cx = sextract32(pos, 0, 16);
-    int32_t row = y - sextract32(pos, 16, 16);
+    FFBState *s = opaque;
+    uint32_t old = ffb_get(s, addr / 4);
+    uint32_t new = (old & 0xff000000) | (val & 0x00ffffff);
 
-    if ((ctrl & CUR_CTRL_OFF) == CUR_CTRL_OFF || row < 0 || row >= CUR_SIZE) {
+    if (new != old) {
+        ffb_put(s, addr / 4, new);
+        ffb_dirty(s, addr / 4, 1);
+    }
+}
+
+static const MemoryRegionOps ffb_dfb24_ops = {
+    .read = ffb_dfb24_read,
+    .write = ffb_dfb24_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 8 },
+    .impl = { .min_access_size = 4, .max_access_size = 4 },
+};
+
+/*
+ * sfb32 and sfb64: whole pixels through the pixel processor. With alpha
+ * blending on and a constant colour, the top byte written is the alpha
+ * of the foreground over what is there (what NetBSD's anti-aliased
+ * console font uses).
+ */
+static void ffb_sfb32_write(void *opaque, hwaddr addr, uint64_t val,
+                            unsigned size)
+{
+    FFBState *s = opaque;
+    uint32_t ppc = s->fbc_regs[FBC_PPC / 4];
+    uint32_t idx = addr / 4;
+
+    if ((ppc & PPC_ABE_MASK) == PPC_ABE_ENA &&
+        (ppc & PPC_CS_MASK) == PPC_CS_CONST) {
+        uint32_t fg = s->fbc_regs[FBC_FG / 4];
+        uint32_t old = ffb_get(s, idx);
+        uint32_t a = (val >> 24) & 0xff, res = 0;
+        int sh;
+
+        for (sh = 0; sh < 24; sh += 8) {
+            uint32_t f = (fg >> sh) & 0xff, d = (old >> sh) & 0xff;
+
+            res |= ((f * a + d * (255 - a) + 127) / 255) << sh;
+        }
+        ffb_pp_write(s, idx, res | (old & 0xff000000));
+    } else {
+        if ((ppc & PPC_CS_MASK) == PPC_CS_CONST) {
+            val = (val & 0xff000000) |
+                  (s->fbc_regs[FBC_FG / 4] & 0x00ffffff);
+        }
+        ffb_pp_write(s, idx, val);
+    }
+    ffb_dirty(s, idx, 1);
+}
+
+static uint64_t ffb_sfb32_read(void *opaque, hwaddr addr, unsigned size)
+{
+    FFBState *s = opaque;
+
+    return ffb_get(s, addr / 4);
+}
+
+static const MemoryRegionOps ffb_sfb32_ops = {
+    .read = ffb_sfb32_read,
+    .write = ffb_sfb32_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 8 },
+    .impl = { .min_access_size = 4, .max_access_size = 4 },
+};
+
+static uint64_t ffb_unimp_read(void *opaque, hwaddr addr, unsigned size)
+{
+    qemu_log_mask(LOG_UNIMP, "ffb: read of 0x%" HWADDR_PRIx " (%u)\n",
+                  addr, size);
+    return 0;
+}
+
+static void ffb_unimp_write(void *opaque, hwaddr addr, uint64_t val,
+                            unsigned size)
+{
+    qemu_log_mask(LOG_UNIMP, "ffb: write of 0x%" HWADDR_PRIx " (%u) = 0x%"
+                  PRIx64 "\n", addr, size, val);
+}
+
+static const MemoryRegionOps ffb_unimp_ops = {
+    .read = ffb_unimp_read,
+    .write = ffb_unimp_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 8 },
+};
+
+/* ---- display ----------------------------------------------------------- */
+
+static uint32_t ffb_color(FFBState *s, uint32_t p)
+{
+    uint32_t e, c;
+
+    if (!s->truecolor) {
+        e = s->dac_apwlut[PIX_X(p) & 0x3f];
+        if (!(e & WLUT_TRUECOLOR)) {
+            uint8_t idx;
+
+            switch (WLUT_PCS(e)) {
+            case 0:  idx = PIX_X(p); break;
+            case 1:  idx = PIX_R(p); break;
+            case 2:  idx = PIX_G(p); break;
+            default: idx = PIX_B(p); break;
+            }
+            c = s->dac_clut[WLUT_PTBL(e) * 256 + idx];
+            return rgb_to_pixel32(PIX_R(c), PIX_G(c), PIX_B(c));
+        }
+    }
+    return rgb_to_pixel32(PIX_R(p), PIX_G(p), PIX_B(p));
+}
+
+/* The position is that of the cursor's bottom right corner */
+static int ffb_cursor_left(FFBState *s)
+{
+    return (int)(s->cur_pos & 0xfff) - ((s->cur_pos & 0x8000) ? 0x1000 : 0) -
+           (CUR_SIZE - 1);
+}
+
+static int ffb_cursor_top(FFBState *s)
+{
+    return (int)((s->cur_pos >> 16) & 0xfff) -
+           ((s->cur_pos & 0x80000000) ? 0x1000 : 0) - (CUR_SIZE - 1);
+}
+
+static void ffb_draw_cursor(FFBState *s, uint8_t *d, int stride)
+{
+    int cx = ffb_cursor_left(s), cy = ffb_cursor_top(s), x, y;
+
+    if ((s->cur_ctrl & 3) == 3) {
         return;
     }
-    for (int i = 0; i < CUR_SIZE; i++) {
-        uint32_t bit = 0x80000000U >> (i & 31);
-        unsigned word = row * 2 + i / 32;
-        unsigned c = 0;
-        uint32_t rgb;
-
-        c |= !(ctrl & 1) && (s->cur_bits[0][word] & bit) ? 1 : 0;
-        c |= !(ctrl & 2) && (s->cur_bits[1][word] & bit) ? 2 : 0;
-        if (!c || cx + i < 0 || cx + i >= s->width) {
+    for (y = 0; y < CUR_SIZE; y++) {
+        if (cy + y < 0 || cy + y >= s->height) {
             continue;
         }
-        /* plane 1 is the mask: alone it is color 1, with plane 0 color 2 */
-        rgb = s->cur[DAC_CUR_COLOR0 - DAC_CUR_CTRL + c - 1];
-        line[cx + i] = rgb_to_pixel32(rgb & 0xff, (rgb >> 8) & 0xff,
-                                      (rgb >> 16) & 0xff);
-    }
-}
+        for (x = 0; x < CUR_SIZE; x++) {
+            int w = y * 2 + x / 32, bit = 31 - (x % 32);
+            int p0 = (s->cur_ctrl & 1) ? 0 : (s->cur_bits[0][w] >> bit) & 1;
+            int p1 = (s->cur_ctrl & 2) ? 0 : (s->cur_bits[1][w] >> bit) & 1;
+            int c = p0 | (p1 << 1);
+            uint32_t col;
 
-/* Bring the surface up to date; ffb_update_display() tells the console */
-static void ffb_render(FFBState *s)
-{
-    DisplaySurface *surface = qemu_console_surface(s->con);
-    uint32_t mode = s->dac[DAC_UCTRL];
-    bool on = (s->dac[DAC_TGEN] & TGEN_VIDE) && !(mode & UCTRL_ABLANK);
-
-    if (surface_width(surface) != s->width ||
-        surface_height(surface) != s->height) {
-        return;
-    }
-    for (int y = find_first_bit(s->dirty, s->height); y < s->height;
-         y = find_next_bit(s->dirty, s->height, y + 1)) {
-        uint32_t *line = surface_data(surface) + y * surface_stride(surface);
-
-        clear_bit(y, s->dirty);
-        set_bit(y, s->rendered);
-        for (int x = 0; x < s->width; x++) {
-            uint32_t p = on ? ffb_dac_pixel(s, y * FFB_STRIDE + x, mode) : 0;
-
-            line[x] = rgb_to_pixel32(p & 0xff, (p >> 8) & 0xff,
-                                     (p >> 16) & 0xff);
-        }
-        if (on) {
-            ffb_draw_cursor(s, line, y);
+            if (!c || cx + x < 0 || cx + x >= s->width) {
+                continue;
+            }
+            col = s->cur_color[c - 1];
+            *(uint32_t *)(d + (cy + y) * stride + (cx + x) * 4) =
+                rgb_to_pixel32(PIX_R(col), PIX_G(col), PIX_B(col));
         }
     }
 }
@@ -1285,27 +959,56 @@ static bool ffb_update_display(void *opaque)
 {
     FFBState *s = opaque;
     DisplaySurface *surface = qemu_console_surface(s->con);
-    int y, end;
+    uint8_t *d = surface_data(surface);
+    int stride = surface_stride(surface);
+    bool video = s->dac_timing[0] & DAC_TGEN_VIDE;
+    bool cursor = (s->cur_ctrl & 3) != 3;
+    int cur_y = ffb_cursor_top(s);
+    DirtyBitmapSnapshot *snap;
+    int y, y0 = -1;
 
-    if (surface_width(surface) != s->width ||
-        surface_height(surface) != s->height) {
-        qemu_console_resize(s->con, s->width, s->height);
-        ffb_all_dirty(s);
-        ffb_unhold(s);
+    if (surface_bits_per_pixel(surface) != 32) {
+        return true;
     }
-    if (s->n_held &&
-        qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) >= s->held_until) {
-        ffb_unhold(s);
+    snap = memory_region_snapshot_and_clear_dirty(&s->vram, 0,
+               (hwaddr)FFB_STRIDE * 4 * s->height, DIRTY_MEMORY_VGA);
+    for (y = 0; y < s->height; y++) {
+        hwaddr off = (hwaddr)y * FFB_STRIDE * 4;
+        bool dirty = s->redraw ||
+            (cursor && y >= cur_y && y < cur_y + CUR_SIZE) ||
+            (y >= s->cur_y_drawn && y < s->cur_y_drawn + CUR_SIZE) ||
+            memory_region_snapshot_get_dirty(&s->vram, snap, off,
+                                             s->width * 4);
+
+        if (dirty) {
+            uint32_t *p = (uint32_t *)(d + y * stride);
+            const uint8_t *src = s->v + off;
+            int x;
+
+            if (!video) {
+                memset(p, 0, s->width * 4);
+            } else {
+                for (x = 0; x < s->width; x++) {
+                    p[x] = ffb_color(s, ldl_be_p(src + x * 4));
+                }
+            }
+            if (y0 < 0) {
+                y0 = y;
+            }
+        } else if (y0 >= 0) {
+            qemu_console_update(s->con, 0, y0, s->width, y - y0);
+            y0 = -1;
+        }
     }
-    if (!s->n_held) {
-        ffb_render(s);
+    if (video) {
+        ffb_draw_cursor(s, d, stride);
     }
-    for (y = find_first_bit(s->rendered, s->height); y < s->height;
-         y = find_next_bit(s->rendered, s->height, end)) {
-        end = find_next_zero_bit(s->rendered, s->height, y);
-        qemu_console_update(s->con, 0, y, s->width, end - y);
+    if (y0 >= 0) {
+        qemu_console_update(s->con, 0, y0, s->width, y - y0);
     }
-    bitmap_zero(s->rendered, FFB_LINES);
+    s->redraw = false;
+    s->cur_y_drawn = cursor ? cur_y : INT_MIN / 2;
+    g_free(snap);
     return true;
 }
 
@@ -1313,9 +1016,7 @@ static void ffb_invalidate_display(void *opaque)
 {
     FFBState *s = opaque;
 
-    ffb_all_dirty(s);
-    /* the surface has the picture, if it waits for colors */
-    bitmap_fill(s->rendered, FFB_LINES);
+    s->redraw = true;
 }
 
 static const GraphicHwOps ffb_gfx_ops = {
@@ -1323,147 +1024,237 @@ static const GraphicHwOps ffb_gfx_ops = {
     .gfx_update = ffb_update_display,
 };
 
-static void ffb_reset(DeviceState *dev)
-{
-    FFBState *s = SUN_FFB(dev);
+/* ---- device ------------------------------------------------------------ */
 
-    memset(s->fbc, 0, sizeof(s->fbc));
-    memset(s->dac, 0, sizeof(s->dac));
-    memset(s->ovwlut, 0, sizeof(s->ovwlut));
-    memset(s->cur, 0, sizeof(s->cur));
-    memset(s->cur_bits, 0, sizeof(s->cur_bits));
-    s->dac_addr = 0;
-    s->cur_addr = 0;
-    s->vint = 0;
-    timer_del(s->vtimer);
-    s->cur[0] = CUR_CTRL_OFF;
-    s->dac[DAC_WAMASK] = 0x3f;
-    s->dac[DAC_UCTRL] = 0x300;      /* the manufacturing revision */
-    s->fbc[FBC_FBC / 4] = FBC_WB_A | 0x00004000 | FBC_RE_ON | FBC_GE_ON |
-                          FBC_BE_ON;
-    s->fbc[FBC_PPC / 4] = 0x00800000 | PPC_VCE_DISABLE | PPC_CS_CONST;
-    s->fbc[FBC_ROP / 4] = 0x838383;
-    s->fbc[FBC_PMASK / 4] = 0xffffffff;
-    s->fbc[FBC_XPMASK / 4] = 0xff;
-    s->fbc[FBC_WIDPMASK / 4] = 0xff;
-    /* two buffers with a Z buffer, for 1280x1024 */
-    s->fbc[FBC_FBCFG0 / 4] = 0x20;
-    memcpy(&s->fbc[(FBC_KREGS + FBC_FBCFG0) / 4], &s->fbc[FBC_FBCFG0 / 4], 4);
-    ffb_unhold(s);
-    s->new_wid = s->new_color = false;
-    ffb_all_dirty(s);
+/*
+ * The FCode carries placeholders for the screen size (b(lit) 0x5a5a5a01
+ * for the width, 0x5a5a5a02 for the height), filled in here; the FCode
+ * header's checksum (a 16 bit sum of everything after the header) is
+ * fixed up afterwards.
+ */
+static void ffb_patch_fcode(uint8_t *rom, uint32_t len, uint32_t w,
+                            uint32_t h)
+{
+    static const uint8_t pw[] = { 0x10, 0x5a, 0x5a, 0x5a, 0x01 };
+    static const uint8_t ph[] = { 0x10, 0x5a, 0x5a, 0x5a, 0x02 };
+    uint16_t sum = 0;
+    uint32_t i;
+
+    for (i = 0; i + sizeof(pw) <= len; i++) {
+        if (!memcmp(rom + i, pw, sizeof(pw))) {
+            stl_be_p(rom + i + 1, w);
+        } else if (!memcmp(rom + i, ph, sizeof(ph))) {
+            stl_be_p(rom + i + 1, h);
+        }
+    }
+    for (i = 8; i < len; i++) {
+        sum += rom[i];
+    }
+    if (len > 8) {
+        stw_be_p(rom + 2, sum);
+    }
 }
 
 static void ffb_realize(DeviceState *dev, Error **errp)
 {
     FFBState *s = SUN_FFB(dev);
+    SysBusDevice *sbd = SYS_BUS_DEVICE(dev);
     Object *obj = OBJECT(dev);
     g_autofree char *fcode = NULL;
 
-    if (s->width > FFB_STRIDE || s->height > FFB_LINES || s->width < 640 ||
-        s->height < 480) {
-        error_setg(errp, "sun-ffb: %ux%u is not a size it has",
-                   s->width, s->height);
+    if (!((s->width == 1152 && s->height == 900) ||
+          (s->width == 1280 && s->height == 1024))) {
+        error_setg(errp, "ffb: the screen is 1152x900 or 1280x1024");
         return;
     }
 
-    /* the CPU never sees this: the apertures are ways into it */
-    if (!memory_region_init_ram(&s->vram, obj, "ffb.vram",
-                                3 * FFB_PIXELS * sizeof(uint32_t), errp)) {
-        return;
-    }
-    s->buf[0] = memory_region_get_ram_ptr(&s->vram);
-    s->buf[1] = s->buf[0] + FFB_PIXELS;
-    s->yz = s->buf[1] + FFB_PIXELS;
+    memory_region_init_io(&s->slot, obj, &ffb_unimp_ops, s, "ffb",
+                          FFB_SLOT_SIZE);
 
-    memory_region_init(&s->card, obj, "ffb", FFB_SIZE);
-    if (!memory_region_init_rom(&s->rom, obj, "ffb.prom", FFB_ROM_SIZE,
-                                errp)) {
-        return;
-    }
-    memory_region_add_subregion(&s->card, 0, &s->rom);
     fcode = qemu_find_file(QEMU_FILE_TYPE_BIOS, FFB_ROM_FILE);
-    if (!fcode || load_image_mr(fcode, &s->rom) < 0) {
-        warn_report("sun-ffb: could not load '%s': OpenBoot will not see "
-                    "the card", FFB_ROM_FILE);
+    if (fcode) {
+        gchar *buf;
+        gsize len;
+
+        if (!g_file_get_contents(fcode, &buf, &len, NULL) ||
+            len > FFB_PROM_SIZE) {
+            warn_report("ffb: could not load prom '%s'", FFB_ROM_FILE);
+        } else {
+            s->rom = (uint8_t *)buf;
+            s->rom_len = len;
+            ffb_patch_fcode(s->rom, len, s->width, s->height);
+        }
+    } else {
+        warn_report("ffb: prom '%s' not found, the OpenBoot console will "
+                    "not be on this card", FFB_ROM_FILE);
     }
 
-    memory_region_init_io(&s->exp, obj, &ffb_exp_ops, s, "ffb.exp", 0x1000);
-    memory_region_add_subregion(&s->card, FFB_EXP_BASE, &s->exp);
-    memory_region_init_io(&s->dac_mr, obj, &ffb_dac_ops, s, "ffb.dac", 0x10);
-    memory_region_add_subregion(&s->card, FFB_DAC_BASE, &s->dac_mr);
-    memory_region_init_io(&s->fbc_mr, obj, &ffb_fbc_ops, s, "ffb.fbc",
-                          FFB_FBC_SIZE);
-    memory_region_add_subregion(&s->card, FFB_FBC_BASE, &s->fbc_mr);
+    memory_region_init_io(&s->prom, obj, &ffb_prom_ops, s, "ffb.prom",
+                          FFB_PROM_SIZE);
+    memory_region_add_subregion(&s->slot, FFB_PROM, &s->prom);
+    memory_region_init_io(&s->exp, obj, &ffb_exp_ops, s, "ffb.exp",
+                          FFB_REGS_SIZE);
+    memory_region_add_subregion(&s->slot, FFB_EXP, &s->exp);
+    memory_region_init_io(&s->dac, obj, &ffb_dac_ops, s, "ffb.dac",
+                          FFB_REGS_SIZE);
+    memory_region_add_subregion(&s->slot, FFB_DAC, &s->dac);
+    memory_region_init_io(&s->fbc, obj, &ffb_fbc_ops, s, "ffb.fbc",
+                          FFB_REGS_SIZE);
+    memory_region_add_subregion(&s->slot, FFB_FBC, &s->fbc);
+    memory_region_init_io(&s->kreg, obj, &ffb_kreg_ops, s, "ffb.kregs",
+                          FFB_REGS_SIZE);
+    memory_region_add_subregion(&s->slot, FFB_KREG, &s->kreg);
 
-    for (int i = 0; i < ARRAY_SIZE(ffb_apertures); i++) {
-        FFBAperture *ap = &s->ap[i];
-
-        ap->ffb = s;
-        ap->kind = ffb_apertures[i].kind;
-        ap->smart = ffb_apertures[i].smart;
-        memory_region_init_io(&ap->mr, obj, &ffb_ap_ops, ap,
-                              ffb_apertures[i].name, ffb_apertures[i].size);
-        memory_region_add_subregion(&s->card, ffb_apertures[i].base, &ap->mr);
+    memory_region_init_ram(&s->vram, obj, "ffb.vram", FFB_VRAM_SIZE, errp);
+    if (*errp) {
+        return;
     }
-    sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->card);
-    sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->irq);
-    s->vtimer = timer_new_ns(QEMU_CLOCK_VIRTUAL, ffb_vtimer_cb, s);
+    memory_region_set_log(&s->vram, true, DIRTY_MEMORY_VGA);
+    s->v = memory_region_get_ram_ptr(&s->vram);
+    /* dfb32 is the buffer itself */
+    memory_region_add_subregion(&s->slot, FFB_DFB32, &s->vram);
+
+    memory_region_init_io(&s->dfb8, obj, &ffb_dfb8_ops, s, "ffb.dfb8",
+                          FFB_VIEW_SIZE);
+    memory_region_add_subregion(&s->slot, FFB_DFB8, &s->dfb8);
+    memory_region_init_io(&s->dfb24, obj, &ffb_dfb24_ops, s, "ffb.dfb24",
+                          FFB_VIEW_SIZE);
+    memory_region_add_subregion(&s->slot, FFB_DFB24, &s->dfb24);
+    memory_region_init_io(&s->sfb8, obj, &ffb_sfb8_ops, s, "ffb.sfb8",
+                          FFB_VIEW_SIZE);
+    memory_region_add_subregion(&s->slot, FFB_SFB8, &s->sfb8);
+    memory_region_init_io(&s->sfb32, obj, &ffb_sfb32_ops, s, "ffb.sfb32",
+                          FFB_VIEW_SIZE);
+    memory_region_add_subregion(&s->slot, FFB_SFB32, &s->sfb32);
+    memory_region_init_io(&s->sfb64, obj, &ffb_sfb32_ops, s, "ffb.sfb64",
+                          FFB_SFB64_SIZE);
+    memory_region_add_subregion(&s->slot, FFB_SFB64, &s->sfb64);
+
+    sysbus_init_mmio(sbd, &s->slot);
 
     s->con = qemu_graphic_console_create(dev, 0, &ffb_gfx_ops, s);
     qemu_console_resize(s->con, s->width, s->height);
 }
 
+static void ffb_unrealize(DeviceState *dev)
+{
+    FFBState *s = SUN_FFB(dev);
+
+    g_free(s->rom);
+    s->rom = NULL;
+}
+
+static void ffb_reset(DeviceState *dev)
+{
+    FFBState *s = SUN_FFB(dev);
+    int i;
+
+    s->dac_addr = s->dac_addr2 = 0;
+    s->dac_ppll = s->dac_gpll = s->dac_pfctrl = s->dac_uctrl = 0;
+    s->dac_wtctrl = s->dac_tmctrl = s->dac_tcolorkey = 0;
+    s->dac_wamask = 0;
+    s->dac_sanal = s->dac_dacctrl = s->dac_mpdata = 0;
+    memset(s->dac_timing, 0, sizeof(s->dac_timing));
+    s->dac_timing[0] = DAC_TGEN_VIDE | DAC_TGEN_TGE;
+    for (i = 0; i < 256; i++) {
+        /* a grey ramp in every table */
+        s->dac_clut[i] = s->dac_clut[256 + i] = s->dac_clut[512 + i] =
+            s->dac_clut[768 + i] = i | (i << 8) | (i << 16);
+    }
+    memset(s->dac_sovwlut, 0, sizeof(s->dac_sovwlut));
+    memset(s->dac_aovwlut, 0, sizeof(s->dac_aovwlut));
+    for (i = 0; i < 64; i++) {
+        s->dac_spwlut[i] = s->dac_apwlut[i] = WLUT_TRUECOLOR;
+    }
+    memset(s->cur_bits, 0, sizeof(s->cur_bits));
+    s->cur_ctrl = 3;
+    memset(s->cur_color, 0, sizeof(s->cur_color));
+    s->cur_pos = 0;
+
+    memset(s->fbc_regs, 0, sizeof(s->fbc_regs));
+    s->fbc_regs[FBC_PMASK / 4] = ~0;
+    s->fbc_regs[FBC_XPMASK / 4] = ~0;
+    s->fbc_regs[FBC_ROP / 4] = 0x83 | (0x85 << 8);
+    s->fbc_regs[FBC_FONTINC / 4] = 0x10000;
+    s->fbc_regs[FBC_FBCFG0 / 4] = FBCFG0_RES_STD;
+    memset(s->kregs, 0, sizeof(s->kregs));
+    s->kregs[FBC_FBCFG0 / 4] = FBCFG0_RES_STD;
+
+    s->truecolor = true;
+    s->redraw = true;
+    s->cur_y_drawn = INT_MIN / 2;
+}
+
 static int ffb_post_load(void *opaque, int version_id)
 {
-    ffb_all_dirty(opaque);
+    FFBState *s = opaque;
+
+    if (s->dac_addr > 0xffff || s->dac_addr2 > 0xfff) {
+        return -EINVAL;
+    }
+    ffb_dac_check_truecolor(s);
+    s->cur_y_drawn = INT_MIN / 2;
     return 0;
 }
 
-static const VMStateDescription vmstate_sun_ffb = {
+static const VMStateDescription vmstate_ffb = {
     .name = "sun-ffb",
-    .version_id = 2,
-    .minimum_version_id = 2,
+    .version_id = 1,
+    .minimum_version_id = 1,
     .post_load = ffb_post_load,
     .fields = (const VMStateField[]) {
-        VMSTATE_UINT32_ARRAY(fbc, FFBState, FFB_FBC_SIZE / 4),
-        VMSTATE_UINT32(poly_n, FFBState),
-        VMSTATE_INT32_ARRAY(poly, FFBState, 4),
-        VMSTATE_UINT32_ARRAY(dac, FFBState, DAC_REGS),
-        VMSTATE_UINT32_ARRAY(ovwlut, FFBState, 4),
-        VMSTATE_UINT32_2DARRAY(cur_bits, FFBState, 2, CUR_SIZE * 2),
-        VMSTATE_UINT32_ARRAY(cur, FFBState, DAC_CUR_REGS - DAC_CUR_CTRL),
         VMSTATE_UINT32(dac_addr, FFBState),
-        VMSTATE_UINT32(cur_addr, FFBState),
-        VMSTATE_UINT32(vint, FFBState),
-        VMSTATE_TIMER_PTR(vtimer, FFBState),
+        VMSTATE_UINT32(dac_addr2, FFBState),
+        VMSTATE_UINT32(dac_ppll, FFBState),
+        VMSTATE_UINT32(dac_gpll, FFBState),
+        VMSTATE_UINT32(dac_pfctrl, FFBState),
+        VMSTATE_UINT32(dac_uctrl, FFBState),
+        VMSTATE_UINT32_ARRAY(dac_clut, FFBState, 4 * 256),
+        VMSTATE_UINT32_ARRAY(dac_sovwlut, FFBState, 4),
+        VMSTATE_UINT32_ARRAY(dac_aovwlut, FFBState, 4),
+        VMSTATE_UINT32_ARRAY(dac_spwlut, FFBState, 64),
+        VMSTATE_UINT32_ARRAY(dac_apwlut, FFBState, 64),
+        VMSTATE_UINT32(dac_wtctrl, FFBState),
+        VMSTATE_UINT32(dac_tmctrl, FFBState),
+        VMSTATE_UINT32(dac_tcolorkey, FFBState),
+        VMSTATE_UINT32(dac_wamask, FFBState),
+        VMSTATE_UINT32(dac_sanal, FFBState),
+        VMSTATE_UINT32(dac_dacctrl, FFBState),
+        VMSTATE_UINT32(dac_mpdata, FFBState),
+        VMSTATE_UINT32_ARRAY(dac_timing, FFBState, DAC_TIMING_END - DAC_TGEN),
+        VMSTATE_UINT32_2DARRAY(cur_bits, FFBState, 2, 128),
+        VMSTATE_UINT32(cur_ctrl, FFBState),
+        VMSTATE_UINT32_ARRAY(cur_color, FFBState, 3),
+        VMSTATE_UINT32(cur_pos, FFBState),
+        VMSTATE_UINT32_ARRAY(fbc_regs, FFBState, FBC_NREGS),
+        VMSTATE_UINT32_ARRAY(kregs, FFBState, FBC_NREGS),
         VMSTATE_END_OF_LIST()
     }
 };
 
 static const Property ffb_properties[] = {
-    DEFINE_PROP_UINT16("width", FFBState, width, 1280),
-    DEFINE_PROP_UINT16("height", FFBState, height, 1024),
+    DEFINE_PROP_UINT16("width", FFBState, width, 1152),
+    DEFINE_PROP_UINT16("height", FFBState, height, 900),
 };
 
 static void ffb_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
 
-    dc->desc = "Sun Creator3D Series 2 (SUNW,ffb)";
+    dc->desc = "Sun FFB (Creator3D) UPA framebuffer";
     dc->realize = ffb_realize;
-    dc->vmsd = &vmstate_sun_ffb;
-    dc->hotpluggable = false;
+    dc->unrealize = ffb_unrealize;
     device_class_set_legacy_reset(dc, ffb_reset);
+    dc->vmsd = &vmstate_ffb;
     device_class_set_props(dc, ffb_properties);
     set_bit(DEVICE_CATEGORY_DISPLAY, dc->categories);
 }
 
 static const TypeInfo ffb_info = {
-    .name = TYPE_SUN_FFB,
-    .parent = TYPE_SYS_BUS_DEVICE,
+    .name          = TYPE_SUN_FFB,
+    .parent        = TYPE_SYS_BUS_DEVICE,
     .instance_size = sizeof(FFBState),
-    .class_init = ffb_class_init,
+    .class_init    = ffb_class_init,
 };
 
 static void ffb_register_types(void)
