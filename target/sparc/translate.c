@@ -4470,6 +4470,9 @@ static bool trans_MOVfcc(DisasContext *dc, arg_MOVfcc *a)
     if (src2 == NULL) {
         return false;
     }
+    if (gen_trap_ifnofpu(dc)) {
+        return true;
+    }
     gen_fcompare(&cmp, a->cc, a->cond);
     return do_mov_cond(dc, &cmp, a->rd, src2);
 }
