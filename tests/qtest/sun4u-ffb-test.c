@@ -34,6 +34,7 @@
 #define DFB24       (FFB + 0x2000000)
 #define DFB32       (FFB + 0x3000000)
 #define SFB32       (FFB + 0x5000000)
+#define SFB64       (FFB + 0x6000000)
 
 #define DAC_TYPE    0x0
 #define DAC_VALUE   0x4
@@ -340,6 +341,37 @@ static void test_blend(void)
     g_assert_cmphex(pix(qts, 0, 0), ==, 0x00ff00ff);
     g_assert_cmphex(pix(qts, 1, 0), ==, 0x00000000);
     g_assert_cmphex(pix(qts, 2, 0), ==, 0x008000ff);
+    qtest_quit(qts);
+}
+
+/*
+ * sfb64 has a pixel in each 64 bit word: Sun OpenGL's Nordic Candle writes
+ * the pixel at (x, y) to y * 16384 + x * 8, the colour in the low half
+ * and 0 in the high half. A 4 byte write of the high half changes nothing.
+ */
+static void test_sfb64(void)
+{
+    QTestState *qts = start();
+    uint64_t at = SFB64 + (300 * 2048 + 200) * 8;
+
+    setup_2d(qts);
+    fbc(qts, FBC_PPC, 0x00000002);              /* colour from the data */
+    fbc(qts, FBC_ROP, 0x83);
+    set_pix(qts, 400, 600, 0x00123456);
+    set_pix(qts, 401, 600, 0x00654321);
+    qtest_writeq(qts, at, 0x00000000ff00ff80ULL);
+    g_assert_cmphex(pix(qts, 200, 300), ==, 0x0000ff80);
+    g_assert_cmphex(pix(qts, 201, 300), ==, 0);
+    g_assert_cmphex(pix(qts, 400, 600), ==, 0x00123456);
+    g_assert_cmphex(pix(qts, 401, 600), ==, 0x00654321);
+    g_assert_cmphex(qtest_readq(qts, at), ==, 0x0000ff80);
+
+    qtest_writel(qts, at + 8 + 4, 0x00102030);  /* the low half: x 201 */
+    qtest_writel(qts, at + 16, 0x00405060);     /* a high half: nothing */
+    g_assert_cmphex(pix(qts, 201, 300), ==, 0x00102030);
+    g_assert_cmphex(pix(qts, 202, 300), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, at + 8), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, at + 8 + 4), ==, 0x00102030);
     qtest_quit(qts);
 }
 
@@ -1851,6 +1883,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sun4u/ffb/dfb24-bytes", test_dfb24_bytes);
     qtest_add_func("/sun4u/ffb/views", test_views);
     qtest_add_func("/sun4u/ffb/blend", test_blend);
+    qtest_add_func("/sun4u/ffb/sfb64", test_sfb64);
     qtest_add_func("/sun4u/ffb/fastfill", test_fastfill);
     qtest_add_func("/sun4u/ffb/fastfill-edges", test_fastfill_edges);
     qtest_add_func("/sun4u/ffb/pattern", test_pattern);

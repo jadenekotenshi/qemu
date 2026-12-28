@@ -2297,14 +2297,10 @@ static const MemoryRegionOps ffb_dfb24_ops = {
  * of the foreground over what is there (what NetBSD's anti-aliased
  * console font uses).
  */
-static void ffb_sfb32_write(void *opaque, hwaddr addr, uint64_t val,
-                            unsigned size)
+static void ffb_sfb_write(FFBState *s, uint32_t idx, uint32_t val)
 {
-    FFBState *s = opaque;
     uint32_t ppc = s->fbc_regs[FBC_PPC / 4];
-    uint32_t idx = addr / 4;
 
-    trace_ffb_view_write("sfb32", addr, size, val);
     if ((ppc & PPC_ABE_MASK) == PPC_ABE_ENA &&
         (ppc & PPC_CS_MASK) == PPC_CS_CONST) {
         uint32_t fg = s->fbc_regs[FBC_FG / 4];
@@ -2329,11 +2325,17 @@ static void ffb_sfb32_write(void *opaque, hwaddr addr, uint64_t val,
     ffb_dirty(s, idx, 1);
 }
 
-/* Reads through the smart views come from the read buffer FBC picks */
-static uint64_t ffb_sfb32_read(void *opaque, hwaddr addr, unsigned size)
+static void ffb_sfb32_write(void *opaque, hwaddr addr, uint64_t val,
+                            unsigned size)
 {
-    FFBState *s = opaque;
-    uint32_t idx = addr / 4, val;
+    trace_ffb_view_write("sfb32", addr, size, val);
+    ffb_sfb_write(opaque, addr / 4, val);
+}
+
+/* Reads through the smart views come from the read buffer FBC picks */
+static uint32_t ffb_sfb_read(FFBState *s, uint32_t idx)
+{
+    uint32_t val;
     unsigned rb = (s->fbc_regs[FBC_FBC / 4] >> FBCR_RB_SHIFT) & 3;
 
     if (ffb_res_high(s) && rb >= 2) {
@@ -2355,6 +2357,12 @@ static uint64_t ffb_sfb32_read(void *opaque, hwaddr addr, unsigned size)
         val = ffb_get(s, idx);
         break;
     }
+    return val;
+}
+
+static uint64_t ffb_sfb32_read(void *opaque, hwaddr addr, unsigned size)
+{
+    uint32_t val = ffb_sfb_read(opaque, addr / 4);
 
     trace_ffb_view_read("sfb32", addr, size, val);
     return val;
@@ -2366,6 +2374,41 @@ static const MemoryRegionOps ffb_sfb32_ops = {
     .endianness = DEVICE_BIG_ENDIAN,
     .valid = { .min_access_size = 4, .max_access_size = 8 },
     .impl = { .min_access_size = 4, .max_access_size = 4 },
+};
+
+/*
+ * sfb64: one pixel in each 64 bit word, so lines of 16 KiB (the view is
+ * twice sfb32's size). Sun OpenGL's Creator pipeline draws pixels
+ * through it as a word whose low half is the colour, as written through
+ * sfb32, and whose high half is 0. What the card does with the high
+ * half is not modelled: it is ignored, and reads as 0.
+ */
+static void ffb_sfb64_write(void *opaque, hwaddr addr, uint64_t val,
+                            unsigned size)
+{
+    trace_ffb_view_write("sfb64", addr, size, val);
+    if (size == 8 || (addr & 4)) {
+        ffb_sfb_write(opaque, addr / 8, val);
+    }
+}
+
+static uint64_t ffb_sfb64_read(void *opaque, hwaddr addr, unsigned size)
+{
+    uint64_t val = 0;
+
+    if (size == 8 || (addr & 4)) {
+        val = ffb_sfb_read(opaque, addr / 8);
+    }
+    trace_ffb_view_read("sfb64", addr, size, val);
+    return val;
+}
+
+static const MemoryRegionOps ffb_sfb64_ops = {
+    .read = ffb_sfb64_read,
+    .write = ffb_sfb64_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 8 },
+    .impl = { .min_access_size = 4, .max_access_size = 8 },
 };
 
 static uint64_t ffb_unimp_read(void *opaque, hwaddr addr, unsigned size)
@@ -2784,7 +2827,7 @@ static void ffb_realize(DeviceState *dev, Error **errp)
     memory_region_init_io(&s->sfb32, obj, &ffb_sfb32_ops, s, "ffb.sfb32",
                           FFB_VIEW_SIZE);
     memory_region_add_subregion(&s->slot, FFB_SFB32, &s->sfb32);
-    memory_region_init_io(&s->sfb64, obj, &ffb_sfb32_ops, s, "ffb.sfb64",
+    memory_region_init_io(&s->sfb64, obj, &ffb_sfb64_ops, s, "ffb.sfb64",
                           FFB_SFB64_SIZE);
     memory_region_add_subregion(&s->slot, FFB_SFB64, &s->sfb64);
 
