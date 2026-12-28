@@ -3494,6 +3494,7 @@ TRANS(RDPR_ver, 64, do_rd_special, supervisor(dc), a->rd, do_rdver)
 static bool trans_FLUSHW(DisasContext *dc, arg_FLUSHW *a)
 {
     if (avail_64(dc)) {
+        save_state(dc);
         gen_helper_flushw(tcg_env);
         return advance_pc(dc);
     }
@@ -4584,6 +4585,7 @@ TRANS(RETT, 32, do_add_special, a, do_rett)
 static bool do_return(DisasContext *dc, int rd, TCGv src)
 {
     gen_check_align(dc, src, 3);
+    save_state(dc);
     gen_helper_restore(tcg_env);
 
     gen_mov_pc_npc(dc);
@@ -4598,6 +4600,8 @@ TRANS(RETURN, 64, do_add_special, a, do_return)
 
 static bool do_save(DisasContext *dc, int rd, TCGv src)
 {
+    /* pc and npc for a window trap: the helper raises it without unwinding */
+    save_state(dc);
     gen_helper_save(tcg_env);
     gen_store_gpr(dc, rd, src);
     return advance_pc(dc);
@@ -4607,6 +4611,8 @@ TRANS(SAVE, ALL, do_add_special, a, do_save)
 
 static bool do_restore(DisasContext *dc, int rd, TCGv src)
 {
+    /* pc and npc for a window trap: the helper raises it without unwinding */
+    save_state(dc);
     gen_helper_restore(tcg_env);
     gen_store_gpr(dc, rd, src);
     return advance_pc(dc);
