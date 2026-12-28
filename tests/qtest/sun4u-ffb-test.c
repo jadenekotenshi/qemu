@@ -14,7 +14,9 @@
  * double-buffered window); the video modes: the start mode as the PROM
  * leaves it (PLL, pixel format, timing generator, FBCFG0), the screen's
  * size following the timing generator, and the high resolution modes'
- * one buffer (B part of A, no Z).
+ * one buffer (B part of A, no Z); the vertical retrace interrupt (kernel
+ * register 0x900, the Sabre's graphics ino 0x33) at the mode's refresh,
+ * and across a migration.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -1054,6 +1056,225 @@ static void test_wamask(void)
     qtest_quit(qts);
 }
 
+/* ---- the vertical retrace interrupt ---------------------------------- */
+
+#define SABRE_CONFIG    0x1fe00000000ULL    /* sabre registers (big-endian) */
+#define IMR_ENABLED     0x80000000
+#define INO_GFX         0x33                /* the UPA64S graphics ino */
+#define IMR_GFX         (SABRE_CONFIG + 0x1000 + (INO_GFX - 0x20) * 8 + 4)
+#define KREG_VINT       (FBC + 0x10000 + 0x900)
+#define VINT_SEEN       0x4
+#define VINT_ENABLE     0x8
+
+static const char *find_sabre(QTestState *qts)
+{
+    static char path[64];
+    int i;
+
+    for (i = 0; i < 64; i++) {
+        QDict *rsp;
+        bool found;
+
+        snprintf(path, sizeof(path), "/machine/unattached/device[%d]", i);
+        rsp = qtest_qmp(qts, "{ 'execute': 'qom-get', 'arguments': "
+                        "{ 'path': %s, 'property': 'type' } }", path);
+        found = qdict_haskey(rsp, "return") &&
+                !strcmp(qdict_get_str(rsp, "return"), "sabre");
+        qobject_unref(rsp);
+        if (found) {
+            return path;
+        }
+    }
+    g_assert_not_reached();
+}
+
+/* A frame's time in ns, from the PLL and the timing generator */
+static int64_t frame_ns(QTestState *qts)
+{
+    static const unsigned post[8] = { 1, 2, 4, 1, 8, 1, 1, 1 };
+    uint32_t pll = dac_read(qts, DAC_PLL);
+    uint64_t hz = 13500000ull * (pll & 0x7f) / ((pll >> 7) & 0xf) /
+                  post[(pll >> 11) & 7];
+    unsigned x = (dac_read(qts, DAC_PFC) & 3) == 3 ? 4 : 2;
+    uint64_t htotal = (dac_read(qts, DAC_HSS) + 1) * x;
+    uint64_t vtotal = dac_read(qts, DAC_VSS) + 1;
+
+    return htotal * vtotal * 1000000000ull / hz;
+}
+
+/* The CPU took the vector on its way */
+static void taken(QTestState *qts, const char *sabre)
+{
+    qtest_set_irq_in(qts, sabre, "ivec-taken", 0, 1);
+    qtest_set_irq_in(qts, sabre, "ivec-taken", 0, 0);
+}
+
+/*
+ * Kernel register 0x900 as Solaris's driver uses it: enabled (bit 3) with
+ * the status cleared (bit 2 written 1), a retrace sets the status and the
+ * Sabre's graphics ino (0x33, its mapping register at 0x1098) sends its
+ * vector once. Taken, the ino is idle again without a clear: an edge, and
+ * no other while the status stays set. Cleared, the next retrace sends
+ * the next one; disabled, none.
+ */
+static void test_vblank(void)
+{
+    QTestState *qts = start();
+    const char *sabre = find_sabre(qts);
+    int64_t frame = frame_ns(qts);
+
+    qtest_irq_intercept_out_named(qts, sabre, "ivec-irq");
+    qtest_writel(qts, IMR_GFX, IMR_ENABLED | 0x7f3);    /* as Solaris 9 */
+    g_assert_cmphex(qtest_readl(qts, IMR_GFX) & IMR_ENABLED, ==, IMR_ENABLED);
+
+    /* nothing until it is enabled */
+    qtest_clock_step(qts, 3 * frame);
+    g_assert_cmphex(qtest_readl(qts, KREG_VINT) & VINT_SEEN, ==, 0);
+    g_assert_false(qtest_get_irq(qts, INO_GFX));
+
+    qtest_writel(qts, KREG_VINT, VINT_ENABLE | VINT_SEEN | 1);
+    g_assert_cmphex(qtest_readl(qts, KREG_VINT) & VINT_SEEN, ==, 0);
+    qtest_clock_step(qts, frame + 1000);
+    g_assert_cmphex(qtest_readl(qts, KREG_VINT) & VINT_SEEN, ==, VINT_SEEN);
+    g_assert_true(qtest_get_irq(qts, INO_GFX));
+
+    taken(qts, sabre);
+    g_assert_false(qtest_get_irq(qts, INO_GFX));
+    qtest_clock_step(qts, 3 * frame);
+    g_assert_false(qtest_get_irq(qts, INO_GFX));
+
+    qtest_writel(qts, KREG_VINT, VINT_ENABLE | VINT_SEEN | 1);
+    g_assert_cmphex(qtest_readl(qts, KREG_VINT) & VINT_SEEN, ==, 0);
+    qtest_clock_step(qts, frame + 1000);
+    g_assert_true(qtest_get_irq(qts, INO_GFX));
+    taken(qts, sabre);
+
+    /* Disable while a frame is pending. */
+    qtest_writel(qts, KREG_VINT, VINT_ENABLE | VINT_SEEN | 1);
+    qtest_writel(qts, KREG_VINT, 1);
+    qtest_clock_step(qts, 3 * frame);
+    g_assert_cmphex(qtest_readl(qts, KREG_VINT) & VINT_SEEN, ==, 0);
+    g_assert_false(qtest_get_irq(qts, INO_GFX));
+    qtest_quit(qts);
+}
+
+/*
+ * The retraces come at the mode's refresh: at 1920x1200 at 75 Hz a frame
+ * is 13.3 ms (66 Hz's 15.2 ms at the default mode). The status is set at
+ * the frame's end, not before.
+ */
+static void test_vblank_rate(void)
+{
+    QTestState *qts = qtest_init("-M sun4u -vga ffb -global sun-ffb.width=1920 "
+                                 "-global sun-ffb.height=1200 "
+                                 "-global sun-ffb.refresh=75");
+    int64_t frame = frame_ns(qts);
+    int64_t now, next;
+
+    g_assert_cmpint(frame, >, 1000000000 / 76);
+    g_assert_cmpint(frame, <, 1000000000 / 75);
+    now = qtest_clock_step(qts, 1);
+    qtest_writel(qts, KREG_VINT, VINT_ENABLE | VINT_SEEN);
+    next = now - now % frame + frame;
+    qtest_clock_step(qts, next - now - 1000);
+    g_assert_cmphex(qtest_readl(qts, KREG_VINT) & VINT_SEEN, ==, 0);
+    qtest_clock_step(qts, 2000);
+    g_assert_cmphex(qtest_readl(qts, KREG_VINT) & VINT_SEEN, ==, VINT_SEEN);
+
+    /* and the next a frame later */
+    qtest_writel(qts, KREG_VINT, VINT_ENABLE | VINT_SEEN);
+    qtest_clock_step(qts, frame - 2000);
+    g_assert_cmphex(qtest_readl(qts, KREG_VINT) & VINT_SEEN, ==, 0);
+    qtest_clock_step(qts, 2000);
+    g_assert_cmphex(qtest_readl(qts, KREG_VINT) & VINT_SEEN, ==, VINT_SEEN);
+    qtest_quit(qts);
+}
+
+static void migrate_to_file(QTestState *qts, const char *uri)
+{
+    QDict *rsp;
+    const char *status;
+    int i;
+
+    qtest_qmp_assert_success(qts, "{'execute': 'migrate',"
+                             " 'arguments': {'uri': %s}}", uri);
+    for (i = 0; i < 3000; i++) {
+        rsp = qtest_qmp_assert_success_ref(qts,
+                                           "{'execute': 'query-migrate'}");
+        status = qdict_haskey(rsp, "status") ? qdict_get_str(rsp, "status")
+                                             : "";
+        if (!strcmp(status, "completed")) {
+            qobject_unref(rsp);
+            return;
+        }
+        g_assert_cmpstr(status, !=, "failed");
+        qobject_unref(rsp);
+        g_usleep(10 * 1000);
+    }
+    g_assert_not_reached();
+}
+
+/* The destination resumes before our QMP client connects: poll */
+static void wait_running(QTestState *qts)
+{
+    QDict *rsp;
+    bool running;
+    int i;
+
+    for (i = 0; i < 1000; i++) {
+        rsp = qtest_qmp_assert_success_ref(qts,
+                                           "{'execute': 'query-status'}");
+        running = !strcmp(qdict_get_str(rsp, "status"), "running");
+        qobject_unref(rsp);
+        if (running) {
+            return;
+        }
+        g_usleep(10 * 1000);
+    }
+    g_error("destination not running 10 s after -incoming");
+}
+
+/*
+ * Across a migration the retrace interrupt stays enabled and its timer
+ * runs on: on the other side the next retrace comes within a frame.
+ */
+static void test_vblank_migrate(void)
+{
+    g_autofree char *path = NULL;
+    g_autofree char *uri = NULL;
+    QTestState *src = qtest_init("-M sun4u -vga ffb"), *dst;
+    int64_t frame = frame_ns(src);
+    int64_t now, remaining;
+    int fd;
+
+    qtest_writel(src, KREG_VINT, VINT_ENABLE);
+    qtest_clock_step(src, frame + 1000);
+    g_assert_cmphex(qtest_readl(src, KREG_VINT) & VINT_SEEN, ==, VINT_SEEN);
+    qtest_writel(src, KREG_VINT, VINT_ENABLE | VINT_SEEN);
+    now = qtest_clock_step(src, frame / 2);
+    remaining = frame - now % frame;
+
+    fd = g_file_open_tmp("sun4u-ffb-XXXXXX.mig", &path, NULL);
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    uri = g_strdup_printf("file:%s", path);
+    migrate_to_file(src, uri);
+    qtest_quit(src);
+    dst = qtest_initf("-M sun4u -vga ffb -incoming %s", uri);
+    wait_running(dst);
+    unlink(path);
+
+    g_assert_cmphex(qtest_readl(dst, KREG_VINT) & (VINT_ENABLE | VINT_SEEN),
+                    ==, VINT_ENABLE);
+    /* The qtest accelerator's clock is separate from migrated VM time. */
+    qtest_clock_set(dst, now);
+    qtest_clock_step(dst, remaining - 1000);
+    g_assert_cmphex(qtest_readl(dst, KREG_VINT) & VINT_SEEN, ==, 0);
+    qtest_clock_step(dst, 2000);
+    g_assert_cmphex(qtest_readl(dst, KREG_VINT) & VINT_SEEN, ==, VINT_SEEN);
+    qtest_quit(dst);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -1084,5 +1305,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sun4u/ffb/mode-follow", test_mode_follow);
     qtest_add_func("/sun4u/ffb/res-high", test_res_high);
     qtest_add_func("/sun4u/ffb/wamask", test_wamask);
+    qtest_add_func("/sun4u/ffb/vblank", test_vblank);
+    qtest_add_func("/sun4u/ffb/vblank-rate", test_vblank_rate);
+    qtest_add_func("/sun4u/ffb/vblank-migrate", test_vblank_migrate);
     return g_test_run();
 }
