@@ -5,7 +5,9 @@
  * lookup transfer), the board's strapping bits, the FBC's FIFO status and
  * its operations (rectangle fill and invert, VSCROLL, the FONT register),
  * the frame buffer views (dfb8 byte lanes, dfb24, dfb32) and alpha
- * blending through sfb32, read back through dfb32.
+ * blending through sfb32, read back through dfb32; what Solaris's Xsun
+ * draws with: FASTFILL, the area pattern, lines, dots and polygons, the
+ * PPC and FBC fields a write leaves alone, the window ID planes.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -26,6 +28,8 @@
 #define DAC_TYPE    0x0
 #define DAC_VALUE   0x4
 
+#define FBC_EBY     0x050
+#define FBC_EBX     0x054
 #define FBC_BY      0x060
 #define FBC_BX      0x064
 #define FBC_DY      0x068
@@ -39,11 +43,14 @@
 #define FBC_FBC     0x254
 #define FBC_ROP     0x258
 #define FBC_PMASK   0x290
+#define FBC_XPMASK  0x294
 #define FBC_DRAWOP  0x300
 #define FBC_FONTXY  0x314
 #define FBC_FONTW   0x318
 #define FBC_FONTINC 0x31c
 #define FBC_FONT    0x320
+#define FBC_WIDPMASK 0x35c
+#define FBC_PATTERN 0x380
 #define FBC_UCSR    0x900
 
 /* constant colour, opaque, no clip, no blend, X from the WID */
@@ -255,6 +262,182 @@ static void test_blend(void)
     qtest_quit(qts);
 }
 
+/*
+ * FASTFILL: COLOR_BLK (BY 3) draws nothing, BLOCK (BY 2) fills BH lines of
+ * BX pixels at (DX, DY) when BX is written
+ */
+static void test_fastfill(void)
+{
+    QTestState *qts = start();
+
+    setup_2d(qts);
+    fbc(qts, FBC_ROP, 0x83);
+    fbc(qts, FBC_FG, 0x00123456);
+    fbc(qts, FBC_DRAWOP, 0x09);
+    fbc(qts, FBC_BY, 3);
+    fbc(qts, FBC_DY, 0);
+    fbc(qts, FBC_DX, 0);
+    fbc(qts, FBC_BH, 4);
+    fbc(qts, FBC_BW, 32);
+    g_assert_cmphex(pix(qts, 0, 0), ==, 0);
+    fbc(qts, FBC_BY, 2);
+    fbc(qts, FBC_DY, 10);
+    fbc(qts, FBC_DX, 20);
+    fbc(qts, FBC_BH, 5);
+    fbc(qts, FBC_BX, 40);
+    g_assert_cmphex(pix(qts, 20, 10), ==, 0x00123456);
+    g_assert_cmphex(pix(qts, 59, 14), ==, 0x00123456);
+    g_assert_cmphex(pix(qts, 60, 14), ==, 0);
+    g_assert_cmphex(pix(qts, 59, 15), ==, 0);
+    g_assert_cmphex(pix(qts, 0, 0), ==, 0);
+    qtest_quit(qts);
+}
+
+/* The area pattern: set bits are FG, clear ones BG or, transparent, kept */
+static void test_pattern(void)
+{
+    QTestState *qts = start();
+    int i;
+
+    for (i = 0; i < 32; i++) {
+        fbc(qts, FBC_PATTERN + i * 4, i == 0 ? 0xaaaaaaaa : 0);
+    }
+    set_pix(qts, 1, 0, 0x00000077);
+    setup_2d(qts);
+    fbc(qts, FBC_ROP, 0x83);
+    fbc(qts, FBC_FG, 0x000000ff);
+    fbc(qts, FBC_BG, 0x0000ff00);
+    fbc(qts, FBC_PPC, 0x0c00 | 0x0300);     /* pattern, transparent */
+    rect(qts, 8, 0, 0, 4, 2);
+    g_assert_cmphex(pix(qts, 0, 0), ==, 0x000000ff);
+    g_assert_cmphex(pix(qts, 1, 0), ==, 0x00000077);
+    g_assert_cmphex(pix(qts, 2, 0), ==, 0x000000ff);
+    g_assert_cmphex(pix(qts, 0, 1), ==, 0);
+    fbc(qts, FBC_PPC, 0x0200);              /* opaque, the pattern kept */
+    rect(qts, 8, 32, 0, 2, 2);
+    g_assert_cmphex(pix(qts, 32, 0), ==, 0x000000ff);
+    g_assert_cmphex(pix(qts, 33, 0), ==, 0x0000ff00);
+    g_assert_cmphex(pix(qts, 32, 1), ==, 0x0000ff00);
+    qtest_quit(qts);
+}
+
+/*
+ * BRLINEOPEN leaves the last pixel out and the next line starts where it
+ * ended; BRLINECAP draws it; DOT one pixel at (BW, BH)
+ */
+static void test_lines(void)
+{
+    QTestState *qts = start();
+
+    setup_2d(qts);
+    fbc(qts, FBC_ROP, 0x83);
+    fbc(qts, FBC_FG, 0x00abcdef);
+    fbc(qts, FBC_DRAWOP, 0x03);
+    fbc(qts, FBC_BY, 10);
+    fbc(qts, FBC_BX, 10);
+    fbc(qts, FBC_BH, 10);
+    fbc(qts, FBC_BW, 20);
+    g_assert_cmphex(pix(qts, 10, 10), ==, 0x00abcdef);
+    g_assert_cmphex(pix(qts, 19, 10), ==, 0x00abcdef);
+    g_assert_cmphex(pix(qts, 20, 10), ==, 0);
+    fbc(qts, FBC_BH, 15);
+    fbc(qts, FBC_BW, 20);
+    g_assert_cmphex(pix(qts, 20, 10), ==, 0x00abcdef);
+    g_assert_cmphex(pix(qts, 20, 14), ==, 0x00abcdef);
+    g_assert_cmphex(pix(qts, 20, 15), ==, 0);
+
+    /* a diagonal with its end */
+    fbc(qts, FBC_DRAWOP, 0x02);
+    fbc(qts, FBC_BY, 30);
+    fbc(qts, FBC_BX, 0);
+    fbc(qts, FBC_BH, 33);
+    fbc(qts, FBC_BW, 3);
+    g_assert_cmphex(pix(qts, 0, 30), ==, 0x00abcdef);
+    g_assert_cmphex(pix(qts, 2, 32), ==, 0x00abcdef);
+    g_assert_cmphex(pix(qts, 3, 33), ==, 0x00abcdef);
+    g_assert_cmphex(pix(qts, 1, 30), ==, 0);
+
+    fbc(qts, FBC_DRAWOP, 0x00);
+    fbc(qts, FBC_BH, 40);
+    fbc(qts, FBC_BW, 7);
+    g_assert_cmphex(pix(qts, 7, 40), ==, 0x00abcdef);
+    g_assert_cmphex(pix(qts, 8, 40), ==, 0);
+    qtest_quit(qts);
+}
+
+/*
+ * POLYGON: a vertex for each X written (BX, BW, EBX, with BY, BH, EBY),
+ * drawn at EBX; pixels whose centres are inside, left and top included
+ */
+static void test_polygon(void)
+{
+    QTestState *qts = start();
+
+    setup_2d(qts);
+    fbc(qts, FBC_ROP, 0x83);
+    fbc(qts, FBC_FG, 0x00010203);
+    fbc(qts, FBC_DRAWOP, 0x07);
+    fbc(qts, FBC_BY, 10);
+    fbc(qts, FBC_BX, 10);
+    fbc(qts, FBC_BH, 10);
+    fbc(qts, FBC_BW, 20);
+    fbc(qts, FBC_BY, 20);
+    fbc(qts, FBC_BX, 20);
+    g_assert_cmphex(pix(qts, 15, 15), ==, 0);
+    fbc(qts, FBC_EBY, 20);
+    fbc(qts, FBC_EBX, 10);
+    g_assert_cmphex(pix(qts, 10, 10), ==, 0x00010203);
+    g_assert_cmphex(pix(qts, 19, 19), ==, 0x00010203);
+    g_assert_cmphex(pix(qts, 20, 15), ==, 0);
+    g_assert_cmphex(pix(qts, 15, 20), ==, 0);
+    g_assert_cmphex(pix(qts, 9, 15), ==, 0);
+
+    /* a triangle: the half below the diagonal from (30,10) to (40,20) */
+    fbc(qts, FBC_BY, 10);
+    fbc(qts, FBC_BX, 30);
+    fbc(qts, FBC_BH, 20);
+    fbc(qts, FBC_BW, 40);
+    fbc(qts, FBC_EBY, 20);
+    fbc(qts, FBC_EBX, 30);
+    g_assert_cmphex(pix(qts, 30, 18), ==, 0x00010203);
+    g_assert_cmphex(pix(qts, 38, 18), ==, 0);
+    g_assert_cmphex(pix(qts, 38, 19), ==, 0x00010203);
+    qtest_quit(qts);
+}
+
+/*
+ * A 00 field of PPC or FBC leaves it as it was. A write to buffer B alone
+ * changes only the X byte (the window IDs), with XE 11 through the WID
+ * plane mask.
+ */
+static void test_fields(void)
+{
+    QTestState *qts = start();
+
+    setup_2d(qts);
+    fbc(qts, FBC_PPC, 0x00000003);
+    g_assert_cmphex(qtest_readl(qts, FBC + FBC_PPC), ==, PPC_2D);
+    fbc(qts, FBC_FBC, 0x00000080);           /* XE on, the rest kept */
+    g_assert_cmphex(qtest_readl(qts, FBC + FBC_FBC), ==,
+                    (FBC_RGB & ~0xc0) | 0x80);
+
+    set_pix(qts, 0, 0, 0x33445566);
+    fbc(qts, FBC_PPC, 0x0000000c);           /* X from FG */
+    fbc(qts, FBC_ROP, 0x8383);
+    fbc(qts, FBC_XPMASK, 0xff);
+    fbc(qts, FBC_FG, 0x5affffff);
+    fbc(qts, FBC_FBC, 0x40000000);           /* buffer B */
+    rect(qts, 8, 0, 0, 1, 1);
+    g_assert_cmphex(pix(qts, 0, 0), ==, 0x5a445566);
+
+    fbc(qts, FBC_FBC, 0x000000c0);           /* X through the WID mask */
+    fbc(qts, FBC_WIDPMASK, 0x0f);
+    fbc(qts, FBC_FG, 0x01000000);
+    rect(qts, 8, 0, 0, 1, 1);
+    g_assert_cmphex(pix(qts, 0, 0), ==, 0x51445566);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -266,5 +449,10 @@ int main(int argc, char **argv)
     qtest_add_func("/sun4u/ffb/font", test_font);
     qtest_add_func("/sun4u/ffb/views", test_views);
     qtest_add_func("/sun4u/ffb/blend", test_blend);
+    qtest_add_func("/sun4u/ffb/fastfill", test_fastfill);
+    qtest_add_func("/sun4u/ffb/pattern", test_pattern);
+    qtest_add_func("/sun4u/ffb/lines", test_lines);
+    qtest_add_func("/sun4u/ffb/polygon", test_polygon);
+    qtest_add_func("/sun4u/ffb/fields", test_fields);
     return g_test_run();
 }
