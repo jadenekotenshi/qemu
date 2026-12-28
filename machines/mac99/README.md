@@ -24,7 +24,7 @@ of [../release](../release/README.md):
 
 | Option | Why |
 |---|---|
-| `-M mac99,via=cuda` | ADB keyboard and mouse on CUDA. Mac OS 9 shuts the machine down through it: `halt` in MachTen ends QEMU. With the PMU's ADB (`via=pmu-adb`) Mac OS 9.2.2 says "Apple Monitor Plugins did not load completely" (-29286), and the mouse neither moves nor opens menus. |
+| `-M mac99,via=cuda` | ADB keyboard and mouse on CUDA. Mac OS 9 shuts the machine down through it: `halt` in MachTen ends QEMU. The PMU's ADB (`via=pmu-adb`) works too since LEMU's PMU answers ADB commands as a real one does ([../openbios](../openbios/README.md), patch 0053); before, Mac OS 9.2.2 had no mouse and said "Apple Monitor Plugins did not load completely". |
 | `abs-mouse=on` | Seamless mouse: LEMU puts the host pointer's position in Mac OS's low memory, as on the q800 (`hw/input/adb-mouse.c`), read through the page table as the supervisor. `abs-mouse=off`: the relative ADB mouse. |
 | `-m 512` | Mac OS 9 and MachTen use less, but more does no harm. |
 | `-g 1024x768x32` | The start mode: OpenBIOS sets it, the qemu_vga.ndrv driver gives it to Mac OS. |

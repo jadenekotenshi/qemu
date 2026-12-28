@@ -1,4 +1,4 @@
-# OpenBIOS for sun4m, sun4u and sun4v
+# OpenBIOS for sun4m, sun4u, sun4v and the Power Macs
 
 **TL;DR** `pc-bios/openbios-sparc32`, `pc-bios/openbios-sparc64` and
 `pc-bios/openbios-sun4v` are built from OpenBIOS at the commit of
@@ -9,13 +9,15 @@ the console bell under Solaris and SunOS, the sound card's interrupt on the
 SS-5 and SS-4, and Linux and NetBSD on the LX and the Voyager. On sun4u
 they give Solaris 2.5.1 to 10, illumos, FreeBSD and OpenBSD what they need
 from the firmware, a reboot from the guest, and RAM above 4 GB.
-[build.sh](build.sh) makes both images again.
+`pc-bios/openbios-ppc` has one patch, for the PMU's ADB on mac99.
+[build.sh](build.sh) makes the images again.
 
 ## What the patches fix
 
-The sparc32 image has the patches whose names have neither `-sparc64-` nor
-`-sun4v-`. The sparc64 image has all but the `-sun4v-` ones, and the sun4v
-image only those.
+The sparc32 image has the patches whose names have none of `-sparc64-`,
+`-sun4v-` and `-ppc-`. The sparc64 image has all but the `-sun4v-` and
+`-ppc-` ones, the sun4v image only the `-sun4v-` ones and the ppc image only
+the `-ppc-` ones.
 
 ### sun4m
 
@@ -80,6 +82,12 @@ image only those.
 |---|---|
 | 0043 sun4v: the sun4v-ldom architecture | The firmware of `-M sun4v-ldom`, by Tiago Costa (gitlab.com/tdcosta100/qemu_openbios, branch `sun4v-ldom`, commit `b35594d7`). It is built alone on OpenBIOS into `pc-bios/openbios-sun4v`, as its author tested it; the sparc32 and sparc64 images don't take it |
 
+### ppc
+
+| Patch | Guest and symptom |
+|---|---|
+| 0053 ppc: a PMU ADB reply laid out as an autopoll packet | Mac OS 9.2.2 on `-M mac99,via=pmu-adb`: the mouse did not move, and "Apple Monitor Plugins did not load completely". QEMU's PMU answered an ADB command with its own layout (0x01, the length, the bytes), and Mac OS read the mouse's handler ID one byte off. QEMU now answers as a real PMU does (`hw/misc/macio/pmu.c`), and OpenBIOS reads that. One without the other: OpenBIOS crashes on the ADB probe, or Mac OS has no mouse |
+
 Each patch header has the details. 0018 and 0034 go with the QEMU change
 that raises the SS-5's CS4231 at SBus level 5 (`hw/sparc/sun4m.c`). One
 without the other leaves SunOS 4 and Linux without the codec's interrupt.
@@ -100,10 +108,11 @@ machines/openbios/build.sh
 It clones OpenBIOS from the URL of `roms/openbios` in `.gitmodules`, checks
 out the commit `roms/openbios` points at (the submodule need not be checked
 out), applies the patches and builds in a `debian:13` container with
-`gcc-sparc64-linux-gnu`, `fcode-utils` and `xsltproc`, then writes
-`pc-bios/openbios-sparc32`, `pc-bios/openbios-sparc64` and
-`pc-bios/openbios-sun4v` and prints their SHA-256. `build.sh sparc32`,
-`build.sh sparc64` or `build.sh sun4v` builds one of them.
+`gcc-sparc64-linux-gnu`, `gcc-powerpc-linux-gnu`, `fcode-utils` and
+`xsltproc`, then writes `pc-bios/openbios-sparc32`,
+`pc-bios/openbios-sparc64`, `pc-bios/openbios-sun4v` and
+`pc-bios/openbios-ppc` and prints their SHA-256. `build.sh sparc32`,
+`build.sh sparc64`, `build.sh sun4v` or `build.sh ppc` builds one of them.
 
 - The sparc32 build takes the patches whose names don't have `-sparc64-`.
   0006, 0007, 0010, 0013, 0014 and 0017 change generic code that sparc32
@@ -114,7 +123,8 @@ out), applies the patches and builds in a `debian:13` container with
   `../sun4m/cgthree/build.sh` does.
 - The sun4v build takes only the `-sun4v-` patches, on plain OpenBIOS.
   `-M sun4v-ldom` loads `pc-bios/openbios-sun4v` as an ELF file.
-- `pc-bios/openbios-ppc` is QEMU's image and is not touched.
+- The ppc build is QEMU's `openbios-qemu.elf` with the `-ppc-` patches.
+  `g3beige`, `mac99` and `prep` load it.
 - Without network in the container, give it a clone:
   `OPENBIOS_IMAGE=builder OPENBIOS_GIT=/w/openbios.git DOCKER_ARGS="-v vol:/w"`,
   where `vol` holds the clone and `builder` has the tools.
@@ -144,6 +154,9 @@ apply and run the tests below.
   It fails with QEMU's image too: `make check-functional-sparc64`.
 - `prom-env-test` and `boot-serial-test` (`make check-qtest-sparc` and
   `check-qtest-sparc64`) start OpenBIOS on every sun4m machine and on sun4u.
+- `prom-env/mac99-pmu-adb` in `prom-env-test` (`make check-qtest-ppc`)
+  runs nvramrc on `-M mac99,via=pmu-adb`, after the ADB probe through the
+  PMU (0053). QEMU's image never gets there.
 - No test here runs 0008, 0019 to 0023, 0026 or 0040 on sun4m, or 0014,
   0016, 0024, 0030 to 0033, 0036, 0038 or 0041 on sun4u: they need Solaris,
   SunOS, illumos, FreeBSD or NetBSD as the guest.

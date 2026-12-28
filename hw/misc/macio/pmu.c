@@ -202,7 +202,7 @@ static void pmu_cmd_adb(PMUState *s,
     }
 
     trace_pmu_cmd_adb_request(in_len, in_data[0], in_data[1], in_data[2],
-                              in_data[3], in_data[4]);
+                              in_data[3], in_data[4], in_data[5]);
 
     *out_len = 0;
 
@@ -217,24 +217,24 @@ static void pmu_cmd_adb(PMUState *s,
         qemu_log_mask(LOG_GUEST_ERROR, "PMU: ADB command too big!\n");
         len = -1;
     } else {
-        /* Format command */
+        /* Format command: the command byte, then adblen data bytes */
         adb_cmd[0] = in_data[0];
-        memcpy(&adb_cmd[1], &in_data[3], in_len - 3);
-        len = adb_request(&s->adb_bus, s->adb_reply + 2, adb_cmd, in_len - 2);
+        memcpy(&adb_cmd[1], &in_data[3], adblen);
+        len = adb_request(&s->adb_bus, s->adb_reply + 1, adb_cmd, adblen + 1);
 
         trace_pmu_cmd_adb_reply(len);
     }
 
-    if (len > 0) {
-        /* XXX Check this */
-        s->adb_reply_size = len + 2;
-        s->adb_reply[0] = 0x01;
-        s->adb_reply[1] = len;
-    } else {
-        /* XXX Check this */
-        s->adb_reply_size = 1;
-        s->adb_reply[0] = 0x00;
-    }
+    /*
+     * The reply comes with the next ADB interrupt, laid out as an autopoll
+     * packet is: the command byte, then the register bytes, none when no
+     * device answered. Mac OS 9 and Linux read it so. The old layout (0x01,
+     * the length, the bytes) put the register one byte off for Mac OS: it
+     * took the mouse's handler ID from the wrong byte, loaded no mouse
+     * driver, and echoed the shifted bytes back in 3-byte LISTEN r3s.
+     */
+    s->adb_reply[0] = in_data[0];
+    s->adb_reply_size = 1 + MAX(len, 0);
 
     s->intbits |= PMU_INT_ADB;
     pmu_update_extirq(s);
