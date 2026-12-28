@@ -820,6 +820,69 @@ static void test_ddline(void)
     qtest_quit(qts);
 }
 
+static void test_aaline(void)
+{
+    QTestState *qts = start();
+
+    setup_2d(qts);
+    fbc(qts, FBC_FBC, 0x4000707f);          /* B */
+    fbc(qts, FBC_FG, 0x00004000);
+    rect(qts, 8, 10, 20, 11, 3);
+
+    setup_3d(qts);
+    fbc(qts, FBC_FBC, 0xe0000a6a);          /* A, B and C */
+    set_pix(qts, 15, 20, 0x00400000);
+    set_pix(qts, 15, 21, 0x00400000);
+    fbc(qts, FBC_DRAWOP, 5);
+    fbc(qts, FBC_RED, ONE);
+    fbc(qts, FBC_Z, ONE / 4);
+    fbc(qts, FBC_RYF, (20 << 16) + 0xa000);
+    fbc(qts, FBC_RXF, 10 << 16);
+    fbc(qts, FBC_Y, (20 << 16) + 0xa000);
+    fbc(qts, FBC_X, 20 << 16);
+
+    /* The line is halfway between two sample rows. */
+    g_assert_cmphex(pix(qts, 15, 20), ==, 0x00200080);
+    g_assert_cmphex(pix(qts, 15, 21), ==, 0x00200080);
+    g_assert_cmphex(pix(qts, 15, 22) | pix(qts, 20, 20), ==, 0);
+    fbc(qts, FBC_FBC, RB_B);
+    g_assert_cmphex(qtest_readl(qts, SFB32 + (20 * 2048 + 15) * 4), ==,
+                    0x00002080);
+
+    /* A farther line crosses both covered rows and fails their Z tests. */
+    vertex(qts, FBC_RYF, 17, 15, 0, ONE, 0, ONE / 2);
+    vertex(qts, FBC_Y, 25, 15, 0, ONE, 0, ONE / 2);
+    g_assert_cmphex(pix(qts, 15, 20), ==, 0x00200080);
+    g_assert_cmphex(pix(qts, 15, 21), ==, 0x00200080);
+    g_assert_cmphex(pix(qts, 15, 22), ==, 0x0000ff00);
+    qtest_quit(qts);
+}
+
+static void test_aadot(void)
+{
+    QTestState *qts = start();
+
+    setup_3d(qts);
+    fbc(qts, FBC_PPC, 3);                   /* constant RGB, variable Z */
+    fbc(qts, FBC_FG, 0x000000ff);
+    fbc(qts, FBC_DRAWOP, 1);
+    for (int y = 30; y < 32; y++) {
+        set_pix(qts, 20, y, 0x00800000);
+        set_pix(qts, 21, y, 0x00800000);
+    }
+    fbc(qts, FBC_Z, ONE / 4);
+    fbc(qts, FBC_Y, (30 << 16) + 0xa000);
+    fbc(qts, FBC_X, (20 << 16) + 0x8000);
+
+    /* One quarter of the dot lands at each of the four sample points. */
+    for (int y = 30; y < 32; y++) {
+        g_assert_cmphex(pix(qts, 20, y), ==, 0x00600040);
+        g_assert_cmphex(pix(qts, 21, y), ==, 0x00600040);
+    }
+    g_assert_cmphex(pix(qts, 22, 30) | pix(qts, 20, 32), ==, 0);
+    qtest_quit(qts);
+}
+
 /* FASTFILL BLOCK also starts with BW, the width (a GL window's edge) */
 static void test_fastfill_bw(void)
 {
@@ -1388,6 +1451,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sun4u/ffb/buffers", test_buffers);
     qtest_add_func("/sun4u/ffb/fastfill-bw", test_fastfill_bw);
     qtest_add_func("/sun4u/ffb/ddline", test_ddline);
+    qtest_add_func("/sun4u/ffb/aaline", test_aaline);
+    qtest_add_func("/sun4u/ffb/aadot", test_aadot);
     qtest_add_func("/sun4u/ffb/mode-default", test_mode_default);
     qtest_add_func("/sun4u/ffb/mode-max", test_mode_max);
     qtest_add_func("/sun4u/ffb/mode-size-only", test_mode_size_only);
