@@ -38,6 +38,7 @@
 #define DAC_TYPE    0x0
 #define DAC_VALUE   0x4
 
+#define FBC_ALPHA   0x00c
 #define FBC_RED     0x010
 #define FBC_GREEN   0x014
 #define FBC_BLUE    0x018
@@ -515,6 +516,42 @@ static void setup_3d(QTestState *qts)
     fbc(qts, FBC_PMASK, 0xffffffff);
     fbc(qts, FBC_MAGNC, 0x0fffffff);
     fbc(qts, FBC_CMP, CMP_Z_LT);
+}
+
+/*
+ * Source alpha interpolates across the triangle. A and B blend against
+ * their own destination colours.
+ */
+static void test_triangle_blend(void)
+{
+    QTestState *qts = start();
+
+    setup_2d(qts);
+    fbc(qts, FBC_ROP, 0x83);
+    fbc(qts, FBC_FBC, 0x4000707f);          /* B */
+    fbc(qts, FBC_FG, 0x00004000);           /* green */
+    rect(qts, 8, 10, 10, 8, 8);
+
+    setup_3d(qts);
+    set_pix(qts, 10, 11, 0x00400000);
+    set_pix(qts, 14, 11, 0x00400000);
+    fbc(qts, FBC_FBC, 0xe0000a6a);          /* A, B and C */
+    fbc(qts, FBC_PPC, 0x0000c008);          /* alpha blend, variable alpha */
+    fbc(qts, FBC_BLENDC, 0x1b);             /* src alpha, one minus src alpha */
+    fbc(qts, FBC_DRAWOP, 6);
+    fbc(qts, FBC_ALPHA, 0);
+    vertex(qts, FBC_RYF, 10, 10, ONE, 0, 0, ONE / 4);
+    fbc(qts, FBC_ALPHA, ONE);
+    vertex(qts, FBC_Y, 10, 18, ONE, 0, 0, ONE / 4);
+    fbc(qts, FBC_ALPHA, 0);
+    vertex(qts, FBC_Y, 18, 10, ONE, 0, 0, ONE / 4);
+
+    g_assert_cmphex(pix(qts, 10, 11), ==, 0x00400000);
+    g_assert_cmphex(pix(qts, 14, 11), ==, 0x00200080);
+    fbc(qts, FBC_FBC, RB_B);
+    g_assert_cmphex(qtest_readl(qts, SFB32 + (11 * 2048 + 14) * 4), ==,
+                    0x00002080);
+    qtest_quit(qts);
 }
 
 /*
@@ -1344,6 +1381,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sun4u/ffb/polygon", test_polygon);
     qtest_add_func("/sun4u/ffb/fields", test_fields);
     qtest_add_func("/sun4u/ffb/triangle-z", test_triangle_z);
+    qtest_add_func("/sun4u/ffb/triangle-blend", test_triangle_blend);
     qtest_add_func("/sun4u/ffb/triangle-clip-z", test_triangle_clip_z);
     qtest_add_func("/sun4u/ffb/gouraud", test_gouraud);
     qtest_add_func("/sun4u/ffb/strip-fan", test_strip_fan);
