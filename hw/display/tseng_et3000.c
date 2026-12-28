@@ -16,11 +16,12 @@
  * with linear addresses), one byte a pixel when ATC 10h bit 6 (pixel clock
  * / 2) is off. Port 3CDh bits 3-0 select the 64K write segment and bits
  * 7-4 the read segment. CRTC 33h bits 1-0 are start address bits 17-16,
- * CRTC 35h bit 2 is vertical display end bit 10 and bit 7 interlace, CRTC
- * 3Fh bit 7 is row offset bit 8. vgamem_mb=2 gives 2 MB, and port 3CBh
- * bits 1-0 and 5-4 then add write and read segment bits 5-4, as on the
- * ET4000/W32 (1280x1024 in 256 colours needs 1.25 MB). The KEY sequence
- * (3BFh, 3D8h) is taken and not needed: the registers are always open.
+ * CRTC 35h bit 2 is vertical display end bit 10, bit 4 line compare bit 10
+ * and bit 7 interlace, CRTC 3Fh bit 7 is row offset bit 8. vgamem_mb=2
+ * gives 2 MB, and port 3CBh bits 1-0 and 5-4 then add write and read
+ * segment bits 5-4, as on the ET4000/W32 (1280x1024 in 256 colours needs
+ * 1.25 MB). The KEY sequence (3BFh, 3D8h) is taken and not needed: the
+ * registers are always open.
  *
  * Register meanings as in 86Box src/video/vid_et3000.c and vid_et4000.c:
  * Copyright 2016-2018 Miran Grca.
@@ -35,6 +36,11 @@
  * colour, two or three bytes a pixel at the ET4000's 256-colour timing:
  * little-endian words, or red, green, blue. Bit 1: 8-bit palette. The
  * other reads of 3C6h give the pixel mask.
+ *
+ * dac=crazydots2: the Crazy Dots II's RAMDAC as NVDI 5 programs it: as
+ * att20c491, but 111 with bit 4 off is 16-bit. VMG-4000's manual lists
+ * A0h for 32K, E0h (or C0h) for 64K and F0h for 16M colours, and its
+ * card "Crazy Dots II" takes E0h and F0h.
  *
  * dac-8bit=on: the palette takes 8 bits a colour whatever command bit 1
  * says, as on the Crazy Dots II: its NVDI drivers leave the DAC in 6-bit
@@ -67,13 +73,14 @@ OBJECT_DECLARE_SIMPLE_TYPE(ET3000State, ET3000)
 #define ET3000_CRTC_RAS_CAS 0x23 /* bit 1: start address bit 16 */
 #define ET3000_CRTC_OVF_HI  0x25 /* bit 2: VDE bit 10, bit 7: interlace */
 #define ET4000_CRTC_START   0x33 /* bits 1-0: start address bits 17-16 */
-#define ET4000_CRTC_OVF_HI  0x35 /* bit 2: VDE bit 10, bit 7: interlace */
+/* bit 2: VDE bit 10, bit 4: line compare bit 10, bit 7: interlace */
+#define ET4000_CRTC_OVF_HI  0x35
 #define ET4000_CRTC_VSCFG   0x36 /* bit 4: linear memory map */
 #define ET4000_CRTC_HOVF    0x3f /* bit 7: row offset bit 8 */
 
 #define ET4000_LINEAR       0x10
 
-enum { DAC_VGA, DAC_ATT20C491 };
+enum { DAC_VGA, DAC_ATT20C491, DAC_CD2 };
 
 struct ET3000State {
     ISADevice parent_obj;
@@ -121,6 +128,7 @@ static void et3000_params(VGACommonState *vga, VGADisplayParams *params)
     if (s->et4000) {
         params->start_addr |= (vga->cr[ET4000_CRTC_START] & 3) << 16;
         params->line_offset |= (vga->cr[ET4000_CRTC_HOVF] & 0x80) << 4;
+        params->line_compare |= (vga->cr[ET4000_CRTC_OVF_HI] & 0x10) << 6;
         return;
     }
     params->start_addr |= (vga->cr[ET3000_CRTC_RAS_CAS] & 2) << 15;
@@ -139,7 +147,7 @@ static bool et4000_packed(VGACommonState *vga)
 /* bits a pixel of the RAMDAC in a 256-colour (byte a clock) mode */
 static int et4000_dac_bpp(ET3000State *s)
 {
-    if (s->dac_type != DAC_ATT20C491) {
+    if (s->dac_type == DAC_VGA) {
         return 8;
     }
     switch (s->dac_cmd >> 5) {
@@ -149,7 +157,7 @@ static int et4000_dac_bpp(ET3000State *s)
     case 6:
         return 16;
     case 7:
-        return 24;
+        return s->dac_type == DAC_CD2 && !(s->dac_cmd & 0x10) ? 16 : 24;
     default:
         return 8;
     }
@@ -184,7 +192,7 @@ static void et3000_resolution(VGACommonState *vga, int *width, int *height)
  */
 static void et4000_dac_update(ET3000State *s)
 {
-    bool att = s->dac_type == DAC_ATT20C491;
+    bool att = s->dac_type != DAC_VGA;
 
     s->vga.dac_8bit = s->dac_8bit || (att && (s->dac_cmd & 2));
     s->vga.big_endian_fb = att && et4000_dac_bpp(s) == 24;
@@ -513,8 +521,10 @@ static void et3000_realize(DeviceState *dev, Error **errp)
         s->dac_type = DAC_VGA;
     } else if (!strcmp(s->dac, "att20c491")) {
         s->dac_type = DAC_ATT20C491;
+    } else if (!strcmp(s->dac, "crazydots2")) {
+        s->dac_type = DAC_CD2;
     } else {
-        error_setg(errp, "dac must be vga or att20c491");
+        error_setg(errp, "dac must be vga, att20c491 or crazydots2");
         return;
     }
     if ((s->linear || s->dac_8bit || s->dac_type != DAC_VGA) && !s->et4000) {
@@ -617,7 +627,7 @@ static const Property et3000_properties[] = {
     DEFINE_PROP_STRING("romfile", ET3000State, romfile),
     /* ET4000 on another bus: CRTC 36h bit 4 maps the memory at 0 */
     DEFINE_PROP_BOOL("linear", ET3000State, linear, false),
-    /* vga, or att20c491 for 15, 16 and 24-bit colour */
+    /* vga, or att20c491 or crazydots2 for 15, 16 and 24-bit colour */
     DEFINE_PROP_STRING("dac", ET3000State, dac),
     /* the palette always takes 8 bits a colour (Crazy Dots II) */
     DEFINE_PROP_BOOL("dac-8bit", ET3000State, dac_8bit, false),

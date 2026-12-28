@@ -18,6 +18,10 @@
  * What is not there gives a bus error, as TOS and Unix probe for
  * hardware that way.
  *
+ * hostfs=DIR: a host folder as a GEMDOS drive (hostfs-drive, H: by default),
+ * as Hatari's GEMDOS drive (atari-hostfs.c). Its stub is in the ROM window
+ * at 0xeff000, past the 512 KB of TOS.
+ *
  * vme-video=crazydots2: the TKR Crazy Dots II, a Tseng ET4000 with 1 MB
  * and a HiColor/TrueColor DAC on the VME bus. The card puts the ISA I/O
  * ports of the ET4000 at VME 0xbf0000 (0xfebf03c0 is port 3C0h) and its
@@ -25,6 +29,12 @@
  * memory at 0xfec00000 once CRTC 36h bit 4 is on. Drivers: NVDI's
  * XVGA*.SYS (NVDI ET4000), NetBSD's et at vme. Its screen is the first
  * display, the TT's own the second.
+ *
+ * vme-video-mb=2: a card with 2 MB, more than the real one has (the
+ * ET4000AX addresses 1 MB), with the ET4000/W32's segment bits (port 3CBh)
+ * and a 2 MB memory window: 1280x1024 and 1600x1200 in 256 colours,
+ * 1024x768 in 32K. The CRTC still counts at most 2048 bytes a line, so
+ * 16M colours stay at 640x480 and more memory gives no more.
  *
  * Interrupts go through the SCU: VBL (4), HBL (2) and the SCU's own
  * level 1 through its system mask, the MFPs (6), the SCC and the VME
@@ -37,6 +47,7 @@
 
 #include "qemu/osdep.h"
 #include "qemu/units.h"
+#include "qemu/ctype.h"
 #include "qemu/datadir.h"
 #include "qemu/error-report.h"
 #include "qemu/log.h"
@@ -65,6 +76,7 @@
 #define TT_ROM_BASE         0x00e00000
 #define TT_ROM_WINDOW       (1 * MiB)
 #define TT_ROM_SIZE         (512 * KiB)
+#define TT_HOSTFS_STUB      0x00eff000  /* in the ROM window, past TOS */
 #define TT_CART_BASE        0x00fa0000
 #define TT_CART_SIZE        (128 * KiB)
 #define TT_IO_BASE          0x00ff8000
@@ -73,7 +85,6 @@
 #define TT_VME_BASE         0xfe000000
 #define TT_CD_IO            0xbf0000    /* Crazy Dots: ISA I/O, VME A24 */
 #define TT_CD_MEM           0xc00000    /* Crazy Dots: ISA memory, 1 MB */
-#define TT_CD_END           0xd00000
 #define TT_MIRROR_BASE      0xff000000
 
 #define TT_HBL_NS           64000
@@ -113,6 +124,8 @@ struct AtariTTState {
     DeviceState *riebl;
     DeviceState *ethernec;
     DeviceState *vme_video;
+    AtariLineA cd_linea;        /* TOS's pointer on the Crazy Dots */
+    QemuConsole *cd_con, *tt_con;
 
     /* properties */
     uint32_t stram_mb;
@@ -120,8 +133,14 @@ struct AtariTTState {
     char *monitor;
     char *rez;
     char *vme_video_type;
+    uint32_t vme_video_mb;
     uint32_t riebl_addr;
     bool fastboot;
+    bool seamless;
+    bool rtc_utc;
+    char *hostfs_dir;
+    char *hostfs_drive;
+    AtariHostFS *hostfs;
 
     /* glue state */
     uint8_t mmu_cfg;
@@ -554,6 +573,16 @@ static void atari_cpu_reset(void *opaque)
     cpu_reset(cs);
     s->cpu->env.aregs[7] = ldl_be_p(rom);
     s->cpu->env.pc = ldl_be_p(rom + 4);
+    if (s->hostfs) {
+        atari_hostfs_reset(s->hostfs);
+    }
+}
+
+static bool atari_exc_hook(void *opaque, CPUM68KState *env, int excp)
+{
+    AtariTTState *s = opaque;
+
+    return atari_hostfs_exception(s->hostfs, env, excp);
 }
 
 static void atari_glue_reset(AtariTTState *s, bool cold)
@@ -601,6 +630,7 @@ static void atari_machine_reset(MachineState *machine, ResetType type)
 
     qemu_devices_reset(type);
     atari_glue_reset(s, true);
+    atari_linea_reset(&s->cd_linea);
     if (s->fastboot) {
         atari_fast_boot(s);
     }
@@ -627,10 +657,47 @@ static void atari_reset_insn(void *opaque, int n, int level)
 /* ---- init ---- */
 
 /*
+ * The ET4000 has no hardware cursor: GEM on the card (NVDI) draws the
+ * pointer itself, and keeps TOS's Line-A variables, so lemu's mouse tools
+ * take the pointer from them, as on the TT's own screen.
+ */
+static bool atari_crazydots_cursor(void *opaque, QemuConsole *con,
+                                   QemuCursorState *cs)
+{
+    AtariTTState *s = opaque;
+
+    return atari_linea_cursor(&s->cd_linea, qemu_console_get_width(con, 0),
+                              qemu_console_get_height(con, 0), 0, 1, 1, cs);
+}
+
+/* the seamless mouse: GEM on the card, else on the TT's screen */
+static bool atari_gem_pointer(void *opaque, QemuConsole **con,
+                              QemuCursorState *cs)
+{
+    AtariTTState *s = opaque;
+    QemuConsole *cons[] = { s->cd_con, s->tt_con };
+
+    for (int i = 0; i < ARRAY_SIZE(cons); i++) {
+        if (cons[i] && qemu_console_hw_cursor_state(cons[i], cs) &&
+            cs->exact) {
+            *con = cons[i];
+            return true;
+        }
+    }
+    return false;
+}
+
+/*
  * Crazy Dots II on the VME bus: an ISA bus of its own, whose I/O and memory
  * spaces are VME A24 windows. Created before the TT video, so that its
  * screen is the first console.
  */
+/* the end of the Crazy Dots' memory window in VME A24 */
+static uint32_t atari_cd_end(AtariTTState *s)
+{
+    return TT_CD_MEM + s->vme_video_mb * MiB;
+}
+
 static void atari_crazydots_init(AtariTTState *s)
 {
     MemoryRegion *sysmem = get_system_memory();
@@ -642,19 +709,22 @@ static void atari_crazydots_init(AtariTTState *s)
                           "crazydots.io-open", TT_CD_MEM - TT_CD_IO);
     memory_region_add_subregion_overlap(&s->cd_io, 0, &s->cd_io_open, -1);
     memory_region_init(&s->cd_mem, NULL, "crazydots.mem",
-                       TT_CD_END - TT_CD_MEM);
+                       atari_cd_end(s) - TT_CD_MEM);
     memory_region_init_io(&s->cd_mem_open, NULL, &atari_isa_open_ops, s,
-                          "crazydots.mem-open", TT_CD_END - TT_CD_MEM);
+                          "crazydots.mem-open", atari_cd_end(s) - TT_CD_MEM);
     memory_region_add_subregion_overlap(&s->cd_mem, 0, &s->cd_mem_open, -1);
     bus = isa_bus_new(NULL, &s->cd_mem, &s->cd_io, &error_fatal);
 
     isa = isa_new("et4000");
     s->vme_video = DEVICE(isa);
     qdev_prop_set_bit(DEVICE(isa), "linear", true);
-    qdev_prop_set_string(DEVICE(isa), "dac", "att20c491");
+    qdev_prop_set_uint32(DEVICE(isa), "vgamem_mb", s->vme_video_mb);
+    qdev_prop_set_string(DEVICE(isa), "dac", "crazydots2");
     qdev_prop_set_bit(DEVICE(isa), "dac-8bit", true);
     qdev_prop_set_string(DEVICE(isa), "romfile", "");
     isa_realize_and_unref(isa, bus, &error_fatal);
+    s->cd_con = qemu_console_lookup_by_device(s->vme_video, 0);
+    qemu_console_set_cursor_source(s->cd_con, atari_crazydots_cursor, s);
 
     memory_region_add_subregion(sysmem, TT_VME_BASE + TT_CD_IO, &s->cd_io);
     memory_region_add_subregion(sysmem, TT_VME_BASE + TT_CD_MEM, &s->cd_mem);
@@ -759,6 +829,24 @@ static void atari_tt_init(MachineState *machine)
                      bios);
         exit(1);
     }
+    if (s->hostfs_dir) {
+        const char *d = s->hostfs_drive ?: "H";
+        int drive = qemu_toupper((unsigned char)d[0]) - 'A';
+
+        if (d[1] && strcmp(d + 1, ":")) {
+            drive = -1;
+        }
+        if (drive < 2 || drive > 25) {
+            error_report("ataritt: hostfs-drive must be a letter from C to Z");
+            exit(1);
+        }
+        s->hostfs = atari_hostfs_new(CPU(s->cpu), s->hostfs_dir, drive,
+                                     memory_region_get_ram_ptr(&s->rom) +
+                                     TT_HOSTFS_STUB - TT_ROM_BASE,
+                                     TT_HOSTFS_STUB, &error_fatal);
+        s->cpu->exc_hook = atari_exc_hook;
+        s->cpu->exc_hook_opaque = s;
+    }
     memory_region_init_io(&s->low8, NULL, &atari_low8_ops, s, "atari.low8",
                           8);
     memory_region_add_subregion_overlap(&s->st_space, 0, &s->low8, 1);
@@ -790,6 +878,7 @@ static void atari_tt_init(MachineState *machine)
     atari_map(s, dev, 0, 0xff8200);
     atari_map(s, dev, 1, 0xff8400);
     qdev_connect_gpio_out_named(dev, "vbl", 0, s->irqs[IRQ_VBL]);
+    s->tt_con = qemu_console_lookup_by_device(dev, 0);
 
     /* keyboard and MIDI ACIAs: MFP GPIP4, active low */
     dev = qdev_new(TYPE_ATARI_IKBD);
@@ -798,6 +887,9 @@ static void atari_tt_init(MachineState *machine)
     atari_map(s, dev, 0, 0xfffc00);
     qdev_connect_gpio_out_named(dev, "irq", 0,
                                 qemu_irq_invert(qdev_get_gpio_in(s->mfp, 4)));
+    if (s->seamless) {
+        atari_ikbd_set_seamless(dev, atari_gem_pointer, s);
+    }
 
     /* RTC and NVRAM: TT MFP GPIP6, active low */
     dev = qdev_new(TYPE_ATARI_RTC);
@@ -806,6 +898,7 @@ static void atari_tt_init(MachineState *machine)
         qdev_prop_set_string(dev, "nvram", s->nvram);
     }
     qdev_prop_set_uint8(dev, "boot-rez", rez);
+    qdev_prop_set_bit(dev, "utc", s->rtc_utc);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     atari_map(s, dev, 0, 0xff8960);
     qdev_connect_gpio_out_named(dev, "irq", 0,
@@ -843,6 +936,9 @@ static void atari_tt_init(MachineState *machine)
     qdev_prop_set_uint32(dev, "disabled", 0);
     qdev_prop_set_uint32(dev, "frequency", 8000000);
     qdev_prop_set_uint32(dev, "it_shift", 1);
+    /* FreeMiNT's scc.xdd times the BRG's zero count to find PCLK */
+    qdev_prop_set_bit(dev, "brg-zero-count", true);
+    qdev_prop_set_bit(dev, "honor-mie", true);
     qdev_prop_set_bit(dev, "bit_swap", false);
     qdev_prop_set_chr(dev, "chrA", serial_hd(1));
     qdev_prop_set_chr(dev, "chrB", serial_hd(2));
@@ -882,10 +978,10 @@ static void atari_tt_init(MachineState *machine)
         NICInfo *nd = qemu_find_nic_info(TYPE_ATARI_RIEBL, true, "riebl");
 
         if (nd && s->vme_video && s->riebl_addr + 0x10000 > TT_CD_IO &&
-            s->riebl_addr - 0x10 < TT_CD_END) {
+            s->riebl_addr - 0x10 < atari_cd_end(s)) {
             error_report("ataritt: riebl-addr 0x%x is in the Crazy Dots II "
                          "window (0x%x-0x%x)", s->riebl_addr, TT_CD_IO,
-                         TT_CD_END - 1);
+                         atari_cd_end(s) - 1);
             exit(1);
         }
         if (nd) {
@@ -927,6 +1023,29 @@ static void atari_set_riebl_addr(Object *obj, Visitor *v, const char *name,
                                  void *opaque, Error **errp)
 {
     visit_type_uint32(v, name, &ATARI_TT_MACHINE(obj)->riebl_addr, errp);
+}
+
+static void atari_get_vme_video_mb(Object *obj, Visitor *v,
+                                   const char *name, void *opaque,
+                                   Error **errp)
+{
+    visit_type_uint32(v, name, &ATARI_TT_MACHINE(obj)->vme_video_mb, errp);
+}
+
+static void atari_set_vme_video_mb(Object *obj, Visitor *v,
+                                   const char *name, void *opaque,
+                                   Error **errp)
+{
+    uint32_t mb;
+
+    if (!visit_type_uint32(v, name, &mb, errp)) {
+        return;
+    }
+    if (mb != 1 && mb != 2) {
+        error_setg(errp, "vme-video-mb must be 1 or 2");
+        return;
+    }
+    ATARI_TT_MACHINE(obj)->vme_video_mb = mb;
 }
 
 static char *atari_get_nvram(Object *obj, Error **errp)
@@ -1004,7 +1123,36 @@ static void atari_tt_instance_init(Object *obj)
 
     s->stram_mb = 10;
     s->riebl_addr = 0x010000;
+    s->vme_video_mb = 1;
     s->fastboot = true;
+    s->seamless = true;
+}
+
+static char *atari_get_hostfs(Object *obj, Error **errp)
+{
+    return g_strdup(ATARI_TT_MACHINE(obj)->hostfs_dir);
+}
+
+static void atari_set_hostfs(Object *obj, const char *value, Error **errp)
+{
+    AtariTTState *s = ATARI_TT_MACHINE(obj);
+
+    g_free(s->hostfs_dir);
+    s->hostfs_dir = *value ? g_strdup(value) : NULL;
+}
+
+static char *atari_get_hostfs_drive(Object *obj, Error **errp)
+{
+    return g_strdup(ATARI_TT_MACHINE(obj)->hostfs_drive ?: "H");
+}
+
+static void atari_set_hostfs_drive(Object *obj, const char *value,
+                                   Error **errp)
+{
+    AtariTTState *s = ATARI_TT_MACHINE(obj);
+
+    g_free(s->hostfs_drive);
+    s->hostfs_drive = g_strdup(value);
 }
 
 static bool atari_get_fastboot(Object *obj, Error **errp)
@@ -1015,6 +1163,26 @@ static bool atari_get_fastboot(Object *obj, Error **errp)
 static void atari_set_fastboot(Object *obj, bool value, Error **errp)
 {
     ATARI_TT_MACHINE(obj)->fastboot = value;
+}
+
+static bool atari_get_seamless(Object *obj, Error **errp)
+{
+    return ATARI_TT_MACHINE(obj)->seamless;
+}
+
+static void atari_set_seamless(Object *obj, bool value, Error **errp)
+{
+    ATARI_TT_MACHINE(obj)->seamless = value;
+}
+
+static bool atari_get_rtc_utc(Object *obj, Error **errp)
+{
+    return ATARI_TT_MACHINE(obj)->rtc_utc;
+}
+
+static void atari_set_rtc_utc(Object *obj, bool value, Error **errp)
+{
+    ATARI_TT_MACHINE(obj)->rtc_utc = value;
 }
 
 static void atari_tt_class_init(ObjectClass *oc, const void *data)
@@ -1054,6 +1222,13 @@ static void atari_tt_class_init(ObjectClass *oc, const void *data)
         "none (the default) or crazydots2: a Tseng ET4000 VME graphics card "
         "(256 colours to 24-bit) as the first display, the TT's own screen "
         "the second");
+    object_class_property_add(oc, "vme-video-mb", "uint32", NULL,
+                              atari_get_vme_video_mb, atari_set_vme_video_mb,
+                              NULL, NULL);
+    object_class_property_set_description(oc, "vme-video-mb",
+        "1 (the default, as the real card) or 2: the memory of the "
+        "vme-video card; 2 MB gives 1280x1024 and 1600x1200 in 256 colours "
+        "and 1024x768 in 32K (NVDI's ET4000 drivers need patches for it)");
     object_class_property_add(oc, "riebl-addr", "uint32", NULL,
                               atari_get_riebl_addr, atari_set_riebl_addr,
                               NULL, NULL);
@@ -1065,6 +1240,27 @@ static void atari_tt_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "fastboot",
         "start TOS as after a warm reset: no memory test and no 80 s wait "
         "(on by default, as Hatari's --fast-boot)");
+    object_class_property_add_bool(oc, "rtc-utc", atari_get_rtc_utc,
+                                   atari_set_rtc_utc);
+    object_class_property_set_description(oc, "rtc-utc",
+        "on: the clock holds UTC, for NetBSD; off (the default): the host's "
+        "local time, for TOS");
+    object_class_property_add_bool(oc, "seamless", atari_get_seamless,
+                                   atari_set_seamless);
+    object_class_property_set_description(oc, "seamless",
+        "on (the default): while TOS runs GEM the mouse is absolute, so the "
+        "host pointer goes in and out of the window with no grab and GEM's "
+        "pointer follows it; off: the mouse is always relative (click in "
+        "the window to grab it)");
+    object_class_property_add_str(oc, "hostfs", atari_get_hostfs,
+                                  atari_set_hostfs);
+    object_class_property_set_description(oc, "hostfs",
+        "a host folder to show as a GEMDOS drive (hostfs-drive), as "
+        "Hatari's GEMDOS drive: files, folders and programs");
+    object_class_property_add_str(oc, "hostfs-drive", atari_get_hostfs_drive,
+                                  atari_set_hostfs_drive);
+    object_class_property_set_description(oc, "hostfs-drive",
+        "the drive letter of hostfs, C to Z (H by default)");
 }
 
 static const TypeInfo atari_tt_info = {

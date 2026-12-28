@@ -131,6 +131,7 @@ typedef struct Call {
     CallKind kind;
     int64_t vm_id;
     QObject *client_id;         /* CALL_CLIENT: the client's request id */
+    char *tool;                 /* CALL_CLIENT: the tool's name */
     char *line;                 /* the request, until it is sent */
 } Call;
 
@@ -477,6 +478,7 @@ static void call_free(gpointer p)
     Call *call = p;
 
     qobject_unref(call->client_id);
+    g_free(call->tool);
     g_free(call->line);
     g_free(call);
 }
@@ -740,6 +742,12 @@ static void vm_request(Vm *vm, CallKind kind, QObject *client_id,
     call->kind = kind;
     call->vm_id = vm->next_id++;
     call->client_id = client_id ? qobject_ref(client_id) : NULL;
+    if (kind == CALL_CLIENT) {
+        QDict *params = qdict_get_qdict(msg, "params");
+
+        call->tool = g_strdup(params ? qdict_get_try_str(params, "name")
+                                     : NULL);
+    }
     qdict_del(msg, "id");
     qdict_put_int(msg, "id", call->vm_id);
     call->line = message_line(msg);
@@ -791,6 +799,99 @@ static void vm_ready(Vm *vm)
 
 static QList *tools_from_vm(QDict *result);
 
+/* The definition of @tool in this bridge's own tool list, or NULL */
+static QDict *tool_own(const char *tool)
+{
+    static const char *const extra[] = {
+        mcp_tool_hmp, mcp_tool_qmp, mcp_tool_steps,
+    };
+    const McpToolDef *t;
+    int i;
+
+    for (t = mcp_tools; tool && t->name; t++) {
+        if (!strcmp(t->name, tool)) {
+            return qobject_to(QDict, qobject_from_json(t->json,
+                                                       &error_abort));
+        }
+    }
+    for (i = 0; tool && i < ARRAY_SIZE(extra); i++) {
+        QDict *d = qobject_to(QDict, qobject_from_json(extra[i],
+                                                       &error_abort));
+
+        if (!g_strcmp0(qdict_get_try_str(d, "name"), tool)) {
+            return d;
+        }
+        qobject_unref(d);
+    }
+    return NULL;
+}
+
+/* Does @schema have the argument @path ("then.wait" for a member)? */
+static bool schema_has(QDict *schema, const char *path)
+{
+    g_auto(GStrv) names = g_strsplit(path, ".", -1);
+    int i;
+
+    for (i = 0; names[i]; i++) {
+        QDict *props = schema ? qdict_get_qdict(schema, "properties") : NULL;
+
+        if (!props || !qdict_haskey(props, names[i])) {
+            return false;
+        }
+        schema = qdict_get_qdict(props, names[i]);
+    }
+    return true;
+}
+
+/*
+ * The tool list is this bridge's own, so a VM that runs an older build
+ * can lack a tool or an argument the agent was offered.  Its error then
+ * reads like the agent's fault ("Parameter 'y' is unexpected"): say
+ * what it is.
+ */
+static void vm_note_older(Vm *vm, Call *call, QDict *msg)
+{
+    g_autoptr(QDict) tool = tool_own(call->tool);
+    QDict *result = qdict_get_qdict(msg, "result");
+    QDict *err = qdict_get_qdict(msg, "error");
+    QList *content = result ? qdict_get_qlist(result, "content") : NULL;
+    QDict *block = content && !qlist_empty(content) ?
+                   qobject_to(QDict, qlist_peek(content)) : NULL;
+    const char *text = block ? qdict_get_try_str(block, "text") : NULL;
+    const char *msg_text = err ? qdict_get_try_str(err, "message") : NULL;
+    const char *p, *q;
+    g_autofree char *arg = NULL;
+    g_autofree char *note = NULL;
+
+    if (!tool) {
+        return;
+    }
+    if (msg_text && g_str_has_prefix(msg_text, "unknown tool")) {
+        note = g_strdup_printf("%s (VM %s runs an older lemu build than"
+                               " this MCP bridge, without %s: start it"
+                               " with a newer lemu to use %s)", msg_text,
+                               vm->name, call->tool, call->tool);
+        qdict_put_str(err, "message", note);
+        return;
+    }
+    /* the QAPI visitor's words */
+    if (!text || !qdict_get_try_bool(result, "isError", false) ||
+        !(p = strstr(text, "Parameter '")) ||
+        !(q = strstr(p += strlen("Parameter '"), "' is unexpected"))) {
+        return;
+    }
+    arg = g_strndup(p, q - p);
+    if (!schema_has(qdict_get_qdict(tool, "inputSchema"), arg)) {
+        return;                 /* not offered: the agent's own slip */
+    }
+    note = g_strdup_printf("%s (VM %s runs an older lemu build than this"
+                           " MCP bridge: its %s has no '%s' yet, though the"
+                           " tool list offers it; leave '%s' out, or start"
+                           " the VM with a newer lemu)", text, vm->name,
+                           call->tool, arg, arg);
+    qdict_put_str(block, "text", note);
+}
+
 static void vm_response(Vm *vm, QDict *msg)
 {
     QNum *num = qobject_to(QNum, qdict_get(msg, "id"));
@@ -830,6 +931,7 @@ static void vm_response(Vm *vm, QDict *msg)
         }
         return;
     case CALL_CLIENT:
+        vm_note_older(vm, call, msg);
         qdict_del(msg, "id");
         qdict_put_obj(msg, "id", qobject_ref(call->client_id));
         client_send(msg);

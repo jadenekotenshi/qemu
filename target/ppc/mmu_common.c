@@ -863,6 +863,21 @@ bool ppc_xlate(PowerPCCPU *cpu, vaddr eaddr, MMUAccessType access_type,
     }
 }
 
+bool ppc_cpu_translate_supervisor(PowerPCCPU *cpu, vaddr addr, bool is_write,
+                                  hwaddr *phys)
+{
+    hwaddr raddr;
+    int s, p;
+
+    /* mmu_idx 1: supervisor (bit 0), translation on (bit 1 clear) */
+    if (!ppc_xlate(cpu, addr, is_write ? MMU_DATA_STORE : MMU_DATA_LOAD,
+                   &raddr, &s, &p, 1, false)) {
+        return false;
+    }
+    *phys = raddr | (addr & ~TARGET_PAGE_MASK);
+    return true;
+}
+
 hwaddr ppc_cpu_get_phys_addr_debug(CPUState *cs, vaddr addr)
 {
     PowerPCCPU *cpu = POWERPC_CPU(cs);

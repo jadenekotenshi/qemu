@@ -179,3 +179,11 @@ void HELPER(cache)(CPUMIPSState *env, target_ulong addr, uint32_t op)
         break;
     }
 }
+
+/* A system call of a user program on a board that has calls of its own */
+void HELPER(hostcall)(CPUMIPSState *env)
+{
+    if (!env_archcpu(env)->hostcall(env)) {
+        do_raise_exception(env, EXCP_SYSCALL, 0);
+    }
+}

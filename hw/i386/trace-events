@@ -142,3 +142,9 @@ vmmouse_request_relative(void) ""
 vmmouse_request_absolute(void) ""
 vmmouse_disable(void) ""
 vmmouse_data(uint32_t size) "data: size=%" PRIu32
+
+# sequent_slicbus.c
+sequent_slicbus_mintr(uint8_t dest, unsigned bin, uint8_t data, unsigned node, bool ok) "to 0x%02x bin %u data 0x%02x: node %u, ok %d"
+sequent_slicbus_intack(unsigned node, int bin) "node %u: bin %d"
+sequent_slicbus_cpu(unsigned node, const char *what) "node %u: %s"
+sequent_slicbus_slave_write(unsigned node, uint8_t reg, uint8_t val) "node %u: slave register 0x%02x <- 0x%02x"

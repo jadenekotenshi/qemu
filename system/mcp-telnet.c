@@ -81,6 +81,11 @@ uint64_t mcp_telnet_received(McpTelnet *t)
     return t->received;
 }
 
+bool mcp_telnet_is_telnet(McpTelnet *t)
+{
+    return t->rx.commands;
+}
+
 static gboolean mcp_telnet_writable(QIOChannel *ioc, GIOCondition cond,
                                     gpointer opaque);
 
@@ -135,6 +140,9 @@ static void mcp_telnet_recv(McpTelnet *t, const uint8_t *buf, size_t len)
     mcp_telnet_flush(t);
     if (n) {
         qemu_chr_tap_append(t->tap, text, n);
+    } else {
+        /* only telnet commands, but the server is there */
+        qemu_chr_tap_notify(t->tap);
     }
 }
 
@@ -145,7 +153,6 @@ static gboolean mcp_telnet_readable(QIOChannel *ioc, GIOCondition cond,
     uint8_t buf[4096];
     Error *err = NULL;
     ssize_t n = qio_channel_read(ioc, (char *)buf, sizeof(buf), &err);
-    bool first;
 
     if (n == QIO_CHANNEL_ERR_BLOCK) {
         return G_SOURCE_CONTINUE;
@@ -160,13 +167,8 @@ static gboolean mcp_telnet_readable(QIOChannel *ioc, GIOCondition cond,
         mcp_telnet_close(t, why);
         return G_SOURCE_REMOVE;
     }
-    first = !t->received;
     t->received += n;
     mcp_telnet_recv(t, buf, n);
-    if (first) {
-        /* even if it was all telnet commands: the server is there */
-        qemu_chr_tap_notify(t->tap);
-    }
     if (t->state != MCP_TELNET_OPEN) {
         return G_SOURCE_REMOVE;
     }
@@ -240,6 +242,18 @@ void mcp_telnet_close(McpTelnet *t, const char *reason)
     g_clear_pointer(&t->sioc, object_unref);
     t->state = MCP_TELNET_CLOSED;
     qemu_chr_tap_notify(t->tap);
+}
+
+void mcp_telnet_probe(McpTelnet *t)
+{
+    static const uint8_t do_tm[] = {
+        MCP_TELNET_IAC, MCP_TELNET_DO, MCP_TELNET_TM
+    };
+
+    if (t->state == MCP_TELNET_OPEN) {
+        g_byte_array_append(t->out, do_tm, sizeof(do_tm));
+        mcp_telnet_flush(t);
+    }
 }
 
 int mcp_telnet_room(McpTelnet *t)

@@ -37,6 +37,8 @@
 #include "hw/display/edid.h"
 #include "qom/object.h"
 #include "hw/acpi/acpi_aml_interface.h"
+#include "qapi/error.h"
+#include "trace.h"
 
 enum vga_pci_flags {
     PCI_VGA_FLAG_ENABLE_MMIO = 1,
@@ -52,6 +54,11 @@ struct PCIVGAState {
     MemoryRegion mmio;
     MemoryRegion mrs[4];
     uint8_t edid[384];
+    /* resize=on: the guest's driver reads the size of the host window */
+    bool resize;
+    GraphicHwOps resize_ops;
+    MemoryRegion lrsz;
+    uint32_t req_w, req_h, req_seq;
 };
 
 #define TYPE_PCI_VGA "pci-vga"
@@ -248,6 +255,112 @@ void pci_std_vga_mmio_region_init(VGACommonState *s,
     }
 }
 
+/*
+ * resize=on: the screen can follow the host window, as on the LEMU NuBus
+ * card (hw/display/nubus-lemufb.c). QEMU gives the device the window's
+ * size (ui_info) and the window can be resized. The guest's driver reads
+ * that size from these registers, little endian as the QEMU extended
+ * registers, and offers a mode of that size; in Mac OS 9 LEMU Resize
+ * (machines/q800/lemuresize) asks the driver twice a second and switches
+ * to it with the Display Manager. The driver (machines/mac99/qemuvga)
+ * writes LRSZ_WANT when a mode is chosen in Monitors, so that the window
+ * follows the screen and stays.
+ */
+#define PCI_VGA_LRSZ_OFFSET 0x700
+#define PCI_VGA_LRSZ_SIZE   0x10
+#define LRSZ_MAGIC          0x00        /* 'LRSZ' */
+#define LRSZ_SEQ            0x04        /* counts the window's sizes */
+#define LRSZ_WANT           0x08        /* width << 16 | height, or 0 */
+#define LRSZ_MIN_W          512
+#define LRSZ_MIN_H          384
+#define LRSZ_MAX_WH         4096
+
+static uint64_t pci_vga_lrsz_read(void *ptr, hwaddr addr, unsigned size)
+{
+    PCIVGAState *d = ptr;
+
+    switch (addr) {
+    case LRSZ_MAGIC:
+        return 0x4c52535a;
+    case LRSZ_SEQ:
+        return d->req_seq;
+    case LRSZ_WANT:
+        return d->req_w << 16 | d->req_h;
+    default:
+        return 0;
+    }
+}
+
+static void pci_vga_lrsz_write(void *ptr, hwaddr addr, uint64_t val,
+                               unsigned size)
+{
+    PCIVGAState *d = ptr;
+
+    if (addr == LRSZ_WANT) {
+        /* a mode chosen in the guest: the window follows it */
+        d->req_w = val >> 16;
+        d->req_h = val & 0xffff;
+        trace_vga_pci_lrsz_want(d->req_w, d->req_h);
+    }
+}
+
+static const MemoryRegionOps pci_vga_lrsz_ops = {
+    .read = pci_vga_lrsz_read,
+    .write = pci_vga_lrsz_write,
+    .valid.min_access_size = 4,
+    .valid.max_access_size = 4,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+};
+
+/* QEMU: the host window has this size now */
+static void pci_vga_ui_info(void *opaque, uint32_t head, QemuUIInfo *info)
+{
+    VGACommonState *s = opaque;
+    PCIVGAState *d = container_of(s, PCIVGAState, vga);
+    uint32_t w = info->width & ~7, h = info->height;
+
+    if (!info->width || !info->height) {
+        return;
+    }
+    w = MIN(MAX(w, LRSZ_MIN_W), LRSZ_MAX_WH);
+    h = MIN(MAX(h, LRSZ_MIN_H), LRSZ_MAX_WH);
+    trace_vga_pci_ui_info(info->width, info->height, w, h);
+    if (w == d->req_w && h == d->req_h) {
+        return;
+    }
+    d->req_w = w;
+    d->req_h = h;
+    d->req_seq++;
+}
+
+/*
+ * window: the size the screen should have, "WxH". Setting it does what a
+ * host window of that size does: for scripts and tests without a window.
+ */
+static char *pci_vga_get_window(Object *obj, Error **errp)
+{
+    PCIVGAState *d = PCI_VGA(obj);
+
+    return g_strdup_printf("%ux%u", d->req_w, d->req_h);
+}
+
+static void pci_vga_set_window(Object *obj, const char *str, Error **errp)
+{
+    PCIVGAState *d = PCI_VGA(obj);
+    QemuUIInfo info = { 0 };
+
+    if (!d->resize) {
+        error_setg(errp, "VGA: window needs resize=on");
+        return;
+    }
+    if (sscanf(str, "%ux%u", &info.width, &info.height) != 2 ||
+        !info.width || !info.height) {
+        error_setg(errp, "VGA: window: '%s' is not WxH", str);
+        return;
+    }
+    pci_vga_ui_info(&d->vga, 0, &info);
+}
+
 static void pci_std_vga_realize(PCIDevice *dev, Error **errp)
 {
     PCIVGAState *d = PCI_VGA(dev);
@@ -262,6 +375,15 @@ static void pci_std_vga_realize(PCIDevice *dev, Error **errp)
     vga_init(s, OBJECT(dev), pci_address_space(dev), pci_address_space_io(dev),
              true);
 
+    if (d->resize) {
+        if (!(d->flags & (1 << PCI_VGA_FLAG_ENABLE_MMIO))) {
+            error_setg(errp, "VGA: resize=on needs mmio=on");
+            return;
+        }
+        d->resize_ops = *s->hw_ops;
+        d->resize_ops.ui_info = pci_vga_ui_info;
+        s->hw_ops = &d->resize_ops;
+    }
     s->con = qemu_graphic_console_create(DEVICE(dev), 0, s->hw_ops, s);
 
     /* XXX: VGA_RAM_SIZE must be a power of two */
@@ -281,6 +403,12 @@ static void pci_std_vga_realize(PCIDevice *dev, Error **errp)
         }
         pci_std_vga_mmio_region_init(s, OBJECT(dev), &d->mmio, d->mrs,
                                      qext, edid);
+        if (d->resize) {
+            memory_region_init_io(&d->lrsz, OBJECT(dev), &pci_vga_lrsz_ops, d,
+                                  "lemu resize regs", PCI_VGA_LRSZ_SIZE);
+            memory_region_add_subregion(&d->mmio, PCI_VGA_LRSZ_OFFSET,
+                                        &d->lrsz);
+        }
 
         pci_register_bar(&d->dev, 2, PCI_BASE_ADDRESS_SPACE_MEMORY, &d->mmio);
     }
@@ -353,6 +481,7 @@ static const Property vga_pci_properties[] = {
     DEFINE_PROP_BIT("edid",
                     PCIVGAState, flags, PCI_VGA_FLAG_ENABLE_EDID, true),
     DEFINE_PROP_BOOL("partial-init", PCIVGAState, vga.partial_init, false),
+    DEFINE_PROP_BOOL("resize", PCIVGAState, resize, false),
     DEFINE_EDID_PROPERTIES(PCIVGAState, edid_info),
 };
 
@@ -408,6 +537,8 @@ static void vga_class_init(ObjectClass *klass, const void *data)
     object_class_property_add_bool(klass, "x-vbe-legacy-mode-switch",
                                    vga_get_vbe_legacy_mode_switch,
                                    vga_set_vbe_legacy_mode_switch);
+    object_class_property_add_str(klass, "window", pci_vga_get_window,
+                                  pci_vga_set_window);
 }
 
 static void secondary_class_init(ObjectClass *klass, const void *data)

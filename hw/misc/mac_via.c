@@ -761,7 +761,9 @@ static void adb_via_receive(MOS6522Q800VIA1State *v1s, int state, uint8_t *data)
 
     switch (state) {
     case ADB_STATE_NEW:
+        /* The command comes later, with the write to SR in output mode */
         ms->b |= VIA1B_vADBInt;
+        v1s->adb_new_wait = true;
         return;
 
     case ADB_STATE_IDLE:
@@ -865,6 +867,7 @@ static void via1_adb_update(MOS6522Q800VIA1State *v1s)
     state = (s->b & VIA1B_vADB_StateMask) >> VIA1B_vADB_StateShift;
 
     if (state != oldstate) {
+        v1s->adb_new_wait = false;
         if (s->acr & VIA1ACR_vShiftOut) {
             /* output mode */
             adb_via_send(v1s, state, s->sr);
@@ -1156,6 +1159,19 @@ static void mos6522_q800_via1_write(void *opaque, hwaddr addr, uint64_t val,
                        VIA1B_vADB_StateShift;
             state = (ms->b & VIA1B_vADB_StateMask) >> VIA1B_vADB_StateShift;
 
+            /*
+             * The ADB Manager of System 6.0.2 goes to ADB_STATE_NEW at the
+             * end of an autopoll reply while SR still shifts in, and only
+             * then turns SR to output and writes the next command. The ADB
+             * transceiver waits for the command, so send it now.
+             */
+            if (v1s->adb_new_wait && state == ADB_STATE_NEW &&
+                    (ms->acr & VIA1ACR_vShiftOut)) {
+                v1s->adb_new_wait = false;
+                adb_via_send(v1s, state, ms->sr);
+                break;
+            }
+
             if (oldstate == ADB_STATE_NEW && state == ADB_STATE_NEW &&
                     (ms->acr & VIA1ACR_vShiftOut) &&
                     oldsr == 0 /* ADB_BUSRESET */) {
@@ -1289,6 +1305,7 @@ static void mos6522_q800_via1_reset_hold(Object *obj, ResetType type)
 
     /* ADB/RTC */
     adb_set_autopoll_enabled(adb_bus, true);
+    v1s->adb_new_wait = false;
     v1s->cmd = REG_EMPTY;
     v1s->alt = REG_EMPTY;
 
@@ -1365,6 +1382,24 @@ static void mos6522_q800_via1_init(Object *obj)
     v1s->last_overlay = -1;
 }
 
+static bool via1_adb_new_wait_needed(void *opaque)
+{
+    MOS6522Q800VIA1State *v1s = opaque;
+
+    return v1s->adb_new_wait;
+}
+
+static const VMStateDescription vmstate_q800_via1_adb_new_wait = {
+    .name = "q800-via1/adb-new-wait",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = via1_adb_new_wait_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BOOL(adb_new_wait, MOS6522Q800VIA1State),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static const VMStateDescription vmstate_q800_via1 = {
     .name = "q800-via1",
     .version_id = 0,
@@ -1399,6 +1434,10 @@ static const VMStateDescription vmstate_q800_via1 = {
         /* Timer hack */
         VMSTATE_INT32(timer_hack_state, MOS6522Q800VIA1State),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_q800_via1_adb_new_wait,
+        NULL
     }
 };
 

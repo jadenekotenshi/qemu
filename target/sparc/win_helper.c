@@ -413,7 +413,8 @@ void HELPER(wrpil)(CPUSPARCState *env, target_ulong new_pil)
 #if !defined(CONFIG_USER_ONLY)
     trace_win_helper_wrpil(env->psrpil, (uint32_t)new_pil);
 
-    env->psrpil = new_pil;
+    /* PIL is 4 bits: Solaris' boot loader writes 0x100 and means 0 */
+    env->psrpil = new_pil & 0xf;
 
     if (cpu_interrupts_enabled(env)) {
         bql_lock();

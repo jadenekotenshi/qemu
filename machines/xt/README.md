@@ -30,3 +30,8 @@ Pack: `sh release/pack.sh pcix10 VMDIR STAGE/i386 OUT/pcix10xt-lemu.tar.lz`.
 - Its kernel reads a 17-sector track into one 512-byte DMA buffer with
   autoinit, and checks the disk with DMA verify: xt-hdc handles both.
 - No year 2000: give 98 for 2026 at the date prompt.
+- COM2 is the LEMU serial gateway (`-serial bbs:share`). The kit's
+  `/usr/lib/INnet/connect.con` has an entry for it, so `connect lemu` opens
+  it with `type=terminal`. `connect device=/dev/tty1` alone leaves the line
+  in echo mode: PC/IX echoes the gateway's output back, and the gateway
+  takes it for commands.

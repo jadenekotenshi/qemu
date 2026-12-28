@@ -40,6 +40,8 @@ typedef void (*QemuInputHandlerEvent)(DeviceState *dev, QemuConsole *src,
 typedef void (*QemuInputHandlerSync)(DeviceState *dev);
 /* Mouse counts the device holds that the guest has not read yet */
 typedef int (*QemuInputHandlerBacklog)(DeviceState *dev);
+/* Whether the keyboard has a key for the Linux key code @lnx */
+typedef bool (*QemuInputHandlerHasKey)(DeviceState *dev, unsigned int lnx);
 
 struct QemuInputHandler {
     const char             *name;
@@ -47,6 +49,7 @@ struct QemuInputHandler {
     QemuInputHandlerEvent  event;
     QemuInputHandlerSync   sync;
     QemuInputHandlerBacklog backlog;    /* optional */
+    QemuInputHandlerHasKey has_key;     /* optional: all keys if not */
 };
 
 G_GNUC_WARN_UNUSED_RESULT
@@ -164,6 +167,12 @@ void qemu_input_update_buttons(QemuConsole *src, uint32_t *button_map,
                                uint32_t button_old, uint32_t button_new);
 
 bool qemu_input_is_absolute(const QemuConsole *con);
+/*
+ * Whether the keyboard of @con has a key for the Linux key code @lnx;
+ * if not, @kbd is its name
+ */
+bool qemu_input_has_key(const QemuConsole *con, unsigned int lnx,
+                        const char **kbd);
 /* "absolute", "relative" or "none" */
 const char *qemu_input_mouse_kind(const QemuConsole *con);
 int qemu_input_scale_axis(int value,

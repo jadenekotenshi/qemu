@@ -8,6 +8,8 @@
 #ifndef _TB_FLUSH_H_
 #define _TB_FLUSH_H_
 
+#include "exec/vaddr.h"
+
 /**
  * tb_flush__exclusive_or_serial()
  *
@@ -34,5 +36,14 @@ void tb_flush__exclusive_or_serial(void);
 void queue_tb_flush(CPUState *cs);
 
 void tcg_flush_jmp_cache(CPUState *cs);
+
+/**
+ * tcg_flush_jmp_cache_unless() - flush part of a CPU's jump cache
+ * @cs: the CPU, which must be the current one
+ * @keep: says whether to keep the entry for a block, by its PC
+ */
+void tcg_flush_jmp_cache_unless(CPUState *cs,
+                                bool (*keep)(CPUState *cs, vaddr pc,
+                                             const TranslationBlock *tb));
 
 #endif /* _TB_FLUSH_H_ */

@@ -253,6 +253,12 @@ struct CPUTLBEntryFull {
     uint8_t tlb_fill_flags;
 
     /*
+     * Set by tlb_fill if all address spaces have this translation:
+     * tlb_flush_private_by_mmuidx() then keeps it.
+     */
+    bool global;
+
+    /*
      * Additional tlb flags for use by the slow path. If non-zero,
      * the corresponding CPUTLBEntry comparator must have TLB_FORCE_SLOW.
      */
@@ -288,6 +294,8 @@ struct CPUTLBEntryFull {
  * Data elements that are per MMU mode, minus the bits accessed by
  * the TCG fast path.
  */
+#define CPU_TLB_PRIVATE_MAX 128
+
 typedef struct CPUTLBDesc {
     /*
      * Describe a region covering all of the large pages allocated
@@ -302,6 +310,12 @@ typedef struct CPUTLBDesc {
     /* maximum number of entries observed in the window */
     size_t window_max_entries;
     size_t n_used_entries;
+    /*
+     * Where entries that are not global went since the last flush of them.
+     * If n_private is above CPU_TLB_PRIVATE_MAX, the list is not complete.
+     */
+    uint32_t n_private;
+    uint32_t private_index[CPU_TLB_PRIVATE_MAX];
     /* The next index to use in the tlb victim table.  */
     size_t vindex;
     /* The tlb victim table, in two parts.  */
@@ -322,6 +336,8 @@ typedef struct CPUTLBCommon {
      * Protected by tlb_c.lock.
      */
     MMUIdxMap dirty;
+    /* The same, but only for entries that are not global. */
+    MMUIdxMap dirty_private;
     /*
      * Statistics.  These are not lock protected, but are read and
      * written atomically.  This allows the monitor to print a snapshot

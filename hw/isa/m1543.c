@@ -25,7 +25,6 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/southbridge/m1543.h"
 #include "hw/timer/i8254.h"
-#include "hw/usb/hcd-uhci.h"
 #include "hw/audio/pcspk.h"
 #include "migration/vmstate.h"
 #include "system/runstate.h"
@@ -1032,7 +1031,7 @@ static void m1543_pci_realize(PCIDevice *d, Error **errp)
     i8257_dma_init(OBJECT(d), isa_bus, 0);
 
     /* RTC */
-    qdev_prop_set_int32(DEVICE(&s->rtc), "base_year", 1980);
+    qdev_prop_set_int32(DEVICE(&s->rtc), "base_year", s->rtc_base_year);
     if (!qdev_realize(DEVICE(&s->rtc), BUS(isa_bus), errp)) {
         return;
     }
@@ -1051,14 +1050,14 @@ static void m1543_pci_realize(PCIDevice *d, Error **errp)
 
     /* USB */
     if (s->has_usb) {
-        object_initialize_child(OBJECT(d), "uhci", &s->uhci,
-                                TYPE_M1543_USB_UHCI);
-        qdev_prop_set_int32(DEVICE(&s->uhci), "addr", PCI_DEVFN(19, 0));
-        if (!qdev_realize(DEVICE(&s->uhci), BUS(pci_bus), errp)) {
+        DeviceState *usb = qdev_new(TYPE_M1543_USB_OHCI);
+
+        object_property_add_child(OBJECT(d), "usb", OBJECT(usb));
+        qdev_prop_set_int32(usb, "addr", PCI_DEVFN(19, 0));
+        if (!qdev_realize_and_unref(usb, BUS(pci_bus), errp)) {
             return;
         }
-        qdev_connect_gpio_out(DEVICE(&s->uhci), 0,
-                              isa_bus_get_irq(isa_bus, 10));
+        qdev_connect_gpio_out(usb, 0, isa_bus_get_irq(isa_bus, 10));
     }
 
     /* Power Management */
@@ -1233,6 +1232,8 @@ static const Property m1543_pci_props[] = {
     DEFINE_PROP_BOOL("has-superio", M1543PCIState, has_superio, true),
     DEFINE_PROP_BOOL("x-alternate-pci-irq-routing",
                      M1543PCIState, alt_pci_irq_routing, false),
+    /* 1980 is what ARC firmware and Windows NT count from */
+    DEFINE_PROP_INT32("rtc-base-year", M1543PCIState, rtc_base_year, 1980),
 };
 
 static void m1543_pci_class_init(ObjectClass *klass, const void *data)

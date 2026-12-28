@@ -781,10 +781,14 @@ static inline bool cpu_handle_exception(CPUState *cpu, int *excp)
         vaddr from = unlikely(w) ? cpu->cc->get_pc(cpu) : 0;
         bool stop;
 
-        bql_lock();
-        tcg_ops->do_interrupt(cpu);
+        if (tcg_ops->do_interrupt_no_bql) {
+            tcg_ops->do_interrupt(cpu);
+        } else {
+            bql_lock();
+            tcg_ops->do_interrupt(cpu);
+            bql_unlock();
+        }
         qatomic_set(&cpu->exceptions_taken, cpu->exceptions_taken + 1);
-        bql_unlock();
         cpu->exception_index = -1;
 
         /* the MCP debug tools stop in the handler (excp-watch.h) */

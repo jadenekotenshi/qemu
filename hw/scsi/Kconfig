@@ -51,9 +51,23 @@ config AHA154X
     depends on ISA_BUS
     select SCSI
 
+config SCSI_TAPE
+    bool
+    default y
+    depends on SCSI
+
 config ESP
     bool
     select SCSI
+
+config SUN_FAS366
+    bool
+    select ESP
+
+config SUN_ISP
+    bool
+    select SCSI
+    select SBUS_CARD
 
 config ESP_PCI
     bool

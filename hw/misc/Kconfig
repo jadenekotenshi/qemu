@@ -265,6 +265,7 @@ config VIRT_CTRL
 
 config LASI
     bool
+    select HARMONY
     select LASI_82596
     select LASIPS2
     select NCR710_SCSI
@@ -309,3 +310,10 @@ source macio/Kconfig
 
 config QCOM_QDSP6SS_CLK
     bool
+
+config SEQUENT_SLIC
+    bool
+
+config SEQUENT_SSM
+    bool
+    depends on SCSI

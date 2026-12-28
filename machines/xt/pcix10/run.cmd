@@ -18,6 +18,7 @@ bin\windows-%arch%\qemu-system-i386.exe ^
  -global isa-fdc.fallback=120 -global isa-fdc.fixed-rate=on ^
  -boot order=c,menu=off ^
  -serial telnet:127.0.0.1:10023,server=on,wait=off ^
+ -serial bbs:share ^
  -nic none ^
  -monitor stdio ^
  %*

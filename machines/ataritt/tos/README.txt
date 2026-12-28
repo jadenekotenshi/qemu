@@ -19,8 +19,12 @@ Start
 
 - The NeoDesk desktop comes after about 20 seconds.
 - Do not click while the AUTO programs load: Geneva then does not load.
-- Click in the window to grab the mouse; Ctrl-Alt-G (Ctrl-Option-G on a
-  Mac) lets it go.
+- The mouse is seamless: once the desktop is up, the pointer moves in
+  and out of the window with no grab, and GEM's pointer follows it.
+  Before the desktop, and in programs with a mouse handler of their own
+  (games), click in the window to grab the mouse; Ctrl-Alt-G
+  (Ctrl-Option-G on a Mac) lets it go. If seamless gets in the way, turn
+  it off: MOUSE=grab ./run.sh (Windows: set MOUSE=grab, then run.cmd).
 - Geneva's menus open while the mouse button is held down: press on the
   menu title, move to the item, let go.
 - Keys go to the program that owns the menu bar: click in a window of
@@ -41,16 +45,20 @@ Screen
   ./run.sh mid    run.cmd mid    TT medium, 640x480, 16 colours
   ./run.sh low    run.cmd low    TT low, 320x480, 256 colours
 
-- The Crazy Dots II is a TKR VME card: a Tseng ET4000 with 1 MB and an
-  AT&T 20C491 DAC, driven by NVDI 5. GEM runs on the card (the first
+- The Crazy Dots II is a TKR VME card: a Tseng ET4000 and a
+  HiColor/TrueColor DAC, driven by NVDI 5. The real card has 1 MB; this one has
+  2 MB (-M ataritt,vme-video-mb=2), for 1280x1024 and 1600x1200 in 256
+  colours and 1024x768 in 32K, which the real card cannot show. GEM runs on the card (the first
   window). The second window is the TT's own screen, with the boot
   text.
 - With the card, the NVDI resolution menu shows for 5 seconds at each
   boot: pick colours and size, or wait for the last choice. Left Shift
-  skips it. Modes: 1024x768, 1152x864, 1280x768 and 1280x800 in 256
-  colours, 1024x768 and 1280x1024 in 16, 800x600 in 32K and 65K,
-  640x480 in 16M, 640x400 mono. It starts in 1024x768, 256 colours.
-  C:\NVDITOOL.S\VMG4000\VMG-4000.PRG makes more (1 MB is the limit).
+  skips it. Modes: 1024x768, 1152x864, 1280x768, 1280x800, 1280x1024
+  and 1600x1200 in 256 colours, 1024x768 and 1280x1024 in 16, 800x600
+  and 1024x768 in 32K and 65K, 640x480 in 16M, 640x400 mono. It starts
+  in 1152x864, 256 colours. C:\NVDITOOL.S\VMG4000\VMG-4000.PRG makes
+  more (2 MB is the limit; 16M colours stay at 640x480). NVDI and
+  VMG-4000 are patched for 2 MB (they had 1 MB in their code).
 - C:\AUTO\CD2CHECK.PRG turns the card's programs on or off and sets
   Geneva's start resolution to the mode run.sh asks for (-M
   ataritt,rez=). Its source: machines/ataritt/tos/cd2check.S in LEMU.
@@ -63,14 +71,20 @@ Screen
 Disk
 ----
 
-tos.qcow2 has AHDI 5 partitions:
+tos.qcow2 has 3 partitions. The hard disk driver is CBHD 5.02 by
+Claus Brod and Steffen Engel, freeware (C:\CBHD, with the CBHDConf
+setup program and the SCSI Driver source), with XHDI and the SCSI
+Driver interface; the old AHDI 5 driver (C:\SHDRIVER.SYS) is not used.
+CBHD looks at the ACSI and SCSI buses at each boot.
 
-- C: (128 MB) the system: NVDI 5, STinG 1.26, Geneva, NeoDesk 4,
-  XCONTROL with CPXs, ST-Guide, TaskMan, NeoDesk CLI, network tools
-  (C:\NET: ping, traceroute, telnet, FTP server), SoftPC 1.4a with
-  MS-DOS 5 (C:\SOFTPC, needs a color mode, see Known problems).
+- C: (128 MB) the system: CBHD 5.02, NVDI 5, STinG 1.26, Geneva,
+  NeoDesk 4, XCONTROL with CPXs, ST-Guide, TaskMan, NeoDesk CLI
+  (its font: C:\NEODESK4\CFG_CLI.PRG, line Font, then reboot),
+  network tools (C:\NET: ping, traceroute, telnet, FTP server),
+  SoftPC 1.4a with MS-DOS 5 (C:\SOFTPC, needs a color mode, see
+  Known problems).
 - D: (256 MB) applications (some are German only):
-  - Calamus SLC 2015 R3 (D:\CALAMUS) and PageStream 2.2 (D:\PGS),
+  - Calamus SL (DMC, 1992; D:\CALAMUS) and PageStream 2.2 (D:\PGS),
     desktop publishing
   - Papyrus 5 (D:\PAPYRUS), Signum!4 4.1 (D:\SIGNUM, German) and
     Tempus Word 1.0 (D:\TEMPUS, German), word processors
@@ -103,7 +117,7 @@ tos.qcow2 has AHDI 5 partitions:
   - Technobox CAD/1 1.53 (D:\TBCAD1, German) and Platon 2.01
     (D:\PLATON, German), CAD
   - CAB 2.7 (D:\CAB), web browser
-  - Archaic (D:\ARCHAIC), today's web sites through WRP (see Network)
+  - Archaic 0.15 (D:\ARCHAIC), today's web sites through WRP (see Network)
   - Connect 95 (D:\CONNECT), terminal
   - KK Commander (D:\KKCMD), file manager
   - ST-Guide (D:\STGUIDE), hypertext help
@@ -113,6 +127,23 @@ tos.qcow2 has AHDI 5 partitions:
   Euler 3.04 (E:\EULER), numerical math; 3D: POV-Ray 3.0 with the
   POVBOARD front end and the demo scenes (E:\POVRAY), Phoenix
   Renderer (E:\PHOENIXR), InShape (E:\INSHAPE, needs a color mode).
+  E:\NEOCLI: the NeoDesk CLI source with the Font setting
+  (BUILD.TXT tells how to build it with Pure C).
+
+
+Drive H: (a folder of your computer)
+------------------------------------
+
+HOST_DIR=/path ./run.sh (Windows: set HOST_DIR=C:\path, then run.cmd)
+shows that folder as drive H: in TOS, as Hatari's GEMDOS drive does:
+open, copy, change and delete files and folders there, and start
+programs from it. It is off by default.
+
+- Names show as 8.3 names in upper case. Longer names are cut, and
+  characters TOS does not take become _. Files whose names start with a
+  dot are hidden.
+- The desktop has an icon for it, Host. Without HOST_DIR, NeoDesk says
+  the drive does not exist.
 
 
 Serial gateway (Modem 1)

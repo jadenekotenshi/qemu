@@ -507,19 +507,20 @@ bool sparc_linux_idle_schedule_20(CPUSPARCState *env, target_ulong addr,
     }
 
     /*
-     * save; call allow_interrupts; sethi %hi(intr_count), %a;
+     * save; [call allow_interrupts]; sethi %hi(intr_count), %a;
      * ld [%a + lo], %x; cmp %x, 0; bne
+     * Red Hat 4.0 to 4.2's kernels (2.0.18 to 2.0.30) have no call.
      */
-    if (!IS_SAVE_SP(w[0]) || extract32(w[1], 30, 2) != 1 ||
-        !IS_SETHI(w[2]) || !IS_LD_IMM(w[3]) ||
-        INSN_RS1(w[3]) != INSN_RD(w[2]) ||
-        !IS_CMP0(w[4]) || INSN_RS1(w[4]) != INSN_RD(w[3]) ||
-        (w[5] & 0xffc00000) != 0x12800000) {
+    i = extract32(w[1], 30, 2) == 1 ? 2 : 1;
+    if (!IS_SAVE_SP(w[0]) || !IS_SETHI(w[i]) || !IS_LD_IMM(w[i + 1]) ||
+        INSN_RS1(w[i + 1]) != INSN_RD(w[i]) ||
+        !IS_CMP0(w[i + 2]) || INSN_RS1(w[i + 2]) != INSN_RD(w[i + 1]) ||
+        (w[i + 3] & 0xffc00000) != 0x12800000) {
         return false;
     }
 
     /* andcc %y, %z, %g0; be or bne: y and z loaded from their sethis */
-    start = 7;
+    start = i + 5;
     for (bh = start; bh < start + LINUX20_BH_WORDS; bh++) {
         if (IS_ANDCC_G0(w[bh]) && IS_BNE_BE(w[bh + 1])) {
             break;
@@ -578,9 +579,10 @@ bool sparc_linux_idle_schedule_20(CPUSPARCState *env, target_ulong addr,
             continue;
         }
         done = j + 1 + sextract32(w[j + 1], 0, 22);
+        /* another test that looks like it: the queue test may come later */
         if (done <= j + 2 || done >= LINUX_SCHED_WORDS ||
             !IS_ST_ZERO(w[done]) || INSN_RS1(w[done]) != INSN_RD(w[j + 2])) {
-            return false;
+            continue;
         }
         vars[3] = linux_sched_addr(w[j + 2], w[done]);
         return true;

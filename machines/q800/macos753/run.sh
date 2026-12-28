@@ -14,8 +14,8 @@ esac
 # Notes: machines/q800/README.md in the QEMU source.
 # Screen: the built-in video is off, the card in slot C is the only screen. MAC_W and
 #   MAC_H set its start size (W a multiple of 8); Monitors > Options lists 26 sizes.
-#   Resize the window and Mac OS takes its size (LemuResize in the Extensions folder;
-#   MAC_RESIZE=off stops it).
+#   Resize the window or go full screen (Ctrl-Alt-F) and Mac OS takes its size
+#   (LemuResize in the Extensions folder; MAC_RESIZE=off stops it).
 # MAC_MEM sets the RAM in MB (MacMinix runs alone with MAC_MEM=16).
 # Mouse: abs-mouse=on, the Mac pointer follows the host pointer (no grab).
 # Disks: macos753.qcow2 (Macintosh HD) at SCSI ID 0, extra.qcow2 (Extra HD) at 1.

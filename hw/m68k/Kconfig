@@ -23,6 +23,31 @@ config NEXTCUBE
     select ADB
     select OR_IRQ
 
+config STRIDE
+    bool
+    default y
+    depends on M68K
+    select MM58167
+    select OMNINET
+    select SCN2681
+
+config NCR_TOWER
+    bool
+    default y
+    depends on M68K
+    select AM9513
+    select MM58167
+    select UPD7201
+
+config NCR_TOWER32
+    bool
+    default y
+    depends on M68K
+    select ESCC
+    select MSM6242
+    select SCSI
+    select WD33C93
+
 config LISA
     bool
     default y

@@ -25,6 +25,7 @@ system_ss.add(when: 'CONFIG_S3_TRIO', if_true: files('s3_trio.c'))
 system_ss.add(when: 'CONFIG_VGA_ISA', if_true: files('vga-isa.c'))
 system_ss.add(when: 'CONFIG_S3_928', if_true: files('s3_928.c'))
 system_ss.add(when: 'CONFIG_ET3000', if_true: files('tseng_et3000.c'))
+system_ss.add(when: 'CONFIG_IBM8514', if_true: files('ibm8514.c'))
 system_ss.add(when: 'CONFIG_LASERVIEW', if_true: files('laserview.c'))
 system_ss.add(when: 'CONFIG_VGA_MMIO', if_true: files('vga-mmio.c'))
 system_ss.add(when: 'CONFIG_VMWARE_VGA', if_true: files('vmware_vga.c'))
@@ -40,6 +41,7 @@ system_ss.add(when: 'CONFIG_CG3', if_true: files('cg3.c'))
 system_ss.add(when: 'CONFIG_P9100', if_true: files('p9100.c'))
 system_ss.add(when: 'CONFIG_CG14', if_true: files('cg14.c', 'sun-sx.c'))
 system_ss.add(when: 'CONFIG_CG6', if_true: files('cg6.c'))
+system_ss.add(when: 'CONFIG_SUN_FFB', if_true: files('sun_ffb.c'))
 system_ss.add(when: 'CONFIG_MACFB', if_true: files('macfb.c', 'nubus-lemufb.c', 'nubus-mdc824.c',
                                                    'nubus-toby.c'))
 system_ss.add(when: 'CONFIG_NEXTCUBE', if_true: files('next-fb.c', 'bt463.c'))
@@ -168,6 +170,7 @@ if config_all_devices.has_key('CONFIG_VIRTIO_VGA')
   endif
 endif
 
+subdir('hostgl')
 system_ss.add(when: 'CONFIG_SGI_NEWPORT', if_true: files('sgi_newport.c', 'sgi_newport_disp.c', 'sgi_newport_rex3.c'))
 system_ss.add(when: 'CONFIG_OMAP', if_true: files('omap_lcdc.c'))
 

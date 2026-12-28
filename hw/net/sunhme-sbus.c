@@ -23,210 +23,114 @@
  */
 
 /*
- * SBus HME: the SunSwift / "SUNW,hme" FastEthernet card for the sun4m
- * machines, built on the same chip model as the PCI card. The card carries
- * a small FCode PROM so the Sun boot PROM creates a "SUNW,hme" node with the
- * five register sets and the interrupt the drivers (Solaris hme, NetBSD
- * hme, Linux sunhme) look for. Registers and descriptors are big endian and
- * DMA goes through the sun4m IOMMU.
+ * SBus cards with the HME (Happy Meal Ethernet), built on the same chip model
+ * as the PCI card: the SunSwift's Ethernet half alone (sun-hme-sbus) and the
+ * Quad FastEthernet with four of them (sun-qfe-sbus). The FCode PROM of the
+ * card makes the nodes with the five register sets that the drivers (Solaris
+ * hme and qfe, NetBSD hme, Linux sunhme) look for. Registers and descriptors
+ * are big endian.
  *
- * Add with -device sun-hme-sbus,netdev=...,slot=N[,irq-level=L]
+ * Add with -device sun-hme-sbus,netdev=...[,slot=N][,irq-level=L] or
+ * -device sun-qfe-sbus,netdev0=...,netdev1=...
  */
 
 #include "qemu/osdep.h"
-#include "hw/core/sysbus.h"
-#include "hw/core/irq.h"
-#include "system/system.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/net/sunhme.h"
-#include "hw/sparc/sun4m_iommu.h"
+#include "hw/sbus/sbus_card.h"
 #include "qapi/error.h"
 #include "qemu/module.h"
 #include "qom/object.h"
+#include "system/system.h"
 
 #define TYPE_SUN_HME_SBUS "sun-hme-sbus"
 OBJECT_DECLARE_SIMPLE_TYPE(SunHMESBusState, SUN_HME_SBUS)
 
-#define HME_SBUS_PROM_SIZE   0x1000
-#define HME_SBUS_REGS_OFF    0x10000
-#define HME_SBUS_SLOT_SIZE   0x20000
+#define TYPE_SUN_QFE_SBUS "sun-qfe-sbus"
+OBJECT_DECLARE_SIMPLE_TYPE(SunQFEState, SUN_QFE_SBUS)
+
+#define HME_SBUS_REGS_OFF   0x10000
+#define QFE_REGS_OFF(n)     (0x8c00000 + (n) * 0x10000)
+#define QFE_PORTS           4
+#define QFE_LEVEL           4
 
 struct SunHMESBusState {
-    /*< private >*/
-    SysBusDevice parent_obj;
+    SBusCard parent_obj;
 
-    SunHMEState hme;
-    MemoryRegion slot_mr;       /* PROM at 0, the chip at HME_SBUS_REGS_OFF */
-    MemoryRegion prom;
-    qemu_irq irq;
-    IOMMUState *iommu;
-    uint32_t slot;
+    SunHMESBusPort port;
     uint32_t irq_level;
 };
 
-/* SBus level -> processor interrupt level, as the Sun boot PROM knows it */
-static const uint8_t sbus_level_to_pil[8] = { 0, 2, 3, 5, 7, 9, 11, 13 };
+struct SunQFEState {
+    SBusCard parent_obj;
 
-static void sun_hme_sbus_set_irq(void *opaque, int level)
+    SunHMESBusPort port[QFE_PORTS];
+};
+
+static void sunhme_sbus_set_irq(void *opaque, int on)
 {
-    SunHMESBusState *s = opaque;
+    SunHMESBusPort *port = opaque;
 
-    qemu_set_irq(s->irq, level);
+    sbus_card_set_irq(port->card, port->source, port->level, on);
 }
 
-/* a minimal FCode image naming the node and describing the card */
-static size_t sun_hme_sbus_fcode(SunHMESBusState *s, uint8_t *fcode)
+void sunhme_sbus_port(SBusCard *card, SunHMESBusPort *port, unsigned source,
+                      unsigned level, uint32_t off, const char *name,
+                      const char *model)
 {
-    static const uint8_t head[] = {
-        0xf1, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        /* " SUNW,hme" device-name */
-        0x12, 0x08, 'S', 'U', 'N', 'W', ',', 'h', 'm', 'e',
-        0x02, 0x01,
+    const uint32_t regs[5][2] = {
+        { off + 0x0000, HME_SEB_REG_SIZE }, { off + 0x2000, HME_ETX_REG_SIZE },
+        { off + 0x4000, HME_ERX_REG_SIZE }, { off + 0x6000, HME_MAC_REG_SIZE },
+        { off + 0x7000, HME_MIF_REG_SIZE },
     };
-    static const struct { uint32_t off, size; } regs[5] = {
-        { 0x0000, HME_SEB_REG_SIZE }, { 0x2000, HME_ETX_REG_SIZE },
-        { 0x4000, HME_ERX_REG_SIZE }, { 0x6000, HME_MAC_REG_SIZE },
-        { 0x7000, HME_MIF_REG_SIZE },
-    };
-    size_t n = 0;
-    int i;
 
-#define FC_BYTES(...) do {                                          \
-        const uint8_t b_[] = { __VA_ARGS__ };                       \
-        memcpy(fcode + n, b_, sizeof(b_));                          \
-        n += sizeof(b_);                                            \
-    } while (0)
-#define FC_INT(v) do {                                              \
-        uint32_t v_ = (v);                                          \
-        FC_BYTES(0x10, v_ >> 24, v_ >> 16, v_ >> 8, v_);            \
-    } while (0)
-#define FC_ENCODE_INT(v) do { FC_INT(v); FC_BYTES(0x01, 0x11); } while (0)
-#define FC_ENCODE_INT_PLUS(v) do {                                  \
-        FC_ENCODE_INT(v); FC_BYTES(0x01, 0x12);                     \
-    } while (0)
-#define FC_STR(str) do {                                            \
-        FC_BYTES(0x12, sizeof(str) - 1);                            \
-        memcpy(fcode + n, str, sizeof(str) - 1);                    \
-        n += sizeof(str) - 1;                                       \
-    } while (0)
-#define FC_PROP(name) do { FC_STR(name); FC_BYTES(0x01, 0x10); } while (0)
-#define FC_STR_PROP(name, val) do {                                 \
-        FC_STR(val); FC_BYTES(0x01, 0x14); FC_PROP(name);           \
-    } while (0)
+    port->card = card;
+    port->source = source;
+    port->level = level;
+    sunhme_core_realize(&port->hme, OBJECT(card), DEVICE(card), &card->dma_as,
+                        true, sunhme_sbus_set_irq, port);
+    memory_region_add_subregion(&card->slot_mr, off, &port->hme.hme);
 
-    memcpy(fcode, head, sizeof(head));
-    n = sizeof(head);
-
-    FC_STR_PROP("device_type", "network");
-    FC_STR_PROP("model", "SUNW,500-2610");
-
-    /* reg: the five register sets, as (slot, offset, size) triplets */
-    for (i = 0; i < 5; i++) {
-        if (i == 0) {
-            FC_ENCODE_INT(s->slot);
-        } else {
-            FC_ENCODE_INT_PLUS(s->slot);
-        }
-        FC_ENCODE_INT_PLUS(HME_SBUS_REGS_OFF + regs[i].off);
-        FC_ENCODE_INT_PLUS(regs[i].size);
-    }
-    FC_PROP("reg");
-
-    /* see the DBRI: OPENSTEP wants 0x30 | PIL, everybody else the level */
-    FC_ENCODE_INT(0x30 | sbus_level_to_pil[s->irq_level & 7]);
-    FC_ENCODE_INT_PLUS(0);
-    FC_PROP("intr");
-    FC_ENCODE_INT(s->irq_level);
-    FC_PROP("interrupts");
-
-    FC_ENCODE_INT(0x3f);
-    FC_PROP("burst-sizes");
-    FC_ENCODE_INT(0xa0);
-    FC_PROP("hm-rev");
-    FC_ENCODE_INT(48);
-    FC_PROP("address-bits");
-    FC_ENCODE_INT(0x5ee);
-    FC_PROP("max-frame-size");
-
-    /* local-mac-address: six bytes */
-    FC_BYTES(0x12, 6, s->hme.conf.macaddr.a[0], s->hme.conf.macaddr.a[1],
-             s->hme.conf.macaddr.a[2], s->hme.conf.macaddr.a[3],
-             s->hme.conf.macaddr.a[4], s->hme.conf.macaddr.a[5]);
-    FC_BYTES(0x01, 0x15);
-    FC_PROP("local-mac-address");
-
-    FC_BYTES(0x00);
-    return n;
+    sbus_fcode_name(card, name);
+    sbus_fcode_str(card, "device_type", "network");
+    sbus_fcode_str(card, "model", model);
+    sbus_fcode_reg(card, regs, ARRAY_SIZE(regs));
+    sbus_fcode_interrupts(card, level);
+    sbus_fcode_int(card, "burst-sizes", 0x3f);
+    sbus_fcode_int(card, "hm-rev", 0xa0);
+    sbus_fcode_int(card, "address-bits", 48);
+    sbus_fcode_int(card, "max-frame-size", 0x5ee);
+    sbus_fcode_bytes(card, "local-mac-address", port->hme.conf.macaddr.a, 6);
 }
 
-static void sun_hme_sbus_realize(DeviceState *dev, Error **errp)
+static void sun_hme_sbus_realize(SBusCard *card, Error **errp)
 {
-    SunHMESBusState *s = SUN_HME_SBUS(dev);
-    SysBusDevice *sbd = SYS_BUS_DEVICE(dev);
-    uint8_t fcode[512];
-    uint16_t sum = 0;
-    size_t n, i;
-    uint8_t *p;
+    SunHMESBusState *s = SUN_HME_SBUS(card);
 
-    if (!s->iommu) {
-        error_setg(errp, "sun-hme-sbus: 'iommu' link property must be set "
-                   "(is this a sun4m machine?)");
-        return;
-    }
-    if (s->irq_level < 1 || s->irq_level > 7) {
+    if (s->irq_level < 1 || s->irq_level > SBUS_LEVELS) {
         error_setg(errp, "sun-hme-sbus: irq-level must be 1..7");
         return;
     }
-
-    sunhme_core_realize(&s->hme, OBJECT(dev), dev, &s->iommu->iommu_as, true,
-                        sun_hme_sbus_set_irq, s);
-
-    memory_region_init(&s->slot_mr, OBJECT(dev), "sun-hme-sbus.slot",
-                       HME_SBUS_SLOT_SIZE);
-    memory_region_init_rom(&s->prom, OBJECT(dev), "sun-hme-sbus.prom",
-                           HME_SBUS_PROM_SIZE, errp);
-    if (*errp) {
-        return;
-    }
-    n = sun_hme_sbus_fcode(s, fcode);
-    assert(n <= sizeof(fcode) && n <= HME_SBUS_PROM_SIZE);
-    p = memory_region_get_ram_ptr(&s->prom);
-    memset(p, 0, HME_SBUS_PROM_SIZE);
-    memcpy(p, fcode, n);
-    for (i = 8; i < n; i++) {
-        sum += p[i];
-    }
-    p[2] = sum >> 8;
-    p[3] = sum;
-    stl_be_p(p + 4, n);
-
-    memory_region_add_subregion(&s->slot_mr, 0, &s->prom);
-    memory_region_add_subregion(&s->slot_mr, HME_SBUS_REGS_OFF, &s->hme.hme);
-    sysbus_init_mmio(sbd, &s->slot_mr);
-    sysbus_init_irq(sbd, &s->irq);
+    sunhme_sbus_port(card, &s->port, 0, s->irq_level, HME_SBUS_REGS_OFF,
+                     "SUNW,hme", "SUNW,500-2610");
 }
 
 static void sun_hme_sbus_instance_init(Object *obj)
 {
     SunHMESBusState *s = SUN_HME_SBUS(obj);
 
-    object_property_add_link(obj, "iommu", TYPE_SUN4M_IOMMU,
-                             (Object **)&s->iommu,
-                             qdev_prop_allow_set_link_before_realize,
-                             OBJ_PROP_LINK_STRONG);
-    device_add_bootindex_property(obj, &s->hme.conf.bootindex,
+    device_add_bootindex_property(obj, &s->port.hme.conf.bootindex,
                                   "bootindex", "/ethernet-phy@0",
                                   DEVICE(obj));
 }
 
 static void sun_hme_sbus_reset(DeviceState *dev)
 {
-    sunhme_core_reset(&SUN_HME_SBUS(dev)->hme);
+    sunhme_core_reset(&SUN_HME_SBUS(dev)->port.hme);
 }
 
 static const Property sun_hme_sbus_properties[] = {
-    DEFINE_NIC_PROPERTIES(SunHMESBusState, hme.conf),
-    DEFINE_PROP_UINT32("slot", SunHMESBusState, slot, 1),
+    DEFINE_NIC_PROPERTIES(SunHMESBusState, port.hme.conf),
     DEFINE_PROP_UINT32("irq-level", SunHMESBusState, irq_level, 4),
 };
 
@@ -235,7 +139,7 @@ static const VMStateDescription vmstate_sun_hme_sbus = {
     .version_id = 0,
     .minimum_version_id = 0,
     .fields = (const VMStateField[]) {
-        VMSTATE_SUNHME_CORE(hme, SunHMESBusState),
+        VMSTATE_SUNHME_CORE(port.hme, SunHMESBusState),
         VMSTATE_END_OF_LIST()
     }
 };
@@ -244,26 +148,86 @@ static void sun_hme_sbus_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
 
-    dc->realize = sun_hme_sbus_realize;
+    SBUS_CARD_CLASS(klass)->card_realize = sun_hme_sbus_realize;
     dc->vmsd = &vmstate_sun_hme_sbus;
     device_class_set_legacy_reset(dc, sun_hme_sbus_reset);
     device_class_set_props(dc, sun_hme_sbus_properties);
     set_bit(DEVICE_CATEGORY_NETWORK, dc->categories);
-    dc->desc = "SunSwift SBus HME FastEthernet";
-    dc->user_creatable = true;
+    dc->desc = "SBus HME FastEthernet";
 }
 
-static const TypeInfo sun_hme_sbus_info = {
-    .name          = TYPE_SUN_HME_SBUS,
-    .parent        = TYPE_SYS_BUS_DEVICE,
-    .instance_size = sizeof(SunHMESBusState),
-    .instance_init = sun_hme_sbus_instance_init,
-    .class_init    = sun_hme_sbus_class_init,
+static void sun_qfe_realize(SBusCard *card, Error **errp)
+{
+    SunQFEState *s = SUN_QFE_SBUS(card);
+
+    for (int i = 0; i < QFE_PORTS; i++) {
+        if (i) {
+            sbus_fcode_sibling(card);
+        }
+        sunhme_sbus_port(card, &s->port[i], i, QFE_LEVEL, QFE_REGS_OFF(i),
+                         "SUNW,qfe", "SUNW,501-4366");
+    }
+}
+
+static void sun_qfe_reset(DeviceState *dev)
+{
+    for (int i = 0; i < QFE_PORTS; i++) {
+        sunhme_core_reset(&SUN_QFE_SBUS(dev)->port[i].hme);
+    }
+}
+
+#define QFE_PORT_PROPERTIES(_n)                                             \
+    DEFINE_PROP_NETDEV("netdev" #_n, SunQFEState,                           \
+                       port[_n].hme.conf.peers),                            \
+    DEFINE_PROP_MACADDR("mac" #_n, SunQFEState, port[_n].hme.conf.macaddr)
+
+static const Property sun_qfe_properties[] = {
+    QFE_PORT_PROPERTIES(0),
+    QFE_PORT_PROPERTIES(1),
+    QFE_PORT_PROPERTIES(2),
+    QFE_PORT_PROPERTIES(3),
 };
 
-static void sun_hme_sbus_register_types(void)
+static const VMStateDescription vmstate_sun_qfe = {
+    .name = TYPE_SUN_QFE_SBUS,
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32_ARRAY(parent_obj.lines, SunQFEState, SBUS_LEVELS + 1),
+        VMSTATE_SUNHME_CORE(port[0].hme, SunQFEState),
+        VMSTATE_SUNHME_CORE(port[1].hme, SunQFEState),
+        VMSTATE_SUNHME_CORE(port[2].hme, SunQFEState),
+        VMSTATE_SUNHME_CORE(port[3].hme, SunQFEState),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static void sun_qfe_class_init(ObjectClass *klass, const void *data)
 {
-    type_register_static(&sun_hme_sbus_info);
+    DeviceClass *dc = DEVICE_CLASS(klass);
+
+    SBUS_CARD_CLASS(klass)->card_realize = sun_qfe_realize;
+    dc->vmsd = &vmstate_sun_qfe;
+    device_class_set_legacy_reset(dc, sun_qfe_reset);
+    device_class_set_props(dc, sun_qfe_properties);
+    set_bit(DEVICE_CATEGORY_NETWORK, dc->categories);
+    dc->desc = "SBus Quad FastEthernet";
 }
 
-type_init(sun_hme_sbus_register_types)
+static const TypeInfo sunhme_sbus_types[] = {
+    {
+        .name          = TYPE_SUN_HME_SBUS,
+        .parent        = TYPE_SBUS_CARD,
+        .instance_size = sizeof(SunHMESBusState),
+        .instance_init = sun_hme_sbus_instance_init,
+        .class_init    = sun_hme_sbus_class_init,
+    },
+    {
+        .name          = TYPE_SUN_QFE_SBUS,
+        .parent        = TYPE_SBUS_CARD,
+        .instance_size = sizeof(SunQFEState),
+        .class_init    = sun_qfe_class_init,
+    },
+};
+
+DEFINE_TYPES(sunhme_sbus_types)

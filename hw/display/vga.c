@@ -323,6 +323,13 @@ static uint8_t vga_dumb_retrace(VGACommonState *s)
     return s->st01 ^ (ST01_V_RETRACE | ST01_DISP_ENABLE);
 }
 
+void vga_set_precise_retrace(VGACommonState *s)
+{
+    s->retrace = vga_precise_retrace;
+    s->update_retrace_info = vga_precise_update_retrace_info;
+    s->update_retrace_info(s);
+}
+
 int vga_ioport_invalid(VGACommonState *s, uint32_t addr)
 {
     if (s->msr & VGA_MIS_COLOR) {

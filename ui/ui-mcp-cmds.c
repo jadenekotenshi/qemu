@@ -287,6 +287,69 @@ McpResult *coroutine_fn qmp_screenshot(QObject *console, bool has_head,
     return res;
 }
 
+/* The window on the host */
+
+#define MCP_RAISE_MS    1000
+
+McpWindowResult *coroutine_fn qmp_vm_window(bool has_raise, bool raise,
+                                            QObject *console, Error **errp)
+{
+    QemuConsole *con = mcp_console(console, 0, errp);
+    g_auto(QemuInputCtx) local = { 0 };
+    QemuInputCtx *ctx = mcp_ctx(&local);
+    int64_t start = mcp_now_ms();
+    QemuConsoleWindow win = { 0 };
+    McpWindowResult *res;
+    const char *state;
+
+    if (!con) {
+        return NULL;
+    }
+    raise = !has_raise || raise;
+    if (!qemu_console_window(con, raise, &win)) {
+        error_setg(errp, "console %d has no window on this host that lemu can "
+                   "find: the VM may run offscreen, with no display, or over "
+                   "VNC; screenshot shows its screen",
+                   qemu_console_get_index(con));
+        return NULL;
+    }
+    /* the host moves it to the front in its own time */
+    while (raise && !win.focused && mcp_now_ms() - start < MCP_RAISE_MS &&
+           mcp_co_sleep(ctx, 50)) {
+        if (!qemu_console_window(con, false, &win)) {
+            error_setg(errp, "the window of console %d has closed",
+                       qemu_console_get_index(con));
+            return NULL;
+        }
+    }
+
+    res = g_new0(McpWindowResult, 1);
+    res->title = g_strdup(win.title);
+    res->x = win.x;
+    res->y = win.y;
+    res->w = win.w;
+    res->h = win.h;
+    res->hidden = win.hidden;
+    res->minimized = win.minimized;
+    res->focused = win.focused;
+    if (win.focused) {
+        state = "in front, with the keyboard";
+    } else if (win.hidden) {
+        state = "hidden";
+    } else if (win.minimized) {
+        state = "minimized";
+    } else if (raise) {
+        state = "raised, but the host gave it no keyboard focus: another "
+                "window may still cover it";
+    } else {
+        state = "open; another window has the keyboard";
+    }
+    res->summary = g_strdup_printf("window \"%s\", %dx%d at %d,%d: %s",
+                                   win.title, win.w, win.h, win.x, win.y,
+                                   state);
+    return res;
+}
+
 /* Waits */
 
 static ScreenRegion *mcp_region_new(const QemuFramesRect *r)
@@ -486,6 +549,8 @@ static const uint16_t mcp_cp437[256] = {
  */
 #define MCP_TEXT_POLL_MS        25
 #define MCP_TEXT_POLL_GFX_MS    250
+/* a screen in a graphics mode all this time may never show text */
+#define MCP_TEXT_GFX_GRACE_MS   30000
 
 /* Background colour of a console_ch_t cell: see ATTR2CHTYPE() */
 static int mcp_cell_bg(uint32_t ch)
@@ -753,17 +818,24 @@ static McpWaitInfo *coroutine_fn mcp_co_text_wait(QemuConsole *con,
     int64_t start = mcp_now_ms(), left;
     McpTextMatch *m = NULL;
     McpWaitInfo *w;
+    bool seen_text = false, gave_up = false;
 
     for (;;) {
         bool is_text;
 
         g_clear_pointer(&why, g_free);
         is_text = mcp_text_read(con, &t, &why);
+        seen_text |= is_text;
         if (is_text && mcp_text_find(&t, want, &m)) {
             break;
         }
         left = timeout_ms - (mcp_now_ms() - start);
         if (left <= 0) {
+            break;
+        }
+        if (!seen_text && mcp_now_ms() - start >= MCP_TEXT_GFX_GRACE_MS) {
+            /* a TOS or X desktop on a VGA-like card never shows text */
+            gave_up = true;
             break;
         }
         if (!mcp_co_sleep(ctx, MIN(left, is_text ? MCP_TEXT_POLL_MS
@@ -788,6 +860,12 @@ static McpWaitInfo *coroutine_fn mcp_co_text_wait(QemuConsole *con,
                                " ms", what, want->text, w->elapsed_ms);
         if (why) {
             g_string_append_printf(summary, ": %s", why);
+        }
+        if (gave_up) {
+            g_string_append_printf(summary, "; no text mode for %d s, so"
+                                   " the wait ended early: use until"
+                                   " change-then-stable and screenshot",
+                                   MCP_TEXT_GFX_GRACE_MS / 1000);
         }
     }
     return w;
@@ -986,6 +1064,8 @@ typedef struct McpInput {
 static bool mcp_input_begin(McpInput *in, QemuConsole *con, McpThen *then,
                             QemuInputCtx *ctx, Error **errp)
 {
+    ERRP_GUARD();
+
     memset(in, 0, sizeof(*in));
     in->con = con;
     in->ctx = ctx;
@@ -1003,21 +1083,33 @@ static bool mcp_input_begin(McpInput *in, QemuConsole *con, McpThen *then,
 
     if (then && (!then->has_wait || then->wait != MCP_WAIT_UNTIL_TEXT) &&
         (then->text || then->has_regex || then->has_highlighted)) {
-        error_setg(errp, "then.text, regex and highlighted go with wait"
-                   " \"text\"");
+        error_setg(errp, "nothing was sent: then.text, regex and"
+                   " highlighted go with wait \"text\"");
         return false;
     }
     if (then && then->has_wait && then->wait == MCP_WAIT_UNTIL_TEXT) {
+        /* not wait-screen's advice: an agent must know nothing was sent */
+        if (!con->hw_ops->text_update) {
+            error_setg(errp, "nothing was sent: console %d has no text mode"
+                       " for then.wait \"text\"; use then.wait"
+                       " \"change-then-stable\" or \"stable\" with"
+                       " then.screenshot", qemu_console_get_index(con));
+            return false;
+        }
         /* looked for after the input: it may be on the screen already */
-        return mcp_text_want_init(&in->text, con, then->text,
-                                  then->has_regex && then->regex,
-                                  then->has_highlighted &&
-                                  then->highlighted, errp);
+        if (!mcp_text_want_init(&in->text, con, then->text,
+                                then->has_regex && then->regex,
+                                then->has_highlighted && then->highlighted,
+                                errp)) {
+            error_prepend(errp, "nothing was sent: ");
+            return false;
+        }
+        return true;
     }
     if (then && then->has_wait && then->wait != MCP_WAIT_UNTIL_NONE) {
         if (then->wait == MCP_WAIT_UNTIL_PIXEL) {
-            error_setg(errp, "then.wait cannot be \"pixel\"; use "
-                       "wait-screen");
+            error_setg(errp, "nothing was sent: then.wait cannot be"
+                       " \"pixel\"; use wait-screen");
             return false;
         }
         mcp_until(then->wait, &in->cond.until, &error_abort);
@@ -1139,10 +1231,15 @@ static int mcp_key_code(const char *name)
     return qapi_enum_parse(&QKeyCode_lookup, lower, -1, NULL);
 }
 
-/* Parse "ctrl-alt-delete" or "down*5" into Linux key codes */
-static int mcp_parse_combo(const char *spec, unsigned int *codes, int max,
-                           int *repeat, Error **errp)
+/*
+ * Parse "ctrl-alt-delete" or "down*5" into Linux key codes, keys the
+ * keyboard of @con has
+ */
+static int mcp_parse_combo(QemuConsole *con, const char *spec,
+                           unsigned int *codes, int max, int *repeat,
+                           Error **errp)
 {
+    const char *kbd;
     g_autofree char *s = g_strdup(spec);
     char *star = strrchr(s, '*');
     char **parts;
@@ -1177,6 +1274,13 @@ static int mcp_parse_combo(const char *spec, unsigned int *codes, int max,
             g_strfreev(parts);
             return -1;
         }
+        if (!qemu_input_has_key(con, qemu_input_map_qcode_to_linux[q],
+                                &kbd)) {
+            error_setg(errp, "the guest's keyboard (%s) has no '%s' key; "
+                       "nothing was pressed", kbd, parts[i]);
+            g_strfreev(parts);
+            return -1;
+        }
         codes[n++] = qemu_input_map_qcode_to_linux[q];
     }
     g_strfreev(parts);
@@ -1205,15 +1309,15 @@ static void mcp_add_combo(QemuInputBatch *b, const unsigned int *codes, int n,
 }
 
 /* Parse keys held during a click or a drag, such as "shift-alt" */
-static int mcp_parse_modifiers(const char *spec, unsigned int *codes,
-                               int max, Error **errp)
+static int mcp_parse_modifiers(QemuConsole *con, const char *spec,
+                               unsigned int *codes, int max, Error **errp)
 {
     int repeat, n;
 
     if (!spec) {
         return 0;
     }
-    n = mcp_parse_combo(spec, codes, max, &repeat, errp);
+    n = mcp_parse_combo(con, spec, codes, max, &repeat, errp);
     if (n > 0 && repeat != 1) {
         error_setg(errp, "modifiers take no '*' repeat count");
         return -1;
@@ -1290,8 +1394,8 @@ McpInputResult *coroutine_fn qmp_key(strList *keys, bool has_delay_ms,
         unsigned int codes[8];
         int repeat, n, i;
 
-        n = mcp_parse_combo(k->value, codes, ARRAY_SIZE(codes), &repeat,
-                            errp);
+        n = mcp_parse_combo(con, k->value, codes, ARRAY_SIZE(codes),
+                            &repeat, errp);
         if (n < 0) {
             qemu_input_batch_free(b);
             return NULL;
@@ -1541,7 +1645,15 @@ McpInputResult *coroutine_fn qmp_type_text(const char *text,
         gunichar c = g_utf8_get_char(p);
         McpChar mc;
         bool ok = k ? mcp_char_layout(k, c, &mc) : mcp_char_us(c, &mc);
+        const char *kbd;
 
+        if (ok && !qemu_input_has_key(con, mc.lnx, &kbd)) {
+            error_setg(errp, "character %ld needs a key the guest's "
+                       "keyboard (%s) does not have; nothing was typed",
+                       count + 1, kbd);
+            qemu_input_batch_free(b);
+            return NULL;
+        }
         if (!ok) {
             char buf[8] = { 0 };
 
@@ -1969,7 +2081,8 @@ McpInputResult *coroutine_fn qmp_mouse_click(bool has_x, int64_t x,
         error_setg(errp, "count must be 1, 2 or 3");
         return NULL;
     }
-    nmods = mcp_parse_modifiers(modifiers, mods, ARRAY_SIZE(mods), errp);
+    nmods = mcp_parse_modifiers(con, modifiers, mods, ARRAY_SIZE(mods),
+                                errp);
     if (nmods < 0) {
         return NULL;
     }
@@ -2098,7 +2211,7 @@ McpInputResult *coroutine_fn qmp_mouse_drag(McpPoint *from, McpPoint *to,
     QemuInputCtx *ctx = mcp_ctx(&local);
     g_autoptr(GString) summary = g_string_new(NULL);
     InputButton btn = has_button ? button : INPUT_BUTTON_LEFT;
-    int wait = has_press_wait_ms ? press_wait_ms : 150, release_wait;
+    int wait = has_press_wait_ms ? press_wait_ms : 500, release_wait;
     QemuPointerResult pr, pr2;
     QemuPointerOpts o;
     McpInputResult *res;
@@ -2109,7 +2222,8 @@ McpInputResult *coroutine_fn qmp_mouse_drag(McpPoint *from, McpPoint *to,
     if (!con) {
         return NULL;
     }
-    nmods = mcp_parse_modifiers(modifiers, mods, ARRAY_SIZE(mods), errp);
+    nmods = mcp_parse_modifiers(con, modifiers, mods, ARRAY_SIZE(mods),
+                                errp);
     if (nmods < 0) {
         return NULL;
     }
@@ -2122,9 +2236,14 @@ McpInputResult *coroutine_fn qmp_mouse_drag(McpPoint *from, McpPoint *to,
     /* duration-ms is for the drag; the move to its start takes its own */
     drag_ms = o.duration_ms;
     o.duration_ms = 0;
-    release_wait = wait;
+    /*
+     * GEM waits out the double-click time after a press (up to 450 ms),
+     * then takes the pointer's position for it: a drag that moved
+     * sooner would start where the pointer has gone
+     */
+    release_wait = has_press_wait_ms ? press_wait_ms : 150;
     if (o.natural && !has_press_wait_ms) {
-        wait = mcp_human_ms(110, 260);
+        wait = mcp_human_ms(500, 650);
         release_wait = mcp_human_ms(90, 220);
     }
     if (!mcp_input_begin(&in, con, then, ctx, errp)) {

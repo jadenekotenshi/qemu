@@ -1,8 +1,11 @@
 # SGI Indy (indy)
 
-`-M indy` is an SGI Indy (IP24) with a 150 MHz R4400SC and Newport ("XL")
-graphics. IRIX 5.3 installs from its CD and runs with its desktop, OpenGL,
-sound and network. `irix53/run.sh` starts it.
+`-M indy` is an SGI Indy (IP24) with a 150 MHz R4400SC, or a 180 MHz R5000
+(`-cpu R5000`), and Newport ("XL") graphics. IRIX 5.3 and 6.5 run with their
+desktop, OpenGL, sound and network. `irix53/` and
+`irix65/` hold the run scripts and READMEs of the kits
+`indy-irix53-lemu.tar.lz` and `indy-irix65-lemu.tar.lz`;
+`release/mkrelease.sh` packs them.
 
 The device models are C ports of those in
 [IRIS](https://github.com/techomancer/iris) by Dominik Behr (BSD-3-Clause).
@@ -21,10 +24,12 @@ The device models are C ports of those in
 
 | Option | Default | Use |
 |---|---|---|
+| `-cpu` | `R4400SC` | `R5000`: for IRIX 6.5; runs MIPS IV programs too. IRIX 5.3 doesn't know this CPU |
 | `-m` | 128 | 16 to 512 MB, made of at most four banks of 8, 16, 32, 64 or 128 MB |
 | `nvram=` | none | file for the 8 KB of NVRAM: PROM settings and Ethernet address |
 | `graphics=` | `on` | `off`: no Newport; the console is serial port 1 |
-| `irix-idle=` | `on` | halt the CPU in the idle loop of IRIX 5.3 |
+| `host-gl=` | `off` | `on`: programs in IRIX draw with the host's OpenGL. Needs the library in [`hostgl/`](hostgl/README.md); macOS and Linux |
+| `irix-idle=` | `on` | halt the CPU in the idle loop of IRIX 5.3 and 6.5 on an R4400. On an R5000 IRIX 6.5 executes `wait` |
 | `audiodev=` | default | the audio backend |
 
 ## Devices
@@ -37,6 +42,7 @@ The device models are C ports of those in
 | IOC2: INT3, 8254, serial ports (`-serial` 0 and 1), keyboard, mouse, power button | `hw/mips/sgi_ioc.c` |
 | WD33C93A SCSI | `hw/scsi/wd33c93.c` |
 | Newport: REX3, VC2, XMAP9, CMAP, RAMDAC | `hw/display/sgi_newport*.c` |
+| OpenGL on the host: the guest's calls, the drawing | `hw/mips/sgi_hostcall.c`, `hw/display/hostgl/` |
 | HAL2 sound | `hw/audio/sgi_hal2.c` |
 
 ## Installing IRIX 5.3
@@ -73,10 +79,15 @@ The device models are C ports of those in
   `autoconfig_ipaddress` off again.
 - The screen is 1282 pixels wide, as IRIX programs the chip; the first two
   columns are black.
-- The PROM finds a 128 KB secondary cache, as QEMU has no cache tags.
+- The PROM finds a 128 KB secondary cache on the R4400, as QEMU has no cache
+  tags. The R5000 board is the one without a secondary cache.
+- The R5000 is a rev 2.1. IRIX 6.5 replaces each `cvt.s.l` and `cvt.d.l` in
+  programs with an emulated one on a rev 1.0.
 - Not there: the VINO video input and the camera, ISDN, the parallel port,
-  GIO option boards, and the R4600 and R5000 CPU boards.
+  GIO option boards, and the R4600 CPU board.
 - `-global sgi-newport.x-check=on` runs each drawing command a second time
   with the generic code and reports a difference.
+- `host-gl=on` lets programs in IRIX call the host's OpenGL driver. Use it
+  with guests you trust.
 - Tests: `indy-test.c`, `wd33c93-test.c` and `slirp-dhcp-test.c` in
   `tests/qtest`.

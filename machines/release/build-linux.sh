@@ -15,7 +15,8 @@ if [ "$1" != --container ]; then
     [ $# -eq 3 ] || { echo "usage: $0 amd64|arm64 SRC OUT" >&2; exit 1; }
     mkdir -p "$3"
     sh "$(dirname "$0")/get-libaaruformat.sh" "$2"
-    exec docker run --rm --platform "linux/$1" \
+    c=$(sh "$(dirname "$0")/cpus.sh" docker)
+    exec docker run --rm --platform "linux/$1" --cpus "$c" -e "LEMU_BUILD_CPUS=$c" \
         -e "PKGVERSION=$(git -C "$2" describe --match 'v*' --dirty 2>/dev/null)" \
         -v "$(cd "$2" && pwd):/src:ro" -v "$(cd "$(dirname "$0")" && pwd):/work:ro" \
         -v "$(cd "$3" && pwd):/out" almalinux:9 sh /work/build-linux.sh --container
@@ -40,7 +41,7 @@ cd /b/build
     --enable-vpc --enable-vhdx --enable-qed --enable-bochs --enable-cloop --enable-dmg --enable-parallels \
     --enable-aaruformat --enable-libssh \
     --enable-stack-protector --disable-docs > $out-configure.log
-ninja $BINS > $out-ninja.log
+ninja ${LEMU_BUILD_CPUS:+-j$LEMU_BUILD_CPUS} $BINS > $out-ninja.log
 
 rm -rf "$out"
 mkdir -p "$out/lib"

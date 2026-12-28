@@ -30,6 +30,13 @@ McpTelnetState mcp_telnet_state(McpTelnet *t);
 const char *mcp_telnet_reason(McpTelnet *t);
 /* Bytes that came since the session opened, telnet commands included */
 uint64_t mcp_telnet_received(McpTelnet *t);
+/* Whether the server sent telnet commands, so it takes them too */
+bool mcp_telnet_is_telnet(McpTelnet *t);
+/*
+ * Send DO TIMING-MARK, which a telnet server answers (RFC 860); the
+ * tap's notifiers run when the answer comes or the session closes
+ */
+void mcp_telnet_probe(McpTelnet *t);
 /* Start connecting; the tap's notifiers run when the state changes */
 void mcp_telnet_open(McpTelnet *t);
 /* Close the session, or stop connecting; @reason says why */

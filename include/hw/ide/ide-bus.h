@@ -51,6 +51,13 @@ struct IDEBus {
      */
     bool srst_busy;
     /*
+     * float-high: a channel with no drive at all reads as FFh, as the
+     * pull-ups of a real one do, instead of 0. Tru64 UNIX takes 0 for a
+     * drive that does not come out of reset. The controller sets it, as
+     * strict_ata.
+     */
+    bool float_high;
+    /*
      * sync-pio: a PIO read has its data ready (DRQ) when the command is
      * written, from a buffer that reads 64 KB ahead; any other command to
      * the drive empties it. Sun's OpenBoot reads a sector a command and

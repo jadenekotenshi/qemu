@@ -1,5 +1,5 @@
 /*
- * Alpha: halt the vCPU in the Windows NT and DEC OSF/1 idle loops
+ * Alpha: halt the vCPU in the idle loops of Windows NT, DEC OSF/1 and OpenVMS
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -133,20 +133,14 @@ void HELPER(nt_idle)(CPUAlphaState *env, uint32_t dpc, uint32_t next,
  * of them 0 and no interrupt pending there is no work: halt until the
  * next interrupt.
  */
-static bool osf_idle_zero(CPUAlphaState *env, uint64_t word)
+/* Read a quad or a longword (sign extended) of kernel data, without faults */
+static bool osf_idle_read(CPUAlphaState *env, uint64_t va, bool quad,
+                          int64_t *val)
 {
-    int reg = extract64(word, 32, 5);
-    bool quad = extract64(word, 37, 1);
-    uint64_t va;
-    uint64_t val;
     MemTxResult res;
     void *host;
     int flags;
 
-    if (reg == 31) {
-        return true;
-    }
-    va = (env->gpregs[reg] & ~extract64(word, 40, 16)) + (int32_t)word;
     if (va & (quad ? 7 : 3)) {
         return false;
     }
@@ -155,13 +149,13 @@ static bool osf_idle_zero(CPUAlphaState *env, uint64_t word)
     if ((va >> 41) == 0x7ffffe) {
         va &= MAKE_64BIT_MASK(0, 34);
         if (quad) {
-            val = address_space_ldq_le(env_cpu(env)->as, va,
-                                       MEMTXATTRS_UNSPECIFIED, &res);
+            *val = address_space_ldq_le(env_cpu(env)->as, va,
+                                        MEMTXATTRS_UNSPECIFIED, &res);
         } else {
-            val = address_space_ldl_le(env_cpu(env)->as, va,
-                                       MEMTXATTRS_UNSPECIFIED, &res);
+            *val = (int32_t)address_space_ldl_le(env_cpu(env)->as, va,
+                                                 MEMTXATTRS_UNSPECIFIED, &res);
         }
-        return res == MEMTX_OK && val == 0;
+        return res == MEMTX_OK;
     }
 
     /*
@@ -173,7 +167,21 @@ static bool osf_idle_zero(CPUAlphaState *env, uint64_t word)
     if (!host || (flags & (TLB_INVALID_MASK | TLB_MMIO))) {
         return false;
     }
-    return (quad ? ldq_le_p(host) : ldl_le_p(host)) == 0;
+    *val = quad ? ldq_le_p(host) : (int32_t)ldl_le_p(host);
+    return true;
+}
+
+static bool osf_idle_zero(CPUAlphaState *env, uint64_t word)
+{
+    int reg = extract64(word, 32, 5);
+    int64_t val;
+
+    if (reg == 31) {
+        return true;
+    }
+    return osf_idle_read(env, (env->gpregs[reg] & ~extract64(word, 40, 16)) +
+                         (int32_t)word, extract64(word, 37, 1), &val) &&
+           val == 0;
 }
 
 /* Whether the word is 0, for the words that do not fit helper_osf_idle() */
@@ -198,5 +206,130 @@ void HELPER(osf_idle)(CPUAlphaState *env, uint64_t w0, uint64_t w1,
     }
     cpu_restore_state(cs, GETPC());
     trace_alpha_osf_idle(cs->cpu_index, env->pc);
+    alpha_idle_halt(env);
+}
+
+/* Whether the word at disp from the pointer at sp + slot is 0 */
+static bool tru64_idle_zero(CPUAlphaState *env, int slot, int disp, bool quad)
+{
+    int64_t ptr, val;
+
+    return osf_idle_read(env, env->gpregs[IR_SP] + slot, true, &ptr) &&
+           osf_idle_read(env, ptr + disp, quad, &val) && val == 0;
+}
+
+/*
+ * Tru64 UNIX V5.1B's idle_thread(), at the head of tru64_51b_idle_loop in
+ * translate.c. Halt if the loop would come back here without a call: no
+ * next thread, empty run queues, no context switch wanted, no work for the
+ * hooks and no pages to zero.
+ */
+void HELPER(tru64_idle)(CPUAlphaState *env)
+{
+    CPUState *cs = env_cpu(env);
+    uint64_t *r = env->gpregs;
+    int64_t val, limit;
+
+    if (!alpha_idle_enabled(env) ||
+        !tru64_idle_zero(env, 80, 0, true) ||       /* next thread */
+        !tru64_idle_zero(env, 112, 0, false) ||     /* run queues */
+        !tru64_idle_zero(env, 88, 0, false) ||
+        !tru64_idle_zero(env, 120, 0, false) ||
+        !osf_idle_read(env, (r[IR_SP] & ~0x7fffull) + 31972, false, &val) ||
+        val != 0 ||                                 /* csw needed */
+        !tru64_idle_zero(env, 96, 280, true) ||     /* work for the hooks */
+        !osf_idle_read(env, r[IR_S5], true, &val) || val != 0 ||
+        !osf_idle_read(env, r[IR_S0], true, &val) || val != 0) {
+        return;
+    }
+    if ((int64_t)r[IR_S2] > 0 && !tru64_idle_zero(env, 96, 100, false)) {
+        return;                                     /* pages to zero */
+    }
+    if (!osf_idle_read(env, r[IR_S1] + 480, false, &val) || val == 0 ||
+        !osf_idle_read(env, r[IR_S1] + 32, false, &val) || val > 0) {
+        return;                                     /* this CPU's state */
+    }
+    /* A flag that lets the loop call another hook, now and then */
+    if (!osf_idle_read(env, r[IR_S4], false, &val)) {
+        return;
+    }
+    if (val != 0 &&
+        (!osf_idle_read(env, r[IR_S1] + 168, true, &val) ||
+         !osf_idle_read(env, r[IR_SP] + 128, true, &limit) || val > limit)) {
+        return;
+    }
+
+    if (alpha_idle_poll(env)) {
+        return;
+    }
+    cpu_restore_state(cs, GETPC());
+    trace_alpha_osf_idle(cs->cpu_index, env->pc);
+    alpha_idle_halt(env);
+}
+
+/*
+ * Digital UNIX V4.0G's idle_thread(), at the head of osf40_idle_loop in
+ * translate.c. As helper_tru64_idle(): zero, work and hook say where the
+ * flag for pages to zero, the work queue and the flag of a hook are.
+ */
+void HELPER(osf40_idle)(CPUAlphaState *env, uint64_t zero, uint64_t work,
+                        uint64_t hook)
+{
+    CPUState *cs = env_cpu(env);
+    uint64_t *r = env->gpregs;
+    int64_t val;
+
+    if (!alpha_idle_enabled(env) ||
+        !tru64_idle_zero(env, 88, 0, true) ||       /* next thread */
+        !osf_idle_read(env, r[IR_S2], false, &val) || val != 0 ||
+        !osf_idle_read(env, r[IR_S5], false, &val) || val != 0 ||
+        !osf_idle_read(env, (r[IR_SP] & ~0x3fffull) + 15644, false, &val) ||
+        val != 0 ||                                 /* csw needed */
+        (r[IR_S0] != 0 && !osf_idle_zero(env, zero)) ||
+        !osf_idle_zero(env, work) || !osf_idle_zero(env, hook) ||
+        !osf_idle_read(env, r[IR_S4] + 1524, false, &val) || val > 0 ||
+        !osf_idle_read(env, r[IR_S1], false, &val) || val != 0) {
+        return;
+    }
+
+    if (alpha_idle_poll(env)) {
+        return;
+    }
+    cpu_restore_state(cs, GETPC());
+    trace_alpha_osf_idle(cs->cpu_index, env->pc);
+    alpha_idle_halt(env);
+}
+
+/*
+ * OpenVMS V8.4's SCH$IDLE, at vms84_idle_loop in translate.c. The scheduler
+ * takes this CPU's bit out of the mask of idle CPUs when a process can run.
+ * Until then the loop only zeroes free pages, and counts them. Halt while
+ * the bit is set and no page was zeroed since the last call. With more CPUs
+ * another one may clear the bit without an interrupt: let the loop spin.
+ */
+void HELPER(vms_idle)(CPUAlphaState *env)
+{
+    CPUState *cs = env_cpu(env);
+    AlphaCPU *cpu = env_archcpu(env);
+    uint64_t *r = env->gpregs;
+    int64_t idle_cpus, zeroed;
+
+    if (!alpha_idle_enabled(env) || CPU_NEXT(first_cpu) ||
+        !osf_idle_read(env, r[IR_FP] + 21608, true, &idle_cpus) ||
+        !(idle_cpus & (1ull << (r[IR_T4] & 63))) ||
+        !osf_idle_read(env, r[IR_T5] + 1432, true, &zeroed)) {
+        return;
+    }
+    if (alpha_idle_poll(env)) {
+        cpu->vms_idle_zeroed = zeroed;
+        return;
+    }
+    if (zeroed != cpu->vms_idle_zeroed) {
+        cpu->vms_idle_zeroed = zeroed;
+        cpu->nt_idle_since = cpu->nt_idle_last;
+        return;
+    }
+    cpu_restore_state(cs, GETPC());
+    trace_alpha_vms_idle(cs->cpu_index, env->pc);
     alpha_idle_halt(env);
 }

@@ -1293,6 +1293,11 @@ struct ArchCPU {
     int64_t nt_idle_last;
     /* The same for the IRIX idle loop */
     bool irix_idle;
+    /*
+     * The board's own system calls.  It gets those of user programs first:
+     * true if it has done the call, with the results in the registers.
+     */
+    bool (*hostcall)(CPUMIPSState *env);
 
 #if !defined(CONFIG_USER_ONLY)
     /*

@@ -716,6 +716,31 @@ const mips_def_t mips_defs[] =
         .mmu_type = MMU_TYPE_R4000,
     },
     {
+        /*
+         * R5000 rev 2.1: MIPS IV, 32 KB 2-way primary caches with 32-byte
+         * lines, no secondary cache. On rev 1.0, the first one of the SGI
+         * Indy, IRIX traps and emulates each cvt.s.l and cvt.d.l.
+         */
+        .name = "R5000",
+        .CP0_PRid = 0x00002321,
+        .CP0_Config0 = (2 << CP0C0_Impl) | (3 << CP0C0_IC) | (3 << CP0C0_DC) |
+                       (1 << CP0C0_IB) | (1 << CP0C0_DB) | (2 << CP0C0_K0),
+        .CP0_Config1 = (1 << CP0C1_FP) | (47 << CP0C1_MMU),
+        .CP0_LLAddr_rw_bitmask = 0xFFFFFFFF,
+        .CP0_LLAddr_shift = 4,
+        .SYNCI_Step = 32,
+        .CCRes = 2,
+        /* CU3 is XX here: it lets user programs run MIPS IV instructions */
+        .CP0_Status_rw_bitmask = 0xB678FFFF,
+        .CP1_fcr0 = (0x23 << FCR0_PRID) | (0x21 << FCR0_REV),
+        .CP1_fcr31 = 0,
+        .CP1_fcr31_rw_bitmask = 0xFF83FFFF,
+        .SEGBITS = 40,
+        .PABITS = 36,
+        .insn_flags = CPU_MIPS4,
+        .mmu_type = MMU_TYPE_R4000,
+    },
+    {
         .name = "VR5432",
         .CP0_PRid = 0x00005400,
         /* No L2 cache, icache size 8k, dcache size 8k, uncached coherency. */

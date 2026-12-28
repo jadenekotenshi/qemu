@@ -84,6 +84,9 @@ void qemu_text_console_put_keysym(QemuTextConsole *s, int keysym);
 bool qemu_text_console_put_linux(QemuTextConsole *s, unsigned int lnx,
                                  bool ctrl);
 void qemu_text_console_put_string(QemuTextConsole *s, const char *str, int len);
+/* A key of a US keyboard; for input that comes as key events only */
+void qemu_text_console_key_event(QemuTextConsole *s, unsigned int lnx,
+                                 bool down);
 
 /* consoles */
 
@@ -173,6 +176,15 @@ typedef struct DisplayScanout {
 typedef struct DisplayState DisplayState;
 typedef struct DisplayGLCtx DisplayGLCtx;
 
+/* The window on the host that shows a console */
+typedef struct QemuConsoleWindow {
+    const char *title;          /* the display's: copy it to keep it */
+    int x, y, w, h;             /* on the host's desktop, without its frame */
+    bool hidden;
+    bool minimized;
+    bool focused;               /* it has the host's keyboard */
+} QemuConsoleWindow;
+
 typedef struct DisplayChangeListenerOps {
     const char *dpy_name;
 
@@ -205,6 +217,9 @@ typedef struct DisplayChangeListenerOps {
     /* optional */
     void (*dpy_cursor_define)(DisplayChangeListener *dcl,
                               QEMUCursor *cursor);
+    /* optional: see qemu_console_window(); false if it has no window */
+    bool (*dpy_window)(DisplayChangeListener *dcl, bool raise,
+                       QemuConsoleWindow *win);
 
     /* required if GL */
     void (*dpy_gl_scanout_disable)(DisplayChangeListener *dcl);
@@ -342,6 +357,13 @@ typedef struct QemuCursorState {
     int x, y;
     int w, h;
     uint32_t shape;
+    /*
+     * Not a cursor image but the pointer itself: the hotspot is at @x,
+     * @y, and @w x @h is one guest pixel (more than one framebuffer
+     * pixel on a screen that shows its pixels doubled), so there is no
+     * hotspot to learn and a target anywhere in the box is reached.
+     */
+    bool exact;
 } QemuCursorState;
 
 /*
@@ -386,6 +408,17 @@ void qemu_console_hw_update_done(QemuConsole *con);
 void qemu_console_hw_invalidate(QemuConsole *con);
 void qemu_console_hw_text_update(QemuConsole *con, uint32_t *chardata);
 bool qemu_console_hw_cursor_state(QemuConsole *con, QemuCursorState *cs);
+
+/*
+ * Where the guest's own software draws the pointer on a card that has
+ * no hardware cursor, as the board knows it (TOS's Line-A variables on
+ * the Atari TT's VME graphics card): asked when the card's cursor_state
+ * has nothing.  The same rules as GraphicHwOps.cursor_state.
+ */
+typedef bool (*QemuCursorSource)(void *opaque, QemuConsole *con,
+                                 QemuCursorState *cs);
+void qemu_console_set_cursor_source(QemuConsole *con, QemuCursorSource fn,
+                                    void *opaque);
 void qemu_console_hw_gl_block(QemuConsole *con, bool block);
 
 void qemu_console_early_init(void);
@@ -402,6 +435,12 @@ bool qemu_console_is_graphic(QemuConsole *con);
 bool qemu_console_is_fixedsize(QemuConsole *con);
 bool qemu_console_is_gl_blocked(QemuConsole *con);
 char *qemu_console_get_label(QemuConsole *con);
+/*
+ * Fill @win with the state of the window on the host that shows @con, and
+ * bring it to the front first if @raise. The host may take a moment to do
+ * that. Returns false if no display has a window for @con.
+ */
+bool qemu_console_window(QemuConsole *con, bool raise, QemuConsoleWindow *win);
 /*
  * The start of a display window's title: "LEMU/<ui> <width>x<height>
  * <target>", such as "LEMU/SDL 1024x768 alpha". A size of 0 leaves the
@@ -424,6 +463,7 @@ void coroutine_fn qemu_console_co_wait_update(QemuConsole *con);
 pixman_image_t *coroutine_fn
 qemu_console_co_capture(QemuConsole *con, const ScreenRegion *region,
                         double scale, Error **errp);
+char *qemu_console_save_screenshot(QemuConsole *con, Error **errp);
 #endif
 
 /* console-gl.c */

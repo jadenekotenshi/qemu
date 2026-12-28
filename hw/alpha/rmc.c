@@ -343,7 +343,7 @@ static void es40_rmc_reset(DeviceState *dev)
     S(0x09, 0x01);  /* DPRAM ok */
     S(0x0a, 0xff);  /* CPU speed ok */
     S(0x0b, (s->freq_hz / 1000000) & 0x00ff);
-    S(0x0c, (s->freq_hz / 1000000) & 0xff00);
+    S(0x0c, (s->freq_hz / 1000000) >> 8);
 
     /* Power On Time Stamp */
     qemu_get_timedate(&tm, 0);
@@ -360,22 +360,26 @@ static void es40_rmc_reset(DeviceState *dev)
 
     /* Mirror CPU 0's state to all other present processors. */
     for (i = 1; i < s->num_cpus; i++) {
-        memcpy(s->mem + (0x20 * i), s->mem, 0x1f);
+        memcpy(s->mem + (0x20 * i), s->mem, 0x20);
+        S(0x20 * i + 0x01, i);  /* not the main one */
     }
 
     S(0x90, 0xff);  /* Power Supply/VTERM */
     S(0x91, 0x00);  /* Power Supply/PS_OK */
     S(0x92, 0x07);  /* AC Input Value */
 
-    /* Temperature from CPU(x) in BCD */
+    /*
+     * Temperature from CPU(x) in BCD. Tru64 UNIX takes it as binary: 40h is
+     * 64 degrees to it, and it shuts down after 15 minutes of that.
+     */
     for (i = 0; i < s->num_cpus; i++) {
-        S(0x93 + i, to_bcd(40));
+        S(0x93 + i, to_bcd(25));
     }
 
     /* Temperature Zone(x) from 3 PCI temp sensors */
-    S(0x97, to_bcd(40));
-    S(0x98, to_bcd(40));
-    S(0x99, to_bcd(40));
+    S(0x97, to_bcd(25));
+    S(0x98, to_bcd(25));
+    S(0x99, to_bcd(25));
 
     S(0x9a, 0x8b);  /* Fan status; Raw fan speed value */
     S(0x9b, 0x8b);

@@ -619,3 +619,32 @@ int qemu_fdatasync(int fd)
     return fsync(fd);
 #endif
 }
+
+#ifdef __APPLE__
+/*
+ * What this thread last asked for. pthread_jit_write_protect_np() takes much
+ * longer than the check, and the vCPU threads ask before each entry into
+ * translated code.
+ */
+static __thread enum {
+    JIT_UNKNOWN,
+    JIT_WRITE,
+    JIT_EXECUTE,
+} jit_protect;
+
+void qemu_thread_jit_execute(void)
+{
+    if (jit_protect != JIT_EXECUTE) {
+        pthread_jit_write_protect_np(true);
+        jit_protect = JIT_EXECUTE;
+    }
+}
+
+void qemu_thread_jit_write(void)
+{
+    if (jit_protect != JIT_WRITE) {
+        pthread_jit_write_protect_np(false);
+        jit_protect = JIT_WRITE;
+    }
+}
+#endif

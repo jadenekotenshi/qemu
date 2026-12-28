@@ -858,6 +858,34 @@ static void decode_did(NewportDisplay *d, uint8_t *lines)
     }
 }
 
+/*
+ * From the tables as they are now: d->did has what the last picture showed.
+ * Another thread may be changing them, which at worst gives another mode.
+ */
+uint32_t newport_display_mode(const NewportDisplay *d, int x, int y)
+{
+    const NewportVC2 *v = &d->vc2;
+    unsigned ptr = qatomic_read(&v->regs[VC2_DID_ENTRY_PTR]) + y;
+    unsigned id = 0;
+
+    if ((qatomic_read(&v->regs[VC2_DISPLAY_CONTROL]) & VC2_CTRL_DID_EN) &&
+        ptr < VC2_RAM_WORDS) {
+        ptr = qatomic_read(&v->ram[ptr]);
+        if (ptr < VC2_RAM_WORDS) {
+            id = qatomic_read(&v->ram[ptr]);
+        }
+        while (++ptr < VC2_RAM_WORDS) {
+            uint16_t w = qatomic_read(&v->ram[ptr]);
+
+            if (extract32(w, 5, 11) > x) {
+                break;
+            }
+            id = w;
+        }
+    }
+    return qatomic_read(&d->xmap[0].mode[id & 0x1f]);
+}
+
 /* ---- The picture ------------------------------------------------------ */
 
 static uint32_t gamma_rgb(const NewportDisplay *d, uint32_t bgr)
@@ -916,11 +944,16 @@ void newport_display_update(NewportDisplay *d, uint32_t topscan,
     int adjust = d->cursor_x_adjust;
     int i;
 
-    if (d->tables_changed && (control & VC2_CTRL_TIMING_EN) &&
-        (control & VC2_CTRL_DISPLAY_EN)) {
+    bool on = control & VC2_CTRL_DISPLAY_EN;
+
+    if (d->on != on) {
+        d->on = on;
+        d->all_changed = true;
+    }
+    if (d->tables_changed && (control & VC2_CTRL_TIMING_EN) && on) {
+        d->tables_changed = false;
         decode_geometry(d);
         decode_did(d, lines);
-        d->tables_changed = false;
         d->cursor_changed |= adjust != d->cursor_x_adjust;
     }
     if (d->colors_changed) {
@@ -951,9 +984,14 @@ void newport_display_update(NewportDisplay *d, uint32_t topscan,
         d->all_changed = false;
     }
     for (i = 0; i < NEWPORT_FB_HEIGHT; i++) {
-        lines[i] |= fb_dirty[(topscan + 1 + i) % NEWPORT_FB_HEIGHT];
+        uint8_t *dirty = &fb_dirty[(topscan + 1 + i) % NEWPORT_FB_HEIGHT];
+
+        /* The guest may be drawing: clear it before the pixels are read. */
+        if (qatomic_read(dirty)) {
+            qatomic_xchg(dirty, 0);
+            lines[i] = 1;
+        }
     }
-    memset(fb_dirty, 0, NEWPORT_FB_HEIGHT);
 }
 
 /* How to show the pixels of one display ID, from its XMAP9 mode word */
@@ -1078,6 +1116,10 @@ void newport_display_line(const NewportDisplay *d, const uint32_t *rgb,
     int fb = (d->topscan + 1 + y) % NEWPORT_FB_HEIGHT * NEWPORT_FB_STRIDE;
     int x = 0, end;
 
+    if (!d->on) {               /* a screen saver */
+        memset(out, 0, d->width * sizeof(*out));
+        return;
+    }
     rgb += fb;
     aux += fb;
     while (x < d->width) {

@@ -242,6 +242,8 @@ static const struct {
     { .driver = "virtio-vga",           .flag = &default_vga       },
     { .driver = "ati-vga",              .flag = &default_vga       },
     { .driver = "nvidia-quadro2",       .flag = &default_vga       },
+    { .driver = "s3-trio",              .flag = &default_vga       },
+    { .driver = "s3-v864",              .flag = &default_vga       },
     { .driver = "vhost-user-vga",       .flag = &default_vga       },
     { .driver = "virtio-vga-gl",        .flag = &default_vga       },
     { .driver = "virtio-vga-rutabaga",  .flag = &default_vga       },
@@ -1003,6 +1005,11 @@ static const VGAInterfaceInfo vga_interfaces[VGA_TYPE_MAX] = {
         .opt_name = "quadro2",
         .name = "NVIDIA Quadro2 Pro",
         .class_names = { "nvidia-quadro2" },
+    },
+    [VGA_S3] = {
+        .opt_name = "s3",
+        .name = "S3 Vision864 VGA",
+        .class_names = { "s3-v864", "s3-trio" },
     },
     [VGA_VMWARE] = {
         .opt_name = "vmware",

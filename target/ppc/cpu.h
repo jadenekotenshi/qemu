@@ -1351,6 +1351,10 @@ struct CPUArchState {
     uint32_t tlb_need_flush; /* Delayed flush needed */
 #define TLB_NEED_LOCAL_FLUSH   0x1
 #define TLB_NEED_GLOBAL_FLUSH  0x2
+#define TLB_NEED_PAGES_FLUSH   0x4 /* the tlbie pages below */
+#define TLBIE_PAGES_MAX        16
+    uint32_t tlbie_pages_nb; /* > TLBIE_PAGES_MAX: too many, flush all */
+    target_ulong tlbie_pages[TLBIE_PAGES_MAX];
 #endif
 
     /* Other registers */
@@ -1507,6 +1511,11 @@ struct CPUArchState {
      * running cycles.
      */
     uint64_t pmu_base_time;
+
+#if !defined(CONFIG_USER_ONLY)
+    /* 32-bit hash MMU: page indexes within a segment the TLB may hold */
+    unsigned long tlb_pidx[BITS_TO_LONGS(1 << 16)];
+#endif
 };
 
 #define THREAD_SIBLING_FOREACH(cs, cs_sibling)                  \
@@ -1668,6 +1677,13 @@ int ppc_cpu_gdb_read_register(CPUState *cpu, GByteArray *buf, int reg);
 int ppc_cpu_gdb_write_register(CPUState *cpu, uint8_t *buf, int reg);
 #ifndef CONFIG_USER_ONLY
 hwaddr ppc_cpu_get_phys_addr_debug(CPUState *cpu, vaddr addr);
+/*
+ * Where @addr is in physical memory as the supervisor sees data with
+ * translation on, whatever mode the CPU is in (a board that reads the
+ * guest OS's memory: Mac OS's low memory). true when it is mapped.
+ */
+bool ppc_cpu_translate_supervisor(PowerPCCPU *cpu, vaddr addr, bool is_write,
+                                  hwaddr *phys);
 #endif
 int ppc64_cpu_write_elf64_note(WriteCoreDumpFunction f, CPUState *cs,
                                int cpuid, DumpState *s);
@@ -1851,6 +1867,7 @@ void ppc_compat_add_property(Object *obj, const char *name,
 #define SPR_XER               (0x001)
 #define SPR_601_VRTCU         (0x004)
 #define SPR_601_VRTCL         (0x005)
+#define SPR_601_VDECR         (0x006)
 #define SPR_LR                (0x008)
 #define SPR_CTR               (0x009)
 #define SPR_UAMR              (0x00D)

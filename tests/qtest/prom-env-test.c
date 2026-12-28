@@ -69,6 +69,18 @@ static void test_machine(const void *machine)
     qtest_quit(qts);
 }
 
+/*
+ * OpenBIOS probes the ADB bus through the PMU before it runs nvramrc, so
+ * this passes only when the firmware reads the PMU's ADB replies right.
+ */
+static void add_pmu_adb_test(void)
+{
+    if (qtest_has_machine("mac99")) {
+        qtest_add_data_func("prom-env/mac99-pmu-adb", "mac99,via=pmu-adb",
+                            test_machine);
+    }
+}
+
 static void add_tests(const char *machines[])
 {
     int i;
@@ -94,8 +106,10 @@ int main(int argc, char *argv[])
 
     if (!strcmp(arch, "ppc")) {
         add_tests(ppc_machines);
+        add_pmu_adb_test();
     } else if (!strcmp(arch, "ppc64")) {
         add_tests(ppc_machines);
+        add_pmu_adb_test();
         if (g_test_slow()) {
             qtest_add_data_func("prom-env/pseries", "pseries", test_machine);
         }

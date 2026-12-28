@@ -62,12 +62,13 @@ only when exactly one VM is running and you started it.
 | `key` | Press keys and key combinations |
 | `type-text` | Type a string, in the guest's keyboard layout |
 | `mouse-move`, `mouse-click`, `mouse-drag`, `mouse-button`, `mouse-wheel` | Use the mouse, also in guests with a relative mouse |
-| `pointer-locate` | Find where the guest's mouse pointer really is, or, with `x` and `y`, tell lemu where you see it. Clicks on a relative mouse look by themselves after long moves; after calibration, moves look too, until a look agrees with how far a count was measured to go. On a guest that speeds up bigger steps (Mac OS), long moves go most of the way in those and look where they got to, also with a button held, as down a menu; there a look nudges sideways along the row |
+| `pointer-locate` | Find where the guest's mouse pointer really is, or, with `x` and `y`, tell lemu where you see it. A label that changes in place as the mouse moves (the size mwm shows while it resizes a window) is not taken for the pointer. Clicks on a relative mouse look by themselves after long moves; after calibration, moves look too, until a look agrees with how far a count was measured to go. On a guest that speeds up bigger steps (Mac OS), long moves go most of the way in those and look where they got to, also with a button held, as down a menu; there a look nudges sideways along the row |
 | `serial-read`, `serial-write`, `serial-expect` | Read, write and wait for serial port text |
 | `serial-run` | Run a command in a shell on a serial port: get its output and exit status in one call |
 | `serial-connect` | Open a telnet session to the guest and use it like a serial port |
 | `media` | List, insert or eject CDs and floppies; put host files on a new one, or copy the files off a floppy |
 | `vm-power` | Pause, resume, reset, power down or quit |
+| `vm-window` | Bring the VM's window to the front on the host, for the person at the computer, or say where it is |
 | `vm-snapshot` | Save, load, list or delete whole-VM snapshots (needs qcow2 disks) |
 | `debug-run` | Run until a CPU gets to an address (a breakpoint), a CPU or a device touches watched memory, or a CPU takes an exception, then show the instruction, the registers and memory |
 | `debug-trace` | Log each arrival at an address, access to watched memory (by CPUs or devices) or exception, with registers and memory, while the guest runs on |
@@ -208,7 +209,12 @@ Use these:
   When the guest ends the session, the serial tools say so at once;
   `serial-connect` again opens a new one on the same port name. After a
   guest reset the old session is dead, though nothing says so with user
-  networking: `serial-connect` then closes it and opens a new one.
+  networking: `serial-connect` then closes it and opens a new one. A
+  host that restarted forgot the session too, but says so only when
+  something comes: so `serial-connect` to an open session first sends
+  the server a telnet probe (DO TIMING-MARK), and if the host answers
+  with a reset, it opens a new session. `new` `true` opens one more
+  session to the same address, such as `telnet1`, for a second shell.
   `vm-wait` until `port` answers the options the same way, so `expect`
   `login:` on that port waits for the guest's login banner.
 - **A login in one call:** `steps` with this list types the user name,
@@ -223,6 +229,13 @@ Use these:
    {"tool": "serial-expect", "args": {"pattern": "# $"}},
    {"tool": "serial-run", "args": {"command": "uname -a"}}]
   ```
+- **A command that hangs:** `serial-run` returns at its timeout with
+  the command's end pattern, and the command runs on. The next
+  `serial-run` on that port waits for that end, unless you used
+  `serial-write` after the command was typed (such as `\x03`, Ctrl-C,
+  to stop it). Then you have the terminal: the next `serial-run` types
+  at once, also while the earlier call still waits for its end (that
+  call then stops waiting).
 - **A boot prompt that shows for seconds,** such as NT's "Press
   spacebar NOW": start QEMU with `-S`, so that it waits before the
   first instruction, and `vm-wait` until it is up. Then one `steps`
@@ -262,8 +275,10 @@ Use these:
   `0x657500000000+r26` when the register holds only the offset in a
   space or segment (take the base from the register dump). Names are
   GDB's; CPUs without names there (alpha, hppa, mips) take `rN`, which
-  is the general register N on most CPUs. On the 680x0, `usp`, `isp`
-  and `msp` are the stack pointers that are not in `sp` now (a7), as
+  is the general register N on most CPUs. `pc` and `sp` work on every
+  CPU: `sp` is the stack pointer (`esp` on x86, `rsp` on x86-64, `r1`
+  on PowerPC, `r29` on MIPS). On the 680x0, `usp`, `isp` and `msp`
+  are the stack pointers that are not in `sp` now (a7), as
   `usp` in a trap handler, and `vbr`, `cacr`, `sfc` and `dfc` the
   control registers. `string: true` shows the C string there. To follow
   a pointer, write the address as in a `condition`: `u32[sp+4]` with
@@ -299,8 +314,10 @@ Use these:
   Where a machine has its ports in the CPU's memory but in no address
   space of their own, watch them there with `physical: true`.
   Accesses that no CPU makes, by a device or by QEMU, stop it too,
-  unless `devices: false`. If no device is at the address, the
-  summary says so and lists the address spaces.
+  unless `devices: false`. A device mapped at the address during the
+  call, as when the guest sets a PCI BAR, is watched from then on.
+  The summary tells which device came or was taken away, and if no
+  device is there during the call, it lists the address spaces.
 - **Several at once:** `address` takes a list of up to 64 addresses,
   and `watch` a list of up to 16 areas. `debug-run` stops at whichever
   a CPU gets to or touches first; `debug-trace` logs them all and
@@ -377,9 +394,10 @@ Use these:
   Mount it as the guest's CD or DOS file system (`hsfs`, `cdrfs`,
   `cdfs`, `iso9660`, `pcfs`, `msdos`). `copy-out` reads FAT12 and FAT16,
   with the long names Windows writes. A medium lemu made is deleted when
-  its drive gets another one, so copy out first. Classic Mac OS mounts
-  a CD image only with ISO 9660 or an Apple partition map; `media` says
-  when an image is a bare HFS volume.
+  its drive gets another one, so copy out first. System 7 mounts a CD
+  image only with ISO 9660 or an Apple partition map (Mac OS 9 also
+  mounts a bare HFS volume); `media` says when an image is a bare HFS
+  volume.
 - **Guests with `rshd`:** an rsh MCP server such as
   [rsh-mcp](https://github.com/tenox7/rsh-mcp) runs commands and copies
   files over the network, which is faster.
@@ -493,7 +511,9 @@ paused VM records nothing. Two options leave the waiting out:
   starts `lemu-mcp`: the tools that `lemu-mcp` was built with, plus any
   other tools of the first VM it finds. After you rebuild, start a new
   agent session. A VM that still runs an older build answers newer tools
-  and options with an error until you restart it.
+  and options with an error until you restart it; `lemu-mcp` adds to
+  that error that the VM is older, as its own text ("Parameter 'y' is
+  unexpected") reads like a wrong call.
 - **Your own socket.** `-mcp unix:vm.mcp,server=on,wait=off` gives a VM its
   own socket instead of the default one. `lemu-mcp` still finds it. On
   macOS, Unix socket paths must stay under about 104 bytes, and on

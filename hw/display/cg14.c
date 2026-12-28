@@ -21,6 +21,7 @@
 #include "ui/pixel_ops.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
+#include "hw/display/cg14.h"
 #include "migration/vmstate.h"
 #include "qom/object.h"
 #include "qemu/timer.h"
@@ -57,6 +58,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(CG14State, SUN_CG14)
 #define CG14_FB_8BIT       0x00000000
 #define CG14_FB_CBGR       0x01000000
 
+#define CG14_MAX_HEIGHT    1536
+
 struct CG14State {
     SysBusDevice parent_obj;
 
@@ -83,6 +86,8 @@ struct CG14State {
     uint8_t msr;
     bool redraw;
     bool use_gamma;
+    /* lines that sun_cg14_present() wrote, from a thread of its own */
+    uint8_t present_dirty[CG14_MAX_HEIGHT];
 };
 
 static void cg14_dirty_all(CG14State *s)
@@ -356,6 +361,12 @@ static void cg14_draw_16(CG14State *s, uint8_t *d, const uint8_t *v)
  * as the alpha, 0x80 being 1.0 (that is how the 16 bit palette is built).
  * Solaris' 8 bit visual stores the palette index in B and XLUT 0x40.
  */
+/* Does a 32 bit pixel with this XLUT entry show its own B, G and R? */
+static inline bool cg14_xlut_is_rgb(uint8_t xl)
+{
+    return !((xl >> 6) && ((xl >> 2) & 3)) && !((xl >> 4) & 3);
+}
+
 static void cg14_draw_32(CG14State *s, uint8_t *d, const uint8_t *v)
 {
     uint32_t *p = (uint32_t *)d;
@@ -508,6 +519,10 @@ static bool cg14_update_display(void *opaque)
         dirty = s->redraw ||
             memory_region_snapshot_get_dirty(&s->vram_mem, snap, off,
                                              s->width * bpp);
+        if (qatomic_read(&s->present_dirty[y])) {
+            qatomic_set(&s->present_dirty[y], 0);
+            dirty = true;
+        }
 
         if (dirty) {
             if (!video) {
@@ -533,6 +548,60 @@ static bool cg14_update_display(void *opaque)
     cg14_draw_cursor(s, d, stride);
     s->redraw = false;
     g_free(snap);
+    return true;
+}
+
+/*
+ * A picture from the host's OpenGL (hw/display/hostgl) for a window of the
+ * guest's X server.  The server leaves the pixels of that window alone, so
+ * nobody else draws them now, and this needs no lock.  The X byte of each
+ * pixel, which the server has set for the window's visual, stays.
+ */
+bool sun_cg14_present(void *opaque, int x, int y, const uint8_t *bgra,
+                      size_t stride, int width, int height)
+{
+    CG14State *s = opaque;
+    uint8_t *v = memory_region_get_ram_ptr(&s->vram_mem);
+    int columns = qatomic_read(&s->width);
+    int lines = qatomic_read(&s->height);
+    unsigned mctl = qatomic_read(&s->regs[CG14_MCTL]);
+    int x0 = MAX(x, 0), x1 = MIN(x + width, columns);
+    int y0 = MAX(y, 0), y1 = MIN(y + height, lines);
+    bool rgb[256];
+    int line, i;
+
+    if (CG14_MCTL_PIXMODE(mctl) != 3 || !(mctl & CG14_MCTL_VID) ||
+        lines > CG14_MAX_HEIGHT ||
+        (uint64_t)columns * lines * 4 > s->vram_size) {
+        return false;
+    }
+    if (x0 >= x1 || y0 >= y1) {
+        return true;
+    }
+    for (i = 0; i < 256; i++) {
+        rgb[i] = cg14_xlut_is_rgb(qatomic_read(&s->regs[CG14_XLUT + i]));
+    }
+#define CG14_X(px, py) v[((size_t)(py) * columns + (px)) * 4]
+    if (!rgb[CG14_X(x0, y0)] || !rgb[CG14_X(x1 - 1, y0)] ||
+        !rgb[CG14_X(x0, y1 - 1)] || !rgb[CG14_X(x1 - 1, y1 - 1)] ||
+        !rgb[CG14_X((x0 + x1) / 2, (y0 + y1) / 2)]) {
+        return false;
+    }
+#undef CG14_X
+    for (line = y0; line < y1; line++) {
+        const uint8_t *src = bgra + (line - y) * stride + (x0 - x) * 4;
+        uint8_t *dst = v + ((size_t)line * columns + x0) * 4;
+
+        for (i = 0; i < x1 - x0; i++, src += 4, dst += 4) {
+            /* B, G, R, A to X, B, G, R */
+            if (rgb[dst[0]]) {
+                dst[1] = src[0];
+                dst[2] = src[1];
+                dst[3] = src[2];
+            }
+        }
+        qatomic_set(&s->present_dirty[line], 1);
+    }
     return true;
 }
 

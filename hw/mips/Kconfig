@@ -149,3 +149,4 @@ config SGI_INDY
     select PCKBD
     select SGI_NEWPORT
     select SGI_HAL2
+    select HOSTGL

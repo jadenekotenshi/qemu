@@ -318,6 +318,8 @@ struct TsunamiState {
     bitbang_i2c_interface i2c_bitbang;
     QEMUTimer *itrigger_timer;
     uint64_t irq_counts[TSUNAMI_IRQ_STAT_COUNT];
+    uint32_t late_ticks[4];
+    bool takes_ticks[4];
     uint32_t first_slot;
     uint32_t ram_size;
     uint32_t num_cpus;

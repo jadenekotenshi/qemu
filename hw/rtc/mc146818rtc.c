@@ -258,9 +258,13 @@ static void rtc_periodic_timer(void *opaque)
     }
 }
 
+/*
+ * The time between two edges, half a cycle: at a rate of 1024 Hz the pin
+ * goes up 1024 times a second.
+ */
 static uint32_t rtc_square_wave_clock_ticks(MC146818RtcState *s)
 {
-    return periodic_period_to_clock(s->cmos_data[RTC_REG_A] & 0x0f);
+    return periodic_period_to_clock(s->cmos_data[RTC_REG_A] & 0x0f) / 2;
 }
 
 /*
@@ -306,7 +310,12 @@ static void square_wave_timer_update(MC146818RtcState *s, int64_t current_time,
 static void rtc_square_wave_timer(void *opaque)
 {
     MC146818RtcState *s = opaque;
+    int64_t now = qemu_clock_get_ns(rtc_clock);
 
+    /* Keep every edge when the host is late, but not after it slept. */
+    if (now - s->next_square_wave_time > NANOSECONDS_PER_SECOND) {
+        s->next_square_wave_time = now;
+    }
     square_wave_timer_update(s, s->next_square_wave_time,
                              rtc_square_wave_clock_ticks(s), false);
     if (s->cmos_data[RTC_REG_B] & REG_B_SQWE) {

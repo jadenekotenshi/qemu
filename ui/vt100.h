@@ -72,6 +72,8 @@ struct QemuVT100 {
     TextAttributes t_attrib; /* currently active text attributes */
     TextAttributes t_attrib_saved;
     int x_saved, y_saved;
+    bool line_drawing[2];    /* G0, G1: DEC special graphics, not ASCII */
+    uint8_t charset;         /* the set in use: 0 for G0, 1 for G1 */
     /* fifo for key pressed */
     Fifo8 out_fifo;
     void (*out_flush)(QemuVT100 *vt);

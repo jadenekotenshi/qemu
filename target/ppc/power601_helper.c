@@ -309,15 +309,24 @@ void HELPER(power)(CPUPPCState *env, uint32_t op)
 
 target_ulong HELPER(clcs)(CPUPPCState *env, uint32_t arg)
 {
+    /*
+     * On the 601, the unified cache has 64-byte lines made of two 32-byte
+     * sectors. env->dcache_line_size holds the 32-byte sector size for dcbz,
+     * while clcs returns the 64-byte line size for all valid encodings
+     * (12..15) per MPC601UM Table 3-44 and Chapter 10 (clcs).
+     */
+    int dcache_line_size = (env->flags & POWERPC_FLAG_601) ?
+                           env->icache_line_size : env->dcache_line_size;
+
     switch (arg) {
     case 0x0c:
         return env->icache_line_size;
     case 0x0d:
-        return env->dcache_line_size;
+        return dcache_line_size;
     case 0x0e:
-        return MIN(env->icache_line_size, env->dcache_line_size);
+        return MIN(env->icache_line_size, dcache_line_size);
     case 0x0f:
-        return MAX(env->icache_line_size, env->dcache_line_size);
+        return MAX(env->icache_line_size, dcache_line_size);
     default:
         return 0;
     }

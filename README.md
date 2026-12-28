@@ -37,8 +37,9 @@ It emulates **old computers**, and it is made to be used **with AI agents**.
 ## Machines
 
 Each guest links to its `run.sh`, which shows the QEMU options it needs.
-Windows NT 3.1 on the PC, HP-UX 11i v1 on the C3700 and A/UX 2.0 on the
-Mac IIx have no kit, so their `run.sh` is an example.
+Windows NT 3.1 and QNX 2.21 on the PC, HP-UX 11i v1 on the C3700,
+Tru64 UNIX, DYNIX/ptx and A/UX 2.0 on the Mac IIx have no kit, so
+their `run.sh` is an example.
 
 | Machine | Guests |
 |---|---|
@@ -46,8 +47,10 @@ Mac IIx have no kit, so their `run.sh` is an example.
 | MIPS Magnum (Jazz) | [Windows NT 3.1](machines/jazz/nt31/run.sh), [Windows NT 3.51](machines/jazz/nt351/run.sh), [Windows NT 4.0](machines/jazz/nt40/run.sh) |
 | SGI Indy (IP24, R4400) | [IRIX 5.3](machines/indy/irix53/run.sh) |
 | DEC Jensen (DECpc AXP 150, Alpha) | [Windows NT 3.1](machines/jensen/nt31/run.sh), [Windows NT 3.51](machines/jensen/nt351/run.sh), [Windows NT 4.0](machines/jensen/nt40/run.sh), [OpenVMS AXP 1.5-1H1](machines/jensen/vms15/run.sh), [DEC OSF/1 2.0](machines/jensen/osf20/run.sh), [DEC OSF/1 3.0](machines/jensen/osf30/run.sh), [DEC OSF/1 3.2B](machines/jensen/osf32b/run.sh), [Digital UNIX 3.2C](machines/jensen/osf32c/run.sh), [Digital UNIX 3.2G](machines/jensen/osf32g/run.sh) |
-| Intel PC (PCI) | [Windows NT 3.1](machines/pc/nt31/run.sh), [Windows NT 3.51](machines/pc/nt351/run.sh), [Windows NT 4.0](machines/pc/nt40/run.sh), [AIX PS/2 1.3](machines/pc/aix13/run.sh) ([TCF cluster of 2](machines/pc/aix13tcf/run.sh)), [Dell UNIX SVR4 2.2](machines/pc/dellunix/run.sh), [2.2.1](machines/pc/dellunix221/run.sh) ([with apps](machines/pc/dellunix221apps/run.sh)), [DG/UX R4.20](machines/pc/dgux/run.sh), [SINIX-Z 5.42](machines/pc/sinixz/run.sh), [UnixWare 1.0](machines/pc/unixware10/run.sh) |
+| Compaq AlphaServer ES40 (EV68, Alpha) | [Tru64 UNIX 5.1B](machines/es40/tru64/run.sh) |
+| Intel PC (PCI) | [Windows NT 3.1](machines/pc/nt31/run.sh), [Windows NT 3.51](machines/pc/nt351/run.sh), [Windows NT 4.0](machines/pc/nt40/run.sh), [AIX PS/2 1.3](machines/pc/aix13/run.sh) ([TCF cluster of 2](machines/pc/aix13tcf/run.sh)), [Dell UNIX SVR4 2.2](machines/pc/dellunix/run.sh), [2.2.1](machines/pc/dellunix221/run.sh) ([with apps](machines/pc/dellunix221apps/run.sh)), [DG/UX R4.20](machines/pc/dgux/run.sh), [SINIX-Z 5.42](machines/pc/sinixz/run.sh), [UnixWare 1.0](machines/pc/unixware10/run.sh), [QNX 2.21](machines/pc/qnx221/run.sh) |
 | Intel 486 PC AT (ISA) | [386/ix 2.0](machines/pc/ix20/run.sh), [INTERACTIVE UNIX 2.2](machines/pc/isc22/run.sh), [3.0](machines/pc/isc30/run.sh), [4.0](machines/pc/isc40/run.sh), [4.1](machines/pc/isc41/run.sh), [SCO XENIX 386 2.3.4](machines/pc/xenix234/run.sh) |
+| Sequent EISA machine (486) | [DYNIX/ptx V4.1.3](machines/sequent/ptx413/run.sh) |
 | IBM PC XT (5160) | [PC/IX 1.0](machines/xt/pcix10/run.sh) |
 | IBM 40P (7020-40P, PReP, PowerPC 601/604) | [AIX 4.1.5](machines/40p/aix41/run.sh), [AIX 4.3.3](machines/40p/aix43/run.sh), [AIX 5.1](machines/40p/aix51/run.sh), [Windows NT 3.51](machines/40p/nt351/run.sh), [Windows NT 4.0](machines/40p/nt/run.sh), [OS/2 Warp](machines/40p/os2/run.sh), [Solaris 2.5.1](machines/40p/solaris/run.sh) |
 | IBM RS/6000 7006-41T (PowerPC 601) | [AIX 3.2.5](machines/7006/aix325/run.sh) |
@@ -64,6 +67,9 @@ Mac IIx have no kit, so their `run.sh` is an example.
 | HP i2000 (Itanium) | [AIX 5.1](machines/ia64/aix51/run.sh), [HP-UX 11.20](machines/ia64/hpux1120/run.sh) |
 | HP Integrity rx2660 (Itanium 2) | [HP-UX 11i v3](machines/ia64/hpux1131/run.sh), [OpenVMS 8.4](machines/ia64/vms84/run.sh) |
 | Itanium 2 virtual PC (itanium2-vpc) | [Windows Server 2003](machines/ia64/w2k3/run.sh), [Windows Server 2008](machines/ia64/w2k8/run.sh) |
+| NCR Tower 1632 (68010) | [NCR UNIX 3.01](machines/ncr-tower/ncrunix301/run.sh) |
+| NCR Tower 32/200 (68020) | [NCR UNIX System V.3](machines/ncr-tower32/ncrunixv3/run.sh) |
+| Stride 440 (68010) | [UniStride 2.1](machines/stride/unistride21/run.sh) |
 | Atari TT030 (68030) | [Atari System V 1.1-06](machines/ataritt/asv/run.sh) |
 | Apple Macintosh IIx (68030) | [A/UX 2.0](machines/macii/aux20/run.sh) |
 | Apple Quadra 800 (68040) | [A/UX 3.1.1](machines/q800/aux311/run.sh), [MachTen 2.3](machines/q800/machten23/run.sh) |

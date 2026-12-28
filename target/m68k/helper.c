@@ -1212,8 +1212,14 @@ bool m68k_cpu_tlb_fill(CPUState *cs, vaddr address, int size,
         if (probe) {
             return false;
         }
-        m68000_raise_group0(env, EXCP_ACCESS, address, qemu_access_type,
-                            mmu_idx, retaddr);
+        if (m68k_feature(env, M68K_FEATURE_M68020)) {
+            m68k_mmu030_fault_ssw(env, address, size, qemu_access_type,
+                                  mmu_idx);
+            cs->exception_index = EXCP_ACCESS;
+            cpu_loop_exit_restore(cs, retaddr);
+        }
+        m68000_raise_group0(env, EXCP_ACCESS, address, size,
+                            qemu_access_type, mmu_idx, retaddr);
     }
 
     if (m68k_feature(env, M68K_FEATURE_M68030)) {

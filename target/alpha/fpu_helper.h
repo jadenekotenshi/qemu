@@ -62,4 +62,10 @@ static inline float32 ieee_register_to_single(uint64_t val)
     return ret;
 }
 
+/*
+ * What the fast helpers for IEEE operations return if the operation needs
+ * the full helper. No result: it is a signaling NaN.
+ */
+#define IEEE_FAST_SLOW          UINT64_C(0x7ff0000000000001)
+
 #endif /* _ALPHA_FPU_HELPER_H */

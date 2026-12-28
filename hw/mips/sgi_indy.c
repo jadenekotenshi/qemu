@@ -43,8 +43,10 @@
 #include "hw/core/loader.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-properties-system.h"
+#include "hw/display/hostgl.h"
 #include "hw/display/sgi_newport.h"
 #include "hw/mips/mips.h"
+#include "hw/mips/sgi_hostcall.h"
 #include "hw/mips/sgi_indy.h"
 #include "hw/scsi/scsi.h"
 #include "net/net.h"
@@ -83,6 +85,7 @@ struct IndyMachineState {
 
     char *nvram_file;
     bool irix_idle;
+    bool host_gl;
     DeviceState *mc;
     MemoryRegion bus_error, gio_timeout, prom;
     MemoryRegion hole[3];
@@ -236,21 +239,24 @@ static void indy_init(MachineState *machine)
     uint32_t bank_mb[SGI_MC_BANKS];
     DeviceState *hpc3, *ioc, *hal2, *newport;
     Clock *cpuclk;
+    bool r5000 = !strcmp(machine->cpu_type, MIPS_CPU_TYPE_NAME("R5000"));
     MIPSCPU *cpu;
     int i;
 
     indy_ram_banks(machine->ram_size, bank_mb);
 
     cpuclk = clock_new(OBJECT(machine), "cpu-refclk");
-    clock_set_hz(cpuclk, 150000000);
+    clock_set_hz(cpuclk, r5000 ? 180000000 : 150000000);
     cpu = mips_cpu_create_with_clock(machine->cpu_type, cpuclk, true);
-    cpu->irix_idle = s->irix_idle;
+    /* on an R5000 IRIX itself executes WAIT when idle */
+    cpu->irix_idle = s->irix_idle && !r5000;
     qemu_register_reset(main_cpu_reset, cpu);
     cpu_mips_irq_init_cpu(cpu);
     cpu_mips_clock_init(cpu);
 
     s->mc = qdev_new(TYPE_SGI_MC);
     object_property_add_child(OBJECT(machine), "mc", OBJECT(s->mc));
+    qdev_prop_set_bit(s->mc, "scache", !r5000);
     sgi_mc_set_ram(s->mc, machine->ram, bank_mb);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(s->mc), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(s->mc), 0, MC_BASE);
@@ -318,6 +324,15 @@ static void indy_init(MachineState *machine)
                                             SGI_IOC_L1(SGI_L1_RETRACE)));
         sysbus_connect_irq(SYS_BUS_DEVICE(newport), 1,
                            qdev_get_gpio_in(ioc, SGI_IOC_L0(SGI_L0_FIFO)));
+        if (s->host_gl) {
+            if (hostgl_init()) {
+                sgi_hostcall_init(cpu);
+                hostgl_set_display(sgi_newport_present, newport);
+            } else {
+                warn_report("host-gl: no usable OpenGL on this host; the "
+                            "guest's own is used");
+            }
+        }
     }
 }
 
@@ -360,6 +375,16 @@ static void indy_set_irix_idle(Object *obj, bool value, Error **errp)
     INDY_MACHINE(obj)->irix_idle = value;
 }
 
+static bool indy_get_host_gl(Object *obj, Error **errp)
+{
+    return INDY_MACHINE(obj)->host_gl;
+}
+
+static void indy_set_host_gl(Object *obj, bool value, Error **errp)
+{
+    INDY_MACHINE(obj)->host_gl = value;
+}
+
 static void indy_instance_init(Object *obj)
 {
     INDY_MACHINE(obj)->irix_idle = true;
@@ -367,6 +392,11 @@ static void indy_instance_init(Object *obj)
 
 static void indy_class_init(ObjectClass *oc, const void *data)
 {
+    static const char * const valid_cpu_types[] = {
+        MIPS_CPU_TYPE_NAME("R4400SC"),
+        MIPS_CPU_TYPE_NAME("R5000"),
+        NULL
+    };
     MachineClass *mc = MACHINE_CLASS(oc);
 
     mc->desc = "SGI Indy (IP24)";
@@ -375,6 +405,7 @@ static void indy_class_init(ObjectClass *oc, const void *data)
     mc->no_floppy = 1;
     mc->no_cdrom = 1;
     mc->default_cpu_type = MIPS_CPU_TYPE_NAME("R4400SC");
+    mc->valid_cpu_types = valid_cpu_types;
     mc->default_ram_id = "indy.ram";
     mc->default_ram_size = 128 * MiB;
     mc->default_nic = TYPE_SGI_HPC3;
@@ -388,6 +419,10 @@ static void indy_class_init(ObjectClass *oc, const void *data)
                                    indy_set_irix_idle);
     object_class_property_set_description(oc, "irix-idle",
         "Halt the CPU in the IRIX idle loop instead of spinning");
+    object_class_property_add_bool(oc, "host-gl", indy_get_host_gl,
+                                   indy_set_host_gl);
+    object_class_property_set_description(oc, "host-gl",
+        "Let guest programs with LEMU's libGL draw with the host's OpenGL");
 }
 
 static const TypeInfo indy_type = {

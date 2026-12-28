@@ -69,8 +69,11 @@ qtests_i386 = \
   qtests_filter + \
   (config_all_devices.has_key('CONFIG_ACPI_VMGENID') ? ['vmgenid-test'] : []) +             \
   (config_all_devices.has_key('CONFIG_AHCI_ICH9') and have_tools ? ['ahci-test'] : []) +    \
+  (config_all_devices.has_key('CONFIG_AHA154X') ? ['aha154x-test'] : []) +                  \
   (config_all_devices.has_key('CONFIG_AHCI_ICH9') ? ['tco-test'] : []) +                    \
+  (config_all_devices.has_key('CONFIG_VGA_CIRRUS') ? ['cirrus-vga-test'] : []) +            \
   (config_all_devices.has_key('CONFIG_FDC_ISA') ? ['fdc-test'] : []) +                      \
+  (config_all_devices.has_key('CONFIG_PCKBD') ? ['i8042-test'] : []) +                      \
   (config_all_devices.has_key('CONFIG_I440FX') ? ['fw_cfg-test'] : []) +                    \
   (config_all_devices.has_key('CONFIG_Q35') ? ['e820-test'] : []) +                          \
   (config_all_devices.has_key('CONFIG_FW_CFG_DMA') ? ['vmcoreinfo-test'] : []) +            \
@@ -96,6 +99,13 @@ qtests_i386 = \
   (config_all_devices.has_key('CONFIG_PVPANIC_PCI') ? ['pvpanic-pci-test'] : []) +          \
   (config_all_devices.has_key('CONFIG_HDA') ? ['intel-hda-test'] : []) +                    \
   (config_all_devices.has_key('CONFIG_GUS') ? ['gus-test'] : []) +                          \
+  (config_all_devices.has_key('CONFIG_IBM8514') ? ['ibm8514-test'] : []) +                  \
+  (config_all_devices.has_key('CONFIG_PCNET_VL') ? ['pcnet-vl-test'] : []) +                \
+  (config_all_devices.has_key('CONFIG_WD8003') ? ['wd8003-test'] : []) +                    \
+  (config_all_devices.has_key('CONFIG_SEQUENT') and slirp.found() ?                         \
+   ['sequent-test'] : []) +                                                                 \
+  (config_all_devices.has_key('CONFIG_I440FX') and                                          \
+   config_all_accel.has_key('CONFIG_TCG') ? ['x86-idle-jmp-test'] : []) +                   \
   (config_all_devices.has_key('CONFIG_I82801B11') ? ['i82801b11-test'] : []) +             \
   (config_all_devices.has_key('CONFIG_IOH3420') ? ['ioh3420-test'] : []) +                  \
   (config_all_devices.has_key('CONFIG_LPC_ICH9') ? ['lpc-ich9-test'] : []) +              \
@@ -217,6 +227,7 @@ qtests_ia64 = ['ia64-vpc-test'] + \
 qtests_hppa = \
   (config_all_accel.has_key('CONFIG_TCG') and \
    config_all_devices.has_key('CONFIG_GENERIC_LOADER') ? ['hppa-fpu-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_HARMONY') ? ['hppa-harmony-test'] : []) + \
   qtests_filter + \
   (config_all_devices.has_key('CONFIG_VGA') ? ['display-vga-test'] : [])
 
@@ -233,6 +244,8 @@ qtests_m68k = ['boot-serial-test', 'm68k-disas-test'] + \
                                                 'q800-reset-test',
                                                 'q800-absmouse-test'] : []) + \
   (config_all_devices.has_key('CONFIG_MACII') ? ['macii-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_ATARI_TT') ? ['ataritt-seamless-test',
+                                                   'ataritt-riebl-test'] : []) + \
   qtests_filter
 
 qtests_microblaze = ['boot-serial-test'] + \
@@ -286,7 +299,7 @@ qtests_sparc = ['prom-env-test', 'm48t59-test', 'boot-serial-test',
                 'sun4m-pil-delay-slot-test',
                 'sun4m-solaris-smp-idle-test',
                 'sun4m-linux-idle-test',
-                'sun4m-fsr-rd-test',
+                'sun4m-fsr-rd-test', 'sun4m-fpop-rs1-test',
                 'sun4m-cs4231-test',
                 'sun4m-esp-test',
                 'sun4m-mmu-ctx-ifetch-test',
@@ -304,7 +317,8 @@ qtests_sparc = ['prom-env-test', 'm48t59-test', 'boot-serial-test',
                 'sun4m-slavio-timer-test',
                 'sun4m-ss600mp-test',
                 'sun4m-iommu-regs-test',
-                'sun4m-sbus-error-test'] + \
+                'sun4m-sbus-error-test',
+                'sun4m-cg3-dac-test'] + \
   qtests_filter
 
 qtests_sparc64 = \
@@ -314,7 +328,9 @@ qtests_sparc64 = \
    'sun4u-idprom-test', 'sun4u-softint-test', 'sun4u-idle-test',
    'sun4u-sabre-irq-test', 'sun4u-sabre-reset-test',
    'sun4u-migration-test', 'sun4u-ultra5-test',
-   'sun4u-tick-disable-test'] +   (host_os != 'windows' ? ['sun4u-sunhme-reset-test', 'sun4u-sab82532-test'] : [])
+   'sun4u-tick-disable-test'] + \
+  (config_all_devices.has_key('CONFIG_ULTRA2') ? ['ultra2-test'] : []) + \
+  (host_os != 'windows' ? ['sun4u-sunhme-reset-test', 'sun4u-sab82532-test'] : [])
 
 qtests_npcm7xx = \
   ['npcm7xx_adc-test',

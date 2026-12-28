@@ -992,6 +992,30 @@ static uint32_t vmsvga_value_read(void *opaque, uint32_t address)
     return ret;
 }
 
+static inline void vmsvga_check_size(struct vmsvga_state_s *s)
+{
+    DisplaySurface *surface = qemu_console_surface(s->vga.con);
+
+    if (s->new_width != surface_width(surface) ||
+        s->new_height != surface_height(surface) ||
+        s->new_depth != surface_bits_per_pixel(surface)) {
+        int stride = (s->new_depth * s->new_width) / 8;
+        pixman_format_code_t format =
+            qemu_default_pixman_format(s->new_depth, true);
+        trace_vmware_setmode(s->new_width, s->new_height, s->new_depth);
+
+        /* Ignore attempts to set a resolution too large for the VRAM */
+        if ((uint64_t)s->new_height * stride > s->vga.vram_size) {
+            return;
+        }
+        surface = qemu_create_displaysurface_from(s->new_width, s->new_height,
+                                                  format, stride,
+                                                  s->vga.vram_ptr);
+        qemu_console_set_surface(s->vga.con, surface);
+        s->invalidated = 1;
+    }
+}
+
 static void vmsvga_value_write(void *opaque, uint32_t address, uint32_t value)
 {
     struct vmsvga_state_s *s = opaque;
@@ -1060,6 +1084,15 @@ static void vmsvga_value_write(void *opaque, uint32_t address, uint32_t value)
 
     case SVGA_REG_SYNC:
         s->syncing = 1;
+        /*
+         * The commands draw in the mode the guest set, which the display
+         * surface takes only at the next refresh: resize it first, or the
+         * first fills and copies after a mode change are refused as out
+         * of bounds (and with -display none no refresh may come for long)
+         */
+        if (s->enable && s->config) {
+            vmsvga_check_size(s);
+        }
         vmsvga_fifo_run(s); /* Or should we just wait for update_display? */
         break;
 
@@ -1123,30 +1156,6 @@ static uint32_t vmsvga_bios_read(void *opaque, uint32_t address)
 static void vmsvga_bios_write(void *opaque, uint32_t address, uint32_t data)
 {
     printf("%s: what are we supposed to do with (%08x)?\n", __func__, data);
-}
-
-static inline void vmsvga_check_size(struct vmsvga_state_s *s)
-{
-    DisplaySurface *surface = qemu_console_surface(s->vga.con);
-
-    if (s->new_width != surface_width(surface) ||
-        s->new_height != surface_height(surface) ||
-        s->new_depth != surface_bits_per_pixel(surface)) {
-        int stride = (s->new_depth * s->new_width) / 8;
-        pixman_format_code_t format =
-            qemu_default_pixman_format(s->new_depth, true);
-        trace_vmware_setmode(s->new_width, s->new_height, s->new_depth);
-
-        /* Ignore attempts to set a resolution too large for the VRAM */
-        if ((uint64_t)s->new_height * stride > s->vga.vram_size) {
-            return;
-        }
-        surface = qemu_create_displaysurface_from(s->new_width, s->new_height,
-                                                  format, stride,
-                                                  s->vga.vram_ptr);
-        qemu_console_set_surface(s->vga.con, surface);
-        s->invalidated = 1;
-    }
 }
 
 static bool vmsvga_update_display(void *opaque)

@@ -22,6 +22,7 @@
 #define BCR_BSBC     18
 #define BCR_EECAS    19
 #define BCR_SWS      20
+#define BCR_INTSEL   21      /* Am79C965: interrupt pin select */
 #define BCR_PLAT     22
 /* Am79C971 (PCnet-FAST): MII management port to the external PHY */
 #define BCR_MIICAS   32
@@ -77,6 +78,11 @@ struct PCNetState_st {
     /* STOP clears TXON, as on the chip; the DE422 self-test checks it */
     bool stop_clears_txon;
     /*
+     * Am7990: STOP written with INIT or STRT just stops the chip. NetBSD's
+     * VME driver looks for this when it probes for a card.
+     */
+    bool stop_wins;
+    /*
      * Loopback as the LANCE does it: the FCS is added unless DXMTFCS is
      * set (with SWSTYLE 0 QEMU otherwise adds it only for ADD_FCS), as
      * it goes on the wire, and a short frame comes back as short as it
@@ -91,6 +97,8 @@ struct PCNetState_st {
      * (phxentdd) needs all three.
      */
     bool fast;
+    /* Am79C965 (PCnet-32, VESA local bus): its part ID and BCR21 */
+    bool vl;
     struct _eeprom_t *eeprom;
     uint16_t mii_cas, mii_addr;
     uint16_t phy[32];

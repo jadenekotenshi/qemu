@@ -288,6 +288,58 @@ static void r4k_helper_tlbwr(CPUMIPSState *env)
     r4k_fill_tlb(env, r);
 }
 
+static bool r4k_tlb_matches(CPUMIPSState *env, const r4k_tlb_t *tlb,
+                            target_ulong addr)
+{
+    bool mi = !!((env->CP0_Config5 >> CP0C5_MI) & 1);
+    uint32_t asid = env->CP0_EntryHi & env->CP0_EntryHi_ASID_mask;
+    /* 1k pages are not supported. */
+    target_ulong mask = tlb->PageMask | ~(TARGET_PAGE_MASK << 1);
+
+#if defined(TARGET_MIPS64)
+    addr &= env->SEGMask;
+#endif
+    return !tlb->EHINV && ((tlb->VPN ^ addr) & ~mask) == 0 &&
+           (tlb->G || (mi ? tlb->MMID == env->CP0_MemoryMapID
+                          : tlb->ASID == asid));
+}
+
+/*
+ * Put the entry of a program's code page into the TLB again when tlbwr made
+ * it a hidden one (r4k_invalidate_tlb).
+ *
+ * On a real CPU the page of an instruction is in the TLB when that
+ * instruction takes its exception, and a kernel can rely on it: IRIX 6.5
+ * writes the wired entry of its stack (tlbwi, which drops all hidden ones),
+ * and then loads the instruction at EPC with EXL set, where it can't take a
+ * miss.  The entry goes to a random place, as after the refill that a real
+ * CPU would have done, and the one that was there becomes the hidden one.
+ */
+static void r4k_unhide_tlb(CPUMIPSState *env, target_ulong pc)
+{
+    r4k_tlb_t *tlb = env->tlb->mmu.r4k.tlb;
+    r4k_tlb_t hidden;
+    int i, r;
+
+    for (i = env->tlb->nb_tlb; i < env->tlb->tlb_in_use; i++) {
+        if (r4k_tlb_matches(env, &tlb[i], pc)) {
+            break;
+        }
+    }
+    if (i == env->tlb->tlb_in_use) {
+        return;
+    }
+    for (r = 0; r < env->tlb->nb_tlb; r++) {
+        if (r4k_tlb_matches(env, &tlb[r], pc)) {
+            return;
+        }
+    }
+    r = cpu_mips_get_random(env);
+    hidden = tlb[i];
+    tlb[i] = tlb[r];
+    tlb[r] = hidden;
+}
+
 static void r4k_helper_tlbp(CPUMIPSState *env)
 {
     bool mi = !!((env->CP0_Config5 >> CP0C5_MI) & 1);
@@ -1803,6 +1855,13 @@ void mips_cpu_do_interrupt(CPUState *cs)
  set_EPC:
         if (!r3000 && !(env->CP0_Status & (1 << CP0St_EXL))) {
             env->CP0_EPC = exception_resume_pc(env);
+            /* a refill and an interrupt don't look at the instruction */
+            if (offset == 0x180 && cause != 0) {
+                r4k_unhide_tlb(env, env->active_tc.PC);
+                if ((env->CP0_EPC ^ env->active_tc.PC) & TARGET_PAGE_MASK) {
+                    r4k_unhide_tlb(env, env->CP0_EPC);
+                }
+            }
             if (update_badinstr) {
                 set_badinstr_registers(env);
             }

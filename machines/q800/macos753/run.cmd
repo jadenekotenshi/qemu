@@ -7,7 +7,7 @@ if /i "%PROCESSOR_ARCHITECTURE%"=="ARM64" set arch=arm64
 if /i "%PROCESSOR_ARCHITEW6432%"=="ARM64" set arch=arm64
 rem Mac OS 7.5.3 on a Quadra 800 (q800): 68040, 256 MB RAM, NuBus video card at 1920x1080, two SCSI disks. See run.sh.
 rem MAC_W and MAC_H set the start size of the screen, MAC_MEM the RAM in MB.
-rem Resize the window and Mac OS takes its size; MAC_RESIZE=off stops it.
+rem Resize the window or go full screen (Ctrl-Alt-F) and Mac OS takes its size; MAC_RESIZE=off stops it.
 if not defined MAC_W set MAC_W=1920
 if not defined MAC_H set MAC_H=1080
 if not defined MAC_MEM set MAC_MEM=256

@@ -13,10 +13,24 @@
  *  - long pipes with transmit and receive descriptor rings for the audio
  *    data.
  *
- * Not implemented: ISDN (NT/TE), HDLC, the speakerbox, the test commands and
+ * The codec is on the board (SS-20, LX) or, with the "speakerbox" property,
+ * in the SpeakerBox (SS-10, which has no codec of its own): the PIO pins
+ * tell the drivers which, and the SpeakerBox's codec sits 8 bits later in
+ * the CHI frame.
+ *
+ * Not implemented: ISDN (NT/TE), HDLC, the test commands and
  * non-contiguous time slots. The CS4215 is modelled as far as the format,
- * sample rate and output attenuation go. The codec has no input source, so
- * recording returns silence.
+ * sample rate, output attenuation, input gain and input select go.
+ * Recording reads the machine's audiodev input; a backend without input
+ * (wav) records silence.
+ *
+ * The codec has a line input and a microphone input, chosen by the IS bit
+ * of data slot 7; the microphone's input has 20 dB more gain unless MLB is
+ * set in control slot 1. The machine has one audiodev input, and it is
+ * plugged into both: whichever input the driver chooses records it (Linux
+ * and Solaris choose the microphone by default, NetBSD the line input).
+ * The "line-in" and "mic-in" properties unplug it from one of them, which
+ * then records silence, as an input with nothing plugged in does.
  *
  * Copyright (c) 2026
  *
@@ -32,6 +46,7 @@
 #include "qemu/timer.h"
 #include "qemu/bswap.h"
 #include "hw/core/irq.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
 #include "hw/sparc/sun4m_iommu.h"
 #include "migration/vmstate.h"
@@ -128,6 +143,10 @@ OBJECT_DECLARE_SIMPLE_TYPE(DBRIState, SUN_DBRI)
 #define CS4215_DFR_LINEAR8  3
 #define CS4215_DFR_STEREO   (1 << 2)
 #define CS4215_VERSION  0x01
+/* data slots 7 and 8 (data[2], data[3]): input gain, 1.5 dB steps */
+#define CS4215_GAIN_MASK 0x0f
+#define CS4215_IS       (1 << 4) /* data slot 7: 1 microphone, 0 line */
+#define CS4215_MLB      (1 << 4) /* control slot 1: no 20 dB mic boost */
 
 /* Delay between a status change and the CPU seeing the interrupt */
 #define DBRI_IRQ_DELAY_NS (20 * 1000)
@@ -162,6 +181,9 @@ struct DBRIState {
 
     AudioBackend *audio_be;
     void *iommu;
+    bool speakerbox;      /* the codec is in the SpeakerBox */
+    bool line_in;         /* the audiodev's input is plugged into line in */
+    bool mic_in;          /* ... and into the microphone input */
 
     uint32_t reg0;
     uint32_t reg1;
@@ -184,6 +206,11 @@ struct DBRIState {
     SWVoiceOut *voice_out;
     uint32_t out_cfg;     /* codec settings the output voice uses */
     bool out_open;
+
+    SWVoiceIn *voice_in;
+    uint32_t in_cfg;      /* codec settings the input voice uses */
+    bool in_failed;       /* the backend has no input: record silence */
+    int in_traced;        /* the input last traced (dbri_in_select) */
 };
 
 /* Frequencies by (crystal, divider) as programmed in control slots 2 and 3 */
@@ -396,6 +423,39 @@ static int16_t dbri_alaw_to_s16(uint8_t a)
     return (a & 0x80) ? t : -t;
 }
 
+/* G.711 encoders, for what the codec records */
+static uint8_t dbri_s16_to_ulaw(int16_t v)
+{
+    int sample = v, sign, exp, mant;
+
+    sign = sample < 0 ? 0x80 : 0;
+    if (sign) {
+        sample = -sample;
+    }
+    sample = MIN(sample, 32635) + 0x84;
+    for (exp = 7; exp > 0 && !(sample & (0x4000 >> (7 - exp))); exp--) {
+        /* find the segment */
+    }
+    mant = (sample >> (exp + 3)) & 0x0f;
+    return ~(sign | (exp << 4) | mant);
+}
+
+static uint8_t dbri_s16_to_alaw(int16_t v)
+{
+    int sample = v >> 3, sign, exp, mant;
+
+    sign = sample >= 0 ? 0x80 : 0;
+    if (!sign) {
+        sample = -sample - 1;
+    }
+    sample = MIN(sample, 0xfff);
+    for (exp = 7; exp > 0 && !(sample & (0x800 >> (7 - exp))); exp--) {
+        /* find the segment */
+    }
+    mant = exp ? (sample >> exp) & 0x0f : (sample >> 1) & 0x0f;
+    return (sign | (exp << 4) | mant) ^ 0x55;
+}
+
 static uint32_t dbri_codec_cfg(DBRIState *s)
 {
     return dbri_codec_rate(s) | (s->ctrl[1] & 7) << 24 |
@@ -416,6 +476,65 @@ static void dbri_set_out_volume(DBRIState *s)
         audio_be_set_volume_out_lr(s->audio_be, s->voice_out, false,
                                    255 * l * l, 255 * r * r);
     }
+}
+
+/*
+ * The codec's input gain: 0 to 22.5 dB in 1.5 dB steps, set by the low
+ * nibbles of data slots 7 (left, and mono) and 8 (right). These are the
+ * factors in 1/256, 256 * 10^(1.5 * gain / 20).
+ */
+static const uint16_t dbri_in_gain_q8[16] = {
+    256, 304, 362, 430, 511, 607, 722, 858,
+    1019, 1211, 1440, 1711, 2033, 2417, 2872, 3414,
+};
+
+static bool dbri_in_mic(DBRIState *s)
+{
+    return s->data[2] & CS4215_IS;
+}
+
+/* The microphone's 20 dB boost: on unless MLB is set */
+static bool dbri_in_boost(DBRIState *s)
+{
+    return dbri_in_mic(s) && !(s->ctrl[0] & CS4215_MLB);
+}
+
+/* The audiodev's input is plugged into the input the driver chose */
+static bool dbri_in_plugged(DBRIState *s)
+{
+    return dbri_in_mic(s) ? s->mic_in : s->line_in;
+}
+
+/* Trace the input the codec records from when it changes */
+static void dbri_in_select(DBRIState *s)
+{
+    int now = dbri_in_mic(s) | dbri_in_boost(s) << 1;
+
+    if (now != s->in_traced) {
+        s->in_traced = now;
+        trace_sun_dbri_rec_input(dbri_in_mic(s) ? "microphone" : "line",
+                                 dbri_in_boost(s) ? 20 : 0,
+                                 dbri_in_plugged(s) ? "" :
+                                 ", nothing plugged in");
+    }
+}
+
+/*
+ * A sample from the input the driver chose, with its gain: silence from
+ * an input with nothing plugged in, else the audiodev's sample with the
+ * microphone's boost (x10) and the input gain, clipped to 16 bits.
+ */
+static int16_t dbri_in_gain(DBRIState *s, int ch, int16_t v)
+{
+    int32_t g = dbri_in_gain_q8[s->data[2 + ch] & CS4215_GAIN_MASK];
+
+    if (!dbri_in_plugged(s)) {
+        return 0;
+    }
+    if (dbri_in_boost(s)) {
+        g *= 10;
+    }
+    return MIN(MAX((int32_t)v * g / 256, INT16_MIN), INT16_MAX);
 }
 
 /* Slot 1 echoes the control word, slot 7 returns the version */
@@ -439,6 +558,13 @@ static void dbri_report_fixed(DBRIState *s, int p, uint32_t val, int len)
     dbri_post_chan(s, p, D_INTR_FXDT, reverse_bits(val, len));
 }
 
+/* Where the codec's slots start in the CHI frame, in bits */
+static unsigned dbri_codec_offset(DBRIState *s)
+{
+    /* the drivers add 8 to every cycle for the SpeakerBox ("mm.offset") */
+    return s->speakerbox ? 8 : 0;
+}
+
 /* Bits in one CHI frame, from the CHI command */
 static unsigned dbri_chi_frame_bits(DBRIState *s)
 {
@@ -458,7 +584,8 @@ static unsigned dbri_chi_frame_bits(DBRIState *s)
 /* First codec slot (byte) a time slot covers, or -1 */
 static int dbri_slot_of(DBRIState *s, DBRIPipe *p)
 {
-    unsigned pos = p->cycle % dbri_chi_frame_bits(s);
+    unsigned bits = dbri_chi_frame_bits(s);
+    unsigned pos = (p->cycle + bits - dbri_codec_offset(s) % bits) % bits;
 
     return pos < 64 ? pos / 8 : -1;
 }
@@ -509,6 +636,7 @@ static void dbri_codec_frame(DBRIState *s)
             memcpy(s->ctrl, tx, 4);
             trace_sun_dbri_ctrl(s->ctrl[0], s->ctrl[1], s->ctrl[2],
                                 s->ctrl[3]);
+            dbri_in_select(s);
         }
         /* control mode readback: status (slot 1), echo, version (slot 7) */
         up[0] = s->ctrl[0] | 0x20;
@@ -536,10 +664,16 @@ static void dbri_codec_frame(DBRIState *s)
         }
     } else {
         if (tx_has[4]) {
+            if ((s->data[2] ^ tx[6]) & CS4215_GAIN_MASK ||
+                (s->data[3] ^ tx[7]) & CS4215_GAIN_MASK) {
+                trace_sun_dbri_rec_gain(tx[6] & CS4215_GAIN_MASK,
+                                        tx[7] & CS4215_GAIN_MASK);
+            }
             memcpy(s->data, tx + 4, 4);
             trace_sun_dbri_data(s->data[0], s->data[1], s->data[2],
                                 s->data[3]);
             dbri_set_out_volume(s);
+            dbri_in_select(s);
         }
         /*
          * Data mode readback: the codec echoes the control bytes in slots
@@ -606,6 +740,19 @@ static void dbri_close_out(DBRIState *s)
 
 static void dbri_out_callback(void *opaque, int avail);
 
+static void dbri_close_in(DBRIState *s)
+{
+    if (s->voice_in && s->audio_be) {
+        audio_be_close_in(s->audio_be, s->voice_in);
+    }
+    s->voice_in = NULL;
+}
+
+/* the recording timer pulls what the input voice has */
+static void dbri_in_callback(void *opaque, int avail)
+{
+}
+
 static void dbri_cfg_to_settings(DBRIState *s, struct audsettings *as)
 {
     as->freq = dbri_codec_rate(s);
@@ -658,12 +805,34 @@ static void dbri_audio_sync(DBRIState *s)
 
     if (dbri_codec_live(s) && dbri_data_mode(s) &&
         dbri_find_pipe(s, false)) {
+        uint32_t cfg = dbri_codec_cfg(s);
+
+        if (s->audio_be && !s->in_failed &&
+            (!s->voice_in || s->in_cfg != cfg)) {
+            struct audsettings as;
+
+            dbri_close_in(s);
+            dbri_cfg_to_settings(s, &as);
+            trace_sun_dbri_rec_open(as.freq, as.nchannels,
+                                    dbri_codec_format(s));
+            s->voice_in = audio_be_open_in(s->audio_be, NULL, "dbri.in",
+                                           s, dbri_in_callback, &as);
+            /* no input in this backend: don't ask again until a reset */
+            s->in_failed = !s->voice_in;
+            s->in_cfg = cfg;
+        }
+        if (s->voice_in) {
+            audio_be_set_active_in(s->audio_be, s->voice_in, true);
+        }
         if (!timer_pending(s->rec_timer)) {
             timer_mod(s->rec_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
                                     DBRI_REC_TICK_NS);
         }
     } else {
         timer_del(s->rec_timer);
+        if (s->voice_in) {
+            audio_be_set_active_in(s->audio_be, s->voice_in, false);
+        }
     }
 }
 
@@ -774,7 +943,57 @@ static void dbri_out_fill(DBRIState *s, int avail)
     }
 }
 
-/* Recording: the codec has no input, so hand the guest silence */
+/*
+ * Up to `n` bytes the codec recorded, in its format: what the input voice
+ * has, from the input the driver chose and with its gain (dbri_in_gain),
+ * then silence. The voice is read as the
+ * codec's own format, or as native 16 bit samples for u-law and A-law,
+ * which are companded here.
+ */
+static void dbri_rec_fill(DBRIState *s, uint8_t *buf, uint32_t n)
+{
+    int fmt = dbri_codec_format(s);
+    bool companded = fmt == CS4215_DFR_ULAW || fmt == CS4215_DFR_ALAW;
+    int bpf = dbri_bytes_per_frame(s);
+    int nch = dbri_codec_stereo(s) ? 2 : 1;
+    uint32_t got = 0, i;
+
+    if (s->voice_in && s->audio_be) {
+        if (companded) {
+            int16_t pcm[512];
+            size_t bytes;
+
+            n = MIN(n, (uint32_t)ARRAY_SIZE(pcm));
+            bytes = audio_be_read(s->audio_be, s->voice_in, pcm,
+                                  (n - n % bpf) * 2);
+            got = bytes / 2;
+            for (i = 0; i < got; i++) {
+                int16_t v = dbri_in_gain(s, i % nch, pcm[i]);
+
+                buf[i] = fmt == CS4215_DFR_ULAW ? dbri_s16_to_ulaw(v) :
+                                                  dbri_s16_to_alaw(v);
+            }
+        } else {
+            got = audio_be_read(s->audio_be, s->voice_in, buf, n - n % bpf);
+            if (fmt == CS4215_DFR_LINEAR16) {
+                for (i = 0; i + 1 < got; i += 2) {
+                    stw_be_p(buf + i, dbri_in_gain(s, i / 2 % nch,
+                                                   ldsw_be_p(buf + i)));
+                }
+            } else {
+                /* 8 bit linear: unsigned, 0x80 is zero */
+                for (i = 0; i < got; i++) {
+                    buf[i] = (dbri_in_gain(s, i % nch,
+                                           (buf[i] - 0x80) * 256) >> 8) +
+                             0x80;
+                }
+            }
+        }
+    }
+    memset(buf + got, dbri_silence(s), n - got);
+}
+
+/* Recording: the codec's samples into the receive descriptors */
 static void dbri_rec_tick(DBRIState *s)
 {
     uint32_t budget;
@@ -786,7 +1005,6 @@ static void dbri_rec_tick(DBRIState *s)
         return;
     }
     budget = dbri_codec_rate(s) / 100 * dbri_bytes_per_frame(s);
-    memset(buf, dbri_silence(s), sizeof(buf));
 
     while (budget && descs--) {
         DBRIPipe *p = dbri_find_pipe(s, false);
@@ -800,6 +1018,7 @@ static void dbri_rec_tick(DBRIState *s)
         size = DBRI_RD_BCNT(w4);
         n = MIN(MIN(size - p->pos, budget), (uint32_t)sizeof(buf));
         if (n) {
+            dbri_rec_fill(s, buf, n);
             dma_memory_write(dbri_dma_as(s), ba + p->pos, buf, n,
                              MEMTXATTRS_UNSPECIFIED);
             p->pos += n;
@@ -1010,6 +1229,9 @@ static void dbri_reset_state(DBRIState *s)
         qemu_set_irq(s->irq, 0);
     }
     dbri_close_out(s);
+    dbri_close_in(s);
+    s->in_failed = false;
+    s->in_traced = -1;
     s->reg0 = 0;
     s->reg1 = 0;
     s->reg2 = 0;
@@ -1028,8 +1250,11 @@ static void dbri_reset_state(DBRIState *s)
 /* The pins not driven by the guest read back what the board connects */
 static uint32_t dbri_reg2_read(DBRIState *s)
 {
-    /* PIO2: on-board codec present; PIO1: not in reset; others low */
-    static const uint32_t sensed = D_PIO2 | D_PIO1;
+    /*
+     * PIO2: on-board codec present, or PIO0: SpeakerBox codec present;
+     * PIO1: not in reset; others low
+     */
+    uint32_t sensed = (s->speakerbox ? D_PIO0 : D_PIO2) | D_PIO1;
     uint32_t en = (s->reg2 >> 4) & 0xf;
     uint32_t pins = (s->reg2 & en) | (sensed & ~en);
 
@@ -1244,6 +1469,7 @@ static void dbri_unrealize(DeviceState *dev)
     DBRIState *s = SUN_DBRI(dev);
 
     dbri_close_out(s);
+    dbri_close_in(s);
     timer_free(s->irq_timer);
     timer_free(s->irq_hold);
     timer_free(s->rec_timer);
@@ -1251,6 +1477,10 @@ static void dbri_unrealize(DeviceState *dev)
 
 static const Property dbri_properties[] = {
     DEFINE_AUDIO_PROPERTIES(DBRIState, audio_be),
+    DEFINE_PROP_BOOL("speakerbox", DBRIState, speakerbox, false),
+    /* where the audiodev's input is plugged in: both inputs by default */
+    DEFINE_PROP_BOOL("line-in", DBRIState, line_in, true),
+    DEFINE_PROP_BOOL("mic-in", DBRIState, mic_in, true),
 };
 
 static void dbri_class_init(ObjectClass *klass, const void *data)

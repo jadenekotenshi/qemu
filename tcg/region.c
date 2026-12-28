@@ -730,6 +730,36 @@ static int alloc_code_gen_buffer(size_t size, int splitwx, Error **errp)
 }
 #endif /* USE_STATIC_CODE_GEN_BUFFER, WIN32, POSIX */
 
+#if defined(CONFIG_DARWIN) && defined(__aarch64__)
+/*
+ * Apple's CPUs predict an indirect branch badly when its target is in another
+ * 4 GB of the address space.  Helpers are called that way when they are out of
+ * reach of BL, and every call then costs many cycles: FP code in a guest can
+ * take twice as long.  macOS puts a large buffer near the program or beyond
+ * the shared cache at 0x180000000, whichever has room, and with ASLR this
+ * changes from start to start.  Return the largest size, up to @size, that
+ * lands near the program.
+ */
+static size_t near_code_gen_buffer_size(size_t size)
+{
+    const uintptr_t text = (uintptr_t)near_code_gen_buffer_size;
+
+    for (size_t s = size; s >= 256 * MiB; s -= 64 * MiB) {
+        void *p = mmap(NULL, s, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+        if (p == MAP_FAILED) {
+            continue;
+        }
+        munmap(p, s);
+        if ((uintptr_t)p >> 32 == text >> 32 &&
+            ((uintptr_t)p + s - 1) >> 32 == text >> 32) {
+            return s;
+        }
+    }
+    return size;
+}
+#endif
+
 /*
  * Initializes region partitioning.
  *
@@ -769,6 +799,9 @@ void tcg_region_init(size_t tb_size, int splitwx, unsigned max_threads)
             tb_size = QEMU_ALIGN_DOWN(phys_mem / 8, page_size);
             tb_size = MIN(DEFAULT_CODE_GEN_BUFFER_SIZE, tb_size);
         }
+#if defined(CONFIG_DARWIN) && defined(__aarch64__)
+        tb_size = near_code_gen_buffer_size(tb_size);
+#endif
     }
     if (tb_size < MIN_CODE_GEN_BUFFER_SIZE) {
         tb_size = MIN_CODE_GEN_BUFFER_SIZE;

@@ -415,6 +415,11 @@
 # @encoding: character encoding the guest is expected to use
 #     (since 11.1)
 #
+# @ctrl-h: the Backspace key sends Ctrl-H and the Delete key sends DEL
+#     (0x7f), as on the terminals of many old Unix systems, where DEL
+#     is the interrupt key.  By default Backspace sends DEL and Delete
+#     an escape sequence.  Only for QEMU's own VT100.  (since 11.2)
+#
 # .. note:: The options are only effective when the VNC or SDL
 #    graphical display backend is active.  They are ignored with the
 #    GTK, Spice, VNC and D-Bus display backends.
@@ -426,7 +431,8 @@
             '*height': 'int',
             '*cols': 'int',
             '*rows': 'int',
-            '*encoding': 'ChardevVCEncoding' },
+            '*encoding': 'ChardevVCEncoding',
+            '*ctrl-h': 'bool' },
   'base': 'ChardevCommon' }
 
 ##

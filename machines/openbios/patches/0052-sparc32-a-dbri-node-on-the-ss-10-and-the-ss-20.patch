@@ -1,0 +1,164 @@
+From: Hans Christian Winther-Sorensen <hc@wsh.no>
+Subject: [PATCH] sparc32: a DBRI node on the SS-10 and the SS-20
+
+QEMU's SS-10 and SS-20 have the DBRI with its CS4215 codec, the SS-20's on
+the board in SBus slot e at 0x10000 and the SS-10's in slot f at 0x8010000
+(its codec in the SpeakerBox). Sun's 2.25 PROMs make its node from the
+chip's FCode; OpenBIOS made none, so under OpenBIOS Solaris, SunOS 4,
+NetBSD and Linux found no sound chip on these machines.
+
+Make SUNW,DBRIe with the properties the PROMs give it: "reg" (0x100 bytes
+of registers), "intr" 0x39 0 (an SBus interrupt at processor level 9) and
+"interrupts" 5 (SBus level 5). On the SS-20 the sbus node's "ranges" gets
+slot e as well. Slot e isn't probed for FCode: the chip's FCode PROM is at
+0x1000, not at offset 0.
+
+The SS-20 PROM also gives the node "isdn-disabled", "speaker" and the
+input and output properties, and the SS-10 PROM an "mmcodec" child. They
+are left out: the SS-10 PROM's node has neither and Solaris plays under
+both PROMs.
+---
+ drivers/sbus.c | 76 ++++++++++++++++++++++++++++++++++++++++++++++++++++++----
+ 1 file changed, 72 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/sbus.c b/drivers/sbus.c
+index 93a541d..6ab2556 100644
+--- a/drivers/sbus.c
++++ b/drivers/sbus.c
+@@ -25,6 +25,9 @@
+ #define APC_OFFSET       0x0a000000ULL
+ #define CS4231_REGS      0x40
+ #define CS4231_OFFSET    0x0c000000ULL
++#define DBRI_REGS        0x100
++#define SS10_MACHINE_ID  64
++#define SS20_MACHINE_ID  65
+ #define MACIO_ESPDMA     0x00400000ULL /* ESP DMA controller */
+ #define MACIO_ESP        0x00800000ULL /* ESP SCSI */
+ #define SS600MP_ESPDMA   0x00081000ULL
+@@ -278,6 +281,51 @@
+     fword("finish-device");
+ }
+ 
++/*
++ * The DBRI (SUNW,DBRIe) of the SS-10 and SS-20, as Sun's 2.25 PROMs make it
++ * from the chip's FCode: "reg" (its registers, 0x100 bytes), "intr" 0x39 (an
++ * SBus interrupt at processor level 9) and "interrupts" 5 (SBus level 5).
++ * The SS-20 has it on the board in slot e at 0x10000. The SS-10 has it in
++ * slot f at 0x8010000, with its codec in the SpeakerBox. Solaris, SunOS 4,
++ * NetBSD and Linux find the chip by this node only.
++ */
++static void
++ob_dbri_init(unsigned int slot, unsigned long offset)
++{
++    push_str("/iommu/sbus");
++    fword("find-device");
++    fword("new-device");
++
++    push_str("SUNW,DBRIe");
++    fword("device-name");
++
++    PUSH(slot);
++    fword("encode-int");
++    PUSH(offset);
++    fword("encode-int");
++    fword("encode+");
++    PUSH(DBRI_REGS);
++    fword("encode-int");
++    fword("encode+");
++    push_str("reg");
++    fword("property");
++
++    PUSH(0x39);
++    fword("encode-int");
++    PUSH(0);
++    fword("encode-int");
++    fword("encode+");
++    push_str("intr");
++    fword("property");
++
++    PUSH(5);
++    fword("encode-int");
++    push_str("interrupts");
++    fword("property");
++
++    fword("finish-device");
++}
++
+ static void
+ ob_macio_init(unsigned int slot, uint64_t base, unsigned long offset)
+ {
+@@ -401,7 +449,7 @@
+ }
+ 
+ static void
+-sbus_probe_slot_ss10(unsigned int slot, uint64_t base)
++sbus_probe_slot_ss10(unsigned int slot, uint64_t base, int machine_id)
+ {
+     /* Probe the slot */
+     sbus_probe_self(slot, 0);
+@@ -422,6 +470,10 @@
+         ob_macio_init(slot, base, 0);
+         // Power management (APC) XXX should not exist
+         ob_apc_init(slot, APC_OFFSET);
++        // The SS-10's DBRI, in front of its SpeakerBox
++        if (machine_id == SS10_MACHINE_ID) {
++            ob_dbri_init(slot, 0x8010000);
++        }
+         break;
+     default:
+         break;
+@@ -495,6 +547,14 @@
+     [0xf] = { 0xf, 0, 0xef0000000ULL, 0x10000000,},
+ };
+ 
++/*
++ * The SS-20's slot e: only the DBRI, on the board. No FCode at offset 0 (the
++ * chip's FCode PROM is at 0x1000), so the slot isn't probed.
++ */
++static const struct sbus_offset sbus_offset_ss20_slot_e = {
++    0xe, 0, 0xee0000000ULL, 0x10000000,
++};
++
+ static void
+ ob_add_sbus_range(const struct sbus_offset *range, int notfirst)
+ {
+@@ -543,7 +603,7 @@
+ }
+ 
+ static int
+-ob_sbus_init_ss10(void)
++ob_sbus_init_ss10(int machine_id)
+ {
+     unsigned int slot;
+     int notfirst = 0;
+@@ -552,12 +612,20 @@
+         if (sbus_offsets_ss10[slot].size > 0)
+             ob_add_sbus_range(&sbus_offsets_ss10[slot], notfirst++);
+     }
++    if (machine_id == SS20_MACHINE_ID) {
++        ob_add_sbus_range(&sbus_offset_ss20_slot_e, notfirst++);
++    }
+     push_str("ranges");
+     fword("property");
+ 
+     for (slot = 0; slot < SBUS_SLOTS; slot++) {
+         if (sbus_offsets_ss10[slot].size > 0)
+-            sbus_probe_slot_ss10(slot, sbus_offsets_ss10[slot].base);
++            sbus_probe_slot_ss10(slot, sbus_offsets_ss10[slot].base,
++                                 machine_id);
++    }
++
++    if (machine_id == SS20_MACHINE_ID) {
++        ob_dbri_init(0xe, 0x10000);
+     }
+ 
+     return 0;
+@@ -592,7 +660,7 @@
+     case 66:
+         return ob_sbus_init_ss600mp();
+     case 64 ... 65:
+-        return ob_sbus_init_ss10();
++        return ob_sbus_init_ss10(machine_id);
+     case 32 ... 63:
+         return ob_sbus_init_ss5(machine_id);
+     default:

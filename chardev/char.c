@@ -1032,6 +1032,9 @@ QemuOptsList qemu_chardev_opts = {
             .name = "encoding",
             .type = QEMU_OPT_STRING,
         },{
+            .name = "ctrl-h",
+            .type = QEMU_OPT_BOOL,
+        },{
             .name = "mux",
             .type = QEMU_OPT_BOOL,
         },{

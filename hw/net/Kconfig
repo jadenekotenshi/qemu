@@ -28,6 +28,12 @@ config PCNET_PCI
     depends on PCI
     select PCNET_COMMON
 
+config PCNET_VL
+    bool
+    default y
+    depends on ISA_BUS
+    select PCNET_COMMON
+
 config PCNET_COMMON
     bool
     select NMC93XX_EEPROM
@@ -129,6 +135,15 @@ config LANCE
     bool
     select PCNET_COMMON
 
+config SUN_QE
+    bool
+    select SBUS_CARD
+
+config LANCE_SBUS
+    bool
+    select PCNET_COMMON
+    select SBUS_CARD
+
 config LASI_82596
     bool
     select I82596_COMMON
@@ -140,16 +155,30 @@ config SUNHME
     bool
     select SUNHME_CORE
 
-config SUNHME_SBUS
+config SUNHME_ONBOARD
     bool
     select SUNHME_CORE
 
+config SUNHME_SBUS
+    bool
+    select SUNHME_CORE
+    select SBUS_CARD
+
 config FTGMAC100
+    bool
+
+config SUNGEM_CORE
     bool
 
 config SUNGEM
     bool
     depends on PCI
+    select SUNGEM_CORE
+
+config SUNGEM_SBUS
+    bool
+    select SUNGEM_CORE
+    select SBUS_CARD
 
 config COLDFIRE
     bool
@@ -210,4 +239,10 @@ config I82586
     bool
 
 config SEEQ8005
+    bool
+
+config OMNINET
+    bool
+
+config INTERPHASE_EAGLE
     bool

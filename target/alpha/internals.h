@@ -174,6 +174,22 @@ static inline void alpha_env_reset_float_exceptions(CPUAlphaState *env)
 }
 
 /**
+ * alpha_env_begin_float_op:
+ * Clear all floating point exceptions before an operation with the
+ * qualifiers QUAL.
+ *
+ * Without /I an inexact result is never reported. The flag is then set from
+ * the start: softfloat uses the host's FPU only while it is, as it need not
+ * find out whether the result is exact.
+ */
+static inline void alpha_env_begin_float_op(CPUAlphaState *env, uint32_t qual)
+{
+    set_float_exception_flags(qual & QUAL_I ? 0 : float_flag_inexact,
+                              &env->fp_status);
+    env->fp_denormal_input = false;
+}
+
+/**
  * alpha_pamax:
  * Returns the implementation defined bit-width of addressable physical memory.
  */
@@ -263,22 +279,26 @@ static inline uint32_t alpha_get_sir(CPUAlphaState *env)
 
 static inline uint32_t alpha_get_slr(CPUAlphaState *env)
 {
-    return extract64(env->irq_line_state, ALPHA_CPU_INPUT_SLR, 1);
+    return extract64(qatomic_read(&env->irq_line_state),
+                     ALPHA_CPU_INPUT_SLR, 1);
 }
 
 static inline uint32_t alpha_get_crr(CPUAlphaState *env)
 {
-    return extract64(env->irq_line_state, ALPHA_CPU_INPUT_CRR, 1);
+    return extract64(qatomic_read(&env->irq_line_state),
+                     ALPHA_CPU_INPUT_CRR, 1);
 }
 
 static inline uint32_t alpha_get_pcr(CPUAlphaState *env)
 {
-    return extract64(env->irq_line_state, ALPHA_CPU_INPUT_PC0, 3);
+    return extract64(qatomic_read(&env->irq_line_state),
+                     ALPHA_CPU_INPUT_PC0, 3);
 }
 
 static inline uint32_t alpha_get_eir(CPUAlphaState *env)
 {
-    return extract64(env->irq_line_state, ALPHA_CPU_INPUT_IRQ0, 6);
+    return extract64(qatomic_read(&env->irq_line_state),
+                     ALPHA_CPU_INPUT_IRQ0, 6);
 }
 
 static inline uint32_t alpha_get_sien_from_ipl(CPUAlphaState *env)
@@ -691,6 +711,17 @@ static inline uint16_t altmode_tlbmask(void)
 }
 
 /**
+ * curmode_tlbmask:
+ * Return a mask of the data-only AlphaMMUIdxBit values whose access checks
+ * use the current processor mode, see alpha_cpu_tlb_fill().
+ */
+static inline uint16_t curmode_tlbmask(void)
+{
+    return AlphaMMUIdxBit_Privileged |
+           AlphaMMUIdxBit_PrivilegedWChk;
+}
+
+/**
  * kesu_tlbmask:
  * Return a mask of AlphaMMUIdxBit values corresponding to all regular
  * processor mode types.
@@ -710,6 +741,38 @@ static inline uint16_t all_tlbmask(void)
 {
     return altmode_tlbmask() | kesu_tlbmask();
 }
+
+/**
+ * alpha_tlb2_reset:
+ * Forget all entries of the second level TLBs.
+ */
+void alpha_tlb2_reset(CPUAlphaState *env);
+
+/**
+ * alpha_tlb_asn_changed:
+ * Forget what QEMU knows of the pages of the old address space, after a
+ * change of an ASN.
+ */
+void alpha_tlb_asn_changed(CPUAlphaState *env);
+
+/**
+ * alpha_flush_stale_jmp_cache:
+ * The rest of that for the jump cache, before code in the lower half runs.
+ */
+void alpha_flush_stale_jmp_cache(CPUAlphaState *env);
+
+/**
+ * alpha_flush_stale_user_tlb:
+ * The rest of that for the TLB of user mode, after a switch to user mode.
+ */
+void alpha_flush_stale_user_tlb(CPUAlphaState *env);
+
+/**
+ * alpha_cpu_do_pal_switch:
+ * Do the CALL_PAL or HW_REI in exception_index from a helper. Does not need
+ * the BQL.
+ */
+void alpha_cpu_do_pal_switch(CPUState *cs);
 
 /*
  * Accessors for GP and FP registers.

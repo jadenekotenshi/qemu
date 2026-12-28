@@ -118,7 +118,7 @@ config M1543
     select ISA_SUPERIO
     select ACPI
     select ACPI_SMBUS
-    select USB_UHCI
+    select USB_OHCI_PCI
     select IDE_PCI
     select APM
     select I8254

@@ -11,7 +11,8 @@ esac
 # An IBM PC XT (5160): the system board switches say 640 KB, CGA 80x25 and
 # two floppy drives; the IBM/Xebec fixed disk adapter with IBM's BIOS
 # 62X0822 (fw/) and a 10 MB disk, Xebec type 0. README.txt explains the
-# options.
+# options. COM2 is the LEMU serial gateway: connect lemu in PC/IX, its files
+# are in share/.
 exec "$q" \
  -name "PC/IX 1.0 8088 IBM PC XT" \
  -M isapc,fd-bootchk=off -cpu 486 -m 1 \
@@ -25,6 +26,7 @@ exec "$q" \
  -global isa-fdc.fallback=120 -global isa-fdc.fixed-rate=on \
  -boot order=c,menu=off \
  -serial telnet:127.0.0.1:10023,server=on,wait=off \
+ -serial bbs:share \
  -nic none \
  -monitor stdio \
  "$@"

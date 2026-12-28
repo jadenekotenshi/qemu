@@ -258,6 +258,11 @@ bool qemu_console_hw_cursor_state(QemuConsole *con, QemuCursorState *cs)
         con->hw_ops->cursor_state(con->hw, cs)) {
         return true;
     }
+    memset(cs, 0, sizeof(*cs));
+    if (con->cursor_source &&
+        con->cursor_source(con->cursor_source_opaque, con, cs)) {
+        return true;
+    }
     /*
      * A card that hands its cursor to the display instead of drawing it
      * (qemu_console_set_cursor, qemu_console_set_mouse) gives the
@@ -284,6 +289,13 @@ bool qemu_console_hw_cursor_state(QemuConsole *con, QemuCursorState *cs)
     cs->shape = qemu_cursor_shape(cs->shape, &gc->cursor->hot_y,
                                   sizeof(gc->cursor->hot_y));
     return true;
+}
+
+void qemu_console_set_cursor_source(QemuConsole *con, QemuCursorSource fn,
+                                    void *opaque)
+{
+    con->cursor_source = fn;
+    con->cursor_source_opaque = opaque;
 }
 
 static void displaychangelistener_gfx_switch(DisplayChangeListener *dcl,
@@ -381,6 +393,15 @@ static const int linux_to_keysym[] = {
     [KEY_DELETE] = QEMU_KEY_DELETE,
     [KEY_TAB]    = QEMU_KEY_TAB,
     [KEY_BACKSPACE] = QEMU_KEY_BACKSPACE,
+    [KEY_ESC]    = '\033',
+};
+
+/* What the keys of a US keyboard type, by Linux key code; 0 is nothing */
+static const char us_keys[2][KEY_SPACE + 1] = {
+    "\0\0331234567890-=\177\tqwertyuiop[]\n\0asdfghjkl;'`\0\\zxcvbnm,./"
+    "\0*\0 ",
+    "\0\033!@#$%^&*()_+\177\tQWERTYUIOP{}\n\0ASDFGHJKL:\"~\0|ZXCVBNM<>?"
+    "\0*\0 ",
 };
 
 static const int ctrl_linux_to_keysym[] = {
@@ -409,16 +430,41 @@ bool qemu_text_console_put_linux(QemuTextConsole *s, unsigned int lnx,
         map = linux_to_keysym;
     }
 
-    if (lnx >= maplen) {
-        return false;
+    keysym = lnx < maplen ? map[lnx] : 0;
+    if (keysym == 0 && ctrl && lnx <= KEY_SPACE) {
+        /* Ctrl-A to Ctrl-Z, and Ctrl with [ \ ] ^ _ */
+        if (us_keys[0][lnx] >= '[') {
+            keysym = us_keys[0][lnx] & 0x1f;
+        } else if (us_keys[1][lnx] == '^' || us_keys[1][lnx] == '_') {
+            keysym = us_keys[1][lnx] & 0x1f;
+        }
     }
-
-    keysym = map[lnx];
     if (keysym == 0) {
         return false;
     }
     qemu_text_console_put_keysym(s, keysym);
     return true;
+}
+
+void qemu_text_console_key_event(QemuTextConsole *s, unsigned int lnx,
+                                 bool down)
+{
+    static bool shift, ctrl;
+
+    switch (lnx) {
+    case KEY_LEFTSHIFT:
+    case KEY_RIGHTSHIFT:
+        shift = down;
+        return;
+    case KEY_LEFTCTRL:
+    case KEY_RIGHTCTRL:
+        ctrl = down;
+        return;
+    }
+    if (down && !qemu_text_console_put_linux(s, lnx, ctrl) &&
+        lnx <= KEY_SPACE && us_keys[shift][lnx]) {
+        qemu_text_console_put_keysym(s, us_keys[shift][lnx]);
+    }
 }
 
 void qemu_text_console_put_string(QemuTextConsole *s, const char *str, int len)
@@ -933,6 +979,19 @@ void qemu_console_text_resize(QemuConsole *con, int w, int h)
             dcl->ops->dpy_text_resize(dcl, w, h);
         }
     }
+}
+
+bool qemu_console_window(QemuConsole *con, bool raise, QemuConsoleWindow *win)
+{
+    DisplayChangeListener *dcl;
+
+    QLIST_FOREACH(dcl, &con->ds->listeners, next) {
+        if (dcl->con == con && dcl->ops->dpy_window &&
+            dcl->ops->dpy_window(dcl, raise, win)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void qemu_console_set_mouse(QemuConsole *c, int x, int y, bool on)

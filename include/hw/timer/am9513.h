@@ -1,0 +1,51 @@
+/*
+ * AMD Am9513 system timing controller
+ *
+ * Copyright (c) 2026 LEMU contributors
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+#ifndef HW_TIMER_AM9513_H
+#define HW_TIMER_AM9513_H
+
+#include "hw/core/sysbus.h"
+#include "qemu/timer.h"
+#include "qom/object.h"
+
+#define TYPE_AM9513 "am9513"
+OBJECT_DECLARE_SIMPLE_TYPE(AM9513State, AM9513)
+
+#define AM9513_COUNTERS 5
+
+typedef struct AM9513Counter {
+    AM9513State *chip;
+    QEMUTimer *timer;
+    qemu_irq out;
+
+    uint16_t mode;
+    uint16_t load;
+    uint16_t hold;
+    uint16_t count;         /* the count while the counter does not run */
+    int64_t start_ns;       /* when it was COUNT, while it runs */
+    bool armed;
+    bool toggle;            /* the output flip-flop */
+} AM9513Counter;
+
+struct AM9513State {
+    SysBusDevice parent_obj;
+
+    MemoryRegion mmio;
+    uint32_t frequency;
+
+    AM9513Counter counter[AM9513_COUNTERS];
+    uint16_t master_mode;
+    uint16_t status;
+    uint8_t pointer;        /* element << 3 | group, as in the command */
+    bool pointer_off;       /* the data pointer does not advance */
+    bool bus16;
+    bool high_byte;         /* an 8-bit bus takes the high byte next */
+    uint16_t latch;         /* and has the low one here */
+};
+
+#endif

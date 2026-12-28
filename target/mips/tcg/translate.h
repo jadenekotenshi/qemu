@@ -56,6 +56,7 @@ typedef struct DisasContext {
     bool crcp;
     bool nt_idle;
     bool irix_idle;
+    bool hostcall;
     int r3k_fetch_cost;     /* extra icount for each instruction */
 } DisasContext;
 

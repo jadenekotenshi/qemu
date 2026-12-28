@@ -96,13 +96,13 @@ static void *access_ptr(X86Access *ac, vaddr addr, unsigned len)
     }
 
 #ifdef CONFIG_USER_ONLY
-    assert(offset <= ac->size1 - len);
+    assert(offset + len <= ac->size1);
     return ac->haddr1 + offset;
 #else
-    if (likely(offset <= ac->size1 - len)) {
+    if (likely(offset + len <= ac->size1)) {
         return ac->haddr1 + offset;
     }
-    assert(offset <= ac->size - len);
+    assert(offset + len <= ac->size);
     /*
      * If the address is not naturally aligned, it might span both pages.
      * Only return ac->haddr2 if the area is entirely within the second page,

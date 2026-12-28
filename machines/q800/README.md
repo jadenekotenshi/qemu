@@ -13,11 +13,17 @@ release tools.
 
     sh release/mkrelease.sh aux311 VMDIR STAGE/m68k aux311q800-lemu.tar.lz
 
-`VMDIR` holds the disk `root.img` (raw), the PRAM `pram-aux.img`, the
-Portrait PRAM `pram-portrait.img` and `Quadra800.rom`. The kit gets them as
-`aux311.qcow2`, `pram.img`, `pram-portrait.img` and `Quadra800.rom`.
-`run-portrait.sh` and `run-portrait.cmd` start the kit on the Portrait
-Display.
+`VMDIR` holds the disk `root.img` (raw), the PRAM of the built-in video
+`pram-aux.img`, the Portrait PRAM `pram-portrait.img`, the card's PRAMs
+`pram-lemufb.img` (256 colours) and `pram-hires.img` (millions) and
+`Quadra800.rom`. The kit gets them as `aux311.qcow2`, `pram.img`,
+`pram-portrait.img`, `pram-lemufb.img`, `pram-hires.img` and
+`Quadra800.rom`. The kit's `run.sh` starts on LEMU's NuBus card with
+`resize=on` and `abs-mouse=on`, and its disk has LEMU Resize in Startup
+Items, so the screen takes the window's size (up to 3840x2160 in 256
+colours, full screen too). `AUX_VIDEO=builtin` gives the built-in video;
+`run-portrait.sh` uses it for the Portrait Display, and `run-hires.sh`
+starts the card at 1600x1200 in millions of colours.
 
 ## Files
 
@@ -94,7 +100,12 @@ The disk holds three partitions:
 - `resize=on` in A/UX 3.1.1: put LEMU Resize in Startup Items
   ([lemuresize](lemuresize/README.md)). With no Display Manager the screen
   keeps its mode and depth and takes the window's size in place; there
-  are no window modes in Monitors. Back to W x H at reset.
+  are no window modes in Monitors. The mode has the depths that fit the
+  size: in 256 colours a 3840x2160 window (full screen on a 4K display)
+  gets 3840x2160, and Monitors lists up to 256 until the screen is
+  smaller again. Back to W x H at reset.
+- Monitors > Options shows the card's name with the size in use, such as
+  "LEMU Frame Buffer 1152x870".
 - Games that need 256 colours, such as Pirates! Gold, quit in thousands
   or millions. Run in 256 Colors ([run256](run256/README.md)) sets 256
   colours, starts the game and sets the depth back after it.
@@ -206,6 +217,12 @@ Mac program, on Mac OS 7.5.3.
   the relative mouse.
 - X11: log in on the MachTen Console, then press Cmd-T in the MachTen
   window system (wind). `xinit` from a telnet session refuses to start.
+- Screen: LEMU's NuBus card (`builtin-video=off`, `nubus-lemufb,resize=on`)
+  with LEMU Resize in the Extensions folder, as in the Mac OS 7.5.3 kit.
+  XMachTen draws into the screen with the size it started with, so LEMU
+  Resize waits while its window covers the screen. The kit's PRAM and
+  Display Preferences hold the regular 1920x1080 mode (sResource 0x80) in
+  256 colours, not a window mode: a resize before `halt` leaves 0x9a/0x9b.
 - Memory control panel: 32-bit addressing must stay on.
 - Making the kit: clear `/var/adm/messages` and `/etc/utmp` on the copy:
   slirp's DNS gives the host side (192.168.1.10) the LAN's name for this

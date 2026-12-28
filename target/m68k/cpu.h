@@ -258,6 +258,14 @@ struct ArchCPU {
     int (*iack)(void *opaque, int level);
     void *iack_opaque;
 
+    /*
+     * The board's look at an exception (not an interrupt) before the CPU
+     * takes it. True: the board did the work, and the CPU goes on at
+     * env->pc with no stack frame. False: the CPU takes the exception.
+     */
+    bool (*exc_hook)(void *opaque, CPUM68KState *env, int excp);
+    void *exc_hook_opaque;
+
     /* 68030: the page of address space 1 that serves a cleared-DF cycle */
     MemoryRegion *df_mr;
 };
@@ -718,19 +726,21 @@ void m68k_cpu_set_board_halt(M68kCPU *cpu, void (*fn)(void *opaque),
 void m68000_halt(CPUState *cs, vaddr addr);
 
 /*
- * True for the CPUs whose bus and address errors push the 68000's
- * 7-word group 0 frame.
+ * True for the CPUs whose bus and address errors go through
+ * m68000_raise_group0(): the 68000, which pushes a 7-word group 0 frame,
+ * and the 68010, which pushes a format $8 frame.
  */
 static inline bool m68k_group0_frames(CPUM68KState *env)
 {
     return m68k_feature(env, M68K_FEATURE_M68K) &&
-           !m68k_feature(env, M68K_FEATURE_EXCEPTION_FORMAT_VEC);
+           (!m68k_feature(env, M68K_FEATURE_EXCEPTION_FORMAT_VEC) ||
+            m68k_feature(env, M68K_FEATURE_M68010));
 }
 
 #ifndef CONFIG_USER_ONLY
 G_NORETURN void m68000_raise_group0(CPUM68KState *env, int excp, vaddr addr,
-                                    MMUAccessType access_type, int mmu_idx,
-                                    uintptr_t retaddr);
+                                    unsigned size, MMUAccessType access_type,
+                                    int mmu_idx, uintptr_t retaddr);
 G_NORETURN void m68k_cpu_do_unaligned_access(CPUState *cs, vaddr addr,
                                              MMUAccessType access_type,
                                              int mmu_idx, uintptr_t retaddr);
