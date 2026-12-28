@@ -16,7 +16,8 @@ card did 1024x768 only: 1152x900 crashed OpenBIOS at power-on.
 
 ## What the ROM here changes
 
-`cgthree.fs` is OpenBIOS's `drivers/cgthree.fs` with one change. OpenBIOS has
+`cgthree.fs` is OpenBIOS's `drivers/cgthree.fs` with two changes. The first
+is for screens bigger than 1024x768. OpenBIOS has
 768 KB of address space to map a frame buffer in, the size of 1024x768, and
 the stock ROM mapped that much and then drew on the whole screen. Now:
 
@@ -25,6 +26,15 @@ the stock ROM mapped that much and then drew on the whole screen. Now:
 - SunOS writes its console through the firmware, so its text console has the
   same lines: 85 rows at 1152x900 and 51 at 1920x1080, where SunOS wants 34.
 - The properties still give the real size.
+
+The second is where the ROM names the card. The Plan 9 2nd Edition sun4m
+kernel does not read the device tree to find its frame buffer: it reads the
+first 32 bytes of SBus slots 0 to 3 and takes the first slot with `bwtwo`,
+`cgthree` or `cgsix` in them. The stock ROM set the name near its end, so
+Plan 9 found no frame buffer, ran its console on ttya, and 8 1/2 stopped with
+`open /dev/bitblt: file does not exist`. `device-name` is now the first
+thing in the ROM, with `cgthree` at byte 10. The node and its properties are
+the same.
 
 ## Rebuild the ROM
 
