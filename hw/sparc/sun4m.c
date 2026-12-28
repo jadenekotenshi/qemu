@@ -110,6 +110,8 @@ struct sun4m_hwdef {
     hwaddr afx_base, idreg_base, dma_base, esp_base, le_base;
     hwaddr tcx_base, cs_base, apc_base, aux1_base, aux2_base;
     hwaddr bpp_base, dbri_base, sx_base, cg6_base, mctl_base;
+    bool dbri_speakerbox;   /* the DBRI's codec is in the SpeakerBox */
+    bool dbri_prom_at_0;    /* its FCode PROM at offset 0, not 0x1000 */
     hwaddr vme_base, lebuffer_base;
     hwaddr amd_audio_base;      /* if set: the AMD 79C30's 8 registers */
     struct {
@@ -1897,17 +1899,15 @@ static void sun4m_hw_init(MachineState *machine)
         /* ISDN chip with attached CS4215 audio codec */
         /* prom space */
         MemoryRegion *dbri_prom = g_new(MemoryRegion, 1);
+        hwaddr prom_offset = hwdef->dbri_prom_at_0 ? 0 : 0x1000;
 
         memory_region_init_io(dbri_prom, NULL, &dbri_prom_ops, NULL,
                               "sun-DBRI.prom", DBRI_PROM_SIZE);
         /* below a frame buffer that -vga puts in the same slot (LX) */
         memory_region_add_subregion_overlap(get_system_memory(),
-                                            hwdef->dbri_base + 0x1000,
+                                            hwdef->dbri_base + prom_offset,
                                             dbri_prom, -1000);
-        /*
-         * Its registers, which take the command queue and nothing more:
-         * the drivers find no codec (sun4m_dbri.c).
-         */
+        /* the chip and its CS4215, on the board or in the SpeakerBox */
         dev = qdev_new("sun-DBRI");
         object_property_set_link(OBJECT(dev), "iommu", OBJECT(iommu),
                                  &error_abort);
@@ -1915,6 +1915,7 @@ static void sun4m_hw_init(MachineState *machine)
         if (machine->audiodev) {
             qdev_prop_set_string(dev, "audiodev", machine->audiodev);
         }
+        qdev_prop_set_bit(dev, "speakerbox", hwdef->dbri_speakerbox);
         sysbus_realize_and_unref(s, &error_fatal);
         sysbus_mmio_map_overlap(s, 0, hwdef->dbri_base + 0x10000, -1000);
         sysbus_connect_irq(s, 0, qdev_get_gpio_in(sbus5_orgate, 1));
@@ -2247,6 +2248,15 @@ static void ss10_class_init(ObjectClass *oc, const void *data)
         .apc_base     = 0xefa000000ULL, /* XXX should not exist */
         .aux1_base    = 0xff1800000ULL,
         .aux2_base    = 0xff1a01000ULL,
+        /*
+         * The DBRI in slot f at 0x8000000, its FCode PROM at the start
+         * and its registers at 0x10000, where the PROM looks for them
+         * (the SS-20 has it in slot e). The SS-10 has no codec on the
+         * board: its sound is in the SpeakerBox
+         */
+        .dbri_base    = 0xef8000000ULL,
+        .dbri_prom_at_0 = true,
+        .dbri_speakerbox = true,
         .mctl_base    = 0xff8c00000ULL,
         .vsimm        = {
             {

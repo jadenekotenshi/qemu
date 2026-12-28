@@ -35,6 +35,7 @@ image only those.
 | 0029 no CS4231 node where there is no codec | NetBSD 9.3 on `-M LX` panicked while it attached `audiocs0`. The node is now only on the SS-5 and the SS-4, the APC node only where QEMU has one |
 | 0034 cs4231 `intr` 0x39 | Linux on the SS-5: it read `intr` 9 as software interrupt 9 and left SBus level 5 masked, so playback stopped after the first buffer (`EIO`). `0x39` is an SBus interrupt at level 9, as the Sun PROM encodes it |
 | 0040 SRMMU tables from chunks of a larger heap | Solaris with 1 GB or more on the SS-20: `out of malloc memory (28)!`, then a kernel write fault in the firmware. Each 256-byte table took 512 bytes of a 256K heap |
+| 0052 a DBRI node on the SS-10 and the SS-20 | Sound on the SS-10 and the SS-20 under OpenBIOS: Solaris, SunOS 4, NetBSD and Linux found no sound chip, since they know the DBRI only by its node and OpenBIOS made none. It now makes `SUNW,DBRIe` with the `reg`, `intr` and `interrupts` that Sun's 2.25 PROMs give it, in slot e on the SS-20 and in slot f on the SS-10 |
 
 ### sun4u
 

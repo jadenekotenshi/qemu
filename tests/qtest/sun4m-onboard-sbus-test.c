@@ -8,7 +8,8 @@
  * that a frame buffer that -vga puts in slot 2 keeps its addresses.
  *
  * The DBRI (LX, SS-10, SS-20) has its own FCode PROM at offset 0x1000 of
- * its slot, which the Sun boot PROMs load: an FCode program that gives
+ * its slot (the SS-10's DBRI: slot f offset 0x8000000, the PROM at its
+ * start), which the Sun boot PROMs load: an FCode program that gives
  * the node its name, its registers at offset 0x10000 of the slot and its
  * interrupt at SBus level 5. The test checks its header, checksum, length
  * and program, and that the rest of the window reads 0.
@@ -29,6 +30,7 @@ typedef struct {
 
 static const DbriCase lx = { "LX", 0x50001000ULL };
 static const DbriCase ss20 = { "SS-20", 0xee0001000ULL };
+static const DbriCase ss10 = { "SS-10", 0xef8000000ULL };
 
 /* "info mtree" has a line "<range> (<prio>, <kind>): <name>" */
 static bool has_region(const char *mtree, const char *range, const char *prio,
@@ -149,6 +151,8 @@ int main(int argc, char **argv)
     qtest_add_data_func("sun4m-onboard-sbus/lx/dbri-fcode", &lx,
                         test_dbri_fcode);
     qtest_add_data_func("sun4m-onboard-sbus/ss20/dbri-fcode", &ss20,
+                        test_dbri_fcode);
+    qtest_add_data_func("sun4m-onboard-sbus/ss10/dbri-fcode", &ss10,
                         test_dbri_fcode);
 
     return g_test_run();
