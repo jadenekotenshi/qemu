@@ -1638,6 +1638,9 @@ static void ffb_font(FFBState *s, uint32_t val)
     s->fbc_regs[FBC_FONTXY / 4] = ((uint32_t)(y & 0xffff) << 16) | (x & 0xffff);
 }
 
+static void ffb_vint_write(FFBState *s, uint32_t val);
+static uint32_t ffb_vint_read(FFBState *s);
+
 static uint64_t ffb_fbc_read(void *opaque, hwaddr addr, unsigned size)
 {
     FFBState *s = opaque;
@@ -1645,7 +1648,8 @@ static uint64_t ffb_fbc_read(void *opaque, hwaddr addr, unsigned size)
 
     switch (addr) {
     case FBC_UCSR:
-        val = UCSR_FIFO_FREE | (s->fbc_regs[FBC_UCSR / 4] & UCSR_ERRORS);
+        val = UCSR_FIFO_FREE | (s->fbc_regs[FBC_UCSR / 4] & UCSR_ERRORS) |
+              ffb_vint_read(s);
         break;
     case FBC_AFB_FEM:
         val = 0;
@@ -1689,6 +1693,7 @@ static void ffb_fbc_write(void *opaque, hwaddr addr, uint64_t val,
     case FBC_UCSR:
         /* writing an error bit clears it */
         s->fbc_regs[FBC_UCSR / 4] &= ~(val & UCSR_ERRORS);
+        ffb_vint_write(s, val);
         return;
     case FBC_FONT:
         ffb_font(s, val);
@@ -1861,6 +1866,7 @@ static const MemoryRegionOps ffb_fbc_ops = {
 #define KREG_VINT           0x900
 #define KREG_VINT_SEEN      0x4
 #define KREG_VINT_ENABLE    0x8
+#define KREG_VINT_MASK      (KREG_VINT_SEEN | KREG_VINT_ENABLE)
 
 static uint32_t ffb_pll_hz(uint32_t pll);
 static int ffb_pixels_per_clock(FFBState *s);
@@ -1918,6 +1924,34 @@ static void ffb_vbl_tick(void *opaque)
     ffb_vbl_update(s);
 }
 
+/*
+ * The two bits as the guest writes them, through the kernel set or through
+ * the user set's UCSR:
+ *   10  on (Solaris 2.6 and 7, when the X server waits for a retrace)
+ *   01  off, and a retrace that came is forgotten (their handler)
+ *   11  on, and a retrace that came is forgotten (Solaris 8 and later)
+ *   00  with bit 0: off. Without it, a write for the register's other bits,
+ *       which leaves the interrupt as it is.
+ */
+static void ffb_vint_write(FFBState *s, uint32_t val)
+{
+    if (!(val & (KREG_VINT_MASK | 1))) {
+        return;
+    }
+    s->kregs[KREG_VINT / 4] &= ~KREG_VINT_MASK;
+    s->kregs[KREG_VINT / 4] |= val & KREG_VINT_ENABLE;
+    if (val & KREG_VINT_SEEN) {
+        s->vbl_seen = false;
+    }
+    ffb_vbl_update(s);
+}
+
+static uint32_t ffb_vint_read(FFBState *s)
+{
+    return (s->kregs[KREG_VINT / 4] & KREG_VINT_ENABLE) |
+           (s->vbl_seen ? KREG_VINT_SEEN : 0);
+}
+
 /* The kernel registers: kept, the configuration ones read back */
 static uint64_t ffb_kreg_read(void *opaque, hwaddr addr, unsigned size)
 {
@@ -1925,7 +1959,7 @@ static uint64_t ffb_kreg_read(void *opaque, hwaddr addr, unsigned size)
     uint32_t val = s->kregs[(addr & (FFB_REGS_SIZE - 1)) / 4];
 
     if ((addr & (FFB_REGS_SIZE - 1)) == KREG_VINT) {
-        val = (val & ~KREG_VINT_SEEN) | (s->vbl_seen ? KREG_VINT_SEEN : 0);
+        val = (val & ~KREG_VINT_MASK) | ffb_vint_read(s);
     }
     trace_ffb_kreg_read(addr, val);
     return val;
@@ -1937,15 +1971,15 @@ static void ffb_kreg_write(void *opaque, hwaddr addr, uint64_t val,
     FFBState *s = opaque;
 
     trace_ffb_kreg_write(addr, val);
+    if ((addr & (FFB_REGS_SIZE - 1)) == KREG_VINT) {
+        s->kregs[KREG_VINT / 4] = (val & ~KREG_VINT_MASK) |
+                                  (s->kregs[KREG_VINT / 4] & KREG_VINT_ENABLE);
+        ffb_vint_write(s, val);
+        return;
+    }
     s->kregs[(addr & (FFB_REGS_SIZE - 1)) / 4] = val;
     if (addr == FBC_FBCFG0) {
         ffb_write_fbcfg0(s, val);
-    } else if ((addr & (FFB_REGS_SIZE - 1)) == KREG_VINT) {
-        s->kregs[KREG_VINT / 4] &= ~KREG_VINT_SEEN;
-        if (val & KREG_VINT_SEEN) {
-            s->vbl_seen = false;
-        }
-        ffb_vbl_update(s);
     }
 }
 
