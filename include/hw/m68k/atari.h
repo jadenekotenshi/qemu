@@ -10,6 +10,7 @@
 #define HW_M68K_ATARI_H
 
 #include "hw/core/sysbus.h"
+#include "ui/console.h"
 
 /*
  * MC68901 MFP. Registers at the odd bytes, register n at 2n + 1.
@@ -27,6 +28,18 @@ bool atari_mfp_irq_pending(DeviceState *dev);
  * board inverts it for MFP GPIP4).
  */
 #define TYPE_ATARI_IKBD "atari-ikbd"
+
+/*
+ * Seamless mouse: @fn says which console GEM runs on and where TOS's
+ * pointer is there (exact, in the console's pixels), or false while GEM
+ * does not run. While it answers, the IKBD takes the host pointer as an
+ * absolute position, so the UI does not grab the mouse, and moves TOS's
+ * pointer there with relative packets.
+ */
+typedef bool (*AtariGemPointerFn)(void *opaque, QemuConsole **con,
+                                  QemuCursorState *cs);
+void atari_ikbd_set_seamless(DeviceState *dev, AtariGemPointerFn fn,
+                             void *opaque);
 
 /*
  * TT video: the shifter registers at 0xff8200 (region 0) and the TT
@@ -63,5 +76,33 @@ bool atari_mfp_irq_pending(DeviceState *dev);
  */
 #define TYPE_ATARI_RIEBL "atari-riebl"
 uint8_t atari_riebl_vector(DeviceState *dev);
+
+/*
+ * TOS's mouse pointer from its Line-A variables (atari-linea.c), as the
+ * cursor of a screen of @width x @height pixels with @planes bits per
+ * pixel (0: any), each shown as @xs x @ys host pixels.  False while TOS
+ * does not run GEM on that screen.
+ */
+typedef struct AtariLineA {
+    uint32_t base;              /* where the variables are, or 0 */
+    int64_t next_ms;            /* look for them again from then */
+} AtariLineA;
+
+void atari_linea_reset(AtariLineA *la);
+bool atari_linea_cursor(AtariLineA *la, int width, int height, int planes,
+                        int xs, int ys, QemuCursorState *cs);
+
+/*
+ * A host folder as GEMDOS drive @drive (2 = C:), atari-hostfs.c. @stub is
+ * where its 64-byte stub goes, in the ROM window's RAM; the CPU runs it
+ * at @stub_addr. The board passes its CPU exceptions to
+ * atari_hostfs_exception() and its resets to atari_hostfs_reset().
+ */
+typedef struct AtariHostFS AtariHostFS;
+
+AtariHostFS *atari_hostfs_new(CPUState *cs, const char *dir, int drive,
+                              uint8_t *stub, uint32_t stub_addr, Error **errp);
+bool atari_hostfs_exception(AtariHostFS *h, CPUArchState *env, int excp);
+void atari_hostfs_reset(AtariHostFS *h);
 
 #endif

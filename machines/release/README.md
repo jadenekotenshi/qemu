@@ -20,22 +20,26 @@ compiles the same code 15 times, with slightly different features.
 | qemu-system-ppc | beos11d7bebox, beos11d71bebox, beosdr8bebox, beosprbebox, beospr2bebox, beosr3bebox, beosr4bebox, beosr45bebox, beosr5bebox | `../bebox/release/mkrelease.sh` |
 | qemu-system-ppc64 | aix53pseries, aix61pseries, aix71pseries, aix72pseries, aix73pseries | `../pseries/release/mkrelease.sh` |
 | qemu-system-alpha | nt31axp, nt351axp, nt40axp, vms15axp, osf20axp, osf30axp, osf32baxp, osf32caxp, osf32gaxp | `../jensen/release/pack.sh` |
+| qemu-system-alpha | decunix40es40, openvms84es40 | `../es40/release/pack.sh` |
 | qemu-system-mips64el | nt31mips, nt351-jazz, nt351-rm200, nt4-jazz, nt4-rm200, nt4-rm200-smp, nt4srv-rm300-smp4 | `../rm200/release/pack.sh` |
 | qemu-system-mips64 | sinixn545 | `../rm200/release/pack.sh` |
+| qemu-system-mips64 | indy-irix53, indy-irix65 | `../indy/release/mkrelease.sh` |
 | qemu-system-hppa | hpux1020b160l, hpux905-715, hpux907-715, hpux1100b160l, hpux11v1b160l, hpux11v2c3700, hpux11v3a400 | `../hppa/release/mkrelease.sh` |
-| qemu-system-i386 | nt31x86, nt351x86, nt40x86, aix13ps2, aix13ps2-tcf, dellunix22, dgux420x86, sinixz542, unixware10x86, icldrsnx77x86, xenix234x86, 386ix20x86, sol7-x86, sol8-x86, sol9-x86 | `../pc/release/pack.sh` |
+| qemu-system-i386 | nt31x86, nt351x86, nt40x86, aix13ps2, aix13ps2-tcf, dellunix22, dgux420x86, mpras30205x86, sinixz542, unixware10x86, icldrsnx77x86, qnx221x86, qnx425x86, xenix234x86, 386ix20x86, sol7-x86, sol8-x86, sol9-x86, dynixptx413x86 | `../pc/release/pack.sh` |
 | qemu-system-sparc | sunos414, sol21-ss20 to sol26-ss20, sol7-ss20, sol8-ss20, sol9-ss20 | `../sun4m/release/mkrelease.sh` |
 | qemu-system-sparc64 | sol7-ultra, sol8-ultra, sol9-ultra | `../sun4u/release/mkrelease.sh` |
 | qemu-system-sparc64 | sol11-ldom | `../sun4v-ldom/release/mkrelease.sh` |
 | qemu-system-m68k | aux311q800, machten23q800, macos753q800, macminix15q800 | `../q800/release/mkrelease.sh` |
-| qemu-system-m68k | aux20macii, aux07macii | `../macii/release/mkrelease.sh` |
+| qemu-system-m68k | aux20macii, aux11macii, aux07macii | `../macii/release/mkrelease.sh` |
 | qemu-system-m68k | hpux910-hp9k370, hpux70-hp9k370, hpux70tape-hp9k370 | `../hp300/release/mkrelease.sh` |
-| qemu-system-m68k | ataritt-asv1106-ultimate | `../ataritt/release/mkrelease.sh` |
+| qemu-system-m68k | ataritt-asv1106-ultimate, ataritt-tos306-ultimate, ataritt-freemint119 | `../ataritt/release/mkrelease.sh` |
 | qemu-system-m68k | ns08computer, ns09computer, ns10computer, ns10acomputer, ns20cube, ns21color, ns22computer, ns30station, ns31turbo, ns32cube, ns33station, ns33turbocolor, os40cubeturbo, os42color | `../next/release/mkrelease.sh` |
 | qemu-system-m68k | lisaos-1.0-lisa, lisaos-1.2-lisa, lisaos-2.0-lisa2, lisaos-3.1-lisa2, lisaos-3.0-lisa210, lisabasic-2.0-lisa2, lisaworkshop-2.0-lisa210, lisaworkshop-3.0-lisa210, uniplus-1.4-lisa210, xenix-3.0-lisa210, macworksxl-3.0-macxl | `../lisa/release/mkrelease.sh` |
+| qemu-system-m68k | ncrunix301-tower1632, ncrunixv3-tower32 | `../ncr-tower/release/mkrelease.sh` |
+| qemu-system-m68k | unistride21-stride440 | `../stride/release/mkrelease.sh` |
 | qemu-system-ia64 | hpux11v3rx2660, openvms84rx2660, w2k3ia64, w2k8ia64, aix51i2000, hpux1120i2000 | `../ia64/release/mkrelease.sh` |
 | qemu-system-arm | ar120a420, ro200a3000, riscix121r140, riscix121a540, ro310a5000, ro350rpc600, ro360rpc700, ro371rpcsa | `../acorn/release/mkrelease.sh` |
-| qemu-system-x86_64 | vms923x86 (private: not for osarchive), sol10-x86, sol11-x86 | `../pc/release/pack.sh` |
+| qemu-system-x86_64 | vms923x86 (private: not for osarchive), sol10-x86, sol11-x86, serenityos-x86_64 | `../pc/release/pack.sh` |
 
 Run them on an Apple Silicon Mac with Homebrew, Rosetta and Docker. The
 Linux and Windows builds run in Docker. The Intel Mac build is
@@ -49,9 +53,12 @@ commit.
 
     sh buildall.sh ../.. OUT
 
-- It runs six builds at once: `build-mac.sh`, `build-linux.sh` and
-  `build-windows.sh`, each with `arm64` and with `amd64`. Each can also
-  run alone, e.g. `sh build-windows.sh arm64 ../.. OUT`.
+- It runs six builds, one after the other: `build-mac.sh`,
+  `build-linux.sh` and `build-windows.sh`, each with `arm64` and with
+  `amd64`. Each can also run alone, e.g.
+  `sh build-windows.sh arm64 ../.. OUT`.
+- A build uses 4 CPUs, so the computer stays usable. For more, set
+  `LEMU_BUILD_CPUS`, e.g. `LEMU_BUILD_CPUS=8 sh buildall.sh ../.. OUT`.
 - Each first runs `get-libaaruformat.sh`, which fetches libaaruformat
   (AaruFormat images) into `subprojects/libaaruformat` at the commit
   `subprojects/libaaruformat.wrap` pins, with its submodules. The Docker
@@ -158,6 +165,8 @@ these folders in place of their own build, for example:
     sh ../pc/release/pack.sh dgux VMDIR STAGE/i386 dgux420x86-lemu.tar.lz
     sh ../pc/release/pack.sh sinixz VMDIR STAGE/i386 sinixz542-lemu.tar.lz
     sh ../pc/release/pack.sh unixware10 VMDIR STAGE/i386 unixware10x86-lemu.tar.lz
+    sh ../pc/release/pack.sh mpras VMDIR STAGE/i386 mpras30205x86-lemu.tar.lz
+    sh ../pc/release/pack.sh qnx221 VMDIR STAGE/i386 qnx221x86-lemu.tar.lz
     sh ../pc/release/pack.sh xenix234 VMDIR STAGE/i386 xenix234x86-lemu.tar.lz
     sh ../pc/release/pack.sh vms923 VMDIR STAGE/x86_64 vms923x86-lemu.tar.lz
     sh ../pc/release/pack.sh sol7 VMDIR STAGE/i386 sol7-x86-lemu.tar.lz
@@ -165,7 +174,11 @@ these folders in place of their own build, for example:
     sh ../pc/release/pack.sh sol9 VMDIR STAGE/i386 sol9-x86-lemu.tar.lz
     sh ../pc/release/pack.sh sol10 VMDIR STAGE/x86_64 sol10-x86-lemu.tar.lz
     sh ../pc/release/pack.sh sol11 VMDIR STAGE/x86_64 sol11-x86-lemu.tar.lz
+    sh ../pc/release/pack.sh ptx413 VMDIR STAGE/i386 dynixptx413x86-lemu.tar.lz
+    sh ../pc/release/pack.sh serenity VMDIR STAGE/x86_64 serenityos-x86_64-lemu.tar.lz
     sh ../rm200/release/pack.sh KITDIR qemu-system-mips64el STAGE/mips nt4-rm200-lemu.tar.lz
+    sh ../indy/release/mkrelease.sh irix53 VMDIR STAGE/mips indy-irix53-lemu.tar.lz
+    sh ../indy/release/mkrelease.sh irix65 VMDIR STAGE/mips indy-irix65-lemu.tar.lz
     sh ../hppa/release/mkrelease.sh hpux1020 VMDIR STAGE/hppa hpux1020b160l-lemu.tar.lz
     sh ../hppa/release/mkrelease.sh hpux905 VMDIR STAGE/hppa hpux905-715-lemu.tar.lz
     sh ../hppa/release/mkrelease.sh hpux907 VMDIR STAGE/hppa hpux907-715-lemu.tar.lz
@@ -183,6 +196,7 @@ these folders in place of their own build, for example:
     sh ../q800/release/mkrelease.sh macos753 VMDIR STAGE/m68k macos753q800-lemu.tar.lz
     sh ../q800/release/mkrelease.sh macminix VMDIR STAGE/m68k macminix15q800-lemu.tar.lz
     sh ../macii/release/mkrelease.sh aux20 VMDIR STAGE/m68k aux20macii-lemu.tar.lz
+    sh ../macii/release/mkrelease.sh aux11 VMDIR STAGE/m68k aux11macii-lemu.tar.lz
     sh ../macii/release/mkrelease.sh aux07 VMDIR STAGE/m68k aux07macii-lemu.tar.lz
     sh ../hp300/release/mkrelease.sh hpux910 VMDIR STAGE/m68k hpux910-hp9k370-lemu.tar.lz
     sh ../hp300/release/mkrelease.sh hpux70 VMDIR STAGE/m68k hpux70-hp9k370-lemu.tar.lz
@@ -191,6 +205,11 @@ these folders in place of their own build, for example:
     sh ../next/release/mkrelease.sh ns33station VMDIR STAGE/m68k ns33station-lemu.tar.lz
     sh ../lisa/release/mkrelease.sh los31 VMDIR STAGE/m68k lisaos-3.1-lisa2-lemu.tar.lz
     sh ../ataritt/release/mkrelease.sh asv VMDIR STAGE/m68k ataritt-asv1106-ultimate-lemu.tar.lz
+    sh ../ataritt/release/mkrelease.sh tos VMDIR STAGE/m68k ataritt-tos306-ultimate-lemu.tar.lz
+    sh ../ataritt/release/mkrelease.sh mint VMDIR STAGE/m68k ataritt-freemint119-lemu.tar.lz
+    sh ../ncr-tower/release/mkrelease.sh ncrunix301 VMDIR STAGE/m68k ncrunix301-tower1632-lemu.tar.lz
+    sh ../ncr-tower/release/mkrelease.sh ncrunixv3 VMDIR STAGE/m68k ncrunixv3-tower32-lemu.tar.lz
+    sh ../stride/release/mkrelease.sh VMDIR STAGE/m68k unistride21-stride440-lemu.tar.lz
     sh ../ia64/release/mkrelease.sh hpux1131 VMDIR STAGE/ia64 hpux11v3rx2660-lemu.tar.lz
     sh ../ia64/release/mkrelease.sh hpux1120 VMDIR STAGE/ia64 hpux1120i2000-lemu.tar.lz
 

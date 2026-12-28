@@ -98,17 +98,42 @@ static const MemoryRegionOps i82378_bios_timer_ops = {
     .endianness = DEVICE_LITTLE_ENDIAN,
 };
 
-static const VMStateDescription vmstate_i82378 = {
-    .name = "pci-i82378",
-    .version_id = 1,
-    .minimum_version_id = 1,
+static bool i82378_bios_timer_needed(void *opaque)
+{
+    I82378State *s = opaque;
+
+    return s->bios_timer_running || s->bios_timer_count != 0;
+}
+
+/*
+ * Optional subsection, so snapshots of machines without the BIOS timer
+ * (40p, BeBox) stay at version 0 and load both ways. ack-eoi is a
+ * property and is not saved.
+ */
+static const VMStateDescription vmstate_i82378_bios_timer = {
+    .name = "pci-i82378/bios-timer",
+    .version_id = 0,
+    .minimum_version_id = 0,
+    .needed = i82378_bios_timer_needed,
     .fields = (const VMStateField[]) {
-        VMSTATE_PCI_DEVICE(parent_obj, I82378State),
         VMSTATE_UINT16(bios_timer_count, I82378State),
         VMSTATE_INT64(bios_timer_start, I82378State),
         VMSTATE_BOOL(bios_timer_running, I82378State),
-        VMSTATE_BOOL(ack_eoi, I82378State),
         VMSTATE_END_OF_LIST()
+    },
+};
+
+static const VMStateDescription vmstate_i82378 = {
+    .name = "pci-i82378",
+    .version_id = 0,
+    .minimum_version_id = 0,
+    .fields = (const VMStateField[]) {
+        VMSTATE_PCI_DEVICE(parent_obj, I82378State),
+        VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_i82378_bios_timer,
+        NULL
     },
 };
 

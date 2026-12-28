@@ -40,13 +40,21 @@
  * reads the size the screen should have from a register (LFB_WANT). If it
  * differs from the screen's (LFB_SIZE), a write to LFB_INPLACE gives the
  * mode in use that size in place, in the ROM too, and the program sets the
- * depth again (SetDepth), which reads the size from the ROM. The sizes come
- * back at reset. Registers, not driver calls: A/UX's kernel passes only
- * the Control and Status calls it knows to the driver, and its Toolbox
- * has the whole slot mapped.
+ * depth again (SetDepth), which reads the size from the ROM. The depth in
+ * use stays; deeper ones that don't fit the new size leave the mode until
+ * it is smaller again. The sizes come back at reset. Registers, not driver
+ * calls: A/UX's kernel passes only the Control and Status calls it knows
+ * to the driver, and its Toolbox has the whole slot mapped.
  *
  * Slot space: VRAM at offset 0, registers at 0xF00000, the Declaration ROM
  * at the top. The driver keeps the gamma table in RAM.
+ *
+ * With addr24=on (the default on the Macintosh II machines) the screen is
+ * at $FsS00000 (s = S = the slot), the same bytes as at $Fs000000. A Mac
+ * without 32-Bit QuickDraw draws in 24-bit mode, where the top byte of an
+ * address does not count and a slot has 1 MB, at $S00000: there a screen
+ * at $Fs000000 is low memory. So the screens are of 1 MB at most, and of 8
+ * bits at most: direct pixels need 32-Bit QuickDraw.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -76,6 +84,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(NubusLemuFbState, NUBUS_LEMUFB)
  * after the right edge of a row, also on the last row.
  */
 #define LFB_VRAM_SPARE  (64 * KiB)
+#define LFB_24BIT_MAX   (1 * MiB)   /* a slot in 24-bit mode */
+#define LFB_24BIT_DEPTHS 4          /* 1 to 8 bits */
 #define LFB_NUM_DEPTHS  6
 #define LFB_MAX_RES     32
 
@@ -185,6 +195,7 @@ struct NubusLemuFbState {
     NubusDevice parent_obj;
 
     MemoryRegion vram;
+    MemoryRegion vram24;        /* its first MB again, with addr24 */
     MemoryRegion regs;
     MemoryRegion rom;
     QemuConsole *con;
@@ -211,6 +222,7 @@ struct NubusLemuFbState {
     uint8_t pref;               /* the sResource for the next start */
     uint32_t palette[256];
 
+    bool addr24;                /* the screen is at $FsS00000 */
     bool resize;                /* the screen follows the host window */
     uint32_t req_w, req_h;      /* the size the screen should have */
     uint32_t req_seq;           /* window sizes from QEMU */
@@ -288,9 +300,16 @@ static void lfb_vpblock(uint8_t *b, const LfbRes *r, int depth)
     /* vpPlaneBytes 0 */
 }
 
+/* Where the screen is in the slot */
+static uint32_t lfb_minor_base(NubusLemuFbState *s)
+{
+    return s->addr24 ? (uint32_t)NUBUS_DEVICE(s)->slot << 20 : 0;
+}
+
 static uint32_t lfb_base(NubusLemuFbState *s)
 {
-    return 0xf0000000 | ((uint32_t)NUBUS_DEVICE(s)->slot << 24);
+    return 0xf0000000 | ((uint32_t)NUBUS_DEVICE(s)->slot << 24) |
+           lfb_minor_base(s);
 }
 
 /*
@@ -478,6 +497,8 @@ static void lfb_put_switch_info(NubusLemuFbState *s, uint32_t p, int mode,
     lfb_wr(s, p + 8, lfb_base(s), 4);
 }
 
+static void lfb_update_rom(NubusLemuFbState *s);
+
 /* cscSwitchMode: another resolution and depth */
 static int32_t lfb_switch_mode(NubusLemuFbState *s, uint32_t p)
 {
@@ -490,6 +511,7 @@ static int32_t lfb_switch_mode(NubusLemuFbState *s, uint32_t p)
     }
     s->cur = r;
     lfb_set_depth(s, mode);
+    lfb_update_rom(s);              /* the size in the board's name */
     lfb_wr(s, p + 8, lfb_base(s), 4);
     /*
      * The window mode offered: Monitors marks it as the one in use (it
@@ -770,6 +792,7 @@ static void lfb_regs_write(void *opaque, hwaddr addr, uint64_t val,
                 if (s->depth >= lfb_cur(s)->num_depths) {
                     lfb_set_depth(s, 0);
                 }
+                lfb_update_rom(s);  /* the size in the board's name */
             }
             s->req_w = lfb_cur(s)->w;
             s->req_h = lfb_cur(s)->h;
@@ -949,6 +972,24 @@ static uint32_t rb_cstr(RomBuf *r, const char *str)
     return at;
 }
 
+/*
+ * The board's name, which Monitors shows (Options), with the size in use.
+ * Always as long as the longest: the ROM keeps its layout.
+ */
+#define LFB_NAME "LEMU Frame Buffer"
+static uint32_t rb_board_name(RomBuf *r, NubusLemuFbState *s)
+{
+    char name[sizeof(LFB_NAME " 4096x4096")] = "";
+    uint32_t at;
+
+    snprintf(name, sizeof(name), LFB_NAME " %dx%d",
+             lfb_cur(s)->w, lfb_cur(s)->h);
+    rb_align(r);
+    at = rb_pos(r);
+    g_byte_array_append(r->b, (const guint8 *)name, sizeof(name));
+    return at;
+}
+
 /* An entry pointing to an offset in the ROM, relative to the entry */
 static void rb_ofs(RomBuf *r, uint8_t id, uint32_t target)
 {
@@ -1020,7 +1061,7 @@ static GByteArray *lfb_make_rom(NubusLemuFbState *s)
     stw_be_p(r->b->data + rb_pos(r) - 4, s->num_res);
     stw_be_p(r->b->data + rb_pos(r) - 2, lfb_list_id(s));
 
-    board_name = rb_cstr(r, "LEMU Frame Buffer");
+    board_name = rb_board_name(r, s);
     video_name = rb_cstr(r, "Display_Video_LEMU_FB");
     vendor = rb_cstr(r, "LEMU");
     rev = rb_cstr(r, "1.0");
@@ -1038,9 +1079,9 @@ static GByteArray *lfb_make_rom(NubusLemuFbState *s)
     rb_u16(r, 0x0001);              /* drSwApple */
     rb_u16(r, LFB_BOARD_ID);        /* drHw */
     minor_base = rb_pos(r);
-    rb_u32(r, 0);
+    rb_u32(r, lfb_minor_base(s));
     minor_len = rb_pos(r);
-    rb_u32(r, s->vram_size);
+    rb_u32(r, s->addr24 ? MIN(s->vram_size, LFB_24BIT_MAX) : s->vram_size);
 
     drvr_dir = rb_pos(r);
     rb_ofs(r, 2, drvr);             /* sMacOS68020 */
@@ -1049,8 +1090,12 @@ static GByteArray *lfb_make_rom(NubusLemuFbState *s)
     /* A video sResource for each resolution, its modes for each depth */
     for (m = 0; m < s->num_res; m++) {
         LfbRes *res = &s->res[m];
-        /* A window mode has room for all depths: the layout stays */
-        uint32_t nd = res->win ? LFB_NUM_DEPTHS : res->num_depths;
+        /*
+         * Room for all depths where the size can change (a window mode,
+         * or any mode with resize=on, see LFB_INPLACE): the layout stays
+         */
+        uint32_t nd = res->win || s->resize ? LFB_NUM_DEPTHS
+                                             : res->num_depths;
 
         for (i = 0; i < nd; i++) {
             vp[i] = rb_pos(r);
@@ -1155,11 +1200,17 @@ static void lfb_set_window(Object *obj, const char *str, Error **errp)
 }
 
 /* Depths whose screen fits the VRAM and QuickDraw's row limit */
-static int lfb_res_depths(uint32_t w, uint32_t h)
+static int lfb_res_depths(NubusLemuFbState *s, uint32_t w, uint32_t h)
 {
     int i;
 
     for (i = 0; i < LFB_NUM_DEPTHS; i++) {
+        /* QuickDraw also reads the long after the last row */
+        if (s->addr24 &&
+            (i == LFB_24BIT_DEPTHS ||
+             (uint64_t)lfb_res_rowbytes(w, i) * h + 4 > LFB_24BIT_MAX)) {
+            break;
+        }
         if (lfb_res_rowbytes(w, i) >= 0x4000 ||
             (uint64_t)lfb_res_rowbytes(w, i) * h + LFB_VRAM_SPARE >
             LFB_VRAM_MAX) {
@@ -1180,7 +1231,7 @@ static bool lfb_add_res(NubusLemuFbState *s, uint32_t w, uint32_t h,
                    " the width a multiple of 8, not %ux%u", w, h);
         return false;
     }
-    if (lfb_res_depths(w, h) < 4) {
+    if (lfb_res_depths(s, w, h) < 4) {
         error_setg(errp, "nubus-lemufb: %ux%u is too large", w, h);
         return false;
     }
@@ -1194,7 +1245,7 @@ static bool lfb_add_res(NubusLemuFbState *s, uint32_t w, uint32_t h,
         return false;
     }
     s->res[s->num_res] = (LfbRes) {
-        .w = w, .h = h, .num_depths = lfb_res_depths(w, h),
+        .w = w, .h = h, .num_depths = lfb_res_depths(s, w, h),
         .id = LFB_VIDEO_SRSRC + s->num_res,
     };
     s->num_res++;
@@ -1247,7 +1298,7 @@ static bool lfb_make_res_list(NubusLemuFbState *s, Error **errp)
         for (i = 0; i < ARRAY_SIZE(lfb_std_res); i++) {
             w = lfb_std_res[i].w;
             h = lfb_std_res[i].h;
-            if (lfb_res_depths(w, h) >= 4 && !lfb_add_res(s, w, h, errp)) {
+            if (lfb_res_depths(s, w, h) >= 4 && !lfb_add_res(s, w, h, errp)) {
                 return false;
             }
             if (i == LFB_STD_LIST_ID - 1) {
@@ -1268,7 +1319,7 @@ static bool lfb_make_res_list(NubusLemuFbState *s, Error **errp)
         s->win[i] = s->num_res;
         s->res[s->num_res] = (LfbRes) {
             .w = s->width, .h = s->height,
-            .num_depths = lfb_res_depths(s->width, s->height),
+            .num_depths = lfb_res_depths(s, s->width, s->height),
             .id = LFB_VIDEO_SRSRC + s->num_res, .win = true,
         };
         s->num_res++;
@@ -1326,7 +1377,7 @@ static int32_t lfb_resize_status(NubusLemuFbState *s, uint32_t p)
      * The depth stays: a window too large for it gets the largest screen
      * of its shape that fits, and the host window follows the screen.
      */
-    while (w && lfb_res_depths(w, h) <= s->depth && w > LFB_MIN_W) {
+    while (w && lfb_res_depths(s, w, h) <= s->depth && w > LFB_MIN_W) {
         w -= 8;
         h = MAX(s->req_h * w / s->req_w, LFB_MIN_H);
     }
@@ -1351,7 +1402,7 @@ static int32_t lfb_resize_status(NubusLemuFbState *s, uint32_t p)
     r = &s->res[t];
     r->w = w;
     r->h = h;
-    r->num_depths = lfb_res_depths(w, h);
+    r->num_depths = lfb_res_depths(s, w, h);
     s->offer = t;
     lfb_update_rom(s);
     lfb_wr(s, p + 4, r->id, 4);
@@ -1362,32 +1413,29 @@ static int32_t lfb_resize_status(NubusLemuFbState *s, uint32_t p)
 
 /*
  * The size the screen should have without the Display Manager: the
- * window's, made to fit the depths of the mode in use, for the ROM keeps
- * its layout. @set: the mode in use takes it (LFB_INPLACE). 0 without
- * resize=on.
+ * window's, made to fit the depth in use. @set: the mode in use takes it
+ * (LFB_INPLACE), with the depths that fit. 0 without resize=on.
  */
 static uint32_t lfb_inplace(NubusLemuFbState *s, bool set)
 {
     LfbRes *r = lfb_cur(s);
     uint32_t w = s->req_w, h = s->req_h;
-    int need = r->win ? s->depth + 1 : r->num_depths;
+    int need = s->depth + 1;
 
     if (!s->resize || !w || !h) {
         return 0;
     }
-    while (lfb_res_depths(w, h) < need && w > LFB_MIN_W) {
+    while (lfb_res_depths(s, w, h) < need && w > LFB_MIN_W) {
         w -= 8;
         h = MAX(s->req_h * w / s->req_w, LFB_MIN_H);
     }
-    if (lfb_res_depths(w, h) < need) {
+    if (lfb_res_depths(s, w, h) < need) {
         return 0;
     }
     if (set && (w != r->w || h != r->h)) {
         r->w = w;
         r->h = h;
-        if (r->win) {
-            r->num_depths = lfb_res_depths(w, h);
-        }
+        r->num_depths = lfb_res_depths(s, w, h);
         lfb_update_rom(s);
         trace_nubus_lemufb_inplace(r->id, w, h, s->depth);
     }
@@ -1439,6 +1487,13 @@ static void lfb_realize(DeviceState *dev, Error **errp)
     memory_region_set_log(&s->vram, true, DIRTY_MEMORY_VGA);
     s->vram_ptr = memory_region_get_ram_ptr(&s->vram);
     memory_region_add_subregion(&nd->slot_mem, 0, &s->vram);
+    if (s->addr24) {
+        memory_region_init_alias(&s->vram24, OBJECT(dev),
+                                 "nubus-lemufb-vram24", &s->vram, 0,
+                                 MIN(s->vram_size, LFB_24BIT_MAX));
+        memory_region_add_subregion_overlap(&nd->slot_mem, lfb_minor_base(s),
+                                            &s->vram24, 1);
+    }
 
     memory_region_init_io(&s->regs, OBJECT(dev), &lfb_regs_ops, s,
                           "nubus-lemufb-regs", 0x1000);
@@ -1478,23 +1533,20 @@ static void lfb_reset(DeviceState *dev)
     s->isr = 0;
     s->gray = 0;
     lfb_gray_palette(s);
-    if (s->resize && s->rom_len) {
-        bool changed = false;
+    if (s->rom_len) {
         uint32_t i;
 
         /* A size changed in place (LFB_INPLACE) */
-        for (i = 0; i < s->num_res; i++) {
+        for (i = 0; s->resize && i < s->num_res; i++) {
             LfbRes *r = &s->res[i];
 
             if (!r->win && (r->w != r->orig_w || r->h != r->orig_h)) {
                 r->w = r->orig_w;
                 r->h = r->orig_h;
-                changed = true;
+                r->num_depths = lfb_res_depths(s, r->w, r->h);
             }
         }
-        if (changed) {
-            lfb_update_rom(s);
-        }
+        lfb_update_rom(s);
     }
     if (s->vram_ptr) {
         memset(s->vram_ptr, 0, s->vram_size);
@@ -1527,32 +1579,30 @@ static int lfb_post_load(void *opaque, int version_id)
 
         if ((s->win_w[i] & 7) || !s->win_h[i] ||
             s->win_w[i] > LFB_MAX_WH || s->win_h[i] > LFB_MAX_WH ||
-            !lfb_res_depths(s->win_w[i], s->win_h[i])) {
+            !lfb_res_depths(s, s->win_w[i], s->win_h[i])) {
             return -EINVAL;
         }
         r->w = s->win_w[i];
         r->h = s->win_h[i];
-        r->num_depths = lfb_res_depths(r->w, r->h);
+        r->num_depths = lfb_res_depths(s, r->w, r->h);
     }
     if (s->cur >= s->num_res) {
         return -EINVAL;
     }
     if (s->resize && s->cur_w && !lfb_cur(s)->win) {
-        /* a size changed in place keeps the mode's depths */
+        /* a size changed in place, with the depths that fit it */
         if ((s->cur_w & 7) || !s->cur_h || s->cur_w > LFB_MAX_WH ||
-            s->cur_h > LFB_MAX_WH ||
-            lfb_res_depths(s->cur_w, s->cur_h) < lfb_cur(s)->num_depths) {
+            s->cur_h > LFB_MAX_WH) {
             return -EINVAL;
         }
         lfb_cur(s)->w = s->cur_w;
         lfb_cur(s)->h = s->cur_h;
+        lfb_cur(s)->num_depths = lfb_res_depths(s, s->cur_w, s->cur_h);
     }
-    if (s->resize) {
-        if (s->offer >= s->num_res) {
-            s->offer = -1;
-        }
-        lfb_update_rom(s);
+    if (s->resize && s->offer >= s->num_res) {
+        s->offer = -1;
     }
+    lfb_update_rom(s);
     if (s->depth >= lfb_cur(s)->num_depths) {
         return -EINVAL;
     }
@@ -1594,6 +1644,8 @@ static const Property lfb_properties[] = {
     DEFINE_PROP_UINT32("height", NubusLemuFbState, height, 1200),
     DEFINE_PROP_STRING("modes", NubusLemuFbState, modes),
     DEFINE_PROP_BOOL("resize", NubusLemuFbState, resize, false),
+    /* the screen at $FsS00000, for Macs that draw in 24-bit mode */
+    DEFINE_PROP_BOOL("addr24", NubusLemuFbState, addr24, false),
 };
 
 static void lfb_class_init(ObjectClass *klass, const void *data)

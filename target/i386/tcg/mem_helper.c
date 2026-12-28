@@ -33,6 +33,31 @@
 #define X86_CPU_ARCH_ENV(env) (env)
 #endif
 
+/*
+ * A string instruction's operand ends at offset END, past the limit of
+ * segment SEG.  That is a fault, unless SEG is an expand-down data segment,
+ * which holds the offsets above its limit.  Some guests use the fault: the
+ * QNX 4 kernel copies messages through a 4 KB window segment and moves the
+ * window to the next page on the #GP.
+ */
+void HELPER(seg_limit_fault)(CPUX86State *env, uint32_t seg,
+                             target_ulong end, uint32_t size)
+{
+    SegmentCache *sc = &env->segs[seg];
+    target_ulong start = end - (size - 1);
+
+    if ((sc->flags & (DESC_S_MASK | DESC_CS_MASK | DESC_E_MASK)) ==
+        (DESC_S_MASK | DESC_E_MASK)) {
+        target_ulong top = (sc->flags & DESC_B_MASK) ? 0xffffffff : 0xffff;
+
+        if (start > sc->limit && end <= top) {
+            return;
+        }
+    }
+    raise_exception_err_ra(env, seg == R_SS ? EXCP0C_STACK : EXCP0D_GPF, 0,
+                           GETPC());
+}
+
 void HELPER(boundw)(CPUX86State *env, target_ulong a0, int v)
 {
     int low, high;

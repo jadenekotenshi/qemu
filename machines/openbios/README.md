@@ -1,4 +1,4 @@
-# OpenBIOS for sun4m, sun4u and sun4v
+# OpenBIOS for sun4m, sun4u, sun4v and the Power Macs
 
 **TL;DR** `pc-bios/openbios-sparc32`, `pc-bios/openbios-sparc64` and
 `pc-bios/openbios-sun4v` are built from OpenBIOS at the commit of
@@ -9,13 +9,15 @@ the console bell under Solaris and SunOS, the sound card's interrupt on the
 SS-5 and SS-4, and Linux and NetBSD on the LX and the Voyager. On sun4u
 they give Solaris 2.5.1 to 10, illumos, FreeBSD and OpenBSD what they need
 from the firmware, a reboot from the guest, and RAM above 4 GB.
-[build.sh](build.sh) makes both images again.
+`pc-bios/openbios-ppc` has one patch, for the PMU's ADB on mac99.
+[build.sh](build.sh) makes the images again.
 
 ## What the patches fix
 
-The sparc32 image has the patches whose names have neither `-sparc64-` nor
-`-sun4v-`. The sparc64 image has all but the `-sun4v-` ones, and the sun4v
-image only those.
+The sparc32 image has the patches whose names have none of `-sparc64-`,
+`-sun4v-` and `-ppc-`. The sparc64 image has all but the `-sun4v-` and
+`-ppc-` ones, the sun4v image only the `-sun4v-` ones and the ppc image only
+the `-ppc-` ones.
 
 ### sun4m
 
@@ -35,6 +37,7 @@ image only those.
 | 0029 no CS4231 node where there is no codec | NetBSD 9.3 on `-M LX` panicked while it attached `audiocs0`. The node is now only on the SS-5 and the SS-4, the APC node only where QEMU has one |
 | 0034 cs4231 `intr` 0x39 | Linux on the SS-5: it read `intr` 9 as software interrupt 9 and left SBus level 5 masked, so playback stopped after the first buffer (`EIO`). `0x39` is an SBus interrupt at level 9, as the Sun PROM encodes it |
 | 0040 SRMMU tables from chunks of a larger heap | Solaris with 1 GB or more on the SS-20: `out of malloc memory (28)!`, then a kernel write fault in the firmware. Each 256-byte table took 512 bytes of a 256K heap |
+| 0052 a DBRI node on the SS-10 and the SS-20 | Sound on the SS-10 and the SS-20 under OpenBIOS: Solaris, SunOS 4, NetBSD and Linux found no sound chip, since they know the DBRI only by its node and OpenBIOS made none. It now makes `SUNW,DBRIe` with the `reg`, `intr` and `interrupts` that Sun's 2.25 PROMs give it, in slot e on the SS-20 and in slot f on the SS-10 |
 
 ### sun4u
 
@@ -71,12 +74,19 @@ image only those.
 | 0046 sparc64: the FCode in a display card's ROM | sun4u with `-vga ati` (the Ultra 5/10's Rage Pro): OpenBIOS ran only its own VGA FCode, said `Cannot manage` other cards, and had no screen. It now runs the FCode of a card's expansion ROM, as OpenBoot does, and gives it what it needs: the PCI binding's `config-*` words, `map-in` and `map-out` on the bus nodes, working `rb@` to `rl!`, the right bus number in `my-space` behind a bridge, whole cells from `my-address`, and an `fb8-install` that takes the card's own mode |
 | 0047 sparc64: a Sun keyboard and mouse on two su ports | sun4u with `-vga ati`: the console keyboard was the 8042, for which Solaris 8 has no driver (`consconfig_util_openvp failed: err 6`, then a panic when a USB keyboard attached). With `-M sun4u,sun-keyboard=on` QEMU puts a Sun keyboard and mouse on two 16550s at I/O 0x3e8 and 0x2e8 and says so in fw_cfg (`FW_CFG_ARCH_LOCAL + 3`): the ebus gets `su` nodes with the `keyboard` and `mouse` properties, their interrupts (INOs 0x29, 0x2a) and aliases, as on an Ultra 5/10, and no 8042. The keyboard node reads Sun key codes at the `ok` prompt |
 | 0048 sparc64: the ide status every 10 us | sun4u, Solaris 10 on the IDE disk: 78 s at `Evaluating FCode...` before the kernel started. The boot block reads the 96 MB boot archive through `read-blocks`, and the driver waited 1 ms each time the drive was busy, which it is between the sectors of a read. It now polls every 10 us, for the same 5 s timeout: 24 s |
+| 0049 sparc64: the tick compare stops when the client takes the trap table | sun4u, NetBSD 11.1: a panic early in the boot now and then (`data fault ... addr=0`, `tt=4e`). The firmware left its 100 Hz `%tick_cmpr` clock enabled; NetBSD zeroes `%tick`, and the level 14 interrupt at the old compare value could come before NetBSD had its handler, a window of about 13 ms. The compare is now disabled and a pending tick interrupt cleared in `SUNW,set-trap-table`, as OpenBoot 3.31 does |
 
 ### sun4v
 
 | Patch | What it is |
 |---|---|
 | 0043 sun4v: the sun4v-ldom architecture | The firmware of `-M sun4v-ldom`, by Tiago Costa (gitlab.com/tdcosta100/qemu_openbios, branch `sun4v-ldom`, commit `b35594d7`). It is built alone on OpenBIOS into `pc-bios/openbios-sun4v`, as its author tested it; the sparc32 and sparc64 images don't take it |
+
+### ppc
+
+| Patch | Guest and symptom |
+|---|---|
+| 0053 ppc: a PMU ADB reply laid out as an autopoll packet | Mac OS 9.2.2 on `-M mac99,via=pmu-adb`: the mouse did not move, and "Apple Monitor Plugins did not load completely". QEMU's PMU answered an ADB command with its own layout (0x01, the length, the bytes), and Mac OS read the mouse's handler ID one byte off. QEMU now answers as a real PMU does (`hw/misc/macio/pmu.c`), and OpenBIOS reads that. One without the other: OpenBIOS crashes on the ADB probe, or Mac OS has no mouse |
 
 Each patch header has the details. 0018 and 0034 go with the QEMU change
 that raises the SS-5's CS4231 at SBus level 5 (`hw/sparc/sun4m.c`). One
@@ -98,10 +108,11 @@ machines/openbios/build.sh
 It clones OpenBIOS from the URL of `roms/openbios` in `.gitmodules`, checks
 out the commit `roms/openbios` points at (the submodule need not be checked
 out), applies the patches and builds in a `debian:13` container with
-`gcc-sparc64-linux-gnu`, `fcode-utils` and `xsltproc`, then writes
-`pc-bios/openbios-sparc32`, `pc-bios/openbios-sparc64` and
-`pc-bios/openbios-sun4v` and prints their SHA-256. `build.sh sparc32`,
-`build.sh sparc64` or `build.sh sun4v` builds one of them.
+`gcc-sparc64-linux-gnu`, `gcc-powerpc-linux-gnu`, `fcode-utils` and
+`xsltproc`, then writes `pc-bios/openbios-sparc32`,
+`pc-bios/openbios-sparc64`, `pc-bios/openbios-sun4v` and
+`pc-bios/openbios-ppc` and prints their SHA-256. `build.sh sparc32`,
+`build.sh sparc64`, `build.sh sun4v` or `build.sh ppc` builds one of them.
 
 - The sparc32 build takes the patches whose names don't have `-sparc64-`.
   0006, 0007, 0010, 0013, 0014 and 0017 change generic code that sparc32
@@ -112,7 +123,8 @@ out), applies the patches and builds in a `debian:13` container with
   `../sun4m/cgthree/build.sh` does.
 - The sun4v build takes only the `-sun4v-` patches, on plain OpenBIOS.
   `-M sun4v-ldom` loads `pc-bios/openbios-sun4v` as an ELF file.
-- `pc-bios/openbios-ppc` is QEMU's image and is not touched.
+- The ppc build is QEMU's `openbios-qemu.elf` with the `-ppc-` patches.
+  `g3beige`, `mac99` and `prep` load it.
 - Without network in the container, give it a clone:
   `OPENBIOS_IMAGE=builder OPENBIOS_GIT=/w/openbios.git DOCKER_ARGS="-v vol:/w"`,
   where `vol` holds the clone and `builder` has the tools.
@@ -142,6 +154,9 @@ apply and run the tests below.
   It fails with QEMU's image too: `make check-functional-sparc64`.
 - `prom-env-test` and `boot-serial-test` (`make check-qtest-sparc` and
   `check-qtest-sparc64`) start OpenBIOS on every sun4m machine and on sun4u.
+- `prom-env/mac99-pmu-adb` in `prom-env-test` (`make check-qtest-ppc`)
+  runs nvramrc on `-M mac99,via=pmu-adb`, after the ADB probe through the
+  PMU (0053). QEMU's image never gets there.
 - No test here runs 0008, 0019 to 0023, 0026 or 0040 on sun4m, or 0014,
   0016, 0024, 0030 to 0033, 0036, 0038 or 0041 on sun4u: they need Solaris,
   SunOS, illumos, FreeBSD or NetBSD as the guest.

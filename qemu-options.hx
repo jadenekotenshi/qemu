@@ -4209,16 +4209,19 @@ DEF("chardev", HAS_ARG, QEMU_OPTION_chardev,
     "-chardev null,id=id[,mux=on|off][,logfile=PATH][,logappend=on|off]\n"
     "-chardev socket,id=id[,host=host],port=port[,to=to][,ipv4=on|off][,ipv6=on|off][,nodelay=on|off]\n"
     "         [,server=on|off][,wait=on|off][,telnet=on|off][,websocket=on|off][,reconnect-ms=milliseconds][,mux=on|off]\n"
-    "         [,logfile=PATH][,logappend=on|off][,tls-creds=ID][,tls-authz=ID] (tcp)\n"
+    "         [,modemctl=on|off][,logfile=PATH][,logappend=on|off][,tls-creds=ID][,tls-authz=ID] (tcp)\n"
     "-chardev socket,id=id,path=path[,server=on|off][,wait=on|off][,telnet=on|off][,websocket=on|off][,reconnect-ms=milliseconds]\n"
-    "         [,mux=on|off][,logfile=PATH][,logappend=on|off][,abstract=on|off][,tight=on|off] (unix)\n"
+    "         [,modemctl=on|off][,mux=on|off][,logfile=PATH][,logappend=on|off][,abstract=on|off][,tight=on|off] (unix)\n"
     "-chardev udp,id=id[,host=host],port=port[,localaddr=localaddr]\n"
     "         [,localport=localport][,ipv4=on|off][,ipv6=on|off][,mux=on|off]\n"
     "         [,logfile=PATH][,logappend=on|off]\n"
     "-chardev msmouse,id=id[,mux=on|off][,logfile=PATH][,logappend=on|off]\n"
     "-chardev vc,id=id[[,width=width][,height=height]][[,cols=cols][,rows=rows]]\n"
     "         [,mux=on|off][,logfile=PATH][,logappend=on|off][,encoding=ENCODING]\n"
+    "         [,ctrl-h=on|off]\n"
     "-chardev ringbuf,id=id[,size=size][,logfile=PATH][,logappend=on|off]\n"
+    "-chardev bbs,id=id[,dir=PATH][,net=on|off][,ssh-keys=on|off]\n"
+    "         [,rtscts=on|off][,xonxoff=on|off][,baud=on|off]\n"
     "-chardev file,id=id,path=path[,input-path=input-file][,mux=on|off][,logfile=PATH][,logappend=on|off]\n"
     "-chardev pipe,id=id,path=path[,mux=on|off][,logfile=PATH][,logappend=on|off]\n"
 #ifdef _WIN32
@@ -4255,7 +4258,7 @@ The general form of a character device option is:
     Backend is one of: ``null``, ``socket``, ``udp``, ``msmouse``, ``hub``,
     ``vc``, ``ringbuf``, ``file``, ``pipe``, ``console``, ``serial``,
     ``pty``, ``stdio``, ``braille``, ``parallel``,
-    ``spicevmc``, ``spiceport``, ``dbus``. The specific backend will
+    ``spicevmc``, ``spiceport``, ``dbus``, ``bbs``. The specific backend will
     determine the applicable options.
 
     Use ``-chardev help`` to print all available chardev backend types.
@@ -4325,7 +4328,7 @@ The available backends are:
     A void device. This device will not emit any data, and will drop any
     data it receives. The null backend does not take any options.
 
-``-chardev socket,id=id[,TCP options or unix options][,server=on|off][,wait=on|off][,telnet=on|off][,websocket=on|off][,reconnect-ms=milliseconds][,tls-creds=id][,tls-authz=id]``
+``-chardev socket,id=id[,TCP options or unix options][,server=on|off][,wait=on|off][,telnet=on|off][,websocket=on|off][,reconnect-ms=milliseconds][,modemctl=on|off][,tls-creds=id][,tls-authz=id]``
     Create a two-way stream socket, which can be either a TCP or a unix
     socket. A unix socket will be created if ``path`` is specified.
     Behaviour is undefined if TCP options are specified for a unix
@@ -4341,6 +4344,11 @@ The available backends are:
 
     ``websocket=on|off`` specifies that the socket uses WebSocket protocol for
     communication.
+
+    ``modemctl=on|off`` lets the guest's serial port control the socket
+    like a modem line. When the guest lowers DTR, QEMU hangs up, and it
+    refuses new connections while DTR stays low. DCD (carrier detect)
+    is on while a peer is connected.
 
     ``reconnect-ms`` sets the timeout for reconnecting on non-server
     sockets when the remote end goes away. qemu will delay this many
@@ -4452,7 +4460,7 @@ The available backends are:
     Several frontend devices is not supported. Stacking of multiplexers
     and hub devices is not supported as well.
 
-``-chardev vc,id=id[[,width=width][,height=height]][[,cols=cols][,rows=rows]][,encoding=ENCODING]``
+``-chardev vc,id=id[[,width=width][,height=height]][[,cols=cols][,rows=rows]][,encoding=ENCODING][,ctrl-h=on|off]``
     Connect to a QEMU text console. The implementation and supported feature
     set depend on the selected display backend.
 
@@ -4474,9 +4482,48 @@ The available backends are:
     ``encoding`` specifies the character set expected from the guest:
     ``utf8`` or ``cp437`` (8-bit Extended ASCII / VGA).
 
+    ``ctrl-h=on`` makes the Backspace key send Ctrl-H and the Delete key
+    DEL (0x7f), as many old Unix systems want. By default Backspace sends
+    DEL and Delete an escape sequence.
+
 ``-chardev ringbuf,id=id[,size=size]``
     Create a ring buffer with fixed size ``size``. size must be a power
     of two and defaults to ``64K``.
+
+``-chardev bbs,id=id[,dir=PATH][,net=on|off][,ssh-keys=on|off][,rtscts=on|off][,xonxoff=on|off][,baud=on|off]``
+    The LEMU BBS: a command line for the guest's terminal program, with
+    a ``lemu>`` prompt. From there the guest moves files to and from the
+    host folder ``dir`` with ZMODEM (``sz``, ``rz``), YMODEM (``sb``,
+    ``rb``), XMODEM (``sx``, ``rx``) and Kermit (``kermit``), and logs
+    in to other computers with ``telnet`` and ``ssh``. ``help`` lists
+    the commands. A terminal program can also dial a telnet host with
+    ``ATDT host:port``, like with a modem. Lowering DTR hangs up.
+
+    Like a Hayes modem, ``+++`` with a second of quiet before and after
+    stops the command that runs (a transfer is cancelled) and answers
+    ``OK``. After telnet or ssh the connection stays: ``ATO`` goes back
+    to it, ``ATH`` hangs up. ``ATS2`` and ``ATS12`` set the character
+    and the quiet time. The prompt also takes ``ATE``, ``ATV``, ``ATQ``,
+    ``ATZ`` and the other commands of init strings.
+
+    Without ``dir`` there are no file transfers. ``net=off`` turns off
+    telnet and ssh. ``ssh-keys=on`` lets ssh log in with the host
+    user's keys and ssh agent, and use their ssh configuration and
+    ``known_hosts``; by default ssh asks for a password.
+
+    Flow control: with ``rtscts=on`` (the default) the BBS sends nothing
+    while the guest holds RTS low, and it lowers CTS while its input is
+    almost full. A guest that never raises RTS is not held.
+    ``xonxoff=on`` does the same with XOFF and XON in the data, but not
+    during XMODEM and YMODEM; telnet and ssh then do not get Ctrl-S and
+    Ctrl-Q. The ``flow`` command and ``AT&K`` change it for the session.
+
+    ``baud=on`` makes the BBS send no faster than the speed the guest
+    set on its serial port, like a real line: at 2400 baud, text comes
+    at 240 characters a second. Before the guest sets a speed, the BBS
+    uses 9600. What the guest sends is not slowed. By default the speed
+    does not matter: any speed works, and the BBS sends as fast as the
+    guest takes the bytes.
 
 ``-chardev file,id=id,path=path[,input-path=input-path]``
     Log all traffic received from the guest to a file.
@@ -5081,6 +5128,11 @@ SRST
     ``msmouse``
         Three button serial mouse. Configure the guest to use Microsoft
         protocol.
+
+    ``bbs[:dir]``
+        The LEMU BBS: a ``lemu>`` command line for the guest's terminal
+        program, with file transfers to and from the host folder
+        ``dir``, telnet and ssh. See ``-chardev bbs``.
 ERST
 
 DEF("parallel", HAS_ARG, QEMU_OPTION_parallel, \

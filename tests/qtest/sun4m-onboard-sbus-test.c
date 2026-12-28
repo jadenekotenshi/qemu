@@ -8,7 +8,8 @@
  * that a frame buffer that -vga puts in slot 2 keeps its addresses.
  *
  * The DBRI (LX, SS-10, SS-20) has its own FCode PROM at offset 0x1000 of
- * its slot, which the Sun boot PROMs load: an FCode program that gives
+ * its slot (the SS-10's DBRI: slot f offset 0x8000000, the PROM at its
+ * start), which the Sun boot PROMs load: an FCode program that gives
  * the node its name, its registers at offset 0x10000 of the slot and its
  * interrupt at SBus level 5. The test checks its header, checksum, length
  * and program, and that the rest of the window reads 0.
@@ -29,6 +30,7 @@ typedef struct {
 
 static const DbriCase lx = { "LX", 0x50001000ULL };
 static const DbriCase ss20 = { "SS-20", 0xee0001000ULL };
+static const DbriCase ss10 = { "SS-10", 0xef8000000ULL };
 
 /* "info mtree" has a line "<range> (<prio>, <kind>): <name>" */
 static bool has_region(const char *mtree, const char *range, const char *prio,
@@ -77,6 +79,20 @@ static void test_ss5_no_lx_devices(void)
     g_assert_null(strstr(mtree, "sun-DBRI"));
     /* the SS-5 PROM advertises a bpp at slot 5, which is now backed */
     g_assert_nonnull(strstr(mtree, "sun-bpp"));
+    qtest_quit(qts);
+}
+
+static void test_ss10_bpp(void)
+{
+    QTestState *qts = qtest_init("-machine SS-10 -m 64");
+    g_autofree char *mtree = qtest_hmp(qts, "info mtree");
+
+    /* slot f at 0x4800000, where the SS-10 PROM puts its SUNW,bpp node */
+    g_assert_true(has_region(mtree, "0000000ef4800000-0000000ef480001f",
+                             "prio 0, i/o", "sun-bpp"));
+    /* the L64854's device ID in the CSR, which NetBSD's bpp reads at attach */
+    g_assert_cmphex(qtest_readl(qts, 0xef4800000ULL) & 0xf0000000, ==,
+                    0xa0000000);
     qtest_quit(qts);
 }
 
@@ -131,9 +147,12 @@ int main(int argc, char **argv)
 
     qtest_add_func("sun4m-onboard-sbus/lx/regions", test_lx_regions);
     qtest_add_func("sun4m-onboard-sbus/ss5/no-lx-devices", test_ss5_no_lx_devices);
+    qtest_add_func("sun4m-onboard-sbus/ss10/bpp", test_ss10_bpp);
     qtest_add_data_func("sun4m-onboard-sbus/lx/dbri-fcode", &lx,
                         test_dbri_fcode);
     qtest_add_data_func("sun4m-onboard-sbus/ss20/dbri-fcode", &ss20,
+                        test_dbri_fcode);
+    qtest_add_data_func("sun4m-onboard-sbus/ss10/dbri-fcode", &ss10,
                         test_dbri_fcode);
 
     return g_test_run();

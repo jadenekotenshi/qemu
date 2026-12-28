@@ -492,6 +492,86 @@ static void ce_draw_line(HPCatseyeState *s, int plane, int idx)
     }
 }
 
+/* which of two triangles that share an edge gets the pixels on it */
+static inline bool ce_edge_owns(int ax, int ay, int bx, int by)
+{
+    return by > ay || (by == ay && bx < ax);
+}
+
+static inline bool ce_edge_in(int ax, int ay, int bx, int by, int x, int y)
+{
+    int64_t w = (int64_t)(bx - ax) * (y - ay) - (int64_t)(by - ay) * (x - ax);
+
+    return w > 0 || (w == 0 && ce_edge_owns(ax, ay, bx, by));
+}
+
+/* narrow [*lo, *hi] on row y to about where the edge lets pixels in */
+static inline void ce_edge_span(int ax, int ay, int bx, int by, int y,
+                                int *lo, int *hi)
+{
+    int64_t dy = by - ay, n = (int64_t)(bx - ax) * (y - ay), q;
+
+    if (dy == 0) {
+        return;
+    }
+    q = n / dy;
+    if (n % dy && ((n < 0) != (dy < 0))) {
+        q--;
+    }
+    if (dy > 0 && ax + q + 1 < *hi) {
+        *hi = MAX(ax + q + 1, -1);
+    } else if (dy < 0 && ax + q > *lo) {
+        *lo = MIN(ax + q, CE_FB_WIDTH);
+    }
+}
+
+/*
+ * The RUG's polygon fan (command 0xd0): a filled triangle from the
+ * point in WMWIDTH and WMHEIGHT to the source and the destination. With
+ * the XOR rule, a fan of them from one corner of a polygon to each of
+ * its edges leaves the inside set once (even-odd). HP-UX Starbase fills
+ * its polygons so into a spare overlay plane, outlines them with 0x10
+ * lines, then copies that plane to the video planes with the window
+ * mover. Worked out from what Starbase writes, without documentation.
+ */
+static void ce_draw_triangle(HPCatseyeState *s, int plane, int idx)
+{
+    CatseyePlane *p = &s->p[plane];
+    int color = p->color[idx] >> 8;
+    int x0 = p->wmwidth, y0 = p->wmheight;
+    int x1 = p->wmsourcex, y1 = p->wmsourcey;
+    int x2 = p->wmdestx, y2 = p->wmdesty;
+    int64_t area = (int64_t)(x1 - x0) * (y2 - y0) -
+                   (int64_t)(y1 - y0) * (x2 - x0);
+    int xmin, xmax, ymin, ymax;
+
+    if (area == 0) {
+        return;
+    }
+    if (area < 0) {
+        int t = x1; x1 = x2; x2 = t;
+        t = y1; y1 = y2; y2 = t;
+    }
+    xmin = MAX(MIN(x0, MIN(x1, x2)), 0);
+    xmax = MIN(MAX(x0, MAX(x1, x2)), CE_FB_WIDTH - 1);
+    ymin = MAX(MIN(y0, MIN(y1, y2)), 0);
+    ymax = MIN(MAX(y0, MAX(y1, y2)), CE_FB_ROWS - 1);
+    for (int y = ymin; y <= ymax; y++) {
+        int lo = xmin, hi = xmax;
+
+        ce_edge_span(x0, y0, x1, y1, y, &lo, &hi);
+        ce_edge_span(x1, y1, x2, y2, y, &lo, &hi);
+        ce_edge_span(x2, y2, x0, y0, y, &lo, &hi);
+        for (int x = lo; x <= hi; x++) {
+            if (ce_edge_in(x0, y0, x1, y1, x, y) &&
+                ce_edge_in(x1, y1, x2, y2, x, y) &&
+                ce_edge_in(x2, y2, x0, y0, x, y)) {
+                ce_draw_pixel(s, plane, idx, x, y, color);
+            }
+        }
+    }
+}
+
 /* Experimental patterned vector: hardware phase/count semantics TBD. */
 static void ce_draw_patterned_line(HPCatseyeState *s, int plane, int idx)
 {
@@ -555,6 +635,11 @@ static void ce_trigger(HPCatseyeState *s, int idx)
             }
         } else if (p->rugsc == 0x90) {
             moves |= 1 << i;
+        } else if (p->rugsc == 0x10) {
+            /* the same line without VECTOR: Starbase's polygon outlines */
+            ce_draw_line(s, i, idx);
+        } else if (p->rugsc == 0xd0) {
+            ce_draw_triangle(s, i, idx);
         } else {
             qemu_log_mask(LOG_UNIMP, "hp-catseye: RUG command %04x vb %04x\n",
                           p->rugsc, p->vb[idx]);

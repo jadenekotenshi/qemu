@@ -1,0 +1,38 @@
+# Changes to gcc 2.95.3 (gcc-core-2.95.3.tar.gz) for DYNIX/ptx V4.1.3
+# sh ./configure --prefix=/usr/local --enable-languages=c --disable-nls i386-sequent-sysv4
+# make bootstrap LANGUAGES=c "CFLAGS= " "LIBCFLAGS= " BOOT_CFLAGS=-O2, with CC=cc and a dummy makeinfo, without the texinfo folder
+# Also: in the installed include/sys/mc_param.h, _CPUID and its inline assembly are inside #ifndef __GNUC__,
+# and in the installed specs file *lib: is %{!shared:%{!symbolic:-lc %{static:-lllrt}}}
+--- a/gcc/config/ptx4.h
++++ b/gcc/config/ptx4.h
+@@ -404,12 +404,19 @@
+ 
+ #define COMMON_ASM_OP	".comm"
+ 
++/* DYNIX/ptx's ld makes .bss too small when a program has commons with more
++   than 4-byte alignment and copies data of a shared library (__iob): the last
++   variables are then past _end, in malloc's memory.  Its cc never asks for
++   more than 4. */
++#define PTX_COMMON_ALIGN(ALIGN) \
++  ((ALIGN) / BITS_PER_UNIT > 4 ? 4 : (ALIGN) / BITS_PER_UNIT)
++
+ #undef ASM_OUTPUT_ALIGNED_COMMON
+ #define ASM_OUTPUT_ALIGNED_COMMON(FILE, NAME, SIZE, ALIGN)		\
+ do {									\
+   fprintf ((FILE), "\t%s\t", COMMON_ASM_OP);				\
+   assemble_name ((FILE), (NAME));					\
+-  fprintf ((FILE), ",%u,%u\n", (SIZE), (ALIGN) / BITS_PER_UNIT);	\
++  fprintf ((FILE), ",%u,%u\n", (SIZE), PTX_COMMON_ALIGN (ALIGN));	\
+ } while (0)
+ 
+ /* This says how to output assembler code to declare an
+--- a/gcc/config/xm-siglist.h
++++ b/gcc/config/xm-siglist.h
+@@ -1,6 +1 @@
+-/* Some systems provide no sys_siglist, but do offer the same data under
+-   another name.  */
+-
+-#define sys_siglist _sys_siglist
+-#undef SYS_SIGLIST_DECLARED
+-#define SYS_SIGLIST_DECLARED
++#define NO_SYS_SIGLIST

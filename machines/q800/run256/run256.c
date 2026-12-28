@@ -4,7 +4,8 @@
  * Some games, such as Pirates! Gold, quit with no message when the screen
  * is in thousands or millions of colours. Run in 256 Colors sets the main
  * screen to 256 colours, starts the game and waits for it to quit, then
- * sets the depth back.
+ * sets the depth back. Its 'STR ' 129 can name another depth in bits
+ * (1, 2, 4, 16 or 32): 4 for a game that needs 16 colours.
  *
  * The game is the application dropped on Run in 256 Colors, or, on a
  * double-click, the application named in its 'STR ' 128 resource, in the
@@ -42,10 +43,10 @@
 pascal OSErr GetFrontProcess(ProcessSerialNumber *psn)
     M68K_INLINE(0x70FF, 0x2F00, 0x3F3C, 0x0039, 0xA88F);
 
-#define DEPTH 8
 #define COLOR (1 << gdDevType)
 
 static FSSpec target;
+static short depth = 8;
 static Boolean have_target, got_event, quit_req;
 
 static pascal OSErr do_oapp(const AppleEvent *ae, AppleEvent *reply, long ref)
@@ -104,6 +105,29 @@ static Boolean default_target(void)
         return false;
     }
     return FSMakeFSSpec(self.vRefNum, self.parID, n, &target) == noErr;
+}
+
+/* The depth in bits from 'STR ' 129, or 8 (256 colours) */
+static short want_depth(void)
+{
+    StringHandle s = GetString(129);
+    short d = 0;
+    int i;
+
+    if (!s) {
+        return 8;
+    }
+    for (i = 1; i <= (*s)[0]; i++) {
+        if ((*s)[i] < '0' || (*s)[i] > '9') {
+            return 8;
+        }
+        d = d * 10 + (*s)[i] - '0';
+    }
+    switch (d) {
+    case 1: case 2: case 4: case 8: case 16: case 32:
+        return d;
+    }
+    return 8;
 }
 
 static void idle(void)
@@ -174,12 +198,13 @@ int main(void)
         return 0;
     }
 
+    depth = want_depth();
     gd = GetMainDevice();
     old_depth = (**(**gd).gdPMap).pixelSize;
     old_flags = TestDeviceAttribute(gd, gdDevType) ? COLOR : 0;
-    if (old_depth != DEPTH || old_flags != COLOR) {
-        set_depth(gd, DEPTH, COLOR);
-        changed = (**(**gd).gdPMap).pixelSize == DEPTH;
+    if (old_depth != depth || old_flags != COLOR) {
+        set_depth(gd, depth, COLOR);
+        changed = (**(**gd).gdPMap).pixelSize == depth;
     }
 
     memset(&lp, 0, sizeof(lp));
@@ -199,7 +224,7 @@ int main(void)
     }
 
     /* Set the depth back, unless someone changed it meanwhile */
-    if (changed && (**(**gd).gdPMap).pixelSize == DEPTH) {
+    if (changed && (**(**gd).gdPMap).pixelSize == depth) {
         come_front();
         set_depth(gd, old_depth, old_flags);
     }

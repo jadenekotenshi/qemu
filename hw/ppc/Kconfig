@@ -160,7 +160,6 @@ config MVMEPPC
     depends on PPC && PREP
     imply PCI_DEVICES
     select MPC105_PCI
-    select RAVEN_PCI
     select ESCC
     select I82378
     select PC87303

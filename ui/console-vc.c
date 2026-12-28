@@ -22,6 +22,7 @@ typedef struct QemuTextConsole {
     QemuConsole parent;
 
     QemuVT100 vt;
+    bool ctrl_h;
     Chardev *chr;
 } QemuTextConsole;
 
@@ -73,6 +74,13 @@ static void qemu_text_console_out_flush(QemuTextConsole *s)
 /* called when an ascii key is pressed */
 void qemu_text_console_handle_keysym(QemuTextConsole *s, int keysym)
 {
+    if (s->ctrl_h) {
+        if (keysym == QEMU_KEY_BACKSPACE) {
+            keysym = '\b';
+        } else if (keysym == QEMU_KEY_DELETE) {
+            keysym = 0x7f;
+        }
+    }
     vt100_keysym(&s->vt, keysym);
 }
 
@@ -249,6 +257,7 @@ static bool vc_chr_open(Chardev *chr, ChardevBackend *backend, Error **errp)
                text_console_image_update,
                text_console_out_flush);
 
+    s->ctrl_h = vc->has_ctrl_h && vc->ctrl_h;
     s->chr = chr;
     drv->console = s;
 
@@ -310,6 +319,11 @@ static void vc_chr_parse(QemuOpts *opts, ChardevBackend *backend, Error **errp)
         }
         vc->has_encoding = true;
         vc->encoding = cs;
+    }
+
+    if (qemu_opt_get(opts, "ctrl-h")) {
+        vc->has_ctrl_h = true;
+        vc->ctrl_h = qemu_opt_get_bool(opts, "ctrl-h", false);
     }
 }
 

@@ -714,6 +714,7 @@ enum {
 enum {
     FD_SR1_MA       = 0x01, /* Missing address mark */
     FD_SR1_NW       = 0x02, /* Not writable */
+    FD_SR1_OR       = 0x10, /* Overrun */
     FD_SR1_EC       = 0x80, /* End of cylinder */
 };
 
@@ -981,7 +982,10 @@ static int fdc_pre_save(void *opaque)
 {
     FDCtrl *s = opaque;
 
-    s->dor_vmstate = s->dor | GET_CUR_DRV(s);
+    s->dor_vmstate = s->dor;
+    if (!s->dor_selects_drive) {
+        s->dor_vmstate |= GET_CUR_DRV(s);
+    }
 
     return 0;
 }
@@ -998,7 +1002,10 @@ static int fdc_post_load(void *opaque, int version_id)
     FDCtrl *s = opaque;
 
     SET_CUR_DRV(s, s->dor_vmstate & FD_DOR_SELMASK);
-    s->dor = s->dor_vmstate & ~FD_DOR_SELMASK;
+    s->dor = s->dor_vmstate;
+    if (!s->dor_selects_drive) {
+        s->dor &= ~FD_DOR_SELMASK;
+    }
 
     if (s->phase == FD_PHASE_RECONSTRUCT) {
         s->phase = reconstruct_phase(s);
@@ -1057,6 +1064,42 @@ static const VMStateDescription vmstate_fdc_seek_timer = {
     .needed = fdc_seek_timer_needed,
     .fields = (const VMStateField[]) {
         VMSTATE_TIMER_PTR(seek_timer, FDCtrl),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static bool fdc_reset_timer_needed(void *opaque)
+{
+    FDCtrl *s = opaque;
+
+    return timer_pending(s->reset_timer);
+}
+
+static const VMStateDescription vmstate_fdc_reset_timer = {
+    .name = "fdc/reset_timer",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = fdc_reset_timer_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_TIMER_PTR(reset_timer, FDCtrl),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static bool fdc_overrun_timer_needed(void *opaque)
+{
+    FDCtrl *s = opaque;
+
+    return timer_pending(s->overrun_timer);
+}
+
+static const VMStateDescription vmstate_fdc_overrun_timer = {
+    .name = "fdc/overrun_timer",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = fdc_overrun_timer_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_TIMER_PTR(overrun_timer, FDCtrl),
         VMSTATE_END_OF_LIST()
     }
 };
@@ -1139,6 +1182,8 @@ const VMStateDescription vmstate_fdc = {
         &vmstate_fdc_reset_sensei,
         &vmstate_fdc_result_timer,
         &vmstate_fdc_seek_timer,
+        &vmstate_fdc_reset_timer,
+        &vmstate_fdc_overrun_timer,
         &vmstate_fdc_phase,
         &vmstate_fdc_strict_pio,
         NULL
@@ -1170,6 +1215,18 @@ static void fdctrl_raise_irq(FDCtrl *fdctrl)
 static void fdctrl_seek_timer(void *opaque)
 {
     fdctrl_raise_irq(opaque);
+}
+
+static void fdctrl_reset_timer(void *opaque)
+{
+    FDCtrl *fdctrl = opaque;
+    uint8_t sensei = fdctrl->reset_sensei;
+
+    /* a guest that polls may have sensed all four drives already */
+    if (sensei) {
+        fdctrl_raise_irq(fdctrl);
+        fdctrl->reset_sensei = sensei;
+    }
 }
 
 static void fdctrl_raise_irq_after(FDCtrl *fdctrl, uint32_t us)
@@ -1207,6 +1264,8 @@ void fdctrl_reset(FDCtrl *fdctrl, int do_irq)
     fdctrl->reset_sensei = 0;
     timer_del(fdctrl->result_timer);
     timer_del(fdctrl->seek_timer);
+    timer_del(fdctrl->reset_timer);
+    timer_del(fdctrl->overrun_timer);
     /* FIFO state */
     fdctrl->data_pos = 0;
     fdctrl->data_len = 0;
@@ -1217,7 +1276,13 @@ void fdctrl_reset(FDCtrl *fdctrl, int do_irq)
     fdctrl_to_command_phase(fdctrl);
     if (do_irq) {
         fdctrl->status0 |= FD_SR0_RDYCHG;
-        fdctrl_raise_irq(fdctrl);
+        if (fdctrl->reset_latency_us) {
+            timer_mod(fdctrl->reset_timer,
+                      qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                      fdctrl->reset_latency_us * SCALE_US);
+        } else {
+            fdctrl_raise_irq(fdctrl);
+        }
         fdctrl->reset_sensei = FD_RESET_SENSEI_COUNT;
     }
 }
@@ -1268,7 +1333,8 @@ static FDrive *get_drv(FDCtrl *fdctrl, int unit)
 
 static FDrive *get_cur_drv(FDCtrl *fdctrl)
 {
-    FDrive *cur_drv = get_drv(fdctrl, fdctrl->cur_drv);
+    FDrive *cur_drv = get_drv(fdctrl, fdctrl->dor_selects_drive ?
+                              fdctrl->dor & FD_DOR_SELMASK : fdctrl->cur_drv);
 
     if (!cur_drv->blk) {
         /*
@@ -1309,10 +1375,25 @@ static uint32_t fdctrl_read_dor(FDCtrl *fdctrl)
     uint32_t retval = fdctrl->dor;
 
     /* Selected drive */
-    retval |= fdctrl->cur_drv;
+    if (!fdctrl->dor_selects_drive) {
+        retval |= fdctrl->cur_drv;
+    }
     FLOPPY_DPRINTF("digital output register: 0x%02x\n", retval);
 
     return retval;
+}
+
+/* The disk comes out of the drive: let go of the image too */
+static void fdctrl_eject(FDCtrl *fdctrl, unsigned unit)
+{
+    FDrive *drv = get_drv(fdctrl, unit);
+
+    if (drv && drv->blk && blk_is_inserted(drv->blk)) {
+        trace_fdctrl_eject(unit);
+        blk_eject(drv->blk, true);
+        blk_remove_bs(drv->blk);
+        fd_change_cb(drv, false, &error_abort);
+    }
 }
 
 static void fdctrl_write_dor(FDCtrl *fdctrl, uint32_t value)
@@ -1349,6 +1430,10 @@ static void fdctrl_write_dor(FDCtrl *fdctrl, uint32_t value)
     }
     /* Selected drive */
     fdctrl->cur_drv = value & FD_DOR_SELMASK;
+
+    if (fdctrl->dor_ejects && (value & ~fdctrl->dor & FD_DOR_MOTEN3)) {
+        fdctrl_eject(fdctrl, fdctrl->cur_drv);
+    }
 
     fdctrl->dor = value;
 }
@@ -1663,7 +1748,7 @@ static void fdctrl_start_transfer(FDCtrl *fdctrl, int direction)
         fdctrl->data_len *= tmp;
     }
     fdctrl->eot = fdctrl->fifo[6];
-    if ((fdctrl->dor & FD_DOR_DMAEN) &&
+    if ((fdctrl->dor & FD_DOR_DMAEN) && fdctrl->dma_chann != -1 &&
         !(fdctrl->strict_pio && fdctrl->specify_nd)) {
         /* DMA transfer is enabled. */
         IsaDmaClass *k = ISADMA_GET_CLASS(fdctrl->dma);
@@ -1710,6 +1795,65 @@ static void fdctrl_start_transfer_del(FDCtrl *fdctrl, int direction)
      * so we don't return *ANYTHING*
      */
     fdctrl_stop_transfer(fdctrl, FD_SR0_ABNTERM | FD_SR0_SEEK, 0x00, 0x00);
+}
+
+/*
+ * The TC pin during a transfer through the FIFO: the guest has the sectors it
+ * wants before EOT. The chip fills the rest of a sector it writes with zeros,
+ * and the result names the sector after the last one, as with DMA.
+ */
+void fdctrl_terminal_count(FDCtrl *fdctrl)
+{
+    FDrive *cur_drv;
+    uint32_t pos = fdctrl->data_pos % FD_SECTOR_LEN;
+
+    if (fdctrl->phase != FD_PHASE_EXECUTION ||
+        !(fdctrl->msr & FD_MSR_NONDMA)) {
+        return;
+    }
+    cur_drv = get_cur_drv(fdctrl);
+    timer_del(fdctrl->overrun_timer);
+
+    if (fdctrl->data_dir == FD_DIR_WRITE) {
+        /* a full sector is already written, and the next one sought */
+        if (pos) {
+            memset(fdctrl->fifo + pos, 0, FD_SECTOR_LEN - pos);
+            if (fd_write_sector(cur_drv, fdctrl->fifo) < 0) {
+                fdctrl_stop_transfer(fdctrl, FD_SR0_ABNTERM, 0x00, 0x00);
+                return;
+            }
+            fdctrl_seek_to_next_sect(fdctrl, cur_drv);
+        }
+    } else if (fdctrl->data_pos) {
+        fdctrl_seek_to_next_sect(fdctrl, cur_drv);
+    }
+    fdctrl_stop_transfer(fdctrl, 0x00, 0x00, 0x00);
+}
+
+static void fdctrl_overrun_timer(void *opaque)
+{
+    FDCtrl *fdctrl = opaque;
+
+    if (fdctrl->phase == FD_PHASE_EXECUTION &&
+        (fdctrl->msr & FD_MSR_NONDMA)) {
+        fdctrl_stop_transfer(fdctrl, FD_SR0_ABNTERM, FD_SR1_OR, 0x00);
+    }
+}
+
+/* After each byte through the FIFO */
+static void fdctrl_check_overrun(FDCtrl *fdctrl)
+{
+    if (!fdctrl->overrun_us) {
+        return;
+    }
+    if (fdctrl->phase == FD_PHASE_EXECUTION &&
+        fdctrl->data_pos % FD_SECTOR_LEN == 0) {
+        timer_mod(fdctrl->overrun_timer,
+                  qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                  fdctrl->overrun_us * (int64_t)SCALE_US);
+    } else {
+        timer_del(fdctrl->overrun_timer);
+    }
 }
 
 /* handlers for DMA transfers */
@@ -1905,6 +2049,7 @@ static uint32_t fdctrl_read_data(FDCtrl *fdctrl)
             }
             fdctrl_stop_transfer(fdctrl, 0x00, 0x00, 0x00);
         }
+        fdctrl_check_overrun(fdctrl);
         break;
 
     case FD_PHASE_RESULT:
@@ -2021,7 +2166,10 @@ static void fdctrl_handle_dumpreg(FDCtrl *fdctrl, int direction)
 #endif
     /* timers */
     fdctrl->fifo[4] = fdctrl->timer0;
-    fdctrl->fifo[5] = (fdctrl->timer1 << 1) | (fdctrl->dor & FD_DOR_DMAEN ? 1 : 0);
+    /* bit 0 is ND, as in SPECIFY: set without DMA */
+    fdctrl->fifo[5] = (fdctrl->timer1 << 1) |
+        (fdctrl->strict_pio ? fdctrl->specify_nd :
+         !(fdctrl->dor & FD_DOR_DMAEN));
     fdctrl->fifo[6] = cur_drv->last_sect;
     fdctrl->fifo[7] = (fdctrl->lock << 7) |
         (cur_drv->perpendicular << 2);
@@ -2168,7 +2316,7 @@ static void fdctrl_handle_format_track(FDCtrl *fdctrl, int direction)
 
 static void fdctrl_handle_specify(FDCtrl *fdctrl, int direction)
 {
-    fdctrl->timer0 = (fdctrl->fifo[1] >> 4) & 0xF;
+    fdctrl->timer0 = fdctrl->fifo[1];
     fdctrl->timer1 = fdctrl->fifo[2] >> 1;
     if (fdctrl->strict_pio) {
         /* DOR bit 3 gates DMA/IRQ pins; it does not select transfer mode. */
@@ -2476,6 +2624,7 @@ static void fdctrl_write_data(FDCtrl *fdctrl, uint32_t value)
         if (fdctrl->data_pos == fdctrl->data_len) {
             fdctrl_stop_transfer(fdctrl, 0x00, 0x00, 0x00);
         }
+        fdctrl_check_overrun(fdctrl);
         break;
 
     case FD_PHASE_COMMAND:
@@ -2607,6 +2756,10 @@ void fdctrl_realize_common(DeviceState *dev, FDCtrl *fdctrl, Error **errp)
     fdctrl->fifo_size = 512;
     fdctrl->seek_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, fdctrl_seek_timer,
                                       fdctrl);
+    fdctrl->reset_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, fdctrl_reset_timer,
+                                       fdctrl);
+    fdctrl->overrun_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
+                                         fdctrl_overrun_timer, fdctrl);
     fdctrl->result_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
                                              fdctrl_result_timer, fdctrl);
 

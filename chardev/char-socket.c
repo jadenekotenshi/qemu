@@ -37,6 +37,7 @@
 #include "trace.h"
 
 #include "chardev/char-io.h"
+#include "chardev/char-serial.h"
 #include "chardev/char-socket.h"
 
 static gboolean socket_reconnect_timeout(gpointer opaque);
@@ -47,12 +48,14 @@ static void tcp_chr_change_state(SocketChardev *s, TCPChardevState state)
 {
     switch (state) {
     case TCP_CHARDEV_STATE_DISCONNECTED:
+        s->modem_state &= ~CHR_TIOCM_CAR;
         break;
     case TCP_CHARDEV_STATE_CONNECTING:
         assert(s->state == TCP_CHARDEV_STATE_DISCONNECTED);
         break;
     case TCP_CHARDEV_STATE_CONNECTED:
         assert(s->state == TCP_CHARDEV_STATE_CONNECTING);
+        s->modem_state |= CHR_TIOCM_CAR;
         break;
     }
     s->state = state;
@@ -965,6 +968,11 @@ static void tcp_chr_accept(QIONetListener *listener,
     tcp_chr_change_state(s, TCP_CHARDEV_STATE_CONNECTING);
     tcp_chr_set_client_ioc_name(chr, cioc);
     tcp_chr_new_client(chr, cioc);
+
+    /* With modemctl, a guest that holds DTR low takes no calls */
+    if (s->is_modemctl && !(s->modem_state & CHR_TIOCM_DTR)) {
+        tcp_chr_disconnect(chr);
+    }
 }
 
 
@@ -1354,6 +1362,8 @@ static bool tcp_chr_open(Chardev *chr, ChardevBackend *backend, Error **errp)
     s->is_telnet = is_telnet;
     s->is_tn3270 = is_tn3270;
     s->is_websock = is_websock;
+    s->is_modemctl = sock->has_modemctl && sock->modemctl;
+    s->modem_state = CHR_TIOCM_CTS | CHR_TIOCM_DSR;
     s->do_nodelay = do_nodelay;
     if (sock->tls_creds) {
         Object *creds;
@@ -1473,6 +1483,8 @@ static void tcp_chr_parse(QemuOpts *opts, ChardevBackend *backend, Error **errp)
     sock->has_tn3270 = qemu_opt_get(opts, "tn3270");
     sock->tn3270 = qemu_opt_get_bool(opts, "tn3270", false);
     sock->has_websocket = qemu_opt_get(opts, "websocket");
+    sock->has_modemctl = qemu_opt_get(opts, "modemctl");
+    sock->modemctl = qemu_opt_get_bool(opts, "modemctl", false);
     sock->websocket = qemu_opt_get_bool(opts, "websocket", false);
     /*
      * We have different default to QMP for 'wait' when 'server'
@@ -1540,6 +1552,38 @@ char_socket_get_connected(Object *obj, Error **errp)
     return s->state == TCP_CHARDEV_STATE_CONNECTED;
 }
 
+/*
+ * modemctl: the guest's serial port drives the connection like a modem
+ * line. DTR going low hangs up, and DCD (carrier) tells whether a peer
+ * is connected.
+ */
+static int tcp_chr_ioctl(Chardev *chr, int cmd, void *arg)
+{
+    SocketChardev *s = SOCKET_CHARDEV(chr);
+    int tiocm;
+
+    if (!s->is_modemctl) {
+        return -ENOTSUP;
+    }
+
+    switch (cmd) {
+    case CHR_IOCTL_SERIAL_GET_TIOCM:
+        *(int *)arg = s->modem_state;
+        return 0;
+    case CHR_IOCTL_SERIAL_SET_TIOCM:
+        tiocm = *(int *)arg;
+        s->modem_state &= ~(CHR_TIOCM_DTR | CHR_TIOCM_RTS);
+        s->modem_state |= tiocm & (CHR_TIOCM_DTR | CHR_TIOCM_RTS);
+        if (!(tiocm & CHR_TIOCM_DTR) &&
+            s->state == TCP_CHARDEV_STATE_CONNECTED) {
+            tcp_chr_disconnect(chr);
+        }
+        return 0;
+    default:
+        return -ENOTSUP;
+    }
+}
+
 static void tcp_chr_listener_cleanup(Chardev *chr)
 {
     SocketChardev *s = SOCKET_CHARDEV(chr);
@@ -1566,6 +1610,7 @@ static void char_socket_class_init(ObjectClass *oc, const void *data)
     cc->chr_add_client = tcp_chr_add_client;
     cc->chr_add_watch = tcp_chr_add_watch;
     cc->chr_update_read_handler = tcp_chr_update_read_handler;
+    cc->chr_ioctl = tcp_chr_ioctl;
     cc->chr_listener_cleanup = tcp_chr_listener_cleanup;
     cc->chr_get_filename = tcp_chr_get_filename;
 

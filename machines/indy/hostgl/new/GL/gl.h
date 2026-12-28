@@ -1,0 +1,207 @@
+/* IRIX 5.3 has OpenGL 1.0: the names that this library uses and gl.h lacks */
+#ifndef HGL_COMPAT_GL_H
+#define HGL_COMPAT_GL_H
+#include "/usr/include/GL/gl.h"
+#ifndef GL_C3F_V3F
+#define GL_C3F_V3F 0x2A24
+#endif
+#ifndef GL_C4F_N3F_V3F
+#define GL_C4F_N3F_V3F 0x2A26
+#endif
+#ifndef GL_C4UB_V2F
+#define GL_C4UB_V2F 0x2A22
+#endif
+#ifndef GL_C4UB_V3F
+#define GL_C4UB_V3F 0x2A23
+#endif
+#ifndef GL_CLAMP_TO_EDGE
+#define GL_CLAMP_TO_EDGE 0x812F
+#endif
+#ifndef GL_CLIENT_PIXEL_STORE_BIT
+#define GL_CLIENT_PIXEL_STORE_BIT 0x00000001
+#endif
+#ifndef GL_COLOR_ARRAY
+#define GL_COLOR_ARRAY 0x8076
+#endif
+#ifndef GL_COLOR_ARRAY_POINTER
+#define GL_COLOR_ARRAY_POINTER 0x8090
+#endif
+#ifndef GL_COLOR_LOGIC_OP
+#define GL_COLOR_LOGIC_OP 0x0BF2
+#endif
+#ifndef GL_DOUBLE
+#define GL_DOUBLE 0x140A
+#endif
+#ifndef GL_EDGE_FLAG_ARRAY
+#define GL_EDGE_FLAG_ARRAY 0x8079
+#endif
+#ifndef GL_EDGE_FLAG_ARRAY_POINTER
+#define GL_EDGE_FLAG_ARRAY_POINTER 0x8093
+#endif
+#ifndef GL_EXT_texture_object
+#define GL_EXT_texture_object 0
+#endif
+#ifndef GL_FEEDBACK_BUFFER_POINTER
+#define GL_FEEDBACK_BUFFER_POINTER 0x0DF0
+#endif
+#ifndef GL_FOG_OFFSET_VALUE_SGIX
+#define GL_FOG_OFFSET_VALUE_SGIX 0x8199
+#endif
+#ifndef GL_INDEX_ARRAY
+#define GL_INDEX_ARRAY 0x8077
+#endif
+#ifndef GL_INDEX_ARRAY_POINTER
+#define GL_INDEX_ARRAY_POINTER 0x8091
+#endif
+#ifndef GL_N3F_V3F
+#define GL_N3F_V3F 0x2A25
+#endif
+#ifndef GL_NORMAL_ARRAY
+#define GL_NORMAL_ARRAY 0x8075
+#endif
+#ifndef GL_NORMAL_ARRAY_POINTER
+#define GL_NORMAL_ARRAY_POINTER 0x808F
+#endif
+#ifndef GL_POLYGON_OFFSET_FILL
+#define GL_POLYGON_OFFSET_FILL 0x8037
+#endif
+#ifndef GL_POLYGON_OFFSET_LINE
+#define GL_POLYGON_OFFSET_LINE 0x2A02
+#endif
+#ifndef GL_POLYGON_OFFSET_POINT
+#define GL_POLYGON_OFFSET_POINT 0x2A01
+#endif
+#ifndef GL_POST_TEXTURE_FILTER_BIAS_SGIX
+#define GL_POST_TEXTURE_FILTER_BIAS_SGIX 0x8179
+#endif
+#ifndef GL_POST_TEXTURE_FILTER_SCALE_SGIX
+#define GL_POST_TEXTURE_FILTER_SCALE_SGIX 0x817a
+#endif
+#ifndef GL_QUAD_TEXTURE_SELECT_SGIS
+#define GL_QUAD_TEXTURE_SELECT_SGIS 0x8125
+#endif
+#ifndef GL_SELECTION_BUFFER_POINTER
+#define GL_SELECTION_BUFFER_POINTER 0x0DF3
+#endif
+#ifndef GL_SGIS_texture_edge_clamp
+#define GL_SGIS_texture_edge_clamp 1
+#endif
+#ifndef GL_SGI_color_table
+#define GL_SGI_color_table 0
+#endif
+#ifndef GL_SPRITE_AXIS_SGIX
+#define GL_SPRITE_AXIS_SGIX 0x814a
+#endif
+#ifndef GL_SPRITE_MODE_SGIX
+#define GL_SPRITE_MODE_SGIX 0x8149
+#endif
+#ifndef GL_T2F_C3F_V3F
+#define GL_T2F_C3F_V3F 0x2A2A
+#endif
+#ifndef GL_T2F_C4F_N3F_V3F
+#define GL_T2F_C4F_N3F_V3F 0x2A2C
+#endif
+#ifndef GL_T2F_C4UB_V3F
+#define GL_T2F_C4UB_V3F 0x2A29
+#endif
+#ifndef GL_T2F_N3F_V3F
+#define GL_T2F_N3F_V3F 0x2A2B
+#endif
+#ifndef GL_T2F_V3F
+#define GL_T2F_V3F 0x2A27
+#endif
+#ifndef GL_T4F_C4F_N3F_V4F
+#define GL_T4F_C4F_N3F_V4F 0x2A2D
+#endif
+#ifndef GL_T4F_V4F
+#define GL_T4F_V4F 0x2A28
+#endif
+#ifndef GL_TEXTURE_CLIPMAP_CENTER_SGIX
+#define GL_TEXTURE_CLIPMAP_CENTER_SGIX 0x8171
+#endif
+#ifndef GL_TEXTURE_CLIPMAP_OFFSET_SGIX
+#define GL_TEXTURE_CLIPMAP_OFFSET_SGIX 0x8173
+#endif
+#ifndef GL_TEXTURE_CLIPMAP_VIRTUAL_DEPTH_SGIX
+#define GL_TEXTURE_CLIPMAP_VIRTUAL_DEPTH_SGIX 0x8174
+#endif
+#ifndef GL_TEXTURE_COORD_ARRAY
+#define GL_TEXTURE_COORD_ARRAY 0x8078
+#endif
+#ifndef GL_TEXTURE_COORD_ARRAY_POINTER
+#define GL_TEXTURE_COORD_ARRAY_POINTER 0x8092
+#endif
+#ifndef GL_UNSIGNED_BYTE_2_3_3_REV
+#define GL_UNSIGNED_BYTE_2_3_3_REV 0x8362
+#endif
+#ifndef GL_UNSIGNED_INT_8_8_8_8_REV
+#define GL_UNSIGNED_INT_8_8_8_8_REV 0x8367
+#endif
+#ifndef GL_UNSIGNED_SHORT_5_6_5
+#define GL_UNSIGNED_SHORT_5_6_5 0x8363
+#endif
+#ifndef GL_V2F
+#define GL_V2F 0x2A20
+#endif
+#ifndef GL_V3F
+#define GL_V3F 0x2A21
+#endif
+#ifndef GL_VERTEX_ARRAY
+#define GL_VERTEX_ARRAY 0x8074
+#endif
+#ifndef GL_VERTEX_ARRAY_POINTER
+#define GL_VERTEX_ARRAY_POINTER 0x808E
+#endif
+#ifndef GL_TEXTURE_COLOR_TABLE_SGI
+#define GL_TEXTURE_COLOR_TABLE_SGI 0x80BC
+#endif
+#ifndef GL_FOG_FUNC_SGIS
+#define GL_FOG_FUNC_SGIS 0x812A
+#endif
+#ifndef GL_FOG_OFFSET_SGIX
+#define GL_FOG_OFFSET_SGIX 0x8198
+#endif
+#ifndef GL_FOG_OFFSET_VALUE_SGIX
+#define GL_FOG_OFFSET_VALUE_SGIX 0x8199
+#endif
+#ifndef GL_REFERENCE_PLANE_SGIX
+#define GL_REFERENCE_PLANE_SGIX 0x817D
+#endif
+#ifndef GL_FILTER4_SGIS
+#define GL_FILTER4_SGIS 0x8146
+#endif
+#ifndef GL_INTERLACE_SGIX
+#define GL_INTERLACE_SGIX 0x8094
+#endif
+#ifndef GL_QUAD_INTENSITY8_SGIS
+#define GL_QUAD_INTENSITY8_SGIS 0x8123
+#endif
+#ifndef GL_QUAD_TEXTURE_SELECT_SGIS
+#define GL_QUAD_TEXTURE_SELECT_SGIS 0x8125
+#endif
+#ifndef GL_PIXEL_TEX_GEN_SGIX
+#define GL_PIXEL_TEX_GEN_SGIX 0x8139
+#endif
+#ifndef GL_TEXTURE_4D_SGIS
+#define GL_TEXTURE_4D_SGIS 0x8134
+#endif
+#ifndef GL_SPRITE_SGIX
+#define GL_SPRITE_SGIX 0x8148
+#endif
+#ifndef GL_SPRITE_AXIAL_SGIX
+#define GL_SPRITE_AXIAL_SGIX 0x814C
+#endif
+#ifndef GL_LINEAR_CLIPMAP_LINEAR_SGIX
+#define GL_LINEAR_CLIPMAP_LINEAR_SGIX 0x8170
+#endif
+#ifndef GL_GEOMETRY_DEFORMATION_SGIX
+#define GL_GEOMETRY_DEFORMATION_SGIX 0x8194
+#endif
+#ifndef GL_TEXTURE_DEFORMATION_SGIX
+#define GL_TEXTURE_DEFORMATION_SGIX 0x8195
+#endif
+/* no clock_gettime() in 5.3: callers fall back to gettimeofday() */
+#define CLOCK_SGI_CYCLE 0
+#define CLOCK_REALTIME 1
+#define clock_gettime(clock, ts) (-1)
+#endif

@@ -31,9 +31,13 @@
 #include "target/sparc/cpu.h"
 #include "exec/target_page.h"
 #include "hw/core/sysbus.h"
+#include "hw/sbus/sbus_card.h"
 #include "qemu/error-report.h"
 #include "qemu/timer.h"
 #include "hw/sparc/sun4m_iommu.h"
+#include "hw/sparc/sun4m_hostcall.h"
+#include "hw/display/cg14.h"
+#include "hw/display/hostgl.h"
 #include "hw/rtc/m48t59.h"
 #include "migration/vmstate.h"
 #include "hw/sparc/sparc32_dma.h"
@@ -107,6 +111,8 @@ struct sun4m_hwdef {
     hwaddr afx_base, idreg_base, dma_base, esp_base, le_base;
     hwaddr tcx_base, cs_base, apc_base, aux1_base, aux2_base;
     hwaddr bpp_base, dbri_base, sx_base, cg6_base, mctl_base;
+    bool dbri_speakerbox;   /* the DBRI's codec is in the SpeakerBox */
+    bool dbri_prom_at_0;    /* its FCode PROM at offset 0, not 0x1000 */
     hwaddr vme_base, lebuffer_base;
     hwaddr amd_audio_base;      /* if set: the AMD 79C30's 8 registers */
     struct {
@@ -1210,6 +1216,22 @@ static void sun4m_set_linux_idle(Object *obj, bool value, Error **errp)
 }
 
 /*
+ * Let guest programs with LEMU's libGL draw with the host's OpenGL, see
+ * sun4m_hostcall.c and machines/sun4m/hostgl
+ */
+static bool sun4m_host_gl;
+
+static bool sun4m_get_host_gl(Object *obj, Error **errp)
+{
+    return sun4m_host_gl;
+}
+
+static void sun4m_set_host_gl(Object *obj, bool value, Error **errp)
+{
+    sun4m_host_gl = value;
+}
+
+/*
  * On the SS-600MP a CPU store to the SBus that the SBus answers with an error
  * acknowledge comes back as an M-to-S write error in the IOMMU's AFSR and
  * AFAR, with an interrupt; the CPU reports nothing itself.
@@ -1617,6 +1639,17 @@ static void sun4m_hw_init(MachineState *machine)
         error_report("Unsupported depth: %d", graphic_depth);
         exit (1);
     }
+    if (sun4m_host_gl) {
+        if (hostgl_init()) {
+            for (i = 0; i < smp_cpus; i++) {
+                sun4m_hostcall_init(SPARC_CPU(cpus[i]));
+            }
+        } else {
+            warn_report("host-gl: no usable OpenGL on this host; the "
+                        "guest's own is used");
+            sun4m_host_gl = false;
+        }
+    }
     if (vga_interface_type != VGA_NONE) {
         if (vga_interface_type == VGA_CG14) {
             DeviceState *cg14;
@@ -1656,6 +1689,10 @@ static void sun4m_hw_init(MachineState *machine)
                 sysbus_mmio_map(SYS_BUS_DEVICE(sx), 0, hwdef->sx_base);
                 /* memory instructions: writes to 0x8_0000_0000 + target PA */
                 sysbus_mmio_map(SYS_BUS_DEVICE(sx), 1, 0x800000000ULL);
+            }
+            if (sun4m_host_gl) {
+                /* the other frame buffers get the frames through X */
+                hostgl_set_display(sun_cg14_present, cg14);
             }
             vga_interface_created = true;
         } else if (vga_interface_type == VGA_CG6) {
@@ -1863,17 +1900,15 @@ static void sun4m_hw_init(MachineState *machine)
         /* ISDN chip with attached CS4215 audio codec */
         /* prom space */
         MemoryRegion *dbri_prom = g_new(MemoryRegion, 1);
+        hwaddr prom_offset = hwdef->dbri_prom_at_0 ? 0 : 0x1000;
 
         memory_region_init_io(dbri_prom, NULL, &dbri_prom_ops, NULL,
                               "sun-DBRI.prom", DBRI_PROM_SIZE);
         /* below a frame buffer that -vga puts in the same slot (LX) */
         memory_region_add_subregion_overlap(get_system_memory(),
-                                            hwdef->dbri_base + 0x1000,
+                                            hwdef->dbri_base + prom_offset,
                                             dbri_prom, -1000);
-        /*
-         * Its registers, which take the command queue and nothing more:
-         * the drivers find no codec (sun4m_dbri.c).
-         */
+        /* the chip and its CS4215, on the board or in the SpeakerBox */
         dev = qdev_new("sun-DBRI");
         object_property_set_link(OBJECT(dev), "iommu", OBJECT(iommu),
                                  &error_abort);
@@ -1881,6 +1916,7 @@ static void sun4m_hw_init(MachineState *machine)
         if (machine->audiodev) {
             qdev_prop_set_string(dev, "audiodev", machine->audiodev);
         }
+        qdev_prop_set_bit(dev, "speakerbox", hwdef->dbri_speakerbox);
         sysbus_realize_and_unref(s, &error_fatal);
         sysbus_mmio_map_overlap(s, 0, hwdef->dbri_base + 0x10000, -1000);
         sysbus_connect_irq(s, 0, qdev_get_gpio_in(sbus5_orgate, 1));
@@ -2018,9 +2054,9 @@ enum {
 };
 
 /*
- * Add-on SBus cards (-device sun-hme-sbus,slot=N): the machine maps them
- * into their slot, hands them the IOMMU to DMA through and wires their
- * interrupt level to the system interrupt controller.
+ * Add-on SBus cards (-device sun-hme-sbus,slot=N and the like): the machine
+ * maps them into their slot, hands them the IOMMU to DMA through and wires
+ * their interrupt levels to the system interrupt controller.
  */
 static hwaddr sun4m_sbus_slot_base(const struct sun4m_hwdef *hwdef,
                                    unsigned slot)
@@ -2032,10 +2068,22 @@ static hwaddr sun4m_sbus_slot_base(const struct sun4m_hwdef *hwdef,
     return base + ((hwaddr)slot << 28);
 }
 
+/* the slots share a line for each level: a bit for each slot that pulls it */
+static uint8_t sun4m_sbus_lines[SBUS_LEVELS + 1];
+
+static void sun4m_sbus_irq(void *opaque, int n, int on)
+{
+    unsigned slot = n >> 3, level = n & 7;
+
+    sun4m_sbus_lines[level] = deposit32(sun4m_sbus_lines[level], slot, 1, on);
+    /* SBus levels 1..7 are system interrupt bits 7..13 */
+    qemu_set_irq(sun4m_slavio_irq[6 + level], sun4m_sbus_lines[level] != 0);
+}
+
 static const HotplugHandler *
 sun4m_get_hotplug_handler(MachineState *machine, DeviceState *dev)
 {
-    if (object_dynamic_cast(OBJECT(dev), "sun-hme-sbus")) {
+    if (object_dynamic_cast(OBJECT(dev), TYPE_SBUS_CARD)) {
         return HOTPLUG_HANDLER(machine);
     }
     return NULL;
@@ -2044,8 +2092,18 @@ sun4m_get_hotplug_handler(MachineState *machine, DeviceState *dev)
 static void sun4m_machine_pre_plug(const HotplugHandler *hotplug_dev,
                                    DeviceState *dev, Error **errp)
 {
-    object_property_set_link(OBJECT(dev), "iommu", OBJECT(sun4m_iommu_dev),
-                             errp);
+    SBusCard *card = SBUS_CARD(dev);
+
+    if (card->slot == SBUS_SLOT_AUTO) {
+        card->slot = 1;
+    }
+    if (card->slot > 3) {
+        error_setg(errp, "SBus slot must be 0..3");
+        return;
+    }
+    card->obp2_intr = true;
+    object_property_set_link(OBJECT(dev), "dma-mr",
+                             OBJECT(&sun4m_iommu_dev->iommu), errp);
 }
 
 static void sun4m_machine_plug(const HotplugHandler *hotplug_dev,
@@ -2053,19 +2111,14 @@ static void sun4m_machine_plug(const HotplugHandler *hotplug_dev,
 {
     Sun4mMachineClass *smc = SUN4M_MACHINE_GET_CLASS(OBJECT(hotplug_dev));
     SysBusDevice *sbd = SYS_BUS_DEVICE(dev);
-    unsigned slot = object_property_get_uint(OBJECT(dev), "slot", errp);
-    unsigned level = object_property_get_uint(OBJECT(dev), "irq-level", errp);
+    unsigned slot = SBUS_CARD(dev)->slot;
 
-    if (*errp) {
-        return;
-    }
-    if (slot > 3) {
-        error_setg(errp, "SBus slot must be 0..3");
-        return;
-    }
     sysbus_mmio_map(sbd, 0, sun4m_sbus_slot_base(smc->hwdef, slot));
-    /* SBus levels 1..7 are system interrupt bits 7..13 */
-    sysbus_connect_irq(sbd, 0, sun4m_slavio_irq[6 + level]);
+    for (int level = 1; level <= SBUS_LEVELS; level++) {
+        sysbus_connect_irq(sbd, level - 1,
+                           qemu_allocate_irq(sun4m_sbus_irq, NULL,
+                                             slot << 3 | level));
+    }
 }
 
 /*
@@ -2136,10 +2189,15 @@ static void sun4m_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "linux-idle",
         "Halt the CPU while Linux 2.2 to 2.6 is idle, instead of spinning "
         "(default: on)");
+
+    object_class_property_add_bool(oc, "host-gl", sun4m_get_host_gl,
+                                   sun4m_set_host_gl);
+    object_class_property_set_description(oc, "host-gl",
+        "Let guest programs with LEMU's libGL draw with the host's OpenGL");
     mc->get_hotplug_handler = sun4m_get_hotplug_handler;
     hc->pre_plug = sun4m_machine_pre_plug;
     hc->plug = sun4m_machine_plug;
-    machine_class_allow_dynamic_sysbus_dev(mc, "sun-hme-sbus");
+    machine_class_allow_dynamic_sysbus_dev(mc, TYPE_SBUS_CARD);
 }
 
 static void ss5_class_init(ObjectClass *oc, const void *data)
@@ -2199,9 +2257,24 @@ static void ss10_class_init(ObjectClass *oc, const void *data)
         .dma_base     = 0xef0400000ULL,
         .esp_base     = 0xef0800000ULL,
         .le_base      = 0xef0c00000ULL,
+        /*
+         * The parallel port in slot f at 0x4800000, as on the SS-20: Sun's
+         * SS-10 PROM makes its SUNW,bpp node, and NetBSD faults at attach
+         * reading the registers of a slot nothing backs
+         */
+        .bpp_base     = 0xef4800000ULL,
         .apc_base     = 0xefa000000ULL, /* XXX should not exist */
         .aux1_base    = 0xff1800000ULL,
         .aux2_base    = 0xff1a01000ULL,
+        /*
+         * The DBRI in slot f at 0x8000000, its FCode PROM at the start
+         * and its registers at 0x10000, where the PROM looks for them
+         * (the SS-20 has it in slot e). The SS-10 has no codec on the
+         * board: its sound is in the SpeakerBox
+         */
+        .dbri_base    = 0xef8000000ULL,
+        .dbri_prom_at_0 = true,
+        .dbri_speakerbox = true,
         .mctl_base    = 0xff8c00000ULL,
         .vsimm        = {
             {

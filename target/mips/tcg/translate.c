@@ -13409,6 +13409,15 @@ static void decode_opc_special(CPUMIPSState *env, DisasContext *ctx)
 #endif
         break;
     case OPC_SYSCALL:
+#ifndef CONFIG_USER_ONLY
+        if (ctx->hostcall && !(ctx->hflags & MIPS_HFLAG_BMASK) &&
+            (ctx->hflags & MIPS_HFLAG_KSU) == MIPS_HFLAG_UM) {
+            /* this raises the exception if the board doesn't want the call */
+            save_cpu_state(ctx, 1);
+            gen_helper_hostcall(tcg_env);
+            break;
+        }
+#endif
         generate_exception_end(ctx, EXCP_SYSCALL);
         break;
     case OPC_BREAK:
@@ -15293,6 +15302,9 @@ static void mips_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
     ctx->crcp = (env->CP0_Config5 >> CP0C5_CRCP) & 1;
     ctx->nt_idle = env_archcpu(env)->nt_idle &&
                    !(tb_cflags(ctx->base.tb) & CF_SINGLE_STEP);
+    ctx->hostcall = env_archcpu(env)->hostcall;
+    ctx->irix_idle = env_archcpu(env)->irix_idle &&
+                     !(tb_cflags(ctx->base.tb) & CF_SINGLE_STEP);
     restore_cpu_state(env, ctx);
 #ifdef CONFIG_USER_ONLY
         ctx->mem_idx = MIPS_HFLAG_UM;
@@ -15391,6 +15403,47 @@ static const uint32_t nt31_idle_loop[][2] = {
 };
 
 /*
+ * The routine that the IRIX idle loop calls to wait. It returns at once
+ * unless PRId says R4600; there it looks at the memory at a0 with interrupts
+ * off and executes WAIT. a0 points to a word that is not 0 while there is
+ * nothing to run in IRIX 5.3, and to the next thread, if any, in IRIX 6.5.
+ */
+static const uint32_t irix53_idle_wait[][2] = {
+    { 0x400a7800, 0xffffffff },     /* mfc0  t2,prid */
+    { 0, 0xffffffff }, { 0, 0xffffffff }, { 0, 0xffffffff },
+    { 0, 0xffffffff },
+    { 0x314aff00, 0xffffffff },     /* andi  t2,t2,0xff00 */
+    { 0x214ae000, 0xffffffff },     /* addi  t2,t2,-0x2000   R4600? */
+    { 0x15400000, 0xffff0000 },     /* bnez  t2,...          no */
+    { 0, 0xffffffff },
+    { 0x40056000, 0xffffffff },     /* mfc0  a1,sr */
+    { 0x40806000, 0xffffffff },     /* mtc0  zero,sr */
+    { 0x8c890000, 0xffffffff },     /* lw    t1,0(a0) */
+};
+
+static const uint32_t irix65_idle_wait[][2] = {
+    { 0x400e7800, 0xffffffff },     /* mfc0  t6,prid */
+    { 0, 0xffffffff }, { 0, 0xffffffff }, { 0, 0xffffffff },
+    { 0, 0xffffffff },
+    { 0x31ceff00, 0xffffffff },     /* andi  t6,t6,0xff00 */
+    { 0x25cee000, 0xffffffff },     /* addiu t6,t6,-0x2000   R4600? */
+    { 0x11c00000, 0xffff0000 },     /* beqz  t6,...          yes */
+    { 0, 0xffffffff },
+    { 0x25ceff00, 0xffffffff },     /* addiu t6,t6,-0x100    R4700? */
+    { 0x11c00000, 0xffff0000 },     /* beqz  t6,... */
+    { 0, 0xffffffff },
+    { 0x25cefe00, 0xffffffff },     /* addiu t6,t6,-0x200    R5000? */
+    { 0x11c00000, 0xffff0000 },     /* beqz  t6,... */
+    { 0, 0xffffffff },
+    { 0x25cefb00, 0xffffffff },     /* addiu t6,t6,-0x500    RM5200? */
+    { 0x15c00000, 0xffff0000 },     /* bnez  t6,...          no */
+    { 0, 0xffffffff },
+    { 0x40056000, 0xffffffff },     /* mfc0  a1,sr */
+    { 0x40806000, 0xffffffff },     /* mtc0  zero,sr */
+    { 0x908d0000, 0xffffffff },     /* lbu   t5,0(a0) */
+};
+
+/*
  * Do the words after the one at pc match the loop? Then return the last
  * one, the load of the next thread, whose offset helper_nt_idle needs.
  */
@@ -15474,6 +15527,23 @@ static void gen_nt351_idle(DisasContext *ctx, CPUMIPSState *env)
                               tcg_constant_i32((int16_t)insn));
     }
 }
+
+/* After the mfc0 at its top, which ends the TB, let helper_irix_idle halt */
+static void gen_irix_idle(DisasContext *ctx, CPUMIPSState *env)
+{
+    bool irix65 = ctx->opcode == irix65_idle_wait[0][0];
+    uint32_t insn;
+
+    if (irix65 ? nt_idle_match(ctx, env, irix65_idle_wait,
+                               ARRAY_SIZE(irix65_idle_wait), &insn)
+               : nt_idle_match(ctx, env, irix53_idle_wait,
+                               ARRAY_SIZE(irix53_idle_wait), &insn)) {
+        save_cpu_state(ctx, 1);
+        gen_helper_irix_idle(tcg_env, tcg_constant_tl(ctx->base.pc_next + 4),
+                             tcg_constant_i32(irix65));
+        ctx->base.is_jmp = DISAS_TOO_MANY;
+    }
+}
 #endif
 
 static void mips_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
@@ -15489,7 +15559,10 @@ static void mips_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
     } else if (!(ctx->hflags & MIPS_HFLAG_M16)) {
         insn_bytes = 4;
 #if !defined(CONFIG_USER_ONLY)
-        if (ctx->nt_idle && ctx->opcode == nt351_idle_loop[0][0] && !is_slot) {
+        /* Before the mtc0, so before decode_opc() loads the opcode */
+        if (ctx->nt_idle && !is_slot &&
+            translator_ldl_end(env, &ctx->base, ctx->base.pc_next,
+                               mo_endian(ctx)) == nt351_idle_loop[0][0]) {
             gen_nt351_idle(ctx, env);
         }
 #endif
@@ -15502,6 +15575,11 @@ static void mips_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
         if (ctx->nt_idle && !is_slot && ctx->base.is_jmp == DISAS_NEXT &&
             (ctx->opcode & nt31_idle_loop[0][1]) == nt31_idle_loop[0][0]) {
             gen_nt31_idle(ctx, env);
+        }
+        if (ctx->irix_idle && !is_slot && ctx->base.is_jmp == DISAS_NEXT &&
+            (ctx->opcode == irix53_idle_wait[0][0] ||
+             ctx->opcode == irix65_idle_wait[0][0])) {
+            gen_irix_idle(ctx, env);
         }
 #endif
     } else if (ctx->insn_flags & ASE_MICROMIPS) {

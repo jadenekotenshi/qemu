@@ -73,3 +73,9 @@ config IDE_SII3112
 config IDE_CF
     bool
     default y if IDE_BUS
+
+config IDE_SIS1183
+    bool
+    default y if PCI_DEVICES
+    depends on PCI
+    select IDE_PCI

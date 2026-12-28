@@ -1,9 +1,10 @@
 # Power MachTen 4.1.4 on the Power Mac G4 (mac99)
 
-**TL;DR** `machten414/run.sh` boots Mac OS 9.2.2 on `-M mac99,via=pmu`
-with OpenBIOS, and Mac OS starts Tenon's Power MachTen 4.1.4 (4.4BSD on
-Mach, as a Mac program). The machine is QEMU's own; LEMU adds an IDE fix
-and the kit.
+**TL;DR** `machten414/run.sh` boots Mac OS 9.2.2 on
+`-M mac99,via=cuda,abs-mouse=on` with OpenBIOS, and Mac OS starts Tenon's
+Power MachTen 4.1.4 (4.4BSD on Mach, as a Mac program). The machine is
+QEMU's own; LEMU adds an IDE fix, the seamless mouse, a screen that takes
+the window's size ([qemuvga](qemuvga/README.md)) and the kit.
 
 ## Kit
 
@@ -23,13 +24,17 @@ of [../release](../release/README.md):
 
 | Option | Why |
 |---|---|
-| `-M mac99,via=pmu` | Mac OS 9 shuts the machine down through the PMU: `halt` in MachTen ends QEMU. USB keyboard and mouse. |
+| `-M mac99,via=cuda` | ADB keyboard and mouse on CUDA. Mac OS 9 shuts the machine down through it: `halt` in MachTen ends QEMU. The PMU's ADB (`via=pmu-adb`) works too since LEMU's PMU answers ADB commands as a real one does ([../openbios](../openbios/README.md), patch 0053); before, Mac OS 9.2.2 had no mouse and said "Apple Monitor Plugins did not load completely". |
+| `abs-mouse=on` | Seamless mouse: LEMU puts the host pointer's position in Mac OS's low memory, as on the q800 (`hw/input/adb-mouse.c`), read through the page table as the supervisor. `abs-mouse=off`: the relative ADB mouse. |
 | `-m 512` | Mac OS 9 and MachTen use less, but more does no harm. |
-| `-g 1024x768x32` | The qemu_vga.ndrv driver gives Mac OS this mode. |
+| `-g 1024x768x32` | The start mode: OpenBIOS sets it, the qemu_vga.ndrv driver gives it to Mac OS. |
+| `-device VGA,resize=on` | The screen takes the host window's size, with LEMU Resize in the Extensions folder: see [qemuvga](qemuvga/README.md). |
 | `-nic ...,model=sungem` | Open Transport has a driver for the Sun GEM. |
 | `if=ide,index=0` | The disk on the first IDE channel. `index=2` is the CD. |
 
-- Mac OS "Restart" hangs in OpenBIOS: shut down and start QEMU again.
+- Mac OS "Restart" works since LEMU clears the BATs and segment registers
+  in the CPU reset (`target/ppc/cpu_init.c`). Before, OpenBIOS ran through
+  the BATs Mac OS left, wrote its data to the ROM and hung.
 - Drive Setup 2.x of Mac OS 9.1 and up sends ATA SET FEATURES 0x88 (and
   other ATA-1 and ATA-2 subcommands) before it initializes a disk. LEMU
   accepts them (`hw/ide/core.c`); upstream QEMU aborts the command and
@@ -88,6 +93,18 @@ of [../release](../release/README.md):
 
 ## Known problems
 
+- XMachTen gets no keys, and its pointer does not follow the seamless
+  mouse: it decouples the Mac cursor (CrsrCouple 0) and reads motion
+  itself. With `abs-mouse=off` the pointer moves; keys still don't reach
+  the X clients. It was the same with `via=pmu` and USB (where the
+  pointer moved 0.1 pixel a count). X gets no events at all: no keys,
+  clicks or motion in xev. Mac OS posts the keys and an application takes
+  them from the event queue at once, but they reach neither the X server
+  nor the tty of its terminal window (`/dev/wina0`). Tenon's Mac OS 9.1
+  update (new MachLib, SocketLib, OTSocketLib) is on the disk. A report
+  from 2004 (comp.unix.machten) has the same on a real G4 with Mac OS 9,
+  so it is MachTen's, not QEMU's; Tenon gave Mac OS 8.5 on a G3 as the
+  best host.
 - Once X has run, quitting MachTen (`halt`, or File > Quit) hangs the VM;
   `startX` from telnet hangs at once. `startX` from the console terminal
   window works, and so do X clients started from telnet. After X: `sync`,

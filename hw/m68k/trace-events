@@ -4,3 +4,36 @@
 lisa_mmu_write(int ctx, int seg, const char *reg, uint16_t val) "context %d segment %d %s 0x%04x"
 lisa_strobe(int n, bool on) "strobe %d %d"
 lisa_irq(int level, int fdir, int vint, int par, int kbd) "level %d (fdir %d vint %d parallel %d keyboard %d)"
+
+# atari-ikbd.c
+atari_ikbd_seamless(int on, const char *why) "absolute %d: %s"
+atari_ikbd_seamless_packet(int dx, int dy, int x, int y, int tx, int ty) "packet %d,%d at %d,%d for %d,%d"
+atari_ikbd_seamless_button(int buttons, int x, int y, int64_t late_ms) "buttons 0x%x at %d,%d, %" PRId64 " ms late"
+
+# ncr_tower.c
+tower_segment(int context, int segment, uint16_t val) "context %d segment %d: 0x%04x"
+tower_page(int group, int page, uint16_t val) "group %d page %d: 0x%04x"
+tower_context(int context) "context %d"
+tower_isl(const char *disk, int function, uint32_t block) "%s function %d, ISL at block %u"
+tower_kernel(uint32_t entry) "kernel at 0x%06x"
+tower_prom_call(int call, uint32_t d0, uint32_t d1, uint32_t a0) "call %d d0 0x%x d1 0x%x a0 0x%06x"
+tower_prom_disk(int unit, uint32_t block, int count, uint32_t buffer, int op) "unit %d block %u count %d buffer 0x%06x op %d"
+tower_irq(int source, int level) "source %d level %d"
+tower_fault_light(bool on) "%d"
+
+# ncr_tower32.c
+tower32_refuse(uint32_t addr, bool store, bool super, uint32_t error) "0x%08x store %d super %d error 0x%08x"
+tower32_irq(int source, int level) "source %d level %d"
+tower32_dma(int router, int channel, uint32_t addr, uint32_t len, bool to_memory) "ByteRouter %d channel %d address 0x%08x length %u to memory %d"
+tower32_dma_done(int router, int channel) "ByteRouter %d channel %d"
+tower32_leds(int leds) "0x%x"
+tower32_bus_timeout(uint64_t addr, bool write) "0x%08"PRIx64" write %d"
+tower32_boot(const char *device, uint32_t address, uint32_t size, uint32_t entry) "%s to 0x%08x, %u bytes, entry 0x%08x"
+tower32_prom_call(int call, uint32_t d0, uint32_t d1, uint32_t a0) "call %d d0 0x%x d1 0x%x a0 0x%08x"
+tower32_prom_disk(const char *name, uint32_t block, uint32_t count, uint32_t buffer, int op) "%s block %u count %u buffer 0x%08x op %d"
+
+# stride.c
+stride_page(int n, uint16_t val) "entry %d <- 0x%04x"
+stride_mmu_control(uint8_t val) "0x%02x"
+stride_irq4(int n, int level) "%d level %d"
+stride_timer(int n, int mode, uint16_t count) "counter %d mode %d count %u"

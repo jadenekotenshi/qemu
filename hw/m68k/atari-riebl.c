@@ -202,6 +202,7 @@ static void riebl_realize(DeviceState *dev, Error **errp)
     s->lance.dma_opaque = dev;
     s->lance.lance_loop = true;
     s->lance.stop_clears_txon = true;
+    s->lance.stop_wins = true;
     qemu_macaddr_default_if_unset(&s->lance.conf.macaddr);
     /* 00:00:36 is Atari's, 04 the Riebl cards' */
     s->lance.conf.macaddr.a[0] = 0x00;

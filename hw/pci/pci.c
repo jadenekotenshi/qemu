@@ -2187,6 +2187,9 @@ PCIDevice *pci_vga_new(void)
         return pci_new(-1, "ati-vga");
     case VGA_NVIDIA_QUADRO2:
         return pci_new(-1, "nvidia-quadro2");
+    case VGA_S3:
+        /* The 40p's standard adapter is the Vision864, not a Trio. */
+        return pci_new(-1, "s3-v864");
     case VGA_QXL:
         return pci_new(-1, "qxl-vga");
     case VGA_STD:

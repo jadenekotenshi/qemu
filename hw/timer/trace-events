@@ -134,3 +134,9 @@ imx_epit_cmp(uint32_t sr) "sr was %d"
 qtimer_interrupt(void) "qtimer interrupt line updated"
 qtimer_read(uint64_t offset) "offset 0x%" PRIx64
 qtimer_write(uint64_t offset, uint64_t value) "offset 0x%" PRIx64 " value 0x%" PRIx64
+
+# am9513.c
+am9513_command(uint8_t cmd) "command 0x%02x"
+am9513_data(int pointer, uint16_t val) "register 0x%02x <- 0x%04x"
+am9513_mode(int counter, uint16_t val) "counter %d mode 0x%04x"
+am9513_terminal_count(int counter) "counter %d"

@@ -130,6 +130,10 @@ qxl_render_update_area_done(void *cookie) "%p"
 # vga.c
 vga_std_read_io(uint32_t addr, uint32_t val) "addr 0x%x, val 0x%x"
 vga_std_write_io(uint32_t addr, uint32_t val) "addr 0x%x, val 0x%x"
+
+# vga-pci.c
+vga_pci_ui_info(uint32_t w, uint32_t h, uint32_t want_w, uint32_t want_h) "host window %ux%u: screen %ux%u"
+vga_pci_lrsz_want(uint32_t w, uint32_t h) "the guest chose %ux%u"
 vga_vbe_read(uint32_t index, uint32_t val) "index 0x%x, val 0x%x"
 vga_vbe_write(uint32_t index, uint32_t val) "index 0x%x, val 0x%x"
 
@@ -249,6 +253,12 @@ apple_gfx_iosfc_unmap_memory_region(void* mem, void *region) "unmapping @ %p fro
 apple_gfx_iosfc_raise_irq(uint32_t vector) "vector=0x%x"
 
 
+# ibm8514.c
+ibm8514_command(unsigned cmd, unsigned x, unsigned y, unsigned dx, unsigned dy, unsigned major, unsigned minor) "cmd=0x%04x xy=%u,%u dest=%u,%u count=%u,%u"
+ibm8514_mode(int w, int h) "%dx%d"
+ibm8514_read(unsigned port, uint64_t value, unsigned size) "port=0x%04x value=0x%" PRIx64 " size=%u"
+ibm8514_write(unsigned port, uint64_t value, unsigned size) "port=0x%04x value=0x%" PRIx64 " size=%u"
+
 # s3_928.c
 s3_928_cr(unsigned index, unsigned value, bool write) "index=0x%02x value=0x%02x write=%d"
 s3_928_io(unsigned port, uint64_t value, unsigned size, bool write) "port=0x%04x value=0x%" PRIx64 " size=%u write=%d"
@@ -278,6 +288,7 @@ s3_vga_cmd(uint16_t cmd) "execute command %04x"
 s3_vga_cmd_line_bresenham(uint16_t cur_x, uint16_t cur_y, int inc_x, int inc_y, uint16_t dmajor, char major_axis) "cur_x=%u cur_y=%u inc_x=%d inc_y=%d dmajor=%u major_axis=%c"
 s3_vga_cmd_line_vector(uint16_t cur_x, uint16_t cur_y, uint8_t line_type, uint16_t length) "cur_x=%u cur_y=%u line_type=%u length=%u"
 s3_vga_cmd_rect(uint16_t cur_x, uint16_t cur_y, int inc_x, int inc_y, uint16_t width, uint16_t height) "cur_x=%u cur_y=%u inc_x=%d inc_y=%d width=%u height=%u"
+s3_vga_pixel(uint32_t offset, uint32_t value, uint16_t x, uint16_t y, uint16_t maj, uint16_t maj_pcnt, uint16_t min, uint16_t min_pcnt, uint16_t gp, uint16_t cmd) "off=%u val=%08x x=%u y=%u maj=%u/%u min=%u/%u gp=%04x cmd=%04x"
 s3_vga_cmd_bitblt(uint16_t x1, uint16_t y1, uint16_t x2, uint16_t y2, uint16_t width, uint16_t height) "from=(%u,%u) to=(%u,%u) width=%u height=%u"
 s3_vga_enable_readb(uint32_t addr, uint32_t val) "read addr=%04x: 0x%02x"
 s3_vga_enable_writeb(uint32_t addr, uint32_t val) "write addr=%04x: 0x%02x"
@@ -287,7 +298,14 @@ s3_vga_io_readb(uint32_t addr, uint32_t val) "read addr=%04x: 0x%02x"
 s3_vga_io_readw(uint32_t addr, uint32_t val) "read addr=%04x: 0x%04x"
 s3_vga_io_writeb(uint32_t addr, uint32_t val) "write addr=%04x: 0x%02x"
 s3_vga_io_writew(uint32_t addr, uint32_t val) "write addr=%04x: 0x%04x"
+s3_vga_io_readl(uint32_t addr, uint32_t val) "read addr=%04x: 0x%08x"
 s3_vga_io_writel(uint32_t addr, uint32_t val) "write addr=%04x: 0x%08x"
+s3_vga_cmd_full(uint16_t cmd, uint16_t cur_x, uint16_t cur_y, uint16_t dst_x, uint16_t dst_y, uint16_t maj, uint16_t min, uint16_t pix_cntl) "cmd=%04x cur=(%u,%u) dst=(%u,%u) maj=%u min=%u pix_cntl=%04x"
+s3_vga_mix_state(uint16_t frgd_mix, uint16_t bkgd_mix, uint32_t rd_mask, uint32_t wrt_mask, uint32_t frgd, uint32_t bkgd, uint32_t color_cmp, uint16_t color_compare) "fmix=%04x bmix=%04x rdmask=%08x wrtmask=%08x frgd=%08x bkgd=%08x cmpc=%08x cmpctl=%04x"
+s3_vga_crtc_write(uint8_t idx, uint8_t val) "cr%02x = %02x"
+s3_vga_cursor_pixel(uint32_t offset, uint32_t value, uint16_t x, uint16_t y) "cursor-image off=%u val=%08x (%u,%u)"
+s3_vga_bpp(uint8_t cr50, uint8_t cr67, uint8_t cr3a, uint16_t advfunc, int depth, int native) "cr50=%02x cr67=%02x cr3a=%02x advfunc=%04x depth=%d native=%d"
+s3_vga_planar(uint16_t unit, uint16_t x, uint16_t y, uint16_t maj, uint16_t min, uint16_t cmd, uint16_t fmix, uint16_t bmix) "unit=%04x at (%u,%u) maj=%u min=%u cmd=%04x fmix=%04x bmix=%04x"
 
 # acorn_vidc.c
 acorn_vidc_timing(unsigned reg, unsigned val14, uint32_t raw) "reg 0x%02x = 0x%x (raw 0x%06x)"
@@ -319,3 +337,22 @@ sun_cg6_poly(uint32_t addr, uint32_t val, int offx, int offy) "poly write 0x%03x
 sun_cg6_fbc_write(uint32_t addr, uint32_t val) "fbc write 0x%03x = 0x%08x"
 sun_cg6_fbc_read(uint32_t addr) "fbc read 0x%03x"
 sun_cg6_reg(const char *bank, int write, uint32_t addr, uint32_t val, unsigned size) "%s write=%d 0x%04x = 0x%08x size %u"
+
+# sgi_newport.c
+sgi_newport_read(uint32_t offset, unsigned size, uint64_t val) "read 0x%04x size %u = 0x%"PRIx64
+sgi_newport_write(uint32_t offset, unsigned size, uint64_t val) "write 0x%04x size %u = 0x%"PRIx64
+sgi_newport_go(uint32_t reg, uint32_t dm0, uint32_t dm1, int x0, int y0, int x1, int y1) "go 0x%04x: drawmode0 0x%08x drawmode1 0x%08x from %d,%d to %d,%d"
+sgi_newport_dcb_read(uint32_t mode, uint32_t val) "mode 0x%08x = 0x%08x"
+sgi_newport_dcb_write(uint32_t mode, uint32_t val) "mode 0x%08x = 0x%08x"
+sgi_newport_rate(uint32_t h_total, uint32_t v_total, uint32_t fields, uint64_t clock, int64_t period) "%ux%u, %u fields, pixel clock %"PRIu64" Hz: retrace every %"PRId64" ns"
+sgi_newport_size(int width, int height, int adjust) "%dx%d, cursor adjustment %d"
+sgi_newport_not_rgb24(int x, int y, uint32_t mode) "pixel %d,%d has mode 0x%06x"
+
+# sun_ffb.c
+sun_ffb_fbc_read(uint64_t addr, uint32_t val) "0x%05"PRIx64" = 0x%08x"
+sun_ffb_fbc_write(uint64_t addr, uint64_t val) "0x%05"PRIx64" = 0x%08"PRIx64
+sun_ffb_dac_read(uint32_t reg, uint32_t val) "0x%04x = 0x%08x"
+sun_ffb_dac_write(uint32_t reg, uint64_t val) "0x%04x = 0x%08"PRIx64
+sun_ffb_cur_write(uint32_t reg, uint64_t val) "0x%03x = 0x%08"PRIx64
+sun_ffb_retrace(void) ""
+sun_ffb_draw(uint32_t op, int32_t bx, int32_t by, int32_t dx, int32_t dy, int32_t bw, int32_t bh) "op %u b %d,%d d %d,%d size %d,%d"

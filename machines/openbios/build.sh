@@ -1,14 +1,14 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# Make pc-bios/openbios-sparc32, openbios-sparc64 and openbios-sun4v from
-# OpenBIOS at the commit of roms/openbios with the patches in patches/, in
-# Docker.
-# usage: build.sh [sparc32|sparc64|sun4v]...   (default: all three)
+# Make pc-bios/openbios-sparc32, openbios-sparc64, openbios-sun4v and
+# openbios-ppc from OpenBIOS at the commit of roms/openbios with the patches
+# in patches/, in Docker.
+# usage: build.sh [sparc32|sparc64|sun4v|ppc]...   (default: all four)
 #
-# The sparc32 build takes the patches whose names have neither -sparc64- nor
-# -sun4v-, the sparc64 build all but the -sun4v- ones, and the sun4v build
-# only the -sun4v- ones (the sun4v-ldom port, tested by its author on plain
-# OpenBIOS). 0006, 0007, 0010, 0013, 0014 and 0017 change
+# The sparc32 build takes the patches whose names have none of -sparc64-,
+# -sun4v- and -ppc-, the sparc64 build all but the -sun4v- and -ppc- ones,
+# the sun4v build only the -sun4v- ones (the sun4v-ldom port, tested by its
+# author on plain OpenBIOS) and the ppc build only the -ppc- ones. 0006, 0007, 0010, 0013, 0014 and 0017 change
 # generic code that sparc32 also runs (client.fs "forth", fcode.fs
 # "instance", pathres.fs my-unit, ofmem align_ptr() and claim, the 64-bit
 # FCode table), but they were only tested on sparc64, so they are named
@@ -19,7 +19,8 @@
 # The tree gets ../sun4m/cgthree/cgthree.fs there first, so that build is the
 # same source as pc-bios/QEMU,cgthree.bin; this script only compares the two
 # and leaves pc-bios/QEMU,cgthree.bin alone (../sun4m/cgthree/build.sh makes
-# it). pc-bios/openbios-ppc is not touched.
+# it). The ppc build is QEMU's openbios-qemu.elf, for mac99, g3beige and
+# the PReP machines.
 #
 # Everything goes in and out of the container through stdin and stdout, so a
 # remote Docker engine works too. Settings, from the environment:
@@ -30,11 +31,11 @@
 #   DOCKER_ARGS     more arguments for docker run, such as a volume that
 #                   holds a clone to give as OPENBIOS_GIT
 set -e
-arches=${*:-sparc32 sparc64 sun4v}
+arches=${*:-sparc32 sparc64 sun4v ppc}
 for arch in $arches; do
     case $arch in
-    sparc32|sparc64|sun4v) ;;
-    *) echo "usage: build.sh [sparc32|sparc64|sun4v]..." >&2; exit 1 ;;
+    sparc32|sparc64|sun4v|ppc) ;;
+    *) echo "usage: build.sh [sparc32|sparc64|sun4v|ppc]..." >&2; exit 1 ;;
     esac
 done
 cd "$(dirname "$0")"
@@ -52,6 +53,9 @@ set -e
 exec 3>&1 1>&2
 need=
 command -v sparc64-linux-gnu-gcc >/dev/null || need="$need gcc-sparc64-linux-gnu binutils-sparc64-linux-gnu"
+case " $OPENBIOS_ARCHES " in *" ppc "*)
+    command -v powerpc-linux-gnu-gcc >/dev/null || need="$need gcc-powerpc-linux-gnu binutils-powerpc-linux-gnu" ;;
+esac
 command -v toke >/dev/null || need="$need fcode-utils"
 command -v xsltproc >/dev/null || need="$need xsltproc"
 command -v git >/dev/null || need="$need git ca-certificates"
@@ -69,12 +73,14 @@ for arch in $OPENBIOS_ARCHES; do
     cd $arch
     case $arch in
     sparc32)
-        patches=$(ls /b/patches/*.patch | grep -v -e -sparc64- -e -sun4v-)
+        patches=$(ls /b/patches/*.patch | grep -v -e -sparc64- -e -sun4v- -e -ppc-)
         cp /b/cgthree.fs drivers/cgthree.fs ;;
     sparc64)
-        patches=$(ls /b/patches/*.patch | grep -v -- -sun4v-) ;;
+        patches=$(ls /b/patches/*.patch | grep -v -e -sun4v- -e -ppc-) ;;
     sun4v)
         patches=$(ls /b/patches/*.patch | grep -- -sun4v-) ;;
+    ppc)
+        patches=$(ls /b/patches/*.patch | grep -- -ppc-) ;;
     esac
     for p in $patches; do
         echo "$arch: applying $(basename "$p")"
@@ -82,13 +88,18 @@ for arch in $OPENBIOS_ARCHES; do
     done
     ./config/scripts/switch-arch $arch
     make build-verbose > ../$arch-build.log 2>&1 || { tail -50 ../$arch-build.log; exit 1; }
-    cp obj-$arch/openbios-builtin.elf ../out/openbios-$arch
+    if [ $arch = ppc ]; then
+        cp obj-ppc/openbios-qemu.elf ../out/openbios-ppc
+    else
+        cp obj-$arch/openbios-builtin.elf ../out/openbios-$arch
+    fi
     if [ $arch = sparc32 ]; then cp obj-sparc32/QEMU,cgthree.bin ../out/; fi
     cd ..
 done
 {
     echo "OpenBIOS $OPENBIOS_REF"
     sparc64-linux-gnu-gcc --version | head -1
+    if command -v powerpc-linux-gnu-gcc >/dev/null; then powerpc-linux-gnu-gcc --version | head -1; fi
     echo "toke $(dpkg-query -W -f '${Version}' fcode-utils 2>/dev/null)"
 } > out/build-info.txt
 tar -C out -cf - . >&3

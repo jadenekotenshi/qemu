@@ -33,7 +33,8 @@ sh "$here/../../release/sign-mac.sh" -c "$bin/macos-x86_64"
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
 r=$t/$k
-mkdir -p "$r/bin/share/qemu/keymaps" "$r/fw"
+# share: the folder of the LEMU serial gateway on COM2
+mkdir -p "$r/bin/share/qemu/keymaps" "$r/fw" "$r/share"
 
 qemu-img convert -O qcow2 "$vm/disk/$g.qcow2" "$r/$g.qcow2"
 chmod 644 "$r/$g.qcow2"

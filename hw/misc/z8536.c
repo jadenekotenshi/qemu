@@ -609,7 +609,7 @@ static uint64_t z8536_iack_read(void *opaque, hwaddr addr, unsigned size)
      * the CIO has nothing pending, the vector is the one of the SCC.
      */
     if (s->scc) {
-        return escc_iack_vector(s->scc);
+        return escc_iack(s->scc);
     }
     return z8536_current_vector(s);
 }

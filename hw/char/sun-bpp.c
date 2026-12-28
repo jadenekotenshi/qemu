@@ -15,6 +15,7 @@
 
 #include "qemu/osdep.h"
 #include "qemu/log.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
 #include "migration/vmstate.h"
 #include "qom/object.h"
@@ -46,6 +47,7 @@ struct SunBPPState {
     SysBusDevice parent_obj;
 
     MemoryRegion iomem;
+    uint32_t dev_id;
     uint32_t csr, addr, cnt;
     uint16_t hcr, ocr, icr;
     uint8_t dr, tcr, or;
@@ -55,7 +57,7 @@ static void sun_bpp_reset(DeviceState *dev)
 {
     SunBPPState *s = SUN_BPP(dev);
 
-    s->csr = P_DEV_ID;
+    s->csr = s->dev_id;
     s->addr = 0;
     s->cnt = 0;
     s->hcr = 0;
@@ -106,7 +108,7 @@ static void sun_bpp_write(void *opaque, hwaddr addr, uint64_t val,
         if (val & P_RESET) {
             sun_bpp_reset(DEVICE(s));
         } else {
-            s->csr = P_DEV_ID | (val & P_CSR_WRITABLE);
+            s->csr = s->dev_id | (val & P_CSR_WRITABLE);
         }
         break;
     case BPP_REG_ADDR:
@@ -177,12 +179,21 @@ static const VMStateDescription vmstate_sun_bpp = {
     }
 };
 
+static const Property sun_bpp_properties[] = {
+    /*
+     * The read-only bits of the CSR: the device ID in bits 31-28, and the
+     * revision in bits 17-15 where the port is part of a FEPS chip.
+     */
+    DEFINE_PROP_UINT32("dev-id", SunBPPState, dev_id, P_DEV_ID),
+};
+
 static void sun_bpp_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
 
     dc->desc = "Sun SBus parallel port (SUNW,bpp)";
     dc->vmsd = &vmstate_sun_bpp;
+    device_class_set_props(dc, sun_bpp_properties);
     device_class_set_legacy_reset(dc, sun_bpp_reset);
     set_bit(DEVICE_CATEGORY_MISC, dc->categories);
 }

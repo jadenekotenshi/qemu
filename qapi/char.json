@@ -262,6 +262,11 @@
 # @websocket: enable websocket protocol on server sockets
 #     (default: false) (Since: 3.1)
 #
+# @modemctl: let the guest's serial port control the socket like a
+#     modem line: lowering DTR hangs up and refuses new connections,
+#     and DCD shows whether a peer is connected (default: false)
+#     (Since: 11.2)
+#
 # @reconnect-ms: For a client socket, if a socket is disconnected,
 #     then attempt a reconnect after the given number of milliseconds.
 #     Setting this to zero disables this function.
@@ -279,6 +284,7 @@
             '*telnet': 'bool',
             '*tn3270': 'bool',
             '*websocket': 'bool',
+            '*modemctl': 'bool',
             '*reconnect-ms': 'int' },
   'base': 'ChardevCommon' }
 
@@ -409,6 +415,11 @@
 # @encoding: character encoding the guest is expected to use
 #     (since 11.1)
 #
+# @ctrl-h: the Backspace key sends Ctrl-H and the Delete key sends DEL
+#     (0x7f), as on the terminals of many old Unix systems, where DEL
+#     is the interrupt key.  By default Backspace sends DEL and Delete
+#     an escape sequence.  Only for QEMU's own VT100.  (since 11.2)
+#
 # .. note:: The options are only effective when the VNC or SDL
 #    graphical display backend is active.  They are ignored with the
 #    GTK, Spice, VNC and D-Bus display backends.
@@ -420,7 +431,8 @@
             '*height': 'int',
             '*cols': 'int',
             '*rows': 'int',
-            '*encoding': 'ChardevVCEncoding' },
+            '*encoding': 'ChardevVCEncoding',
+            '*ctrl-h': 'bool' },
   'base': 'ChardevCommon' }
 
 ##
@@ -433,6 +445,40 @@
 ##
 { 'struct': 'ChardevRingbuf',
   'data': { '*size': 'int' },
+  'base': 'ChardevCommon' }
+
+##
+# @ChardevBbs:
+#     Configuration info for the LEMU BBS: a command line for the
+#     guest on a serial port, with file transfers (ZMODEM, YMODEM,
+#     XMODEM, Kermit), telnet and ssh.
+#
+# @dir: host folder for the file transfers (default: none, no file
+#     transfers)
+#
+# @net: allow telnet and ssh (default: true)
+#
+# @ssh-keys: let ssh use the host user's keys, ssh agent, ssh
+#     configuration and known_hosts (default: false)
+#
+# @rtscts: RTS/CTS flow control (default: true).  A guest that never
+#     raises RTS is not held.
+#
+# @xonxoff: XON/XOFF flow control, not during XMODEM and YMODEM
+#     (default: false)
+#
+# @baud: send to the guest no faster than the speed it set on its
+#     serial port, like a real line (default: false)
+#
+# Since: 11.2
+##
+{ 'struct': 'ChardevBbs',
+  'data': { '*dir': 'str',
+            '*net': 'bool',
+            '*ssh-keys': 'bool',
+            '*rtscts': 'bool',
+            '*xonxoff': 'bool',
+            '*baud': 'bool' },
   'base': 'ChardevCommon' }
 
 ##
@@ -511,6 +557,8 @@
 #
 # @ringbuf: memory ring buffer (since 1.6)
 #
+# @bbs: LEMU BBS, a command line for the guest (since 11.2)
+#
 # @memory: synonym for @ringbuf (since 1.5)
 #
 # Features:
@@ -542,6 +590,7 @@
             { 'name': 'dbus', 'if': 'CONFIG_DBUS_DISPLAY' },
             'vc',
             'ringbuf',
+            'bbs',
             { 'name': 'memory', 'features': [ 'deprecated' ] } ] }
 
 ##
@@ -689,6 +738,16 @@
   'data': { 'data': 'ChardevRingbuf' } }
 
 ##
+# @ChardevBbsWrapper:
+#
+# @data: Configuration info for the LEMU BBS
+#
+# Since: 11.2
+##
+{ 'struct': 'ChardevBbsWrapper',
+  'data': { 'data': 'ChardevBbs' } }
+
+##
 # @ChardevPtyWrapper:
 #
 # @data: Configuration info for pty chardevs
@@ -739,6 +798,7 @@
                       'if': 'CONFIG_DBUS_DISPLAY' },
             'vc': 'ChardevVCWrapper',
             'ringbuf': 'ChardevRingbufWrapper',
+            'bbs': 'ChardevBbsWrapper',
             'memory': 'ChardevRingbufWrapper' } }
 
 ##

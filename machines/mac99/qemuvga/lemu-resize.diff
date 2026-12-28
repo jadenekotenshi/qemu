@@ -1,0 +1,362 @@
+diff -u -r a/DriverDoDriverIO.c b/DriverDoDriverIO.c
+--- a/DriverDoDriverIO.c
++++ b/DriverDoDriverIO.c
+@@ -514,6 +514,10 @@
+ 		*(VDClutBehaviorPtr)genericPtr = kSetClutAtSetEntries;
+ 		status = noErr;
+ 		break;
++	case kLemuResizeStatus:
++		status = QemuVga_ResizeStatus((LemuResizeRec *) genericPtr,
++									  GraphicsCoreDepthMode());
++		break;
+ 	default:
+ 		return statusErr;
+ 	}
+diff -u -r a/DriverQDCalls.c b/DriverQDCalls.c
+--- a/DriverQDCalls.c
++++ b/DriverQDCalls.c
+@@ -35,6 +35,11 @@
+ 	}
+ }
+ 
++UInt8 GraphicsCoreDepthMode(void)
++{
++	return DepthToDepthMode(GLOBAL.depth);
++}
++
+ /************************ Color Table Stuff ****************************/
+ 
+ static OSStatus
+@@ -448,7 +453,7 @@
+ 
+ 	CHECK_OPEN( statusErr );
+ 
+-	if (timingInfo->csTimingMode < 1 || timingInfo->csTimingMode > GLOBAL.numModes )
++	if (timingInfo->csTimingMode < 1 || timingInfo->csTimingMode > QemuVga_NumModeIDs() )
+ 		return paramErr;
+ 	
+ 	timingInfo->csTimingFlags	=
+@@ -510,6 +515,7 @@
+ 		if (QemuVga_SetMode(newMode, newDepth, newPage))
+ 			return controlErr;
+ 	}
++	QemuVga_ModeChosen(newMode);
+ 	switchInfo->csBaseAddr = GLOBAL.curBaseAddress;
+ 
+ 	return noErr;
+@@ -529,14 +535,17 @@
+ 		id = 0;
+ 	else if (id == kDisplayModeIDCurrent)
+ 		id = GLOBAL.curMode;
++	else if (id < 1 || id > QemuVga_NumModeIDs())
++		return paramErr;
+ 	id++;
++	/* window modes only while in use or offered */
++	while (id <= QemuVga_NumModeIDs() && !QemuVga_ModeListed(id - 1))
++		id++;
+ 	
+-	if (id == GLOBAL.numModes + 1) {
++	if (id == QemuVga_NumModeIDs() + 1) {
+ 		resInfo->csDisplayModeID = kDisplayModeIDNoMoreResolutions;
+ 		return noErr;
+ 	}
+-	if (id < 1 || id > GLOBAL.numModes)
+-		return paramErr;
+ 	
+ 	if (QemuVga_GetModeInfo(id - 1, &width, &height))
+ 		return paramErr;
+@@ -561,7 +570,7 @@
+ 
+ 	CHECK_OPEN(statusErr);
+  		
+-	if (videoParams->csDisplayModeID < 1 || videoParams->csDisplayModeID > GLOBAL.numModes)
++	if (videoParams->csDisplayModeID < 1 || videoParams->csDisplayModeID > QemuVga_NumModeIDs())
+ 		return paramErr;
+ 	if (videoParams->csDepthMode > MAX_DEPTH_MODE)
+ 		return paramErr;
+diff -u -r a/DriverQDCalls.h b/DriverQDCalls.h
+--- a/DriverQDCalls.h
++++ b/DriverQDCalls.h
+@@ -38,5 +38,6 @@
+ OSStatus	GraphicsCoreSupportsHardwareCursor(VDSupportsHardwareCursorRec *hwCursRec);
+ OSStatus	GraphicsCoreGetHardwareCursorDrawState(VDHardwareCursorDrawStateRec *hwCursDStateRec);
+ OSStatus	GraphicsCoreGetPowerState(VDPowerStateRec * powerStateRec);
++UInt8		GraphicsCoreDepthMode(void);
+ 
+ #endif /* DRIVER_QD_CALLS */
+diff -u -r a/QemuEdid.c b/QemuEdid.c
+--- a/QemuEdid.c
++++ b/QemuEdid.c
+@@ -441,7 +441,7 @@
+     
+     edid = (UInt8 *)PoolAllocateResident(edidSize, true);
+     if (!edid)
+-         return;
++         return 0;
+ 
+     for (i = 0; i < edidSize; i++) {
+         edid[i] = EdidReadB(i);
+diff -u -r a/QemuVga.c b/QemuVga.c
+--- a/QemuVga.c
++++ b/QemuVga.c
+@@ -73,6 +73,136 @@
+ 	return val;
+ }
+ 
++/*
++ * LEMU resize. With the VGA's resize=on, QEMU gives the device the size of
++ * the host window, in registers after the QEMU extended ones (little
++ * endian too). Two more modes, the window modes, take the sizes the window
++ * asks for: LEMU Resize (an application in the Extensions folder) asks
++ * twice a second with Status kLemuResizeStatus; if the window has another
++ * size than the screen, the window mode not in use gets it, and LEMU Resize
++ * switches to it with the Display Manager. Two modes, so that a switch is
++ * always to another mode id. A window mode is listed only while it is in
++ * use or offered. A mode chosen in Monitors goes to the device, and the
++ * window follows the screen.
++ */
++#define LRSZ_MAGIC		0x00	/* 'LRSZ' */
++#define LRSZ_SEQ		0x04	/* counts the window's sizes */
++#define LRSZ_WANT		0x08	/* width << 16 | height, or 0 */
++#define LRSZ_MIN_W		512
++#define LRSZ_MIN_H		384
++#define LRSZ_TRIES		3		/* offers of one size before giving up */
++
++static UInt32 LrszReadL(UInt16 off)
++{
++	UInt32 *ptr, val;
++
++	ptr = (UInt32 *)((UInt32)GLOBAL.boardRegAddress + off + 0x700);
++	val = EndianSwap32Bit(*ptr);
++	SynchronizeIO();
++	return val;
++}
++
++static void LrszWriteL(UInt16 off, UInt32 val)
++{
++	UInt32 *ptr;
++
++	ptr = (UInt32 *)((UInt32)GLOBAL.boardRegAddress + off + 0x700);
++	*ptr = EndianSwap32Bit(val);
++	SynchronizeIO();
++}
++
++/* The size of a mode: the list's, then the two window modes */
++static OSStatus ModeSize(UInt32 index, UInt32 *width, UInt32 *height)
++{
++	if (index < GLOBAL.numModes) {
++		*width = getVMode(index)->width;
++		*height = getVMode(index)->height;
++		return noErr;
++	}
++	index -= GLOBAL.numModes;
++	if (!GLOBAL.lrsz || index > 1)
++		return paramErr;
++	*width = GLOBAL.winW[index];
++	*height = GLOBAL.winH[index];
++	return noErr;
++}
++
++UInt32 QemuVga_NumModeIDs(void)
++{
++	return GLOBAL.numModes + (GLOBAL.lrsz ? 2 : 0);
++}
++
++Boolean QemuVga_ModeListed(UInt32 index)
++{
++	if (index < GLOBAL.numModes)
++		return true;
++	return index == GLOBAL.curMode ||
++		(GLOBAL.offer >= 0 && index == GLOBAL.numModes + GLOBAL.offer);
++}
++
++/* One page of this size and depth fits in VRAM */
++static Boolean ModeFits(UInt32 width, UInt32 height, UInt32 depth)
++{
++	return width * height * ((depth + 7) / 8) <= GLOBAL.vramSize;
++}
++
++OSStatus QemuVga_ResizeStatus(LemuResizeRec *rec, UInt8 depthMode)
++{
++	UInt32 want, reqW, reqH, w, h, cw, ch, seq, t;
++
++	if (!GLOBAL.lrsz)
++		return statusErr;
++	seq = LrszReadL(LRSZ_SEQ);
++	want = LrszReadL(LRSZ_WANT);
++	reqW = w = want >> 16;
++	reqH = h = want & 0xffff;
++	/*
++	 * The depth stays: a window too large for it gets the largest screen
++	 * of its shape that fits, and the host window follows the screen.
++	 */
++	while (w && !ModeFits(w, h, GLOBAL.depth) && w > LRSZ_MIN_W) {
++		w -= 8;
++		h = reqH * w / reqW;
++		if (h < LRSZ_MIN_H)
++			h = LRSZ_MIN_H;
++	}
++	rec->seq = seq;
++	rec->mode = 0;
++	rec->depth = 0;
++	rec->width = w;
++	rec->height = h;
++	ModeSize(GLOBAL.curMode, &cw, &ch);
++	if (!w || !h || !ModeFits(w, h, GLOBAL.depth) || (cw == w && ch == h))
++		return noErr;
++	/* The Display Manager did not take it: wait for another size */
++	if (GLOBAL.offerSeq == seq && GLOBAL.offerTries >= LRSZ_TRIES)
++		return noErr;
++	if (GLOBAL.offerSeq != seq) {
++		GLOBAL.offerSeq = seq;
++		GLOBAL.offerTries = 0;
++	}
++	GLOBAL.offerTries++;
++	t = GLOBAL.curMode == GLOBAL.numModes ? 1 : 0;
++	GLOBAL.winW[t] = w;
++	GLOBAL.winH[t] = h;
++	GLOBAL.offer = t;
++	rec->mode = GLOBAL.numModes + t + 1;	/* mode ids are 1 based */
++	rec->depth = depthMode;
++	return noErr;
++}
++
++/* A mode was switched to: one not offered sets the size of the window */
++void QemuVga_ModeChosen(UInt32 index)
++{
++	UInt32 w, h;
++
++	if (!GLOBAL.lrsz || ModeSize(index, &w, &h))
++		return;
++	if (GLOBAL.offer >= 0 && index == GLOBAL.numModes + GLOBAL.offer)
++		return;
++	LrszWriteL(LRSZ_WANT, (w << 16) | h);
++}
++
+ static OSStatus VBLTimerProc(void *p1, void *p2);
+ 
+ #ifndef USE_DSL_TIMER
+@@ -123,7 +253,7 @@
+ 	/* Reschedule */
+ 	ScheduleVBLTimer();
+ 
+-	GLOBAL.inInterrupt = 0;
++	GLOBAL.inInterrupt = 0;	return noErr;
+ }
+ 
+ #ifdef USE_PCI_IRQ
+@@ -189,6 +319,14 @@
+ 	}
+ 	GLOBAL.bootMode = i;
+ 
++	/* LEMU resize: the window modes start at the boot size */
++	GLOBAL.lrsz = LrszReadL(LRSZ_MAGIC) == 0x4c52535a;
++	GLOBAL.winW[0] = GLOBAL.winW[1] = width;
++	GLOBAL.winH[0] = GLOBAL.winH[1] = height;
++	GLOBAL.offer = -1;
++	GLOBAL.offerSeq = GLOBAL.offerTries = 0;
++	lprintf("LEMU resize: %d\n", GLOBAL.lrsz);
++
+ 	QemuVga_SetMode(GLOBAL.bootMode, depth, 0);
+ 
+ #ifdef USE_PCI_IRQ
+@@ -306,12 +444,14 @@
+ 
+ OSStatus QemuVga_GetModeInfo(UInt32 index, UInt32 *width, UInt32 *height)
+ {
+-	if (index >= GLOBAL.numModes)
++	UInt32 w, h;
++
++	if (ModeSize(index, &w, &h))
+ 		return paramErr;
+ 	if (width)
+-		*width = getVMode(index)->width;
++		*width = w;
+ 	if (height)
+-		*height = getVMode(index)->height;
++		*height = h;
+ 	return noErr;
+ }
+ 
+@@ -320,10 +460,8 @@
+ {
+ 	UInt32 width, height, pBytes;
+ 
+-	if (index >= GLOBAL.numModes)
++	if (ModeSize(index, &width, &height))
+ 		return paramErr;
+-	width = getVMode(index)->width;
+-	height = getVMode(index)->height;
+ 	pBytes = width * ((depth + 7) / 8) * height;
+ 	if (pageSize)
+ 		*pageSize = pBytes;
+@@ -341,11 +479,10 @@
+ 	UInt32 width, height;
+ 	UInt32 pageSize, numPages;
+ 
+-	if (mode >= GLOBAL.numModes)
++	if (ModeSize(mode, &width, &height))
++		return paramErr;
++	if (!ModeFits(width, height, depth))
+ 		return paramErr;
+-	
+-	width = getVMode(mode)->width;
+-	height = getVMode(mode)->height;
+ 	QemuVga_GetModePages(mode, depth, &pageSize, &numPages);
+ 	lprintf("Set Mode: %dx%dx%d has %d pages\n", width, height, depth, numPages);
+ 	if (page >= numPages)
+@@ -383,4 +520,5 @@
+ 		VgaWriteB(0x3c0, 0x3f);
+ 	}
+ 	GLOBAL.blanked = blank;
++	return noErr;
+ }
+diff -u -r a/QemuVga.h b/QemuVga.h
+--- a/QemuVga.h
++++ b/QemuVga.h
+@@ -58,7 +58,7 @@
+ };
+ 
+ extern struct vMode *vModes;
+-extern struct _vMode defaultVModes[];
++/* defaultVModes: static in QemuEdid.c */
+ extern struct _vMode *getVMode(UInt16 idx);
+ 
+ /* --- Internal APIs */
+@@ -86,4 +86,20 @@
+ 
+ extern OSStatus QemuVga_Blank(Boolean blank);
+ 
++/* LEMU resize */
++typedef struct {
++	UInt32 seq;		/* window sizes QEMU has sent */
++	UInt32 mode;	/* the Display Manager mode to switch to, or 0 */
++	UInt32 depth;	/* its depth mode */
++	UInt16 width;
++	UInt16 height;
++} LemuResizeRec;
++
++#define kLemuResizeStatus	0x4c52	/* 'LR' */
++
++extern UInt32 QemuVga_NumModeIDs(void);
++extern Boolean QemuVga_ModeListed(UInt32 index);
++extern OSStatus QemuVga_ResizeStatus(LemuResizeRec *rec, UInt8 depthMode);
++extern void QemuVga_ModeChosen(UInt32 index);
++
+ #endif
+diff -u -r a/VideoDriverPrivate.h b/VideoDriverPrivate.h
+--- a/VideoDriverPrivate.h	2026-12-27 03:53:08.522720207 -0800
++++ b/VideoDriverPrivate.h	2026-12-27 03:53:08.526565173 -0800
+@@ -69,6 +69,12 @@
+ 	UInt32				curPage;
+ 	LogicalAddress		curBaseAddress;
+ 	Boolean				blanked;
++
++	/* LEMU resize: the screen follows the host window (see QemuVga.c) */
++	Boolean				lrsz;
++	UInt32				winW[2], winH[2];	/* the window modes */
++	SInt32				offer;				/* window mode offered, or -1 */
++	UInt32				offerSeq, offerTries;
+ };
+ typedef struct DriverGlobal DriverGlobal, *DriverGlobalPtr;
+ 

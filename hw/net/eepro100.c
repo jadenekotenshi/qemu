@@ -950,7 +950,7 @@ static void tx_command(EEPRO100State *s)
                 TRACE(RXTX, logout
                     ("TBD (extended flexible mode): buffer address 0x%08x, size 0x%04x\n",
                      tx_buffer_address, tx_buffer_size));
-                tx_buffer_size = MIN(tx_buffer_size, sizeof(buf) - size);
+                tx_buffer_size = MIN(tx_buffer_size & 0x3fff, sizeof(buf) - size);
                 pci_dma_read(&s->dev, tx_buffer_address,
                              &buf[size], tx_buffer_size);
                 size += tx_buffer_size;
@@ -968,7 +968,7 @@ static void tx_command(EEPRO100State *s)
             TRACE(RXTX, logout
                 ("TBD (flexible mode): buffer address 0x%08x, size 0x%04x\n",
                  tx_buffer_address, tx_buffer_size));
-            tx_buffer_size = MIN(tx_buffer_size, sizeof(buf) - size);
+            tx_buffer_size = MIN(tx_buffer_size & 0x3fff, sizeof(buf) - size);
             pci_dma_read(&s->dev, tx_buffer_address,
                          &buf[size], tx_buffer_size);
             size += tx_buffer_size;

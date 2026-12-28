@@ -1,37 +1,28 @@
 /*
  * QEMU model of SUN GEM ethernet controller
  *
- * As found in Apple ASICs among others
+ * As found in Apple ASICs among others. The part that does not depend on the
+ * bus: sungem-pci.c and sungem-sbus.c put it on a card.
  *
  * Copyright 2016 Ben Herrenschmidt
  * Copyright 2017 Mark Cave-Ayland
  */
 
 #include "qemu/osdep.h"
-#include "hw/pci/pci_device.h"
-#include "hw/core/qdev-properties.h"
-#include "migration/vmstate.h"
+#include "hw/net/sungem.h"
+#include "qemu/bswap.h"
 #include "qemu/log.h"
 #include "qemu/module.h"
 #include "net/net.h"
 #include "net/eth.h"
 #include "net/checksum.h"
 #include "hw/net/mii.h"
-#include "system/system.h"
+#include "system/dma.h"
 #include "trace.h"
-#include "qom/object.h"
 
-#define TYPE_SUNGEM "sungem"
-
-OBJECT_DECLARE_SIMPLE_TYPE(SunGEMState, SUNGEM)
-
-#define MAX_PACKET_SIZE 9016
-
-#define SUNGEM_MMIO_SIZE        0x200000
+#define MAX_PACKET_SIZE SUNGEM_MAX_PACKET
 
 /* Global registers */
-#define SUNGEM_MMIO_GREG_SIZE   0x2000
-
 #define GREG_SEBSTATE     0x0000UL    /* SEB State Register */
 
 #define GREG_STAT         0x000CUL    /* Status Register */
@@ -41,6 +32,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(SunGEMState, SUNGEM)
 #define GREG_STAT_RXDONE      0x00000010    /* One RX frame arrived */
 #define GREG_STAT_RXNOBUF     0x00000020    /* No free RX buffers available */
 #define GREG_STAT_RXTAGERR    0x00000040    /* RX tag framing is corrupt */
+#define GREG_STAT_PCS         0x00002000    /* PCS signalled interrupt */
 #define GREG_STAT_TXMAC       0x00004000    /* TX MAC signalled interrupt */
 #define GREG_STAT_RXMAC       0x00008000    /* RX MAC signalled interrupt */
 #define GREG_STAT_MAC         0x00010000    /* MAC Control signalled irq */
@@ -67,8 +59,6 @@ OBJECT_DECLARE_SIMPLE_TYPE(SunGEMState, SUNGEM)
 #define GREG_SWRST_RSTOUT     0x00000004    /* Force RST# pin active */
 
 /* TX DMA Registers */
-#define SUNGEM_MMIO_TXDMA_SIZE   0x1000
-
 #define TXDMA_KICK        0x0000UL    /* TX Kick Register */
 
 #define TXDMA_CFG         0x0004UL    /* TX Configuration Register */
@@ -86,8 +76,6 @@ OBJECT_DECLARE_SIMPLE_TYPE(SunGEMState, SUNGEM)
 #define TXDMA_FSZ         0x0118UL    /* TX FIFO Size */
 
 /* Receive DMA Registers */
-#define SUNGEM_MMIO_RXDMA_SIZE   0x2000
-
 #define RXDMA_CFG         0x0000UL    /* RX Configuration Register */
 #define RXDMA_CFG_ENABLE      0x00000001    /* Enable RX DMA channel */
 #define RXDMA_CFG_RINGSZ      0x0000001e    /* RX descriptor ring size */
@@ -108,8 +96,6 @@ OBJECT_DECLARE_SIMPLE_TYPE(SunGEMState, SUNGEM)
 #define RXDMA_FSZ         0x0120UL    /* RX FIFO Size */
 
 /* WOL Registers */
-#define SUNGEM_MMIO_WOL_SIZE   0x14
-
 #define WOL_MATCH0        0x0000UL
 #define WOL_MATCH1        0x0004UL
 #define WOL_MATCH2        0x0008UL
@@ -117,8 +103,6 @@ OBJECT_DECLARE_SIMPLE_TYPE(SunGEMState, SUNGEM)
 #define WOL_WAKECSR       0x0010UL
 
 /* MAC Registers */
-#define SUNGEM_MMIO_MAC_SIZE   0x200
-
 #define MAC_TXRST         0x0000UL    /* TX MAC Software Reset Command */
 #define MAC_RXRST         0x0004UL    /* RX MAC Software Reset Command */
 #define MAC_TXSTAT        0x0010UL    /* TX MAC Status Register */
@@ -157,8 +141,6 @@ OBJECT_DECLARE_SIMPLE_TYPE(SunGEMState, SUNGEM)
 #define MAC_SMACHINE      0x0134UL    /* State Machine Register */
 
 /* MIF Registers */
-#define SUNGEM_MMIO_MIF_SIZE   0x20
-
 #define MIF_FRAME         0x000CUL    /* MIF Frame/Output Register */
 #define MIF_FRAME_OP          0x30000000    /* OPcode */
 #define MIF_FRAME_PHYAD       0x0f800000    /* PHY ADdress */
@@ -174,9 +156,24 @@ OBJECT_DECLARE_SIMPLE_TYPE(SunGEMState, SUNGEM)
 #define MIF_SMACHINE      0x001CUL    /* MIF State Machine Register */
 
 /* PCS/Serialink Registers */
-#define SUNGEM_MMIO_PCS_SIZE   0x60
+#define PCS_MIICTRL       0x0000UL    /* PCS MII Control Register */
+#define PCS_MIICTRL_RAN       0x00000200    /* Restart auto-negotiation */
+#define PCS_MIICTRL_RST       0x00008000    /* Reset PCS */
+
 #define PCS_MIISTAT       0x0004UL    /* PCS MII Status Register */
+#define PCS_MIISTAT_LS        0x00000004    /* Link is up */
+#define PCS_MIISTAT_ANA       0x00000008    /* Can auto-negotiate */
+#define PCS_MIISTAT_ANC       0x00000020    /* Auto-negotiation complete */
+#define PCS_MIISTAT_GB        0x00000700    /* Gigabit, both duplexes */
+
+#define PCS_MIIANAR       0x0008UL    /* PCS MII Advertisement */
+#define PCS_MIILP         0x000CUL    /* PCS MII Link Partner */
+#define PCS_MIILP_FD          0x00004020    /* Full duplex, acknowledged */
+
+#define PCS_CFG           0x0010UL    /* PCS Configuration Register */
+#define PCS_CFG_ENABLE        0x00000001
 #define PCS_ISTAT         0x0018UL    /* PCS Interrupt Status Reg */
+#define PCS_ISTAT_LSC         0x00000004    /* Link status change */
 
 #define PCS_SSTATE        0x005CUL    /* Serialink State Register */
 
@@ -203,38 +200,15 @@ struct gem_rxd {
 #define RXDCTRL_ALTMAC    0x2000000000000000ULL  /* Matched ALT MAC */
 
 
-struct SunGEMState {
-    PCIDevice pdev;
+static uint64_t sungem_desc_to_cpu(SunGEMState *s, uint64_t val)
+{
+    return s->big_endian ? be64_to_cpu(val) : le64_to_cpu(val);
+}
 
-    MemoryRegion sungem;
-    MemoryRegion greg;
-    MemoryRegion txdma;
-    MemoryRegion rxdma;
-    MemoryRegion wol;
-    MemoryRegion mac;
-    MemoryRegion mif;
-    MemoryRegion pcs;
-    NICState *nic;
-    NICConf conf;
-    uint32_t phy_addr;
-
-    uint32_t gregs[SUNGEM_MMIO_GREG_SIZE >> 2];
-    uint32_t txdmaregs[SUNGEM_MMIO_TXDMA_SIZE >> 2];
-    uint32_t rxdmaregs[SUNGEM_MMIO_RXDMA_SIZE >> 2];
-    uint32_t macregs[SUNGEM_MMIO_MAC_SIZE >> 2];
-    uint32_t mifregs[SUNGEM_MMIO_MIF_SIZE >> 2];
-    uint32_t pcsregs[SUNGEM_MMIO_PCS_SIZE >> 2];
-
-    /* Cache some useful things */
-    uint32_t rx_mask;
-    uint32_t tx_mask;
-
-    /* Current tx packet */
-    uint8_t tx_data[MAX_PACKET_SIZE];
-    uint32_t tx_size;
-    uint64_t tx_first_ctl;
-};
-
+static uint64_t sungem_desc_from_cpu(SunGEMState *s, uint64_t val)
+{
+    return s->big_endian ? cpu_to_be64(val) : cpu_to_le64(val);
+}
 
 static void sungem_eval_irq(SunGEMState *s)
 {
@@ -242,11 +216,7 @@ static void sungem_eval_irq(SunGEMState *s)
 
     mask = s->gregs[GREG_IMASK >> 2];
     stat = s->gregs[GREG_STAT >> 2] & ~GREG_STAT_TXNR;
-    if (stat & ~mask) {
-        pci_set_irq(PCI_DEVICE(s), 1);
-    } else {
-        pci_set_irq(PCI_DEVICE(s), 0);
-    }
+    s->set_irq(s->irq_opaque, (stat & ~mask) != 0);
 }
 
 static void sungem_update_status(SunGEMState *s, uint32_t bits, bool val)
@@ -267,24 +237,24 @@ static void sungem_eval_cascade_irq(SunGEMState *s)
 {
     uint32_t stat, mask;
 
-    mask = s->macregs[MAC_TXSTAT >> 2];
-    stat = s->macregs[MAC_TXMASK >> 2];
+    mask = s->macregs[MAC_TXMASK >> 2];
+    stat = s->macregs[MAC_TXSTAT >> 2];
     if (stat & ~mask) {
         sungem_update_status(s, GREG_STAT_TXMAC, true);
     } else {
         sungem_update_status(s, GREG_STAT_TXMAC, false);
     }
 
-    mask = s->macregs[MAC_RXSTAT >> 2];
-    stat = s->macregs[MAC_RXMASK >> 2];
+    mask = s->macregs[MAC_RXMASK >> 2];
+    stat = s->macregs[MAC_RXSTAT >> 2];
     if (stat & ~mask) {
         sungem_update_status(s, GREG_STAT_RXMAC, true);
     } else {
         sungem_update_status(s, GREG_STAT_RXMAC, false);
     }
 
-    mask = s->macregs[MAC_CSTAT >> 2];
-    stat = s->macregs[MAC_MCMASK >> 2] & ~MAC_CSTAT_PTR;
+    mask = s->macregs[MAC_MCMASK >> 2];
+    stat = s->macregs[MAC_CSTAT >> 2] & ~MAC_CSTAT_PTR;
     if (stat & ~mask) {
         sungem_update_status(s, GREG_STAT_MAC, true);
     } else {
@@ -325,7 +295,6 @@ static void sungem_send_packet(SunGEMState *s, const uint8_t *buf,
 
 static void sungem_process_tx_desc(SunGEMState *s, struct gem_txd *desc)
 {
-    PCIDevice *d = PCI_DEVICE(s);
     uint32_t len;
 
     /* If it's a start of frame, discard anything we had in the
@@ -350,7 +319,8 @@ static void sungem_process_tx_desc(SunGEMState *s, struct gem_txd *desc)
     }
 
     /* Read the data */
-    pci_dma_read(d, desc->buffer, &s->tx_data[s->tx_size], len);
+    dma_memory_read(s->as, desc->buffer, &s->tx_data[s->tx_size], len,
+                    MEMTXATTRS_UNSPECIFIED);
     s->tx_size += len;
 
     /* If end of frame, send packet */
@@ -373,7 +343,6 @@ static void sungem_process_tx_desc(SunGEMState *s, struct gem_txd *desc)
 
 static void sungem_tx_kick(SunGEMState *s)
 {
-    PCIDevice *d = PCI_DEVICE(s);
     uint32_t comp, kick;
     uint32_t txdma_cfg, txmac_cfg, ints;
     uint64_t dbase;
@@ -414,11 +383,12 @@ static void sungem_tx_kick(SunGEMState *s)
         struct gem_txd desc;
 
         /* Read the next descriptor */
-        pci_dma_read(d, dbase + comp * sizeof(desc), &desc, sizeof(desc));
+        dma_memory_read(s->as, dbase + comp * sizeof(desc), &desc, sizeof(desc),
+                    MEMTXATTRS_UNSPECIFIED);
 
         /* Byteswap descriptor */
-        desc.control_word = le64_to_cpu(desc.control_word);
-        desc.buffer = le64_to_cpu(desc.buffer);
+        desc.control_word = sungem_desc_to_cpu(s, desc.control_word);
+        desc.buffer = sungem_desc_to_cpu(s, desc.buffer);
         trace_sungem_tx_desc(comp, desc.control_word, desc.buffer);
 
         /* Send it for processing */
@@ -558,7 +528,6 @@ static ssize_t sungem_receive(NetClientState *nc, const uint8_t *buf,
                               size_t size)
 {
     SunGEMState *s = qemu_get_nic_opaque(nc);
-    PCIDevice *d = PCI_DEVICE(s);
     uint32_t mac_crc, done, kick, max_fsize;
     uint32_t fcs_size, ints, rxdma_cfg, rxmac_cfg, csum, coff;
     struct gem_rxd desc;
@@ -626,17 +595,19 @@ static ssize_t sungem_receive(NetClientState *nc, const uint8_t *buf,
     dbase = (dbase << 32) | s->rxdmaregs[RXDMA_DBLOW >> 2];
 
     /* Read the next descriptor */
-    pci_dma_read(d, dbase + done * sizeof(desc), &desc, sizeof(desc));
+    dma_memory_read(s->as, dbase + done * sizeof(desc), &desc, sizeof(desc),
+                    MEMTXATTRS_UNSPECIFIED);
 
-    trace_sungem_rx_desc(le64_to_cpu(desc.status_word),
-                         le64_to_cpu(desc.buffer));
+    trace_sungem_rx_desc(sungem_desc_to_cpu(s, desc.status_word),
+                         sungem_desc_to_cpu(s, desc.buffer));
 
     /* Effective buffer address */
-    baddr = le64_to_cpu(desc.buffer) & ~7ull;
+    baddr = sungem_desc_to_cpu(s, desc.buffer) & ~7ull;
     baddr |= (rxdma_cfg & RXDMA_CFG_FBOFF) >> 10;
 
     /* Write buffer out */
-    pci_dma_write(d, baddr, buf, size);
+    dma_memory_write(s->as, baddr, buf, size,
+                    MEMTXATTRS_UNSPECIFIED);
 
     if (fcs_size) {
         /* Should we add an FCS ? Linux doesn't ask us to strip it,
@@ -659,9 +630,10 @@ static ssize_t sungem_receive(NetClientState *nc, const uint8_t *buf,
     if (rx_cond == rx_match_altmac) {
         desc.status_word |= RXDCTRL_ALTMAC;
     }
-    desc.status_word = cpu_to_le64(desc.status_word);
+    desc.status_word = sungem_desc_from_cpu(s, desc.status_word);
 
-    pci_dma_write(d, dbase + done * sizeof(desc), &desc, sizeof(desc));
+    dma_memory_write(s->as, dbase + done * sizeof(desc), &desc, sizeof(desc),
+                    MEMTXATTRS_UNSPECIFIED);
 
     done = (done + 1) & s->rx_mask;
     s->rxdmaregs[RXDMA_DONE >> 2] = done;
@@ -679,11 +651,30 @@ static ssize_t sungem_receive(NetClientState *nc, const uint8_t *buf,
     return size;
 }
 
+/* NetBSD takes the state of the link from this interrupt only */
+static void sungem_pcs_link_changed(SunGEMState *s)
+{
+    s->pcsregs[PCS_ISTAT >> 2] |= PCS_ISTAT_LSC;
+    sungem_update_status(s, GREG_STAT_PCS, true);
+}
+
+static bool sungem_pcs_link_up(SunGEMState *s)
+{
+    return s->serdes && (s->pcsregs[PCS_CFG >> 2] & PCS_CFG_ENABLE) &&
+           !qemu_get_queue(s->nic)->link_down;
+}
+
 static void sungem_set_link_status(NetClientState *nc)
 {
-    /* We don't do anything for now as I believe none of the OSes
+    SunGEMState *s = qemu_get_nic_opaque(nc);
+
+    /*
+     * With a PHY we don't do anything for now as I believe none of the OSes
      * drivers use the MIF autopoll feature nor the PHY interrupt
      */
+    if (s->serdes && (s->pcsregs[PCS_CFG >> 2] & PCS_CFG_ENABLE)) {
+        sungem_pcs_link_changed(s);
+    }
 }
 
 static void sungem_update_masks(SunGEMState *s)
@@ -749,7 +740,11 @@ static void sungem_reset_all(SunGEMState *s, bool pci_reset)
     } else {
         s->gregs[GREG_SWRST >> 2] &= GREG_SWRST_RSTOUT;
     }
-    s->mifregs[MIF_CFG >> 2] = MIF_CFG_MDI0;
+    s->mifregs[MIF_CFG >> 2] = s->serdes ? 0 : MIF_CFG_MDI0;
+    if (s->serdes) {
+        memset(s->pcsregs, 0, sizeof(s->pcsregs));
+        s->pcsregs[PCS_MIIANAR >> 2] = 0xe0;
+    }
 }
 
 static void sungem_mii_write(SunGEMState *s, uint8_t phy_addr,
@@ -763,7 +758,7 @@ static void sungem_mii_write(SunGEMState *s, uint8_t phy_addr,
 static uint16_t __sungem_mii_read(SunGEMState *s, uint8_t phy_addr,
                                   uint8_t reg_addr)
 {
-    if (phy_addr != s->phy_addr) {
+    if (s->serdes || phy_addr != s->phy_addr) {
         return 0xffff;
     }
     /* Primitive emulation of a BCM5201 to please the driver,
@@ -1033,6 +1028,11 @@ static void sungem_mmio_rxdma_write(void *opaque, hwaddr addr, uint64_t val,
     switch (addr) {
     case RXDMA_KICK:
         trace_sungem_rx_kick(val);
+        /* there may be packets that found the ring full */
+        if ((s->macregs[MAC_RXCFG >> 2] & MAC_RXCFG_ENAB) != 0 &&
+            (s->rxdmaregs[RXDMA_CFG >> 2] & RXDMA_CFG_ENABLE) != 0) {
+            qemu_flush_queued_packets(qemu_get_queue(s->nic));
+        }
         break;
     case RXDMA_CFG:
         sungem_update_masks(s);
@@ -1230,7 +1230,10 @@ static void sungem_mmio_mif_write(void *opaque, hwaddr addr, uint64_t val,
     case MIF_CFG:
         /* Maintain the RO MDI bits to advertise an MDIO PHY on MDI0 */
         val &= ~MIF_CFG_MDI1;
-        val |= MIF_CFG_MDI0;
+        val &= ~MIF_CFG_MDI0;
+        if (!s->serdes) {
+            val |= MIF_CFG_MDI0;
+        }
         break;
     }
 
@@ -1277,6 +1280,7 @@ static void sungem_mmio_pcs_write(void *opaque, hwaddr addr, uint64_t val,
                                   unsigned size)
 {
     SunGEMState *s = opaque;
+    bool was_up = sungem_pcs_link_up(s);
 
     if (!(addr <= 0x18) && !(addr >= 0x50 && addr <= 0x5c)) {
         qemu_log_mask(LOG_GUEST_ERROR,
@@ -1294,9 +1298,15 @@ static void sungem_mmio_pcs_write(void *opaque, hwaddr addr, uint64_t val,
     case PCS_ISTAT:
     case PCS_SSTATE:
         return; /* No actual write */
+    case PCS_MIICTRL:
+        val &= ~(PCS_MIICTRL_RAN | PCS_MIICTRL_RST);
+        break;
     }
 
     s->pcsregs[addr >> 2] = val;
+    if (sungem_pcs_link_up(s) != was_up) {
+        sungem_pcs_link_changed(s);
+    }
 }
 
 static uint64_t sungem_mmio_pcs_read(void *opaque, hwaddr addr, unsigned size)
@@ -1312,6 +1322,26 @@ static uint64_t sungem_mmio_pcs_read(void *opaque, hwaddr addr, unsigned size)
     }
 
     val = s->pcsregs[addr >> 2];
+    if (s->serdes) {
+        bool up = sungem_pcs_link_up(s);
+
+        switch (addr) {
+        case PCS_MIISTAT:
+            val = PCS_MIISTAT_ANA | PCS_MIISTAT_GB |
+                  (up ? PCS_MIISTAT_LS | PCS_MIISTAT_ANC : 0);
+            break;
+        case PCS_ISTAT:             /* reading clears it */
+            s->pcsregs[PCS_ISTAT >> 2] = 0;
+            sungem_update_status(s, GREG_STAT_PCS, false);
+            break;
+        case PCS_MIILP:
+            val = up ? PCS_MIILP_FD : 0;
+            break;
+        case PCS_SSTATE:
+            val = up ? 3 : 0;       /* synchronized */
+            break;
+        }
+    }
 
     trace_sungem_mmio_pcs_read(addr, val);
 
@@ -1328,13 +1358,6 @@ static const MemoryRegionOps sungem_mmio_pcs_ops = {
     },
 };
 
-static void sungem_uninit(PCIDevice *dev)
-{
-    SunGEMState *s = SUNGEM(dev);
-
-    qemu_del_nic(s->nic);
-}
-
 static NetClientInfo net_sungem_info = {
     .type = NET_CLIENT_DRIVER_NIC,
     .size = sizeof(NICState),
@@ -1343,58 +1366,42 @@ static NetClientInfo net_sungem_info = {
     .link_status_changed = sungem_set_link_status,
 };
 
-static void sungem_realize(PCIDevice *pci_dev, Error **errp)
+static void sungem_add_region(SunGEMState *s, Object *owner, int n,
+                              MemoryRegion *mr, const MemoryRegionOps *ops,
+                              const char *name, hwaddr off, uint64_t size)
 {
-    DeviceState *dev = DEVICE(pci_dev);
-    SunGEMState *s = SUNGEM(pci_dev);
-    uint8_t *pci_conf;
+    s->ops[n] = *ops;
+    s->ops[n].endianness = s->big_endian ? DEVICE_BIG_ENDIAN
+                                         : DEVICE_LITTLE_ENDIAN;
+    memory_region_init_io(mr, owner, &s->ops[n], s, name, size);
+    memory_region_add_subregion(&s->sungem, off, mr);
+}
 
-    pci_conf = pci_dev->config;
+void sungem_core_realize(SunGEMState *s, Object *owner, DeviceState *dev,
+                         AddressSpace *as, bool big_endian,
+                         void (*set_irq)(void *opaque, int level),
+                         void *irq_opaque)
+{
+    s->as = as;
+    s->big_endian = big_endian;
+    s->set_irq = set_irq;
+    s->irq_opaque = irq_opaque;
 
-    pci_set_word(pci_conf + PCI_STATUS,
-                 PCI_STATUS_FAST_BACK |
-                 PCI_STATUS_DEVSEL_MEDIUM |
-                 PCI_STATUS_66MHZ);
-
-    pci_set_word(pci_conf + PCI_SUBSYSTEM_VENDOR_ID, 0x0);
-    pci_set_word(pci_conf + PCI_SUBSYSTEM_ID, 0x0);
-
-    pci_conf[PCI_INTERRUPT_PIN] = 1; /* interrupt pin A */
-    pci_conf[PCI_MIN_GNT] = 0x40;
-    pci_conf[PCI_MAX_LAT] = 0x40;
-
-    sungem_reset_all(s, true);
-    memory_region_init(&s->sungem, OBJECT(s), "sungem", SUNGEM_MMIO_SIZE);
-
-    memory_region_init_io(&s->greg, OBJECT(s), &sungem_mmio_greg_ops, s,
-                          "sungem.greg", SUNGEM_MMIO_GREG_SIZE);
-    memory_region_add_subregion(&s->sungem, 0, &s->greg);
-
-    memory_region_init_io(&s->txdma, OBJECT(s), &sungem_mmio_txdma_ops, s,
-                          "sungem.txdma", SUNGEM_MMIO_TXDMA_SIZE);
-    memory_region_add_subregion(&s->sungem, 0x2000, &s->txdma);
-
-    memory_region_init_io(&s->rxdma, OBJECT(s), &sungem_mmio_rxdma_ops, s,
-                          "sungem.rxdma", SUNGEM_MMIO_RXDMA_SIZE);
-    memory_region_add_subregion(&s->sungem, 0x4000, &s->rxdma);
-
-    memory_region_init_io(&s->wol, OBJECT(s), &sungem_mmio_wol_ops, s,
-                          "sungem.wol", SUNGEM_MMIO_WOL_SIZE);
-    memory_region_add_subregion(&s->sungem, 0x3000, &s->wol);
-
-    memory_region_init_io(&s->mac, OBJECT(s), &sungem_mmio_mac_ops, s,
-                          "sungem.mac", SUNGEM_MMIO_MAC_SIZE);
-    memory_region_add_subregion(&s->sungem, 0x6000, &s->mac);
-
-    memory_region_init_io(&s->mif, OBJECT(s), &sungem_mmio_mif_ops, s,
-                          "sungem.mif", SUNGEM_MMIO_MIF_SIZE);
-    memory_region_add_subregion(&s->sungem, 0x6200, &s->mif);
-
-    memory_region_init_io(&s->pcs, OBJECT(s), &sungem_mmio_pcs_ops, s,
-                          "sungem.pcs", SUNGEM_MMIO_PCS_SIZE);
-    memory_region_add_subregion(&s->sungem, 0x9000, &s->pcs);
-
-    pci_register_bar(pci_dev, 0, PCI_BASE_ADDRESS_SPACE_MEMORY, &s->sungem);
+    memory_region_init(&s->sungem, owner, "sungem", SUNGEM_MMIO_SIZE);
+    sungem_add_region(s, owner, 0, &s->greg, &sungem_mmio_greg_ops,
+                      "sungem.greg", 0, SUNGEM_MMIO_GREG_SIZE);
+    sungem_add_region(s, owner, 1, &s->txdma, &sungem_mmio_txdma_ops,
+                      "sungem.txdma", 0x2000, SUNGEM_MMIO_TXDMA_SIZE);
+    sungem_add_region(s, owner, 2, &s->rxdma, &sungem_mmio_rxdma_ops,
+                      "sungem.rxdma", 0x4000, SUNGEM_MMIO_RXDMA_SIZE);
+    sungem_add_region(s, owner, 3, &s->wol, &sungem_mmio_wol_ops,
+                      "sungem.wol", 0x3000, SUNGEM_MMIO_WOL_SIZE);
+    sungem_add_region(s, owner, 4, &s->mac, &sungem_mmio_mac_ops,
+                      "sungem.mac", 0x6000, SUNGEM_MMIO_MAC_SIZE);
+    sungem_add_region(s, owner, 5, &s->mif, &sungem_mmio_mif_ops,
+                      "sungem.mif", 0x6200, SUNGEM_MMIO_MIF_SIZE);
+    sungem_add_region(s, owner, 6, &s->pcs, &sungem_mmio_pcs_ops,
+                      "sungem.pcs", 0x9000, SUNGEM_MMIO_PCS_SIZE);
 
     qemu_macaddr_default_if_unset(&s->conf.macaddr);
     s->nic = qemu_new_nic(&net_sungem_info, &s->conf,
@@ -1404,88 +1411,12 @@ static void sungem_realize(PCIDevice *pci_dev, Error **errp)
                              s->conf.macaddr.a);
 }
 
-static void sungem_reset(DeviceState *dev)
+void sungem_core_reset(SunGEMState *s)
 {
-    SunGEMState *s = SUNGEM(dev);
-
     sungem_reset_all(s, true);
 }
 
-static void sungem_instance_init(Object *obj)
+void sungem_core_soft_reset(SunGEMState *s, uint32_t bits)
 {
-    SunGEMState *s = SUNGEM(obj);
-
-    device_add_bootindex_property(obj, &s->conf.bootindex,
-                                  "bootindex", "/ethernet-phy@0",
-                                  DEVICE(obj));
+    sungem_mmio_greg_write(s, GREG_SWRST, bits, 4);
 }
-
-static const Property sungem_properties[] = {
-    DEFINE_NIC_PROPERTIES(SunGEMState, conf),
-    /* Phy address should be 0 for most Apple machines except
-     * for K2 in which case it's 1. Will be set by a machine
-     * override.
-     */
-    DEFINE_PROP_UINT32("phy_addr", SunGEMState, phy_addr, 0),
-};
-
-static const VMStateDescription vmstate_sungem = {
-    .name = "sungem",
-    .version_id = 0,
-    .minimum_version_id = 0,
-    .fields = (const VMStateField[]) {
-        VMSTATE_PCI_DEVICE(pdev, SunGEMState),
-        VMSTATE_MACADDR(conf.macaddr, SunGEMState),
-        VMSTATE_UINT32(phy_addr, SunGEMState),
-        VMSTATE_UINT32_ARRAY(gregs, SunGEMState, (SUNGEM_MMIO_GREG_SIZE >> 2)),
-        VMSTATE_UINT32_ARRAY(txdmaregs, SunGEMState,
-                             (SUNGEM_MMIO_TXDMA_SIZE >> 2)),
-        VMSTATE_UINT32_ARRAY(rxdmaregs, SunGEMState,
-                             (SUNGEM_MMIO_RXDMA_SIZE >> 2)),
-        VMSTATE_UINT32_ARRAY(macregs, SunGEMState, (SUNGEM_MMIO_MAC_SIZE >> 2)),
-        VMSTATE_UINT32_ARRAY(mifregs, SunGEMState, (SUNGEM_MMIO_MIF_SIZE >> 2)),
-        VMSTATE_UINT32_ARRAY(pcsregs, SunGEMState, (SUNGEM_MMIO_PCS_SIZE >> 2)),
-        VMSTATE_UINT32(rx_mask, SunGEMState),
-        VMSTATE_UINT32(tx_mask, SunGEMState),
-        VMSTATE_UINT8_ARRAY(tx_data, SunGEMState, MAX_PACKET_SIZE),
-        VMSTATE_UINT32(tx_size, SunGEMState),
-        VMSTATE_UINT64(tx_first_ctl, SunGEMState),
-        VMSTATE_END_OF_LIST()
-    }
-};
-
-static void sungem_class_init(ObjectClass *klass, const void *data)
-{
-    DeviceClass *dc = DEVICE_CLASS(klass);
-    PCIDeviceClass *k = PCI_DEVICE_CLASS(klass);
-
-    k->realize = sungem_realize;
-    k->exit = sungem_uninit;
-    k->vendor_id = PCI_VENDOR_ID_APPLE;
-    k->device_id = PCI_DEVICE_ID_APPLE_UNI_N_GMAC;
-    k->revision = 0x01;
-    k->class_id = PCI_CLASS_NETWORK_ETHERNET;
-    dc->vmsd = &vmstate_sungem;
-    device_class_set_legacy_reset(dc, sungem_reset);
-    device_class_set_props(dc, sungem_properties);
-    set_bit(DEVICE_CATEGORY_NETWORK, dc->categories);
-}
-
-static const TypeInfo sungem_info = {
-    .name          = TYPE_SUNGEM,
-    .parent        = TYPE_PCI_DEVICE,
-    .instance_size = sizeof(SunGEMState),
-    .class_init    = sungem_class_init,
-    .instance_init = sungem_instance_init,
-    .interfaces = (const InterfaceInfo[]) {
-        { INTERFACE_CONVENTIONAL_PCI_DEVICE },
-        { }
-    }
-};
-
-static void sungem_register_types(void)
-{
-    type_register_static(&sungem_info);
-}
-
-type_init(sungem_register_types)

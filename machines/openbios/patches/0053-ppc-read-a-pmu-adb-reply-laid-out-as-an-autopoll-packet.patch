@@ -1,0 +1,45 @@
+From 17d7088512c249b1667a227caa9b1b9adceaf277 Mon Sep 17 00:00:00 2001
+From: Antoni Sawicki <as@tenoware.com>
+Date: Mon, 28 Dec 2026 01:52:12 -0800
+Subject: [PATCH] ppc: read a pmu adb reply laid out as an autopoll packet
+
+A real PMU answers an ADB command with the next ADB interrupt, and
+the reply to INT_ACK is laid out as an autopoll packet: the interrupt
+flags, the ADB command byte, then the register bytes, none when no
+device answered. Mac OS 9 and Linux read it so. QEMU gave the flags,
+0x01, the length and the bytes, and pmu_adb_req read the bytes from
+offset 3 to match.
+
+QEMU now gives the real layout, so read the bytes from offset 2.
+---
+ drivers/pmu.c | 11 ++++++++---
+ 1 file changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/pmu.c b/drivers/pmu.c
+index f74a30b..df0373e 100644
+--- a/drivers/pmu.c
++++ b/drivers/pmu.c
+@@ -335,12 +335,17 @@ static int pmu_adb_req(void *host, const uint8_t *snd_buf, int len,
+         return 0;
+     }
+     PMU_DPRINTF("pmu_resp=%d int=0x%02x\n", olen, buffer[0]);
++    /*
++     * The reply is laid out as an autopoll packet: the interrupt flags, the
++     * ADB command byte, then the register bytes (none when no device
++     * answered), as on real PMUs and as Mac OS and Linux read it.
++     */
+     if (olen <= 2) {
+         return 0;
+     } else {
+-        pos = &buffer[3];
+-        olen -= 3;
+-        PMU_DPRINTF("ADB resp: 0x%02x 0x%02x\n", buffer[3], buffer[4]);
++        pos = &buffer[2];
++        olen -= 2;
++        PMU_DPRINTF("ADB resp: 0x%02x 0x%02x\n", buffer[2], buffer[3]);
+     }
+     memcpy(rcv_buf, pos, olen);
+ 
+-- 
+2.54.0 (Apple Git-157)
+

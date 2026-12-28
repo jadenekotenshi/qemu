@@ -40,12 +40,6 @@ const char *const alpha_fregnames[32] = {
     "f23", "f24", "f25", "f26", "f27", "f29", "f30", "f31",
 };
 
-void cpu_interrupt_exittb(CPUState *cs)
-{
-    BQL_LOCK_GUARD();
-    cpu_interrupt(cs, CPU_INTERRUPT_EXITTB);
-}
-
 uint32_t alpha_ldl_phys(CPUState *cs, hwaddr addr)
 {
     MemTxAttrs attrs = MEMTXATTRS_UNSPECIFIED;
@@ -241,7 +235,7 @@ static void alpha_ev68cb_initfn(Object *obj)
     AlphaCPU *cpu = ALPHA_CPU(obj);
 
     cpu->bfd_mach = bfd_mach_alpha_ev6;
-    cpu->chip_id = 0b011100;        /* EV68CB/EV68DC pass 2.4 */
+    cpu->chip_id = 0b100001;        /* EV68CB pass 4 */
     cpu->proc_id = PROCID_EV68CB;
     cpu->isa_implver = IMPLVER_21264;
     cpu->isa_amask = AMASK_BWX | AMASK_FIX | AMASK_MVI | AMASK_CIX |
@@ -467,12 +461,11 @@ static void alpha_cpu_init_clock(AlphaCPU *cpu)
     }
 
     /*
-     * Trial and error have suggested that the PCC actually increments every
-     * 32 processor cycles. The 21064 counts every cycle, as the Jensen SRM's
-     * delay loop (150000 per ms at 150 MHz) assumes.
+     * The cycle counter counts every cycle: the Jensen SRM's delay loop
+     * (150000 per ms at 150 MHz) and the ES40 SRM's measurement of the CPU
+     * speed both rely on it.
      */
-    clock_set_mul_div(cpu->sysclk_div,
-                      cpu->isa_implver == IMPLVER_2106x ? 1 : 32, 1);
+    clock_set_mul_div(cpu->sysclk_div, 1, 1);
     clock_set_source(cpu->sysclk_div, cpu->refclk);
     clock_set_source(cpu->sysclk, cpu->sysclk_div);
 }
@@ -538,7 +531,11 @@ static void alpha_cpu_set_irq(void *opaque, int pin, int level)
     }
 
     /* All external IRQs are level sensitive. */
-    env->irq_line_state = deposit64(env->irq_line_state, pin, 1, level);
+    if (level) {
+        qatomic_or(&env->irq_line_state, BIT(pin));
+    } else {
+        qatomic_and(&env->irq_line_state, ~BIT(pin));
+    }
     if (env->irq_line_state) {
         cpu_interrupt(cs, CPU_INTERRUPT_HARD);
     } else {
@@ -651,6 +648,7 @@ static void alpha_cpu_reset_hold(Object *obj, ResetType type)
     }
 
     memset(env, 0, offsetof(CPUAlphaState, end_reset_fields));
+    alpha_tlb2_reset(env);
     alpha_cpu_do_reset(cs);
     alpha_rebuild_hflags(env);
 }
@@ -777,9 +775,16 @@ static const struct SysemuCPUOps alpha_sysemu_ops = {
 
 static TCGTBCPUState alpha_get_tb_cpu_state(CPUState *cs)
 {
+    CPUAlphaState *env = cpu_env(cs);
     TCGTBCPUState state = {};
 
-    cpu_get_tb_cpu_state(cpu_env(cs), &state.pc, &state.cs_base, &state.flags);
+    cpu_get_tb_cpu_state(env, &state.pc, &state.cs_base, &state.flags);
+    /* All ways into the lower half come here: TBs chain within a page only */
+    if (unlikely(env_archcpu(env)->jmp_cache_stale) &&
+        (int64_t)state.pc >= 0 &&
+        !FIELD_EX32(state.flags, TBFLAG, PAL_MODE)) {
+        alpha_flush_stale_jmp_cache(env);
+    }
     return state;
 }
 
@@ -797,6 +802,7 @@ static const TCGCPUOps alpha_tcg_ops = {
     .cpu_exec_reset = cpu_reset,
     .cpu_exec_interrupt = alpha_cpu_exec_interrupt,
     .do_interrupt = alpha_cpu_do_interrupt,
+    .do_interrupt_no_bql = true,
     .do_transaction_failed = alpha_cpu_do_transaction_failed,
     .do_unaligned_access = alpha_cpu_do_unaligned_access,
 };

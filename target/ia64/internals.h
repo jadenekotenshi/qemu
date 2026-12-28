@@ -37,7 +37,8 @@ typedef struct IA64ExceptionState {
 
     /* Transient state spanning one serialization/fault-suppression window. */
     bool psr_ic_inflight;
-    bool psr_i_deferred;
+    /* Bundles to run before a newly enabled external interrupt is taken. */
+    uint8_t psr_i_deferred;
     uint64_t psr_suppression_before_insn;
     uint64_t suppressed_tlb_pages[IA64_SUPPRESSED_TLB_MAX];
     uint16_t suppressed_tlb_idxmaps[IA64_SUPPRESSED_TLB_MAX];
@@ -209,12 +210,13 @@ typedef struct IA64RSEState {
     uint64_t rse_rnat_addr;
     uint64_t rse_rnat_defined;
     /*
-     * The whole value software last wrote to AR.RNAT, while the spill latch
-     * still holds that write's collection (rse_rnat_raw_addr, UINT64_MAX for
-     * none).  Writing BSPSTORE makes RNAT undefined (SDM Vol.2 6.5.3), but
-     * processors keep the register, and HP Integrity VM's stack switch
-     * writes the new context's RNAT before its BSPSTORE.  Only a
-     * mov-to-BSPSTORE that follows such a write uses it.
+     * The whole value software last wrote to AR.RNAT, with the NaT bits
+     * spilled since, while the spill latch still holds that write's
+     * collection (rse_rnat_raw_addr, UINT64_MAX for none).  Bits stay here
+     * when BSPSTORE moves back below them.  Writing BSPSTORE makes RNAT
+     * undefined (SDM Vol.2 6.5.3), but processors keep the register, and HP
+     * Integrity VM's stack switch writes the new context's RNAT before its
+     * BSPSTORE.  Only a mov-to-BSPSTORE that follows such a write uses it.
      */
     uint64_t rse_rnat_raw;
     uint64_t rse_rnat_raw_addr;

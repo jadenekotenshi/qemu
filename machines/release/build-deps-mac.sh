@@ -1,13 +1,13 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Build the libraries of the macOS kit binaries from source for one CPU,
-# into PREFIX: glib, pixman, libslirp, SDL3 and sdl2-compat. build-mac.sh
-# uses it for x86_64 (Intel Macs): the Homebrew of an Apple Silicon Mac
-# has only arm64 libraries, and those need the newest macOS. Each library
-# is built for macOS MINOS and up.
-# The versions and sha256 sums are Homebrew's (2026-12-06). A PREFIX
-# built before by this same script, for the same CPU and macOS, is used as
-# it is.
+# into PREFIX: glib, pixman, libslirp, SDL3, sdl2-compat, OpenSSL and
+# libssh. build-mac.sh uses it for x86_64 (Intel Macs): the Homebrew of
+# an Apple Silicon Mac has only arm64 libraries, and those need the
+# newest macOS. Each library is built for macOS MINOS and up.
+# The versions and sha256 sums are Homebrew's (2026-12-06; OpenSSL and
+# libssh 2026-12-21). A PREFIX built before by this same script, for the
+# same CPU and macOS, is used as it is.
 # usage: build-deps-mac.sh arm64|x86_64 MINOS PREFIX
 set -e
 [ $# -eq 3 ] || { echo "usage: $0 arm64|x86_64 MINOS PREFIX" >&2; exit 1; }
@@ -27,6 +27,8 @@ https://cairographics.org/releases/pixman-0.46.4.tar.gz d09c44ebc3bd5bee7021c79f
 https://gitlab.freedesktop.org/slirp/libslirp/-/archive/v4.9.8/libslirp-v4.9.8.tar.gz 8e6419aba575d9b35a188ae3c1f2c4ba5140469100823561122bd890e5b94bae
 https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.tar.gz 60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427
 https://github.com/libsdl-org/sdl2-compat/releases/download/release-2.32.74/sdl2-compat-2.32.74.tar.gz ec68abde77e2e459c8abc4f9587b8976b5d2a657b2bfda2fb3a079b0f8924588
+https://github.com/openssl/openssl/releases/download/openssl-4.1.1/openssl-4.1.1.tar.gz cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62
+https://www.libssh.org/files/0.12/libssh-0.12.2.tar.xz 49560f677d96e3706a904ac2de1116e25f3680937d51e5c92198fcba4a1c1e9f
 "
 stamp=$({ echo "$A $MINOS"; cat "$0"; } | shasum -a 256 | cut -c1-16)
 if [ "$(cat "$3/stamp" 2>/dev/null)" = "$stamp" ]; then
@@ -104,6 +106,14 @@ cmk SDL3-3.4.22 -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TESTS=OFF \
 cmk sdl2-compat-2.32.74 -DSDL2COMPAT_TESTS=OFF
 # QEMU asks pkg-config for sdl2, as Homebrew's sdl2-compat names it
 [ -e "$P/lib/pkgconfig/sdl2.pc" ] || ln -s sdl2-compat.pc "$P/lib/pkgconfig/sdl2.pc"
+# OpenSSL has a Configure of its own; only its libraries are needed
+d=$S/openssl-4.1.1
+(cd "$d" && ./Configure darwin64-$A-cc --prefix="$P" --libdir=lib no-tests no-docs &&
+    make -j"$(sysctl -n hw.ncpu)" build_libs && make install_dev) > "$d.log" 2>&1 ||
+    { tail -40 "$d.log"; echo "deps: $d failed, see $d.log" >&2; exit 1; }
+# libssh: the client, for ssh in the serial BBS and the ssh block driver
+cmk libssh-0.12.2 -DOPENSSL_ROOT_DIR="$P" -DWITH_SERVER=OFF -DWITH_GSSAPI=OFF \
+    -DWITH_EXAMPLES=OFF -DUNIT_TESTING=OFF
 
 # Every library names itself and the others by full path in PREFIX, the
 # way Homebrew's do, so build-mac.sh can bundle them the same way.

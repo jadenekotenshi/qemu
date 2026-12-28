@@ -61,8 +61,6 @@ struct PREPPCIState {
     AddressSpace bm_as;
 
     int contiguous_map;
-    /* Device number of the host bridge in PCI configuration space */
-    uint8_t devfn;
     bool prep_non_contiguous_io;
 };
 
@@ -431,8 +429,7 @@ static void raven_pcihost_realizefn(DeviceState *d, Error **errp)
 
     /* Partial guess: create the PCI device outside of id 0-8. */
     /* Solaris doesn't list it in ID 0-8 on a real 40p. */
-    pci_create_simple(h->bus, PCI_DEVFN(s->devfn, 0),
-                      TYPE_RAVEN_PCI_DEVICE);
+    pci_create_simple(h->bus, PCI_DEVFN(11, 0), TYPE_RAVEN_PCI_DEVICE);
 
     address_space_init(&s->bm_as, &s->bm, "raven-bm");
     pci_setup_iommu(h->bus, &raven_iommu_ops, s);
@@ -445,7 +442,6 @@ static void raven_pcihost_reset(DeviceState *d)
 }
 
 static const Property raven_pcihost_props[] = {
-    DEFINE_PROP_UINT8("devfn", PREPPCIState, devfn, 11),
     DEFINE_PROP_BOOL("prep-non-contiguous-io", PREPPCIState,
                      prep_non_contiguous_io, false),
 };

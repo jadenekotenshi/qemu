@@ -74,7 +74,7 @@ struct QemuFramesWaiter {
     int64_t first_ms;           /* first counted change, -1 if none */
     int64_t last_ms;            /* last counted change, -1 if none */
     int64_t before_ms;          /* the last one before the begin, or -1 */
-    int pixels;
+    int64_t pixels;             /* summed over long waits: int overflows */
     bool has_box;
     QemuFramesRect box;
     int changes;                /* counted changes */

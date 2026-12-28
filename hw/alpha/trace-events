@@ -23,6 +23,7 @@ tsunami_timer_irq_update(int cpu, int level) "cpu=%d level=%d"
 tsunami_ipi_irq_update(int cpu, int level) "cpu=%d level=%d"
 tsunami_devsup_irq_set(int cpu) "cpu=%d"
 tsunami_devsup_irq_trigger(void) ""
+tsunami_iommu_translate_peer(const char *n, uint64_t iova) "%s: iova:0x%"PRIx64" stays on the bus"
 tsunami_iommu_translate_abort(const char *n, uint64_t iova) "%s translation abort on iova=0x%" PRIx64
 tsunami_iommu_translate_success(const char *n, uint64_t iova, uint64_t translated) "%s translation success iova=0x%" PRIx64 " translated=0x%" PRIx64
 tsunami_iommu_invalid_pte(uint64_t pte) "pte=0x%" PRIx64

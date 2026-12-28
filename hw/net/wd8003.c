@@ -20,6 +20,17 @@
  * don't need: the station address filter on PAR0-5, page 2 read back
  * (drivers tell the DP8390 from the 83C690 by TCR), monitor mode,
  * loopback, the received CRC and flow control when the ring is full.
+ *
+ * model=8003eb is the WD8003EB, the same board with a WD83C583 interface
+ * chip. Registers 0-7 are the chip's, and hold the setup that the older
+ * board has on jumpers: a driver reads there the I/O address (register
+ * 2), the memory address (register 0) and the interrupt (registers 1 and
+ * 4). QNX 2's TCP/IP finds only such a board.
+ *
+ * model=8013ebt is the WD8013EBT, the 16-bit board: 16 KB of memory and
+ * another board ID. Its bus width register (1) and LA address register
+ * (5) need no emulation, because the memory answers 8 and 16-bit
+ * accesses alike. It is the board of the Sequent ptx/LAN we driver.
  */
 
 #include "qemu/osdep.h"
@@ -43,13 +54,21 @@
 OBJECT_DECLARE_SIMPLE_TYPE(WD8003State, WD8003)
 
 #define WD_RAM_SIZE     (8 * KiB)
+#define WD_RAM_SIZE_16  (16 * KiB)      /* the 16-bit boards */
 #define WD_ID_8003E     0x03
+#define WD_ID_8003EB    0x25
+#define WD_ID_8013EBT   0x05
 #define WD_MAX_FRAME    1518
 
 /* memory select register */
 #define WD_MSR_RESET    0x80
 #define WD_MSR_MENB     0x40
 #define WD_MSR_ADDR     0x3f
+
+/* WD83C583 interface chip: interrupt select bits, interrupt enable */
+#define WD_ICR_IR2      0x04
+#define WD_IRR_IR_SHIFT 5
+#define WD_IRR_IEN      0x80
 
 /* DP8390 command register */
 #define CR_STP          0x01
@@ -92,6 +111,10 @@ struct WD8003State {
 
     uint32_t iobase;
     uint32_t isairq;
+    uint32_t membase;
+    char *model;
+    bool eb;                /* WD8003EB: registers 0-7 are the 83C583's */
+    uint32_t ram_size;
     QEMUTimer *rx_timer;
     int64_t rx_next;        /* QEMU_CLOCK_VIRTUAL: the wire is free again */
     MemoryRegion io;
@@ -102,6 +125,8 @@ struct WD8003State {
     uint8_t prom[8];
 
     uint8_t msr;
+    uint8_t icr;
+    uint8_t irr;
     uint8_t cr;
     uint8_t pstart;
     uint8_t pstop;
@@ -122,18 +147,19 @@ struct WD8003State {
     uint8_t curr;
     uint8_t mar[8];
     uint8_t cntr[3];
-    uint8_t ram[WD_RAM_SIZE];
+    uint8_t ram[WD_RAM_SIZE_16];
 };
 
 static void wd_update_irq(WD8003State *s)
 {
-    qemu_set_irq(s->irq, (s->isr & s->imr & 0x7f) != 0);
+    qemu_set_irq(s->irq, (s->isr & s->imr & 0x7f) != 0 &&
+                         (!s->eb || s->irr & WD_IRR_IEN));
 }
 
-/* The NIC addresses only the 8 KB on the board; higher bits wrap. */
+/* The NIC addresses only the memory on the board; higher bits wrap. */
 static uint8_t *wd_ram(WD8003State *s, unsigned addr)
 {
-    return &s->ram[addr & (WD_RAM_SIZE - 1)];
+    return &s->ram[addr & (s->ram_size - 1)];
 }
 
 static void wd_map_ram(WD8003State *s)
@@ -250,7 +276,7 @@ static void wd_store(WD8003State *s, const uint8_t *buf, size_t size)
             index = start;
         }
         len = MIN(size - off, stop - index);
-        len = MIN(len, WD_RAM_SIZE - (index & (WD_RAM_SIZE - 1)));
+        len = MIN(len, s->ram_size - (index & (s->ram_size - 1)));
         memcpy(wd_ram(s, index), frame + off, len);
         index += len;
     }
@@ -519,12 +545,30 @@ static uint8_t wd_nic_read(WD8003State *s, unsigned reg)
     }
 }
 
+static uint8_t wd_583_read(WD8003State *s, unsigned reg)
+{
+    switch (reg) {
+    case 0:
+        return s->msr;
+    case 1:
+        return s->icr;
+    case 2:
+        return s->iobase >> 5;
+    case 4:
+        return s->irr;
+    default:
+        return 0;
+    }
+}
+
 static uint64_t wd_io_read(void *opaque, hwaddr addr, unsigned size)
 {
     WD8003State *s = opaque;
     uint8_t val;
 
-    if (addr < 0x10) {
+    if (addr < 8 && s->eb) {
+        val = wd_583_read(s, addr);
+    } else if (addr < 0x10) {
         val = s->prom[addr & 7];
     } else {
         val = wd_nic_read(s, addr & 0xf);
@@ -547,6 +591,13 @@ static void wd_io_write(void *opaque, hwaddr addr, uint64_t val,
         }
         s->msr = val;
         wd_map_ram(s);
+    } else if (s->eb && addr == 1) {
+        s->icr = (s->icr & WD_ICR_IR2) | (val & ~WD_ICR_IR2);
+    } else if (s->eb && addr == 4) {
+        /* the board's interrupt is the irq property: keep its bits */
+        s->irr = (s->irr & (3 << WD_IRR_IR_SHIFT)) |
+                 (val & ~(3 << WD_IRR_IR_SHIFT));
+        wd_update_irq(s);
     }
 }
 
@@ -593,6 +644,43 @@ static int wd_post_load(void *opaque, int version_id)
     return 0;
 }
 
+static bool wd_583_needed(void *opaque)
+{
+    WD8003State *s = opaque;
+
+    return s->eb;
+}
+
+static const VMStateDescription vmstate_wd8003_583 = {
+    .name = TYPE_WD8003 "/583",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = wd_583_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT8(icr, WD8003State),
+        VMSTATE_UINT8(irr, WD8003State),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static bool wd_ram16_needed(void *opaque)
+{
+    WD8003State *s = opaque;
+
+    return s->ram_size > WD_RAM_SIZE;
+}
+
+static const VMStateDescription vmstate_wd8003_ram16 = {
+    .name = TYPE_WD8003 "/ram16",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = wd_ram16_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BUFFER_START_MIDDLE(ram, WD8003State, WD_RAM_SIZE),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static const VMStateDescription vmstate_wd8003 = {
     .name = TYPE_WD8003,
     .version_id = 1,
@@ -620,8 +708,13 @@ static const VMStateDescription vmstate_wd8003 = {
         VMSTATE_UINT8(curr, WD8003State),
         VMSTATE_BUFFER(mar, WD8003State),
         VMSTATE_BUFFER(cntr, WD8003State),
-        VMSTATE_BUFFER(ram, WD8003State),
+        VMSTATE_PARTIAL_BUFFER(ram, WD8003State, WD_RAM_SIZE),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_wd8003_583,
+        &vmstate_wd8003_ram16,
+        NULL
     }
 };
 
@@ -632,11 +725,35 @@ static NetClientInfo net_wd8003_info = {
     .receive = wd_receive,
 };
 
+/* The interrupt select bits (IR2, IR1-0) of an 83C583, or -1 */
+static int wd_583_irq_bits(unsigned irq)
+{
+    static const uint8_t irqs[] = { 2, 3, 5, 7, 10, 11, 15, 4 };
+    int i;
+
+    for (i = 0; i < ARRAY_SIZE(irqs); i++) {
+        if (irqs[i] == (irq == 9 ? 2 : irq)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 static void wd_reset(DeviceState *dev)
 {
     WD8003State *s = WD8003(dev);
 
     s->msr = 0;
+    s->icr = 0;
+    s->irr = 0;
+    if (s->eb) {
+        int ir = wd_583_irq_bits(s->isairq);
+
+        /* what the chip loads from its EEPROM */
+        s->msr = s->membase >> 13 & WD_MSR_ADDR;
+        s->icr = ir & 4 ? WD_ICR_IR2 : 0;
+        s->irr = (ir & 3) << WD_IRR_IR_SHIFT;
+    }
     wd_map_ram(s);
     wd_nic_reset(s);
     timer_del(s->rx_timer);
@@ -649,11 +766,34 @@ static void wd_realize(DeviceState *dev, Error **errp)
     WD8003State *s = WD8003(dev);
     static const uint8_t zero[6];
     bool own_mac = memcmp(s->conf.macaddr.a, zero, 6);
-    uint8_t sum = 0;
+    uint8_t sum = 0, id;
     int i;
 
     if (s->iobase & 0x1f || s->iobase > 0x3e0) {
         error_setg(errp, "wd8003: iobase must be a multiple of 0x20");
+        return;
+    }
+    s->ram_size = WD_RAM_SIZE;
+    if (!s->model || !strcmp(s->model, "8003e")) {
+        id = WD_ID_8003E;
+    } else if (!strcmp(s->model, "8003eb")) {
+        id = WD_ID_8003EB;
+        s->eb = true;
+    } else if (!strcmp(s->model, "8013ebt")) {
+        id = WD_ID_8013EBT;
+        s->ram_size = WD_RAM_SIZE_16;
+    } else {
+        error_setg(errp, "wd8003: model must be 8003e, 8003eb or 8013ebt");
+        return;
+    }
+    if (s->eb && wd_583_irq_bits(s->isairq) < 0) {
+        error_setg(errp, "wd8003: a WD8003EB has no IRQ %u", s->isairq);
+        return;
+    }
+    if (s->membase < 0x80000 || s->membase >= 0x100000 ||
+        s->membase % WD_RAM_SIZE) {
+        error_setg(errp, "wd8003: membase must be a multiple of 0x2000 "
+                   "from 0x80000 to 0xfe000");
         return;
     }
     qemu_macaddr_default_if_unset(&s->conf.macaddr);
@@ -664,7 +804,7 @@ static void wd_realize(DeviceState *dev, Error **errp)
         s->conf.macaddr.a[2] = 0xc0;
     }
     memcpy(s->prom, s->conf.macaddr.a, 6);
-    s->prom[6] = WD_ID_8003E;
+    s->prom[6] = id;
     for (i = 0; i < 7; i++) {
         sum += s->prom[i];
     }
@@ -678,7 +818,7 @@ static void wd_realize(DeviceState *dev, Error **errp)
      * 0xc0000-0xdffff, so the board's memory goes on top of both.
      */
     memory_region_init_io(&s->shmem, OBJECT(dev), &wd_mem_ops, s,
-                          "wd8003-ram", WD_RAM_SIZE);
+                          "wd8003-ram", s->ram_size);
     memory_region_set_enabled(&s->shmem, false);
     memory_region_add_subregion_overlap(get_system_memory(), 0xd0000,
                                         &s->shmem, 2);
@@ -694,6 +834,9 @@ static void wd_realize(DeviceState *dev, Error **errp)
 static const Property wd_properties[] = {
     DEFINE_PROP_UINT32("iobase", WD8003State, iobase, 0x280),
     DEFINE_PROP_UINT32("irq", WD8003State, isairq, 3),
+    /* 8003eb only: the address a driver finds in the interface chip */
+    DEFINE_PROP_UINT32("membase", WD8003State, membase, 0xd0000),
+    DEFINE_PROP_STRING("model", WD8003State, model),
     DEFINE_NIC_PROPERTIES(WD8003State, conf),
 };
 

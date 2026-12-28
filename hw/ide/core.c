@@ -1141,7 +1141,7 @@ eot:
 
 static void ide_sector_start_dma(IDEState *s, enum ide_dma_cmd dma_cmd)
 {
-    s->status = READY_STAT | SEEK_STAT | DRQ_STAT;
+    s->status = READY_STAT | SEEK_STAT | (s->dma_busy ? BUSY_STAT : DRQ_STAT);
     s->io_buffer_size = 0;
     s->dma_cmd = dma_cmd;
 
@@ -2460,6 +2460,12 @@ const char *ATA_IOPORT_RR_lookup[ATA_IOPORT_RR_NUM_REGISTERS] = {
     [ATA_IOPORT_RR_STATUS] = "Status"
 };
 
+/* An empty channel, see IDEBus.float_high */
+static bool ide_bus_floats_high(IDEBus *bus)
+{
+    return bus->float_high && !bus->ifs[0].blk && !bus->ifs[1].blk;
+}
+
 uint32_t ide_ioport_read(void *opaque, uint32_t addr)
 {
     IDEBus *bus = opaque;
@@ -2469,6 +2475,11 @@ uint32_t ide_ioport_read(void *opaque, uint32_t addr)
 
     reg_num = addr & 7;
     hob = bus->cmd & (IDE_CTRL_HOB);
+    if (ide_bus_floats_high(bus)) {
+        ret = 0xff;
+        trace_ide_ioport_read(addr, ATA_IOPORT_RR_lookup[reg_num], ret, bus, s);
+        return ret;
+    }
     switch (reg_num) {
     case ATA_IOPORT_RR_DATA:
         /*
@@ -2552,7 +2563,9 @@ uint32_t ide_status_read(void *opaque, uint32_t addr)
     IDEState *s = ide_bus_active_if(bus);
     int ret;
 
-    if ((!bus->ifs[0].blk && !bus->ifs[1].blk) ||
+    if (ide_bus_floats_high(bus)) {
+        ret = 0xff;
+    } else if ((!bus->ifs[0].blk && !bus->ifs[1].blk) ||
         (s != bus->ifs && !s->blk)) {
         ret = 0;
     } else {
@@ -2884,6 +2897,7 @@ int ide_init_drive(IDEState *s, IDEDevice *dev, IDEDriveKind kind, Error **errp)
     s->win2k_install_hack = dev->win2k_install_hack;
     s->cmd_during_drq = dev->cmd_during_drq;
     s->cmd_delay_us = dev->cmd_delay_us;
+    s->dma_busy = dev->dma_busy;
     s->no_udma = (kind == IDE_HD || kind == IDE_CD) && !dev->udma;
     if (kind == IDE_CD && dev->tracks &&
         !cdrom_parse_tracks(dev->tracks, &s->track_starts, &s->ntracks,
@@ -3091,6 +3105,10 @@ void ide_bus_init_output_irq(IDEBus *bus, qemu_irq irq_out)
 
 void ide_bus_set_irq(IDEBus *bus)
 {
+    if (ide_bus_floats_high(bus)) {
+        /* No drive is there to raise it. */
+        return;
+    }
     bus->irq_pending = true;
     if (!(bus->cmd & IDE_CTRL_DISABLE_IRQ)) {
         qemu_irq_raise(bus->irq);

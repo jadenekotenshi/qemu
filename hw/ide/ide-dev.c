@@ -50,6 +50,12 @@ static const Property ide_props[] = {
      * came too early. 0 (default) ends them at once.
      */
     DEFINE_PROP_UINT32("cmd-delay-us", IDEDevice, cmd_delay_us, 0),
+    /*
+     * A disk shows BSY, not DRQ, from a DMA command until its data is
+     * through, as real ones do. NCR MP-RAS waits for BSY before it starts
+     * the bus master, and resets the controller when it never comes.
+     */
+    DEFINE_PROP_BOOL("dma-busy", IDEDevice, dma_busy, false),
 };
 
 static void ide_qdev_realize(DeviceState *qdev, Error **errp)

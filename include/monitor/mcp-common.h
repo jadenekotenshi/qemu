@@ -57,10 +57,13 @@ GString *mcp_unescape(const char *text);
  * requests: it sends terminal type VT100, lets the server echo and
  * drop go-aheads, and takes binary both ways (RFC 856), as QEMU's own
  * telnet server asks; everything else it turns down, so the server needs
- * no reply it waits for (RFC 854).
+ * no reply it waits for (RFC 854).  The answer to a DO TIMING-MARK
+ * needs no reply (RFC 860).
  */
 #define MCP_TELNET_IAC          255
-#define MCP_TELNET_BINARY       0       /* the option */
+#define MCP_TELNET_DO           253
+#define MCP_TELNET_BINARY       0       /* the options */
+#define MCP_TELNET_TM           6       /* timing mark (RFC 860) */
 #define MCP_TELNET_SB_MAX       64      /* longest subnegotiation kept */
 
 typedef struct McpTelnetRx {
@@ -70,6 +73,7 @@ typedef struct McpTelnetRx {
     size_t sb_len;
     bool us[256];               /* options we do */
     bool him[256];              /* options the server does */
+    bool commands;              /* the server sent telnet commands */
 } McpTelnetRx;
 
 /* Start over, for a new connection */

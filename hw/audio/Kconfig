@@ -49,6 +49,9 @@ config PL041
 config CS4231
     bool
 
+config HARMONY
+    bool
+
 config SUN_DBRI
     bool
 
@@ -59,3 +62,6 @@ config VIRTIO_SND
     bool
     default y
     depends on VIRTIO
+
+config SGI_HAL2
+    bool

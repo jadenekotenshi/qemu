@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Pack a Quadra 800 kit: the disk, the PRAM and the ROM, run.sh, run.cmd, README.txt and
 # qemu-system-m68k for macOS, Linux and Windows.
-# aux311: A/UX 3.1.1 on the Quadra 800. VMDIR holds the disk root.img, the PRAM
-# pram-aux.img, the PRAM of the Portrait Display pram-portrait.img (for run-portrait.sh),
-# the PRAM of the NuBus card pram-hires.img (for run-hires.sh) and Apple's ROM
-# Quadra800.rom.
+# aux311: A/UX 3.1.1 on the Quadra 800. VMDIR holds the disk root.img, the PRAM of the
+# built-in video pram-aux.img (AUX_VIDEO=builtin), the PRAM of the Portrait Display
+# pram-portrait.img (for run-portrait.sh), the PRAMs of the NuBus card pram-lemufb.img
+# (256 colours, for run.sh) and pram-hires.img (millions, for run-hires.sh) and Apple's
+# ROM Quadra800.rom.
 # machten23: Professional MachTen 2.3 on Mac OS 7.5.3. VMDIR holds the disk disk.img,
 # the PRAM pram.img and Quadra800.rom, as the user's VM folder does.
 # macos753: Mac OS 7.5.3 with LEMU's NuBus video card. VMDIR holds the disks macos.img
@@ -25,7 +26,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 top=$(cd "$here/../../.." && pwd)
 os=$1 vm=$2 bin=$3
 case $os in
-aux311) disk=root.img pram=pram-aux.img extra="pram-portrait.img pram-hires.img" disk2= ;;
+aux311) disk=root.img pram=pram-aux.img extra="pram-portrait.img pram-lemufb.img pram-hires.img" disk2= ;;
 machten23) disk=disk.img pram=pram.img extra= disk2= ;;
 macos753) disk=macos.img pram=pram.img extra= disk2=extra.img ;;
 macminix) disk=macminix.img pram=pram.img extra= disk2= ;;

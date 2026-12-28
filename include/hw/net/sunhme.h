@@ -82,6 +82,20 @@ void sunhme_core_realize(SunHMEState *s, Object *owner, DeviceState *dev,
                          void *irq_opaque);
 void sunhme_core_reset(SunHMEState *s);
 
+/* An HME on a card: maps it, wires it and adds its FCode node */
+typedef struct SBusCard SBusCard;
+
+typedef struct SunHMESBusPort {
+    SunHMEState hme;
+    SBusCard *card;
+    unsigned source;
+    unsigned level;
+} SunHMESBusPort;
+
+void sunhme_sbus_port(SBusCard *card, SunHMESBusPort *port, unsigned source,
+                      unsigned level, uint32_t off, const char *name,
+                      const char *model);
+
 #define VMSTATE_SUNHME_CORE(_f, _type)                                      \
     VMSTATE_MACADDR(_f.conf.macaddr, _type),                                \
     VMSTATE_UINT32_ARRAY(_f.sebregs, _type, (HME_SEB_REG_SIZE >> 2)),       \

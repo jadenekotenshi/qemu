@@ -30,35 +30,9 @@
  * registers as on the real board.
  *
  * Not modelled: the VMEbus and the VMEchip2 DMA controller, the board
- * signals behind the Z8536 CIO port pins, the front panel LEDs and the
- * ABORT switch. The second
- * 512 KB flash bank is part of one 1 MB CFI chip here: the two banks
- * are contiguous in the processor's address map.
- *
- * An MVME2700 series board with an MPC750. It is an MVME2600 base
- * board, so the memory map and registers follow the MVME2600/MVME2700
- * Programmer's Reference Guide (V2600A/PG):
- *
- *   00000000-7fffffff  DRAM, through the Falcon
- *   80000000-8001ffff  PCI/ISA I/O
- *   80800000-80ffffff  direct mapped PCI configuration
- *   c0000000-feffffff  PCI memory
- *   fef80000-fef8ffff  Falcon registers
- *   feff0000-feffffff  Raven registers and interrupt controller
- *   fff00000-ffffffff  1 MB bootstrap flash
- *
- * The Raven is strapped to AD30 here, the PCI to ISA bridge (a
- * W83C553) to device 0, and the 53C825A SCSI controller to device 3.
- * The Z85230 ESCC and the Z8536 CIO keep the ports they have on the
- * MVME1600, 0x840 and 0x844, and share IRQ9.
- *
- * Not modelled on the MVME2700: the Falcon ECC and interleaving (its
- * registers are kept but RAM is mapped from reset), the Raven MPIC
- * (interrupts use the PIB's 8259 pair), the W83C553 (an i82378 stands
- * in for it), the PC87308 (a PC87303 stands in for it), the Universe II
- * VME bridge and the DEC21140 Ethernet controller. The 53C825A is an
- * lsi53c810 here, which has the same register interface but one byte of
- * SCSI data path instead of two.
+ * signals behind the Z8536 CIO port pins and the ABORT switch. The
+ * second 512 KB flash bank is part of one 1 MB CFI chip here: the two
+ * banks are contiguous in the processor's address map.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -97,14 +71,10 @@
 #include "target/ppc/cpu-qom.h"
 #include "cpu.h"
 
-/* Common state for every board in this file */
 #define TYPE_MVMEPPC_MACHINE "mvmeppc-machine"
 OBJECT_DECLARE_SIMPLE_TYPE(MvmeppcMachineState, MVMEPPC_MACHINE)
 
 #define TYPE_MVME1600_MACHINE MACHINE_TYPE_NAME("mvme1600")
-#define TYPE_MVME2700_MACHINE MACHINE_TYPE_NAME("mvme2700")
-
-/* ---- MVME1600 ---- */
 
 #define MVMEPPC_FLASH_BASE    0xff000000
 #define MVMEPPC_FLASH_SIZE    (1 * MiB)
@@ -164,32 +134,6 @@ OBJECT_DECLARE_SIMPLE_TYPE(MvmeppcMachineState, MVMEPPC_MACHINE)
 #define MVMEPPC_LANC_DEVFN    PCI_DEVFN(14, 0)
 #define MVMEPPC_VIDEO_DEVFN   PCI_DEVFN(15, 0)
 
-/* ---- MVME2700 ---- */
-
-#define MVME2700_FLASH_ADDR   0xfff00000
-#define MVME2700_FLASH_SIZE   (1 * MiB)
-#define MVME2700_FALCON_ADDR  0xfef80000
-#define MVME2700_RAVEN_ADDR   0xfeff0000
-#define MVME2700_SYSREG_SIZE  0x10000
-
-/* Processor side CSRs, in ISA I/O space */
-#define MVME2700_CSR_BASE     0x800
-#define MVME2700_CSR_SIZE     0x100
-#define MVME2700_SEVENSEG     0xc0
-
-/* The ESCC and CIO keep the MVME1600 ports and share IRQ9 */
-#define MVME2700_SCC_CLOCK    10000000
-#define MVME2700_CIO_PCLK     5000000
-#define MVME2700_CIO_PORT_IN  0xffffffff
-
-/* PCI to ISA interrupt routing. The PIB supplies the 8259 pair. */
-#define MVME2700_PCI_IRQ      15
-
-/* Raven is strapped to AD30, so its configuration space is device 30 */
-#define MVME2700_RAVEN_DEVFN  PCI_DEVFN(30, 0)
-/* The 53C825A sits behind one of the PIB's request lines */
-#define MVME2700_SCSI_DEVFN   PCI_DEVFN(3, 0)
-
 struct MvmeppcMachineState {
     MachineState parent_obj;
 
@@ -198,13 +142,6 @@ struct MvmeppcMachineState {
     MemoryRegion scc;
     uint8_t board_config;
     uint8_t dram_size;
-
-    /* MVME2700 system registers and diagnostic display */
-    MemoryRegion falcon;
-    MemoryRegion raven;
-    uint8_t *falcon_regs;
-    uint8_t *raven_regs;
-    uint16_t sevseg;
 };
 
 static void mvmeppc_cpu_reset(void *opaque)
@@ -236,8 +173,7 @@ static PowerPCCPU *mvmeppc_cpu_init(MachineState *machine)
  * CIO, Port A bit 6; the panel keeps FUS and SYS lit itself.
  */
 static void mvmeppc_init_cio(MachineState *machine, MvmeppcMachineState *s,
-                             ISABus *isa_bus, uint32_t scc_clock,
-                             uint32_t cio_pclk, uint32_t port_in)
+                             ISABus *isa_bus)
 {
     DeviceState *scc, *cio, *or_irq, *panel;
     ISADevice *isa_dev;
@@ -247,9 +183,14 @@ static void mvmeppc_init_cio(MachineState *machine, MvmeppcMachineState *s,
      * Its region is aliased as a whole because the four bytes are in
      * the order of the ports: channel B control and data, then channel
      * A control and data.
+     *
+     * PPCBug's SCC IRQ test runs on baud rate generator zero count
+     * interrupts and reads plain WR2 at the pseudo IACK port.
      */
     scc = qdev_new(TYPE_ESCC);
-    qdev_prop_set_uint32(scc, "frequency", scc_clock);
+    qdev_prop_set_uint32(scc, "frequency", MVMEPPC_SCC_CLOCK);
+    qdev_prop_set_bit(scc, "brg-zero-count", true);
+    qdev_prop_set_bit(scc, "iack-wr2", true);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(scc), &error_fatal);
     memory_region_init_alias(&s->scc, OBJECT(machine), "mvmeppc-scc",
                              sysbus_mmio_get_region(SYS_BUS_DEVICE(scc), 0),
@@ -265,10 +206,7 @@ static void mvmeppc_init_cio(MachineState *machine, MvmeppcMachineState *s,
     isa_dev = isa_new(TYPE_Z8536);
     qdev_prop_set_uint32(DEVICE(isa_dev), "iobase", MVMEPPC_CIO_BASE);
     qdev_prop_set_uint32(DEVICE(isa_dev), "irq", 0);
-    qdev_prop_set_uint32(DEVICE(isa_dev), "port-in", port_in);
-    if (cio_pclk) {
-        qdev_prop_set_uint32(DEVICE(isa_dev), "pclk", cio_pclk);
-    }
+    qdev_prop_set_uint32(DEVICE(isa_dev), "port-in", MVMEPPC_CIO_PORT_IN);
     object_property_set_link(OBJECT(isa_dev), "scc", OBJECT(scc), &error_fatal);
     isa_realize_and_unref(isa_dev, isa_bus, &error_fatal);
     cio = DEVICE(isa_dev);
@@ -288,8 +226,6 @@ static void mvmeppc_init_cio(MachineState *machine, MvmeppcMachineState *s,
     qdev_connect_gpio_out_named(cio, "porta", 6,
                                 qdev_get_gpio_in(panel, MVMEPPC_LED_BFL));
 }
-
-/* ---- MVME1600 ---- */
 
 /*
  * The DRAM Size Register gives one four bit field per pair of banks,
@@ -476,8 +412,7 @@ static void mvmeppc_init(MachineState *machine)
     isa_dev = isa_new("prep-systemio");
     isa_realize_and_unref(isa_dev, isa_bus, &error_fatal);
 
-    mvmeppc_init_cio(machine, s, isa_bus, MVMEPPC_SCC_CLOCK, 0,
-                     MVMEPPC_CIO_PORT_IN);
+    mvmeppc_init_cio(machine, s, isa_bus);
 
     /* M48T18 RTC and its 8 KB of NVRAM */
     isa_create_simple(isa_bus, "isa-m48t59");
@@ -530,275 +465,6 @@ static void mvmeppc_init(MachineState *machine)
     }
 }
 
-/* ---- MVME2700 ---- */
-
-static uint64_t mvme2700_be_read(const uint8_t *p, unsigned size)
-{
-    uint64_t val = 0;
-
-    for (unsigned i = 0; i < size; i++) {
-        val = val << 8 | p[i];
-    }
-    return val;
-}
-
-static void mvme2700_be_write(uint8_t *p, unsigned size, uint64_t val)
-{
-    for (unsigned i = 0; i < size; i++) {
-        p[size - 1 - i] = val >> (8 * i);
-    }
-}
-
-/*
- * The Falcon registers describe the board at reset. The system
- * configuration register says MVME2600/2700 (0xfe), a 66 MHz clock, a
- * 1 MB look-aside cache and one processor. The memory configuration
- * register depends on the DRAM fitted, so it reads as unknown straps.
- */
-static uint64_t mvme2700_falcon_read(void *opaque, hwaddr addr, unsigned size)
-{
-    MvmeppcMachineState *s = opaque;
-
-    if (addr + size > MVME2700_SYSREG_SIZE) {
-        return 0;
-    }
-    return mvme2700_be_read(s->falcon_regs + addr, size);
-}
-
-static void mvme2700_falcon_write(void *opaque, hwaddr addr, uint64_t val,
-                                  unsigned size)
-{
-    MvmeppcMachineState *s = opaque;
-
-    if (addr + size <= MVME2700_SYSREG_SIZE) {
-        mvme2700_be_write(s->falcon_regs + addr, size, val);
-    }
-}
-
-static const MemoryRegionOps mvme2700_falcon_ops = {
-    .read = mvme2700_falcon_read,
-    .write = mvme2700_falcon_write,
-    .endianness = DEVICE_BIG_ENDIAN,
-    .impl.min_access_size = 1,
-    .impl.max_access_size = 4,
-};
-
-/*
- * The Raven register file identifies the bridge and holds the four map
- * decoders. The decoders are stored but do not change the fixed map the
- * machine builds. A read of PIACK runs the 8259 acknowledge.
- */
-static uint64_t mvme2700_raven_read(void *opaque, hwaddr addr, unsigned size)
-{
-    MvmeppcMachineState *s = opaque;
-
-    if (addr == 0x30 && size <= 4) {
-        uint8_t vec = pic_read_irq(isa_pic);
-
-        return size == 1 ? vec : (uint64_t)vec << (8 * (size - 1));
-    }
-    if (addr + size > MVME2700_SYSREG_SIZE) {
-        return 0;
-    }
-    return mvme2700_be_read(s->raven_regs + addr, size);
-}
-
-static void mvme2700_raven_write(void *opaque, hwaddr addr, uint64_t val,
-                                 unsigned size)
-{
-    MvmeppcMachineState *s = opaque;
-
-    if (addr + size <= MVME2700_SYSREG_SIZE) {
-        mvme2700_be_write(s->raven_regs + addr, size, val);
-    }
-}
-
-static const MemoryRegionOps mvme2700_raven_ops = {
-    .read = mvme2700_raven_read,
-    .write = mvme2700_raven_write,
-    .endianness = DEVICE_BIG_ENDIAN,
-    .impl.min_access_size = 1,
-    .impl.max_access_size = 4,
-};
-
-/*
- * Board CSRs: the old MVME1600 CPU register reads 0xef, the base module
- * feature register says what the board has, the base module status says
- * it is an MVME2600/2700 with MVME712M I/O, and the diagnostic display
- * is a 16-bit read/write register.
- */
-static uint64_t mvme2700_csr_read(void *opaque, hwaddr addr, unsigned size)
-{
-    MvmeppcMachineState *s = opaque;
-
-    switch (addr) {
-    case 0x00:
-        return 0xef;                    /* CPU configuration */
-    case 0x02:
-        /* ESCC, SCSI, VME and Ethernet present; no PMC, no graphics */
-        return 0x69;
-    case 0x03:
-        return 0xfb;                    /* MVME2600/2700, MVME712M I/O */
-    case MVME2700_SEVENSEG:
-        return size == 2 ? s->sevseg : s->sevseg >> 8;
-    case MVME2700_SEVENSEG + 1:
-        return s->sevseg & 0xff;
-    default:
-        return 0;
-    }
-}
-
-static void mvme2700_csr_write(void *opaque, hwaddr addr, uint64_t val,
-                               unsigned size)
-{
-    MvmeppcMachineState *s = opaque;
-
-    if (addr == MVME2700_SEVENSEG) {
-        if (size == 2) {
-            s->sevseg = val;
-        } else {
-            s->sevseg = (s->sevseg & 0xff) | (val & 0xff) << 8;
-        }
-    } else if (addr == MVME2700_SEVENSEG + 1) {
-        s->sevseg = (s->sevseg & 0xff00) | (val & 0xff);
-    }
-}
-
-static const MemoryRegionOps mvme2700_csr_ops = {
-    .read = mvme2700_csr_read,
-    .write = mvme2700_csr_write,
-    .endianness = DEVICE_BIG_ENDIAN,
-    .impl.min_access_size = 1,
-    .impl.max_access_size = 2,
-};
-
-static void mvme2700_init_sysregs(MvmeppcMachineState *s, MachineState *machine)
-{
-    MemoryRegion *sysmem = get_system_memory();
-
-    s->falcon_regs = g_new0(uint8_t, MVME2700_SYSREG_SIZE);
-    s->raven_regs = g_new0(uint8_t, MVME2700_SYSREG_SIZE);
-
-    /*
-     * System configuration register: SYSID 0xfe, 66.66 MHz system and
-     * 33.33 MHz PCI clock, 1 MB look-aside cache, one processor with no
-     * in-line cache, and a second processor absent.
-     */
-    stl_be_p(s->falcon_regs + 0x400, 0xfefc7fff);
-    /* ROM block B is the socketed 1 MB bank at 0xfff00000 */
-    stl_be_p(s->falcon_regs + 0x058, 0xff400000);
-    /* External cache control: cache and tags enabled */
-    s->falcon_regs[0x8000] = 0xf0;
-
-    stl_be_p(s->raven_regs + 0x00, 0x10574801);  /* VENID/DEVID */
-    stl_be_p(s->raven_regs + 0x04, 0x00000002);  /* REVID */
-    /* Keep the four map decoders at their reset values */
-    stl_be_p(s->raven_regs + 0x40, 0x4000fcff);
-    stl_be_p(s->raven_regs + 0x44, 0x000000c2);
-    stl_be_p(s->raven_regs + 0x48, 0xfd00fdff);
-    stl_be_p(s->raven_regs + 0x4c, 0x030000c2);
-
-    memory_region_init_io(&s->falcon, OBJECT(machine),
-                          &mvme2700_falcon_ops, s, "mvme2700-falcon",
-                          MVME2700_SYSREG_SIZE);
-    memory_region_add_subregion_overlap(sysmem, MVME2700_FALCON_ADDR,
-                                        &s->falcon, 1);
-    memory_region_init_io(&s->raven, OBJECT(machine),
-                          &mvme2700_raven_ops, s, "mvme2700-raven",
-                          MVME2700_SYSREG_SIZE);
-    memory_region_add_subregion_overlap(sysmem, MVME2700_RAVEN_ADDR,
-                                        &s->raven, 1);
-}
-
-static void mvme2700_init_csr(MvmeppcMachineState *s, MachineState *machine)
-{
-    memory_region_init_io(&s->csr, OBJECT(machine), &mvme2700_csr_ops, s,
-                          "mvme2700-csr", MVME2700_CSR_SIZE);
-    memory_region_add_subregion(isa_address_space_io(NULL),
-                                MVME2700_CSR_BASE, &s->csr);
-}
-
-static void mvme2700_init_flash(MachineState *machine)
-{
-    const char *name = machine->firmware ?: "mvme2700-flash.bin";
-    g_autofree char *filename = qemu_find_file(QEMU_FILE_TYPE_BIOS, name);
-    MemoryRegion *rom = g_new(MemoryRegion, 1);
-
-    memory_region_init_rom(rom, NULL, "mvme2700.rom",
-                           MVME2700_FLASH_SIZE, &error_fatal);
-    if (filename) {
-        if (load_image_mr(filename, rom) < 0) {
-            error_report("mvme2700: could not load boot flash '%s'", name);
-            exit(1);
-        }
-    } else if (!qtest_enabled()) {
-        error_report("mvme2700: no boot flash, give it with -bios "
-                     "(see machines/mvme2700/README.md)");
-        exit(1);
-    }
-    memory_region_add_subregion(get_system_memory(), MVME2700_FLASH_ADDR,
-                                rom);
-}
-
-static void mvme2700_init(MachineState *machine)
-{
-    MvmeppcMachineState *s = MVMEPPC_MACHINE(machine);
-    MachineClass *mc = MACHINE_GET_CLASS(machine);
-    PowerPCCPU *cpu;
-    DeviceState *pcihost, *pib, *dev;
-    PCIBus *pci_bus;
-    ISABus *isa_bus;
-    ISADevice *isa_dev;
-
-    if (kvm_enabled()) {
-        error_report("machine %s does not support the KVM accelerator",
-                     mc->name);
-        exit(EXIT_FAILURE);
-    }
-
-    cpu = mvmeppc_cpu_init(machine);
-
-    memory_region_add_subregion(get_system_memory(), 0, machine->ram);
-    mvme2700_init_flash(machine);
-
-    /* Raven PCI host bridge, with the PCI to ISA bridge at device 0 */
-    pcihost = qdev_new("raven-pcihost");
-    qdev_prop_set_uint8(pcihost, "devfn", MVME2700_RAVEN_DEVFN >> 3);
-    object_property_add_child(OBJECT(machine), "raven", OBJECT(pcihost));
-    sysbus_realize_and_unref(SYS_BUS_DEVICE(pcihost), &error_fatal);
-    pci_bus = PCI_BUS(qdev_get_child_bus(pcihost, "pci.0"));
-
-    pib = DEVICE(pci_new(PCI_DEVFN(0, 0), "i82378"));
-    qdev_realize_and_unref(pib, BUS(pci_bus), &error_fatal);
-    qdev_connect_gpio_out(pib, 0,
-                          qdev_get_gpio_in(DEVICE(cpu), PPC6xx_INPUT_INT));
-    sysbus_connect_irq(SYS_BUS_DEVICE(pcihost), 0,
-                       qdev_get_gpio_in(pib, MVME2700_PCI_IRQ));
-    isa_bus = ISA_BUS(qdev_get_child_bus(pib, "isa.0"));
-
-    mvme2700_init_sysregs(s, machine);
-    mvme2700_init_csr(s, machine);
-
-    mvmeppc_init_cio(machine, s, isa_bus, MVME2700_SCC_CLOCK,
-                     MVME2700_CIO_PCLK, MVME2700_CIO_PORT_IN);
-
-    /* M48T59 clock and NVRAM, at ISA ports 0x74, 0x75 and 0x77 */
-    isa_create_simple(isa_bus, "isa-m48t59");
-
-    if (defaults_enabled()) {
-        /* PC87308 Super I/O, with the PC87303 model standing in for it */
-        isa_dev = isa_new("pc87303");
-        qdev_prop_set_uint8(DEVICE(isa_dev), "fer", 0x0f);
-        qdev_prop_set_uint8(DEVICE(isa_dev), "far", 0x11);
-        isa_realize_and_unref(isa_dev, isa_bus, &error_fatal);
-
-        /* 53C825A SCSI, with the lsi53c810 model standing in for it */
-        dev = DEVICE(pci_create_simple(pci_bus, MVME2700_SCSI_DEVFN,
-                                       "lsi53c810"));
-        lsi53c8xx_handle_legacy_cmdline(dev);
-    }
-}
-
 /* ---- machine types ---- */
 
 static void mvme1600_machine_class_init(ObjectClass *oc, const void *data)
@@ -817,20 +483,6 @@ static void mvme1600_machine_class_init(ObjectClass *oc, const void *data)
     mc->default_nic = "tulip";
 }
 
-static void mvme2700_machine_class_init(ObjectClass *oc, const void *data)
-{
-    MachineClass *mc = MACHINE_CLASS(oc);
-
-    mc->desc = "Motorola MVME2700 (MPC750, Raven)";
-    mc->init = mvme2700_init;
-    mc->max_cpus = 1;
-    mc->default_ram_size = 32 * MiB;
-    mc->default_ram_id = "mvme2700.ram";
-    mc->block_default_type = IF_SCSI;
-    mc->default_boot_order = "c";
-    mc->default_cpu_type = POWERPC_CPU_TYPE_NAME("750_v3.1");
-}
-
 static const TypeInfo mvmeppc_machine_info = {
     .name = TYPE_MVMEPPC_MACHINE,
     .parent = TYPE_MACHINE,
@@ -844,17 +496,10 @@ static const TypeInfo mvme1600_machine_info = {
     .class_init = mvme1600_machine_class_init,
 };
 
-static const TypeInfo mvme2700_machine_info = {
-    .name = TYPE_MVME2700_MACHINE,
-    .parent = TYPE_MVMEPPC_MACHINE,
-    .class_init = mvme2700_machine_class_init,
-};
-
 static void mvmeppc_machine_register_types(void)
 {
     type_register_static(&mvmeppc_machine_info);
     type_register_static(&mvme1600_machine_info);
-    type_register_static(&mvme2700_machine_info);
 }
 
 type_init(mvmeppc_machine_register_types)

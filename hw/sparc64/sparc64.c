@@ -83,6 +83,74 @@ void sparc64_cpu_set_ivec_irq(void *opaque, int irq, int level)
     }
 }
 
+/*
+ * A UPA interrupt vector: three data words into the CPU's receive register.
+ * False if it still holds one the guest hasn't taken, which a UPA sender
+ * is told too (NACK), to send again later.
+ */
+bool sparc64_cpu_send_ivec(SPARCCPU *cpu, uint64_t data0, uint64_t data1,
+                           uint64_t data2)
+{
+    CPUSPARCState *env = &cpu->env;
+    CPUState *cs = CPU(cpu);
+
+    if (env->ivec_status & 0x20) {
+        return false;
+    }
+    trace_sparc64_cpu_ivec_raise_irq(data0);
+    cs->halted = 0;
+    env->interrupt_index = TT_IVEC;
+    env->ivec_status |= 0x20;
+    env->ivec_data[0] = data0;
+    env->ivec_data[1] = data1;
+    env->ivec_data[2] = data2;
+    cpu_interrupt(cs, CPU_INTERRUPT_HARD);
+    return true;
+}
+
+/*
+ * The same from another CPU, but behind the vector the CPU still holds.
+ *
+ * A CPU takes a vector within nanoseconds, so a sender hardly ever sees a
+ * NACK. Here the host may keep the CPU's thread waiting for milliseconds,
+ * and a guest that isn't used to a NACK can miss it: OpenBSD enables
+ * interrupts before it looks at the dispatch status, and an interrupt
+ * handler that sends a vector itself overwrites that. The vector it lost
+ * was a TLB flush, and the other CPU went on with a kernel stack that had
+ * been freed. False if the queue is full.
+ */
+bool sparc64_cpu_queue_ivec(SPARCCPU *cpu, uint64_t data0, uint64_t data1,
+                            uint64_t data2)
+{
+    CPUSPARCState *env = &cpu->env;
+    uint64_t *data = &env->ivec_queue[env->ivec_queued * 3];
+
+    if (sparc64_cpu_send_ivec(cpu, data0, data1, data2)) {
+        return true;
+    }
+    if (env->ivec_queued == SPARC64_IVEC_QUEUE) {
+        return false;
+    }
+    data[0] = data0;
+    data[1] = data1;
+    data[2] = data2;
+    env->ivec_queued++;
+    return true;
+}
+
+/* The guest has taken the vector in the receive register: give it the next */
+void sparc64_cpu_next_ivec(SPARCCPU *cpu)
+{
+    CPUSPARCState *env = &cpu->env;
+    uint64_t *data = env->ivec_queue;
+
+    if (env->ivec_queued &&
+        sparc64_cpu_send_ivec(cpu, data[0], data[1], data[2])) {
+        env->ivec_queued--;
+        memmove(data, data + 3, env->ivec_queued * 3 * sizeof(*data));
+    }
+}
+
 typedef struct ResetData {
     SPARCCPU *cpu;
     uint64_t prom_addr;
@@ -154,15 +222,14 @@ void sparc64_cpu_reset_timers(SPARCCPU *cpu)
     cpu_timer_reset(env->hstick);
 }
 
-static void main_cpu_reset(void *opaque)
+/* Reset a CPU with its timers and pending interrupts, to start at pc */
+void sparc64_cpu_reset_at(SPARCCPU *cpu, uint64_t pc)
 {
-    ResetData *s = (ResetData *)opaque;
-    CPUSPARCState *env = &s->cpu->env;
-    static unsigned int nr_resets;
+    CPUSPARCState *env = &cpu->env;
 
-    cpu_reset(CPU(s->cpu));
+    cpu_reset(CPU(cpu));
 
-    sparc64_cpu_reset_timers(s->cpu);
+    sparc64_cpu_reset_timers(cpu);
 
     /*
      * Pending interrupt state lives after end_reset_fields, so cpu_reset()
@@ -174,15 +241,25 @@ static void main_cpu_reset(void *opaque)
     env->softint = 0;
     env->ivec_status = 0;
     memset(env->ivec_data, 0, sizeof(env->ivec_data));
+    env->ivec_queued = 0;
+
+    env->pc = pc;
+    env->npc = pc + 4;
+}
+
+static void main_cpu_reset(void *opaque)
+{
+    ResetData *s = (ResetData *)opaque;
+    CPUSPARCState *env = &s->cpu->env;
+    static unsigned int nr_resets;
+    bool power_on = nr_resets++ == 0;
+
+    sparc64_cpu_reset_at(s->cpu, s->prom_addr + (power_on ? 0x20 : 0x40));
 
     env->gregs[1] = 0; /* Memory start */
     env->gregs[2] = current_machine->ram_size; /* Memory size */
     env->gregs[3] = 0; /* Machine description XXX */
-    if (nr_resets++ == 0) {
-        /* Power on reset */
-        env->pc = s->prom_addr + 0x20ULL;
-    } else {
-        env->pc = s->prom_addr + 0x40ULL;
+    if (!power_on) {
         /*
          * Drop the code translated for the system before. The firmware
          * clears the RAM after a reset, and a store to a page that still
@@ -192,7 +269,6 @@ static void main_cpu_reset(void *opaque)
          */
         queue_tb_flush(CPU(s->cpu));
     }
-    env->npc = env->pc + 4;
 }
 
 static void tick_irq(void *opaque)
