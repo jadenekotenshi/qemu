@@ -41,6 +41,11 @@
  * from EDID) resizes the screen. Stereo and interlaced modes are not
  * modelled.
  *
+ * The vertical retrace interrupt: kernel register 0x900's bit 3 enables
+ * it, a retrace sets bit 2 (cleared by writing it 1), each frame at the
+ * mode's refresh on the virtual clock; while both are set the card's
+ * interrupt line is up (on sun4u the Sabre's graphics ino 0x33).
+ *
  * The register layout is the one the open drivers use: NetBSD's ffbreg.h,
  * OpenBSD's creatorreg.h, Linux's ffb.c and XFree86's sunffb.
  *
@@ -54,9 +59,11 @@
 #include "qemu/log.h"
 #include "qemu/datadir.h"
 #include "qemu/error-report.h"
+#include "qemu/timer.h"
 #include "qapi/error.h"
 #include "ui/console.h"
 #include "ui/pixel_ops.h"
+#include "hw/core/irq.h"
 #include "hw/core/sysbus.h"
 #include "hw/core/qdev-properties.h"
 #include "migration/vmstate.h"
@@ -403,6 +410,11 @@ struct FFBState {
     /* FBC */
     uint32_t fbc_regs[FBC_NREGS];
     uint32_t kregs[FBC_NREGS];
+    /* the vertical retrace interrupt (kernel register 0x900) */
+    QEMUTimer *vbl_timer;
+    qemu_irq vbl_irq;
+    bool vbl_seen;          /* a retrace came since the guest cleared it */
+    bool vbl_line;          /* the interrupt line to the Sabre */
     int16_t poly_x[FFB_POLY_MAX], poly_y[FFB_POLY_MAX];
     uint32_t poly_n;
     /* the triangle's vertices: oldest first; how many since the restart */
@@ -1422,12 +1434,84 @@ static const MemoryRegionOps ffb_fbc_ops = {
     .impl = { .min_access_size = 4, .max_access_size = 4 },
 };
 
+/*
+ * The vertical retrace interrupt, the kernel set's register 0x900 (found by
+ * tracing Solaris's ffb driver; the open drivers don't use it): bit 3
+ * enables the interrupt, bit 2 says a retrace came since it was cleared
+ * (by writing it 1). While both are on, the card's interrupt line to the
+ * Sabre (the UPA64S graphics ino, 0x33) is up. Solaris waits for it in
+ * FBIOVERTICAL (100 ms at a time, ten times) before each of Sun OpenGL's
+ * buffer swaps: without it every swap took a second.
+ */
+#define KREG_VINT           0x900
+#define KREG_VINT_SEEN      0x4
+#define KREG_VINT_ENABLE    0x8
+
+static uint32_t ffb_pll_hz(uint32_t pll);
+static int ffb_pixels_per_clock(FFBState *s);
+
+/*
+ * A frame's time from the timing generator and the pixel clock (the mode's
+ * refresh), or 66 Hz's while they make no picture
+ */
+static int64_t ffb_frame_ns(FFBState *s)
+{
+    uint64_t ht = ((uint64_t)s->dac_timing[TG_HSS] + 1) *
+                  ffb_pixels_per_clock(s);
+    uint64_t vt = (uint64_t)s->dac_timing[TG_VSS] + 1;
+    uint64_t hz = ffb_pll_hz(s->dac_ppll);
+    int64_t ns = 0;
+
+    /* Bound the product of the guest-writable timing values. */
+    if ((s->dac_timing[0] & DAC_TGEN_TGE) && hz &&
+        ht <= UINT16_MAX && vt <= UINT16_MAX) {
+        ns = ht * vt * NANOSECONDS_PER_SECOND / hz;
+    }
+
+    /* between 30 and 200 Hz, else the generator is being set up */
+    if (ns < NANOSECONDS_PER_SECOND / 200 || ns > NANOSECONDS_PER_SECOND / 30) {
+        ns = NANOSECONDS_PER_SECOND / 66;
+    }
+    return ns;
+}
+
+static void ffb_vbl_update(FFBState *s)
+{
+    bool en = s->kregs[KREG_VINT / 4] & KREG_VINT_ENABLE;
+    bool line = en && s->vbl_seen;
+
+    if (line != s->vbl_line) {
+        s->vbl_line = line;
+        qemu_set_irq(s->vbl_irq, line);
+    }
+    /* waiting for the next retrace: the timer at its time */
+    if (!en || s->vbl_seen) {
+        timer_del(s->vbl_timer);
+    } else if (!timer_pending(s->vbl_timer)) {
+        int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        int64_t frame = ffb_frame_ns(s);
+
+        timer_mod(s->vbl_timer, now - now % frame + frame);
+    }
+}
+
+static void ffb_vbl_tick(void *opaque)
+{
+    FFBState *s = opaque;
+
+    s->vbl_seen = true;
+    ffb_vbl_update(s);
+}
+
 /* The kernel registers: kept, the configuration ones read back */
 static uint64_t ffb_kreg_read(void *opaque, hwaddr addr, unsigned size)
 {
     FFBState *s = opaque;
     uint32_t val = s->kregs[(addr & (FFB_REGS_SIZE - 1)) / 4];
 
+    if ((addr & (FFB_REGS_SIZE - 1)) == KREG_VINT) {
+        val = (val & ~KREG_VINT_SEEN) | (s->vbl_seen ? KREG_VINT_SEEN : 0);
+    }
     trace_ffb_kreg_read(addr, val);
     return val;
 }
@@ -1443,6 +1527,12 @@ static void ffb_kreg_write(void *opaque, hwaddr addr, uint64_t val,
         /* one configuration register, seen in both sets */
         s->fbc_regs[FBC_FBCFG0 / 4] = val;
         s->redraw = true;
+    } else if ((addr & (FFB_REGS_SIZE - 1)) == KREG_VINT) {
+        s->kregs[KREG_VINT / 4] &= ~KREG_VINT_SEEN;
+        if (val & KREG_VINT_SEEN) {
+            s->vbl_seen = false;
+        }
+        ffb_vbl_update(s);
     }
 }
 
@@ -1586,6 +1676,13 @@ static void ffb_dac_write(void *opaque, hwaddr addr, uint64_t val,
             s->dac_wtctrl = val & ~(DAC_WTCTRL_TCMD | 1);
         } else if ((r = ffb_dac_reg(s, s->dac_addr))) {
             *r = val;
+            if (timer_pending(s->vbl_timer) &&
+                (r == &s->dac_ppll || r == &s->dac_pfctrl ||
+                 r == &s->dac_timing[0] || r == &s->dac_timing[TG_HSS] ||
+                 r == &s->dac_timing[TG_VSS])) {
+                timer_del(s->vbl_timer);
+                ffb_vbl_update(s);
+            }
             if (s->dac_addr >= DAC_APWLUT && s->dac_addr < DAC_APWLUT + 64) {
                 ffb_dac_check_truecolor(s);
             } else if (s->dac_addr < DAC_SOVWLUT ||
@@ -2265,6 +2362,8 @@ static void ffb_realize(DeviceState *dev, Error **errp)
     memory_region_add_subregion(&s->slot, FFB_SFB64, &s->sfb64);
 
     sysbus_init_mmio(sbd, &s->slot);
+    sysbus_init_irq(sbd, &s->vbl_irq);
+    s->vbl_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, ffb_vbl_tick, s);
 
     s->con = qemu_graphic_console_create(dev, 0, &ffb_gfx_ops, s);
     qemu_console_resize(s->con, s->width, s->height);
@@ -2276,6 +2375,7 @@ static void ffb_unrealize(DeviceState *dev)
 
     g_free(s->rom);
     s->rom = NULL;
+    timer_free(s->vbl_timer);
 }
 
 static void ffb_reset(DeviceState *dev)
@@ -2312,6 +2412,10 @@ static void ffb_reset(DeviceState *dev)
     s->fbc_regs[FBC_ROP / 4] = 0x83 | (0x85 << 8);
     s->fbc_regs[FBC_FONTINC / 4] = 0x10000;
     memset(s->kregs, 0, sizeof(s->kregs));
+    timer_del(s->vbl_timer);
+    s->vbl_seen = false;
+    s->vbl_line = false;
+    qemu_irq_lower(s->vbl_irq);
     s->poly_n = 0;
     s->tri_n = 0;
     /* the start mode, as the PROM sets it up */
@@ -2322,6 +2426,15 @@ static void ffb_reset(DeviceState *dev)
     s->buffer_b = false;
     s->redraw = true;
     s->cur_y_drawn = INT_MIN / 2;
+}
+
+static int ffb_pre_load(void *opaque)
+{
+    FFBState *s = opaque;
+
+    timer_del(s->vbl_timer);
+    s->vbl_seen = false;
+    return 0;
 }
 
 static int ffb_post_load(void *opaque, int version_id)
@@ -2335,13 +2448,37 @@ static int ffb_post_load(void *opaque, int version_id)
     ffb_dac_check_truecolor(s);
     s->cur_y_drawn = INT_MIN / 2;
     ffb_follow_timing(s);
+
+    /* Sabre restores any edge it already latched. Do not raise it again. */
+    s->vbl_line = s->vbl_seen && (s->kregs[KREG_VINT / 4] & KREG_VINT_ENABLE);
+    ffb_vbl_update(s);
     return 0;
 }
+
+static bool ffb_vblank_needed(void *opaque)
+{
+    FFBState *s = opaque;
+
+    return s->vbl_seen || timer_pending(s->vbl_timer);
+}
+
+static const VMStateDescription vmstate_ffb_vblank = {
+    .name = "sun-ffb/vblank",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = ffb_vblank_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BOOL(vbl_seen, FFBState),
+        VMSTATE_TIMER_PTR(vbl_timer, FFBState),
+        VMSTATE_END_OF_LIST()
+    }
+};
 
 static const VMStateDescription vmstate_ffb = {
     .name = "sun-ffb",
     .version_id = 3,
     .minimum_version_id = 1,
+    .pre_load = ffb_pre_load,
     .post_load = ffb_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32(dac_addr, FFBState),
@@ -2380,6 +2517,10 @@ static const VMStateDescription vmstate_ffb = {
         VMSTATE_UINT32_ARRAY_V(tri_b, FFBState, 3, 3),
         VMSTATE_UINT32_V(tri_n, FFBState, 3),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_ffb_vblank,
+        NULL
     }
 };
 

@@ -1467,6 +1467,10 @@ static void sun4uv_init(MemoryRegion *address_space_mem,
         }
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, UPA_PORT_BASE(0x1e));
+        /* its vertical retrace: the Sabre's UPA64S graphics ino */
+        sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
+                           qdev_get_gpio_in_named(DEVICE(sabre), "pbm-irq",
+                                                  0x33));
         vga_interface_created = true;
         break;
     case VGA_NONE:
