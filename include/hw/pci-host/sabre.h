@@ -12,6 +12,7 @@
 #define OBIO_HDD_IRQ         0x20
 #define OBIO_NIC_IRQ         0x21
 #define OBIO_LPT_IRQ         0x22
+#define OBIO_POWER_IRQ       0x25    /* power fail: the power button */
 #define OBIO_FDD_IRQ         0x27
 #define OBIO_KBD_IRQ         0x29
 #define OBIO_MSE_IRQ         0x2a

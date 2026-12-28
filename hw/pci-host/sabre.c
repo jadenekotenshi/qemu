@@ -85,8 +85,15 @@
  * the card's interrupt, not the ino's clear register. So an ino of these
  * the CPU has taken is idle again at once, and the card's line going down
  * doesn't take back an edge the CPU hasn't taken yet.
+ *
+ * The power fail ino (0x25) is the Ultra 5/10's power button: a press is
+ * the whole event, the power node has no status bit to read or clear. A
+ * press is kept until the CPU takes it, even when another vector is on
+ * its way or the guest hasn't enabled the ino yet, and the line going down
+ * after it doesn't take it back.
  */
-#define SABRE_EDGE_INOS ((1ULL << 0x32) | (1ULL << 0x33))
+#define SABRE_EDGE_INOS ((1ULL << 0x32) | (1ULL << 0x33) | \
+                         (1ULL << OBIO_POWER_IRQ))
 
 /*
  * The vector an ino sends carries the interrupt number (INR) of its
