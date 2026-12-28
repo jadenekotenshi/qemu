@@ -73,6 +73,7 @@ cg6 of `-vga cg6` is in slot 2. In Solaris run `devfsadm` once after adding a ca
 | QuadEthernet, four 10 Mbit/s ports | `sun-qe-sbus,netdev0=n1` to `netdev3=` | `qe`, up to 8 |
 | Fast/wide SCSI, QLogic ISP1000 | `sun-isp-sbus,id=fw` | `isp` |
 | SunSwift: fast/wide SCSI and `hme` | `sun-swift-sbus,id=swift,netdev=n1` | `fas` and `hme` |
+| SunPC, a PC's 133 MHz 5x86 (501-4230) | `sun-sunpc-sbus` | Sun's SunPC 4.2, up to 2.6: see "SunPC" |
 
 A disk goes on a SCSI card's bus, which is named after its `id`:
 
@@ -95,6 +96,45 @@ A disk goes on a SCSI card's bus, which is named after its `id`:
   does not install.
 - FreeBSD 12.4 has no `qe` driver, and Linux none for the SBus version of the `gem`.
 
+## SunPC
+
+`-device sun-sunpc-sbus` is the card for Sun's SunPC 4.2, which runs DOS in a
+window. The card has the PC's processor. The PC's memory is in the Sun, and Sun's
+program does the disks, the display and the rest. It is tested with Solaris 2.6;
+the package's driver for the Ultra 2 is for 2.5, 2.5.1 and 2.6 only.
+
+You need SunPC 4.2 (package `SUNWsunpc`) and should have its patch 105557-01. As
+root, outside of the desktop (Command Line Login):
+
+```sh
+pkgadd -d /path/of/the/package SUNWsunpc
+cd /path/of/105557-01 && ./installpatch .
+/opt/SUNWsunpc/bin/sunpc_install
+```
+
+Then in the desktop, as a user other than root:
+
+```sh
+DFBOVERRIDE=1; export DFBOVERRIDE
+/opt/SUNWsunpc/bin/sunpc
+```
+
+- `DFBOVERRIDE` makes SunPC draw through the X server. Without it text is right on
+  the Creator, but graphics modes stay black or incomplete: for those SunPC expects
+  the card to write to the frame buffer by itself, which is not modelled.
+- Leave the terminal open: SunPC goes to the background and stops with it.
+- The window says "Accelerator" (or "Accelerator*") at the bottom right when it uses
+  the card. `-a` makes it fail without the card instead of emulating the processor
+  in software.
+- The first start makes a 20 MB drive C: in `~/pc` with Caldera OpenDOS 7.01. H: is
+  the home directory, R: the root directory.
+- The PC has 2 MB. `PC_MEMORY_SIZE 16` in `~/pc/.sunpcrc` gives it 16 MB.
+- There can be one card, and it cannot be migrated.
+- DOS waits for a key in a loop, so an open window keeps a second host core busy.
+
+No documentation of the card is known. `hw/sbus/sunpc.c` is what Sun's driver and
+program need; the 5x86 is 86Box's interpreter (`hw/sbus/sunpc86/README`).
+
 ## The machine
 
 | Part | Where | Source |
@@ -109,6 +149,7 @@ A disk goes on a SCSI card's bus, which is named after its `id`:
 | `hme` and `qfe` cards | | `hw/net/sunhme-sbus.c` |
 | `gem`, `le` and `qe` cards | | `hw/net/sungem-sbus.c`, `lance-sbus.c`, `sunqe.c` |
 | ISP1000 and SunSwift cards | | `hw/scsi/isp1000.c`, `hw/sbus/sun_swift.c` |
+| SunPC card | | `hw/sbus/sunpc.c`, `sunpc86/` |
 | cg6 (`-vga cg6`, slot 2, and `-device sun-cg6`) | slots 0 to 3 | `hw/display/cg6.c` |
 | Creator3D (`SUNW,ffb`) | UPA port 0x1e | `hw/display/sun_ffb.c`, FCode in `ffb/` |
 
@@ -331,6 +372,12 @@ On an Apple M-series Mac:
   a cg6; X on the three screens at once in Solaris 8 and 10.
 - Eject: OpenBoot, Solaris 2.6, 8 and 10, NetBSD, OpenBSD and Debian. A new
   disk after that was read on Solaris 2.6 and 8 and OpenBSD.
+- SunPC on Solaris 2.6: OpenDOS starts and restarts, also after a reset from DOS and
+  of the Sun; files copied from H: to C: and back are the same; `mem` with 2 and
+  16 MB; a program that draws with the VGA's write modes in 640x480 with 16 colors
+  and in 320x200 with 256, and uses the FPU. A counting loop is as fast as on a
+  90 MHz 486. Installed as above, it also starts from a CDE login, with one CPU and
+  with two.
 - cg6 is shared with sun4m: Solaris 8's installer on `-M SS-20 -vga cg6`.
 - qtests: `tests/qtest/ultra2-test.c`, `QTEST_QEMU_BINARY=./qemu-system-sparc64
   tests/qtest/ultra2-test`.
@@ -347,6 +394,8 @@ On an Apple M-series Mac:
 - Other SBus cards than those above.
 - Booting from a disk or the network on an SBus card: the FCode only describes it.
 - The ISP1000 cannot be migrated.
+- SunPC: Windows, sound, the network, the floppy drive, serial and parallel ports and
+  800x600 or more are not tested. Not on the SS-20 either.
 - Bridged networking: not tested.
 - The mouse may stay still for its first 50 or so moves after X starts:
   Solaris' `ms` module drops them.

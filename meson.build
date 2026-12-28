@@ -3727,6 +3727,7 @@ if have_system
     'hw/rtc',
     'hw/riscv',
     'hw/s390x',
+    'hw/sbus',
     'hw/scsi',
     'hw/sd',
     'hw/sensor',
