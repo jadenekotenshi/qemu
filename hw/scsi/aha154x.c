@@ -134,6 +134,8 @@ struct AHA154xState {
     SCSIBus bus;
     QEMUBH *mbo_bh;
     QEMUTimer *reset_timer;
+    QEMUTimer *mbi_timer;       /* until the next one is due (irq_delay_us) */
+    QEMUTimer *irq_timer;       /* until a host command's IRQ is due */
 
     uint32_t iobase;
     uint32_t isairq;
@@ -142,6 +144,7 @@ struct AHA154xState {
     char *romfile;
     char *fwrev;
     char fw[4];
+    uint32_t irq_delay_us;
 
     uint8_t status;
     uint8_t intr;
@@ -223,15 +226,55 @@ static void aha_raise(AHA154xState *s, bool suppress, uint8_t bits)
     s->intr |= INTR_ANY;
     trace_aha154x_irq(s->intr, s->pending_intr, !suppress);
     if (!suppress) {
-        aha_update_irq(s, true);
+        if (s->irq_delay_us && (bits & INTR_HACC)) {
+            timer_mod(s->irq_timer,
+                      qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) + s->irq_delay_us);
+        } else {
+            aha_update_irq(s, true);
+        }
     }
+}
+
+static void aha_irq_due(void *opaque)
+{
+    aha_update_irq(opaque, true);
 }
 
 static void aha_post_mbi(AHA154xState *s, uint32_t ccb, uint8_t code);
 
+/* Give the host the next mailbox in that waits, once it took the last one. */
+static void aha_next_mbi(void *opaque)
+{
+    AHA154xState *s = opaque;
+
+    if (s->mbi_q_len && !((s->intr | s->pending_intr) & INTR_MBIF)) {
+        AHAMbi m = s->mbi_q[s->mbi_q_head];
+
+        s->mbi_q_head = (s->mbi_q_head + 1) % ARRAY_SIZE(s->mbi_q);
+        s->mbi_q_len--;
+        aha_post_mbi(s, m.ccb, m.code);
+    }
+}
+
+/*
+ * The board needs a while for each command, and a driver can rely on that.
+ * While NeXTSTEP 3.1 sets up its devices, its kernel loses an interrupt that
+ * comes when the driver has only just started the command, and then waits
+ * forever. With irq-delay-us, each mailbox in comes that long after its
+ * command is done and after the host took the one before. The IRQ of a host
+ * command comes that long after its bit in the interrupt register, so a
+ * driver that polls for the bit clears it before the IRQ.
+ */
+static void aha_delay_mbi(AHA154xState *s)
+{
+    timer_mod(s->mbi_timer,
+              qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) + s->irq_delay_us);
+}
+
 static void aha_clear_irq(AHA154xState *s)
 {
     s->intr = 0;
+    timer_del(s->irq_timer);
     aha_update_irq(s, false);
     if (s->pending_intr) {
         uint8_t p = s->pending_intr;
@@ -240,12 +283,10 @@ static void aha_clear_irq(AHA154xState *s)
         aha_raise(s, false, p);
     }
     /* The host took the last mailbox in: give it the next one. */
-    if (s->mbi_q_len && !(s->intr & INTR_MBIF)) {
-        AHAMbi m = s->mbi_q[s->mbi_q_head];
-
-        s->mbi_q_head = (s->mbi_q_head + 1) % ARRAY_SIZE(s->mbi_q);
-        s->mbi_q_len--;
-        aha_post_mbi(s, m.ccb, m.code);
+    if (!s->irq_delay_us) {
+        aha_next_mbi(s);
+    } else if (s->mbi_q_len && !timer_pending(s->mbi_timer)) {
+        aha_delay_mbi(s);
     }
 }
 
@@ -306,6 +347,8 @@ static void aha_reset_state(AHA154xState *s)
     s->mbi_pos = 0;
     s->mbi_q_head = 0;
     s->mbi_q_len = 0;
+    timer_del(s->mbi_timer);
+    timer_del(s->irq_timer);
 }
 
 static void aha_reset_done(void *opaque)
@@ -359,7 +402,8 @@ static void aha_mbi(AHA154xState *s, uint32_t ccb, uint8_t code,
     if (!s->mb_count) {
         return;
     }
-    if (s->mbi_q_len || ((s->intr | s->pending_intr) & INTR_MBIF)) {
+    if (s->irq_delay_us || s->mbi_q_len ||
+        ((s->intr | s->pending_intr) & INTR_MBIF)) {
         if (s->mbi_q_len < ARRAY_SIZE(s->mbi_q)) {
             uint32_t i = (s->mbi_q_head + s->mbi_q_len) % ARRAY_SIZE(s->mbi_q);
 
@@ -367,6 +411,10 @@ static void aha_mbi(AHA154xState *s, uint32_t ccb, uint8_t code,
             s->mbi_q[i].code = code;
             s->mbi_q_len++;
             trace_aha154x_mbi_wait(ccb, code, s->mbi_q_len);
+        }
+        if (s->irq_delay_us && !timer_pending(s->mbi_timer) &&
+            !((s->intr | s->pending_intr) & INTR_MBIF)) {
+            aha_delay_mbi(s);
         }
         return;
     }
@@ -774,6 +822,7 @@ static void aha_run_cmd(AHA154xState *s)
         s->mbi_pos = 0;
         s->mbi_q_head = 0;
         s->mbi_q_len = 0;
+        timer_del(s->mbi_timer);
         s->status &= ~STAT_INIT;
         trace_aha154x_mbinit(s->mb_count, s->mbo_addr);
         break;
@@ -997,6 +1046,8 @@ static void aha_realize(DeviceState *dev, Error **errp)
     s->mbo_bh = qemu_bh_new_guarded(aha_mbo_scan, s,
                                     &dev->mem_reentrancy_guard);
     s->reset_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, aha_reset_done, s);
+    s->mbi_timer = timer_new_us(QEMU_CLOCK_VIRTUAL, aha_next_mbi, s);
+    s->irq_timer = timer_new_us(QEMU_CLOCK_VIRTUAL, aha_irq_due, s);
     QTAILQ_INIT(&s->reqs);
     scsi_bus_init(&s->bus, sizeof(s->bus), dev, &aha_scsi_info);
     if (s->romfile && rom_add_option(s->romfile, -1) < 0) {
@@ -1021,6 +1072,7 @@ static const Property aha_properties[] = {
     DEFINE_PROP_UINT8("scsi_id", AHA154xState, host_id, 7),
     DEFINE_PROP_STRING("romfile", AHA154xState, romfile),
     DEFINE_PROP_STRING("fwrev", AHA154xState, fwrev),
+    DEFINE_PROP_UINT32("irq-delay-us", AHA154xState, irq_delay_us, 0),
 };
 
 static const VMStateDescription vmstate_aha154x = {
