@@ -37,6 +37,8 @@
 
 #define DAC_TYPE    0x0
 #define DAC_VALUE   0x4
+#define DAC_TYPE2   0x8
+#define DAC_VALUE2  0xc
 
 #define FBC_ALPHA   0x00c
 #define FBC_RED     0x010
@@ -985,6 +987,47 @@ static uint32_t screen_pixel(QTestState *qts, int x, int y)
     return screen_dump(qts, x, y, NULL, NULL);
 }
 
+static void cursor_write(QTestState *qts, unsigned reg, uint32_t value)
+{
+    qtest_writel(qts, DAC + DAC_TYPE2, reg);
+    qtest_writel(qts, DAC + DAC_VALUE2, value);
+}
+
+static void check_cursor(QTestState *qts, int x, int y)
+{
+    /* Two words per row per plane, most significant bit first. */
+    cursor_write(qts, 0x000, 0xc0000001);
+    cursor_write(qts, 0x081, 0x80000000);
+    cursor_write(qts, 0x07f, 1);
+    cursor_write(qts, 0x0ff, 1);
+    cursor_write(qts, 0x101, 0xff);
+    cursor_write(qts, 0x102, 0xff00);
+    cursor_write(qts, 0x103, 0xff0000);
+    cursor_write(qts, 0x104, (y << 16) | x);
+    cursor_write(qts, 0x100, 0);
+    g_assert_cmphex(screen_pixel(qts, x, y), ==, 0xff);
+    g_assert_cmphex(screen_pixel(qts, x + 1, y), ==, 0xff);
+    g_assert_cmphex(screen_pixel(qts, x + 31, y), ==, 0xff);
+    g_assert_cmphex(screen_pixel(qts, x + 32, y), ==, 0xff00);
+    g_assert_cmphex(screen_pixel(qts, x + 63, y), ==, 0);
+    g_assert_cmphex(screen_pixel(qts, x + 63, y + 63), ==, 0xff0000);
+
+    /* Moving off the top left clears the old image and clips both axes. */
+    cursor_write(qts, 0x104, 0x80028001);
+    g_assert_cmphex(screen_pixel(qts, x, y), ==, 0);
+    g_assert_cmphex(screen_pixel(qts, 62, 61), ==, 0xff0000);
+    qtest_quit(qts);
+}
+
+static void test_cursor(void)
+{
+    check_cursor(start(), 576, 450);
+    check_cursor(qtest_init("-M sun4u -vga ffb -global sun-ffb.width=1920 "
+                            "-global sun-ffb.height=1200 "
+                            "-global sun-ffb.refresh=75 "
+                            "-global sun-ffb.hires-3d=on"), 1856, 1136);
+}
+
 /*
  * Buffer B: written with WB B (the X byte, shared, goes to A's), read back
  * with RB B; the screen shows it where the pixel's window lookup entry has
@@ -1667,6 +1710,7 @@ int main(int argc, char **argv)
     g_test_init(&argc, &argv, NULL);
 
     qtest_add_func("/sun4u/ffb/dac", test_dac);
+    qtest_add_func("/sun4u/ffb/cursor", test_cursor);
     qtest_add_func("/sun4u/ffb/status", test_status);
     qtest_add_func("/sun4u/ffb/fill", test_fill);
     qtest_add_func("/sun4u/ffb/vscroll", test_vscroll);

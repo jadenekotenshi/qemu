@@ -2386,22 +2386,23 @@ static uint32_t ffb_color(FFBState *s, uint32_t p, uint32_t idx)
     return rgb_to_pixel32(PIX_R(p), PIX_G(p), PIX_B(p));
 }
 
-/* The position is that of the cursor's bottom right corner */
-static int ffb_cursor_left(FFBState *s)
+/*
+ * The DAC takes the top left of the image in sign-magnitude coordinates.
+ * Xsun already subtracts the hotspot (e.g. 0x80018001 at the origin
+ * with a hotspot of (1, 1)).
+ */
+static int ffb_cursor_coord(uint16_t pos)
 {
-    return (int)(s->cur_pos & 0xfff) - ((s->cur_pos & 0x8000) ? 0x1000 : 0) -
-           (CUR_SIZE - 1);
-}
+    int magnitude = pos & 0xfff;
 
-static int ffb_cursor_top(FFBState *s)
-{
-    return (int)((s->cur_pos >> 16) & 0xfff) -
-           ((s->cur_pos & 0x80000000) ? 0x1000 : 0) - (CUR_SIZE - 1);
+    return pos & 0x8000 ? -magnitude : magnitude;
 }
 
 static void ffb_draw_cursor(FFBState *s, uint8_t *d, int stride)
 {
-    int cx = ffb_cursor_left(s), cy = ffb_cursor_top(s), x, y;
+    int cx = ffb_cursor_coord(s->cur_pos);
+    int cy = ffb_cursor_coord(s->cur_pos >> 16);
+    int x, y;
 
     if ((s->cur_ctrl & 3) == 3) {
         return;
@@ -2547,7 +2548,7 @@ static bool ffb_update_display(void *opaque)
     int stride;
     bool video = s->dac_timing[0] & DAC_TGEN_VIDE;
     bool cursor = (s->cur_ctrl & 3) != 3;
-    int cur_y = ffb_cursor_top(s);
+    int cur_y = ffb_cursor_coord(s->cur_pos >> 16);
     DirtyBitmapSnapshot *snap;
     int y, y0 = -1;
 
