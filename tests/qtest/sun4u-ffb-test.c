@@ -587,6 +587,34 @@ static void test_fields(void)
     qtest_quit(qts);
 }
 
+/* The smart writes used by Java on Solaris 10, then mixed RGB enables. */
+static void test_rgb_mask(void)
+{
+    QTestState *qts = start();
+
+    set_pix(qts, 0, 0, 0x03eeeeee);
+    fbc(qts, FBC_PMASK, 0);
+    fbc(qts, FBC_ROP, 0x00838383);
+    fbc(qts, FBC_FBC, 0x2000756a);
+    fbc(qts, FBC_PPC, 0x00069bf6);
+    qtest_writel(qts, SFB32, 0xff998a7a);
+    g_assert_cmphex(pix(qts, 0, 0), ==, 0x03998a7a);
+
+    /* All three channels masked, first with PMASK still zero. */
+    fbc(qts, FBC_FBC, 0x0000003f);
+    qtest_writel(qts, SFB32, 0);
+    g_assert_cmphex(pix(qts, 0, 0), ==, 0x03998a7a);
+    fbc(qts, FBC_PMASK, 0xff0f00);
+    qtest_writel(qts, SFB32, 0x00334567);
+    g_assert_cmphex(pix(qts, 0, 0), ==, 0x0333857a);
+
+    /* Blue off, green masked, red on. */
+    fbc(qts, FBC_FBC, 0x0000001e);
+    qtest_writel(qts, SFB32, 0x00abcdef);
+    g_assert_cmphex(pix(qts, 0, 0), ==, 0x03338def);
+    qtest_quit(qts);
+}
+
 /* A vertex: its colour and Z, then Y and X (whole pixels here) */
 static void vertex(QTestState *qts, int yreg, int y, int x, uint32_t r,
                    uint32_t g, uint32_t b, uint32_t z)
@@ -1831,6 +1859,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sun4u/ffb/triangle-auxclip", test_triangle_auxclip);
     qtest_add_func("/sun4u/ffb/polygon", test_polygon);
     qtest_add_func("/sun4u/ffb/fields", test_fields);
+    qtest_add_func("/sun4u/ffb/rgb-mask", test_rgb_mask);
     qtest_add_func("/sun4u/ffb/triangle-z", test_triangle_z);
     qtest_add_func("/sun4u/ffb/triangle-blend", test_triangle_blend);
     qtest_add_func("/sun4u/ffb/triangle-depth-cue", test_triangle_depth_cue);

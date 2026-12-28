@@ -559,25 +559,28 @@ static inline uint32_t ffb_write_buffers(FFBState *s)
 }
 
 /*
- * The colour bits of a pixel the pixel processor may change: two bits per
- * channel in the FBC register, where 01 turns writing it off, then the
- * plane mask.
+ * Each RGB enable is independent. Xsun uses 11 with a plane mask.
+ * Direct rendering clients also use 10, enabling the whole channel
+ * even in a fresh context with PMASK zero. Keep the reset behaviour
+ * for a field that has never been written.
  */
 static inline uint32_t ffb_rgb_mask(FFBState *s)
 {
     uint32_t fbc = s->fbc_regs[FBC_FBC / 4];
+    uint32_t pmask = s->fbc_regs[FBC_PMASK / 4];
     uint32_t m = 0;
 
-    if ((fbc & 0x03) != 0x01) {
-        m |= 0x000000ff;
+    for (int i = 0; i < 3; i++) {
+        unsigned enable = (fbc >> (2 * i)) & 3;
+        uint32_t channel = 0xffu << (8 * i);
+
+        if (enable == 2) {
+            m |= channel;
+        } else if (enable != 1) {
+            m |= channel & pmask;
+        }
     }
-    if (((fbc >> 2) & 0x03) != 0x01) {
-        m |= 0x0000ff00;
-    }
-    if (((fbc >> 4) & 0x03) != 0x01) {
-        m |= 0x00ff0000;
-    }
-    return m & s->fbc_regs[FBC_PMASK / 4] & 0x00ffffff;
+    return m;
 }
 
 /*
