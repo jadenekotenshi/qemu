@@ -553,6 +553,53 @@ static void test_triangle_z(void)
 }
 
 /*
+ * Adjacent triangles with opposite winding share an edge inside the clip
+ * box. A nearer triangle overwrites part of both and a farther one fails Z.
+ * Check every pixel inside and around the clip rectangle.
+ */
+static void test_triangle_clip_z(void)
+{
+    QTestState *qts = start();
+    int x, y;
+
+    setup_3d(qts);
+    /* View clipping enabled, constant RGB and Z. */
+    fbc(qts, FBC_PPC, (PPC_3D & ~0x3000) | 0x2000 | 0xc3);
+    fbc(qts, 0x220, (9 << 16) | 10);  /* VCLIPMIN */
+    fbc(qts, 0x224, (14 << 16) | 13); /* VCLIPMAX */
+    fbc(qts, FBC_CONSTZ, 200);
+    fbc(qts, FBC_FG, 0x000000ff);
+    triangle(qts, 8, 8, 16, 8, 8, 16, 0, 0);
+    fbc(qts, FBC_FG, 0x0000ff00);
+    triangle(qts, 16, 8, 8, 16, 16, 16, 0, 0);
+    fbc(qts, FBC_CONSTZ, 100);
+    fbc(qts, FBC_FG, 0x00ff0000);
+    triangle(qts, 10, 10, 16, 10, 10, 16, 0, 0);
+    fbc(qts, FBC_CONSTZ, 300);
+    fbc(qts, FBC_FG, 0x00ffffff);
+    triangle(qts, 0, 0, 64, 0, 0, 64, 0, 0);
+
+    for (y = 8; y <= 15; y++) {
+        for (x = 9; x <= 14; x++) {
+            uint32_t expected = 0;
+
+            if (x >= 10 && x <= 13 && y >= 9 && y <= 14) {
+                if (y >= 10 && x + y < 26) {
+                    expected = 0x00ff0000;
+                } else if (x + y < 24) {
+                    expected = 0x000000ff;
+                } else {
+                    expected = 0x0000ff00;
+                }
+            }
+            g_assert_cmphex(pix(qts, x, y), ==, expected);
+        }
+    }
+    qtest_quit(qts);
+}
+
+
+/*
  * Gouraud shading: the colours interpolated linearly across the triangle,
  * at the sample point (x, y + 1/8); 1.0 is 255.
  */
@@ -1024,6 +1071,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sun4u/ffb/polygon", test_polygon);
     qtest_add_func("/sun4u/ffb/fields", test_fields);
     qtest_add_func("/sun4u/ffb/triangle-z", test_triangle_z);
+    qtest_add_func("/sun4u/ffb/triangle-clip-z", test_triangle_clip_z);
     qtest_add_func("/sun4u/ffb/gouraud", test_gouraud);
     qtest_add_func("/sun4u/ffb/strip-fan", test_strip_fan);
     qtest_add_func("/sun4u/ffb/buffers", test_buffers);

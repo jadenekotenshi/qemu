@@ -593,35 +593,81 @@ static bool ffb_magn(unsigned f, uint32_t new, uint32_t old)
 }
 
 /*
+ * The pixel processor's state for one primitive (a rectangle, a line, a
+ * triangle, a glyph's line, an sfb32 write), decoded once from the
+ * registers, which don't change while the FBC draws it.
+ */
+typedef struct FFBPP {
+    uint32_t rop, wb, rgbm, xm, y, cmp, magnc, matchc, cmask;
+    uint32_t xs, wid, fgx, constz;
+    bool zconst, test, b_on;
+} FFBPP;
+
+static void ffb_pp_prepare(FFBState *s, FFBPP *p)
+{
+    uint32_t ppc = s->fbc_regs[FBC_PPC / 4];
+    unsigned ab;
+
+    p->rop = s->fbc_regs[FBC_ROP / 4];
+    p->wb = ffb_write_buffers(s);
+    p->rgbm = ffb_rgb_mask(s);
+    p->xm = ffb_x_mask(s);
+    p->y = s->fbc_regs[FBC_CONSTY / 4] & 0xf;
+    p->cmp = s->fbc_regs[FBC_CMP / 4];
+    p->magnc = s->fbc_regs[FBC_MAGNC / 4];
+    p->matchc = s->fbc_regs[FBC_MATCHC / 4];
+    p->zconst = (ppc & PPC_ZS_MASK) == PPC_ZS_CONST;
+    p->constz = s->fbc_regs[FBC_CONSTZ / 4];
+    p->xs = ppc & PPC_XS_MASK;
+    p->wid = s->fbc_regs[FBC_WID / 4];
+    p->fgx = s->fbc_regs[FBC_FG / 4] & 0xff000000;
+    p->test = true;
+    if (ffb_res_high(s)) {
+        /* one buffer of A and B, no C: nothing to test, B is A */
+        if (p->wb & FBCR_WB_B) {
+            p->wb = (p->wb & ~FBCR_WB_B) | FBCR_WB_A;
+        }
+        p->wb &= ~FBCR_WB_C;
+        p->test = false;
+    }
+    p->b_on = (p->wb & FBCR_WB_B) && (p->rop & ROP_EDIT) && p->rgbm;
+    p->cmask = 0;
+    if (p->wb & FBCR_WB_C) {
+        if (ffb_fbc_on(s, FBCR_ZE_SHIFT)) {
+            p->cmask |= s->fbc_regs[FBC_ZPMASK / 4] & FFB_Z_MASK;
+        }
+        if (ffb_fbc_on(s, FBCR_YE_SHIFT)) {
+            p->cmask |= (s->fbc_regs[FBC_YPMASK / 4] & 0xf) << FFB_Y_SHIFT;
+        }
+    }
+    for (ab = p->cmp & 0xffff; p->test && ab; ab >>= 8) {
+        if ((ab & 0x80) && (ab & 0x0f)) {
+            qemu_log_mask(LOG_UNIMP, "ffb: buffer A/B compare 0x%x not "
+                          "implemented\n", p->cmp & 0xffff);
+            break;
+        }
+    }
+}
+
+/*
  * The tests of the CMP register on buffer C, before anything is written:
  * the magnitude of Z (the depth test) and the match of Y, each through its
  * mask register. The A and B tests are not modelled (always passes).
  */
-static bool ffb_cmp_pass(FFBState *s, uint32_t cnew, uint32_t cold)
+static inline bool ffb_cmp_pass(const FFBPP *p, uint32_t cnew, uint32_t cold)
 {
-    uint32_t cmp = s->fbc_regs[FBC_CMP / 4];
-    uint32_t magnc = s->fbc_regs[FBC_MAGNC / 4];
-    uint32_t matchc = s->fbc_regs[FBC_MATCHC / 4];
-    unsigned mc = cmp >> 24;
-    unsigned ab;
+    unsigned mc = p->cmp >> 24;
 
-    if (!ffb_magn((cmp >> 16) & 0xff, cnew & magnc, cold & magnc)) {
+    if (!ffb_magn((p->cmp >> 16) & 0xff, cnew & p->magnc, cold & p->magnc)) {
         return false;
     }
     if ((mc & 0x80) && (mc & 3)) {
-        bool eq = (cnew & matchc) == (cold & matchc);
+        bool eq = (cnew & p->matchc) == (cold & p->matchc);
 
         switch (mc & 3) {
         case 1: return false;
         case 2: if (!eq) return false; break;
         case 3: if (eq) return false; break;
-        }
-    }
-    for (ab = cmp & 0xffff; ab; ab >>= 8) {
-        if ((ab & 0x80) && (ab & 0x0f)) {
-            qemu_log_mask(LOG_UNIMP, "ffb: buffer A/B compare 0x%x not "
-                          "implemented\n", cmp & 0xffff);
-            break;
         }
     }
     return true;
@@ -634,75 +680,64 @@ static bool ffb_cmp_pass(FFBState *s, uint32_t cnew, uint32_t cold)
  * the plane masks and the enabled channels into each buffer written. A
  * write to buffer B changes B's colours and the shared X byte.
  */
-static void ffb_pp_write_z(FFBState *s, uint32_t idx, uint32_t src,
-                           uint32_t z)
+static inline void ffb_pp_put(FFBState *s, const FFBPP *p, uint32_t idx,
+                              uint32_t src, uint32_t z)
 {
-    uint32_t rop = s->fbc_regs[FBC_ROP / 4];
-    uint32_t ppc = s->fbc_regs[FBC_PPC / 4];
-    uint32_t wb = ffb_write_buffers(s);
-    uint32_t rgbm = ffb_rgb_mask(s);
-    uint32_t xm = ffb_x_mask(s);
-    uint32_t y = s->fbc_regs[FBC_CONSTY / 4] & 0xf;
-    uint32_t cold = ldl_be_p(ffb_pix_c(s, idx));
+    uint32_t *pc = ffb_pix_c(s, idx);
+    uint32_t cold = ldl_be_p(pc);
     uint32_t cnew, old, res, mask;
 
-    if ((ppc & PPC_ZS_MASK) == PPC_ZS_CONST) {
-        z = s->fbc_regs[FBC_CONSTZ / 4];
+    if (p->zconst) {
+        z = p->constz;
     }
-    cnew = (y << FFB_Y_SHIFT) | (z & FFB_Z_MASK);
-    if (ffb_res_high(s)) {
-        /* one buffer of A and B, no C: nothing to test, B is A */
-        if (wb & FBCR_WB_B) {
-            wb = (wb & ~FBCR_WB_B) | FBCR_WB_A;
-        }
-        wb &= ~FBCR_WB_C;
-    } else if (!ffb_cmp_pass(s, cnew, cold)) {
+    cnew = (p->y << FFB_Y_SHIFT) | (z & FFB_Z_MASK);
+    if (p->test && !ffb_cmp_pass(p, cnew, cold)) {
         return;
     }
 
-    if ((ppc & PPC_XS_MASK) == PPC_XS_WID) {
-        src = (src & 0x00ffffff) | (s->fbc_regs[FBC_WID / 4] << 24);
-    } else if ((ppc & PPC_XS_MASK) == PPC_XS_CONST) {
-        src = (src & 0x00ffffff) | (s->fbc_regs[FBC_FG / 4] & 0xff000000);
+    if (p->xs == PPC_XS_WID) {
+        src = (src & 0x00ffffff) | (p->wid << 24);
+    } else if (p->xs == PPC_XS_CONST) {
+        src = (src & 0x00ffffff) | p->fgx;
     }
 
     /* buffer A, and the X byte whichever buffer is written */
     old = ffb_get(s, idx);
     res = old;
-    if (rop & ROP_EDIT) {
+    if (p->rop & ROP_EDIT) {
         res = (res & 0xff000000) |
-              (ffb_rop4(rop, src, old) & 0x00ffffff);
+              (ffb_rop4(p->rop, src, old) & 0x00ffffff);
     }
-    if ((rop >> 8) & ROP_EDIT) {
+    if ((p->rop >> 8) & ROP_EDIT) {
         res = (res & 0x00ffffff) |
-              (ffb_rop4(rop >> 8, src, old) & 0xff000000);
+              (ffb_rop4(p->rop >> 8, src, old) & 0xff000000);
     }
-    mask = ((wb & FBCR_WB_A) ? rgbm : 0) | xm;
+    mask = ((p->wb & FBCR_WB_A) ? p->rgbm : 0) | p->xm;
     res = (old & ~mask) | (res & mask);
     if (res != old) {
         ffb_put(s, idx, res);
     }
 
-    if ((wb & FBCR_WB_B) && (rop & ROP_EDIT) && rgbm) {
+    if (p->b_on) {
         uint32_t *pb = ffb_pix_b(s, idx);
 
         old = ldl_be_p(pb);
-        res = ffb_rop4(rop, src, old);
-        stl_be_p(pb, (old & ~rgbm) | (res & rgbm));
+        res = ffb_rop4(p->rop, src, old);
+        stl_be_p(pb, (old & ~p->rgbm) | (res & p->rgbm));
     }
 
-    if (wb & FBCR_WB_C) {
-        mask = 0;
-        if (ffb_fbc_on(s, FBCR_ZE_SHIFT)) {
-            mask |= s->fbc_regs[FBC_ZPMASK / 4] & FFB_Z_MASK;
-        }
-        if (ffb_fbc_on(s, FBCR_YE_SHIFT)) {
-            mask |= (s->fbc_regs[FBC_YPMASK / 4] & 0xf) << FFB_Y_SHIFT;
-        }
-        if (mask) {
-            stl_be_p(ffb_pix_c(s, idx), (cold & ~mask) | (cnew & mask));
-        }
+    if (p->cmask) {
+        stl_be_p(pc, (cold & ~p->cmask) | (cnew & p->cmask));
     }
+}
+
+static void ffb_pp_write_z(FFBState *s, uint32_t idx, uint32_t src,
+                           uint32_t z)
+{
+    FFBPP p;
+
+    ffb_pp_prepare(s, &p);
+    ffb_pp_put(s, &p, idx, src, z);
 }
 
 static void ffb_pp_write(FFBState *s, uint32_t idx, uint32_t src)
@@ -727,6 +762,30 @@ static bool ffb_clipped(FFBState *s, int x, int y)
            x > (int)(hi & 0xfff) || y > (int)((hi >> 16) & 0xfff);
 }
 
+/*
+ * What ffb_clipped() lets through as a box, (*x0, *y0) to (*x1, *y1) both
+ * included, narrowed from the one given; false when nothing is left.
+ */
+static bool ffb_clip_box(FFBState *s, int *x0, int *y0, int *x1, int *y1)
+{
+    uint32_t vce = s->fbc_regs[FBC_PPC / 4] & PPC_VCE_MASK;
+
+    *x0 = MAX(*x0, 0);
+    *y0 = MAX(*y0, 0);
+    *x1 = MIN(*x1, FFB_STRIDE - 1);
+    *y1 = MIN(*y1, FFB_LINES - 1);
+    if (vce && vce != PPC_VCE_DIS) {
+        uint32_t lo = s->fbc_regs[FBC_VCLIPMIN / 4];
+        uint32_t hi = s->fbc_regs[FBC_VCLIPMAX / 4];
+
+        *x0 = MAX(*x0, (int)(lo & 0xfff));
+        *y0 = MAX(*y0, (int)((lo >> 16) & 0xfff));
+        *x1 = MIN(*x1, (int)(hi & 0xfff));
+        *y1 = MIN(*y1, (int)((hi >> 16) & 0xfff));
+    }
+    return *x0 <= *x1 && *y0 <= *y1;
+}
+
 /* ---- FBC operations ---------------------------------------------------- */
 
 /*
@@ -741,16 +800,21 @@ static void ffb_fill_rect(FFBState *s, int x0, int y0, int w, int h)
     uint32_t bg = s->fbc_regs[FBC_BG / 4];
     bool pattern = (ppc & PPC_APE_MASK) == PPC_APE_ENA;
     bool opaque = (ppc & PPC_TBE_MASK) != PPC_TBE_TRANSPARENT;
-    int x, y;
+    int x, y, cx0 = x0, cy0 = y0, cx1 = x0 + w - 1, cy1 = y0 + h - 1;
+    FFBPP pp;
 
-    for (y = y0; y < y0 + h; y++) {
-        uint32_t bits = s->fbc_regs[FBC_PATTERN / 4 + (y & 31)];
+    if (w > 0 && h > 0 && ffb_clip_box(s, &cx0, &cy0, &cx1, &cy1)) {
+        ffb_pp_prepare(s, &pp);
+        for (y = cy0; y <= cy1; y++) {
+            uint32_t bits = s->fbc_regs[FBC_PATTERN / 4 + (y & 31)];
 
-        for (x = x0; x < x0 + w; x++) {
-            bool on = !pattern || (bits & (0x80000000u >> (x & 31)));
+            for (x = cx0; x <= cx1; x++) {
+                bool on = !pattern || (bits & (0x80000000u >> (x & 31)));
 
-            if ((on || opaque) && !ffb_clipped(s, x, y)) {
-                ffb_pp_write(s, y * FFB_STRIDE + x, on ? fg : bg);
+                if (on || opaque) {
+                    ffb_pp_put(s, &pp, y * FFB_STRIDE + x, on ? fg : bg,
+                               pp.constz);
+                }
             }
         }
     }
@@ -1031,11 +1095,14 @@ static inline int64_t ffb_edge(int64_t ax, int64_t ay, int64_t bx, int64_t by,
  */
 static void ffb_triangle(FFBState *s)
 {
-    int64_t x[3], y[3], area, e[3], ex[3], ey[3];
+    int64_t x[3], y[3], area, e[3], ex[3], ey[3], step[3];
     uint32_t ppc = s->fbc_regs[FBC_PPC / 4];
+    uint32_t fg = s->fbc_regs[FBC_FG / 4];
     bool cvar = (ppc & PPC_CS_MASK) != PPC_CS_CONST;
+    bool tie[3];
     int i, px, py, xmin, xmax, ymin, ymax;
     int o[3] = { 0, 1, 2 };
+    FFBPP pp;
 
     for (i = 0; i < 3; i++) {
         x[i] = s->tri_x[i];
@@ -1068,51 +1135,63 @@ static void ffb_triangle(FFBState *s)
         ey[i] = y[b] - y[a];
     }
 
-    xmin = MAX(0, (int)(MIN(MIN(x[0], x[1]), x[2]) >> 16));
-    xmax = MIN(FFB_STRIDE - 1, (int)(MAX(MAX(x[0], x[1]), x[2]) >> 16) + 1);
-    ymin = MAX(0, (int)(MIN(MIN(y[0], y[1]), y[2]) >> 16) - 1);
-    ymax = MIN(FFB_LINES - 1, (int)(MAX(MAX(y[0], y[1]), y[2]) >> 16) + 1);
+    xmin = (int)(MIN(MIN(x[0], x[1]), x[2]) >> 16);
+    xmax = (int)(MAX(MAX(x[0], x[1]), x[2]) >> 16) + 1;
+    ymin = (int)(MIN(MIN(y[0], y[1]), y[2]) >> 16) - 1;
+    ymax = (int)(MAX(MAX(y[0], y[1]), y[2]) >> 16) + 1;
+    if (!ffb_clip_box(s, &xmin, &ymin, &xmax, &ymax)) {
+        return;
+    }
+    ffb_pp_prepare(s, &pp);
 
+    /*
+     * e > 0 inside; on the edge, the top edge (going right) and the left
+     * ones (going up) are inside. Along a row each edge function falls by
+     * ey * 65536 per pixel, and a row of a triangle is one span: past it, the
+     * rest of the row is outside.
+     */
+    for (i = 0; i < 3; i++) {
+        step[i] = ey[i] * 65536;
+        tie[i] = ey[i] < 0 || (ey[i] == 0 && ex[i] > 0);
+    }
     for (py = ymin; py <= ymax; py++) {
         int64_t sy = ((int64_t)py << 16) + 0x2000;
+        int64_t sx = (int64_t)xmin << 16;
+        bool seen = false;
 
+        for (i = 0; i < 3; i++) {
+            int a = o[(i + 1) % 3];
+
+            e[i] = ex[i] * (sy - y[a]) - ey[i] * (sx - x[a]);
+        }
         for (px = xmin; px <= xmax; px++) {
-            int64_t sx = (int64_t)px << 16;
-            double l[3], z = 0, r = 0, g = 0, b = 0;
-            uint32_t src;
-            bool in = true;
+            if ((e[0] > 0 || (e[0] == 0 && tie[0])) &&
+                (e[1] > 0 || (e[1] == 0 && tie[1])) &&
+                (e[2] > 0 || (e[2] == 0 && tie[2]))) {
+                double l[3], z = 0, r = 0, g = 0, b = 0;
+                uint32_t src;
 
-            for (i = 0; i < 3; i++) {
-                int a = o[(i + 1) % 3];
+                seen = true;
+                for (i = 0; i < 3; i++) {
+                    int v = o[i];
 
-                e[i] = ex[i] * (sy - y[a]) - ey[i] * (sx - x[a]);
-                /*
-                 * e > 0 inside; on the edge, the top edge (going right) and
-                 * the left ones (going up) are inside
-                 */
-                if (e[i] < 0 ||
-                    (e[i] == 0 && !(ey[i] < 0 || (ey[i] == 0 && ex[i] > 0)))) {
-                    in = false;
-                    break;
+                    l[i] = (double)e[i] / (double)area;
+                    z += l[i] * s->tri_z[v];
+                    r += l[i] * (int32_t)s->tri_r[v];
+                    g += l[i] * (int32_t)s->tri_g[v];
+                    b += l[i] * (int32_t)s->tri_b[v];
                 }
-            }
-            if (!in || ffb_clipped(s, px, py)) {
-                continue;
-            }
-            for (i = 0; i < 3; i++) {
-                int v = o[i];
-
-                l[i] = (double)e[i] / (double)area;
-                z += l[i] * s->tri_z[v];
-                r += l[i] * (int32_t)s->tri_r[v];
-                g += l[i] * (int32_t)s->tri_g[v];
-                b += l[i] * (int32_t)s->tri_b[v];
-            }
-            src = cvar ? ffb_color_byte(r) | ffb_color_byte(g) << 8 |
-                         ffb_color_byte(b) << 16
-                       : s->fbc_regs[FBC_FG / 4];
-            ffb_pp_write_z(s, py * FFB_STRIDE + px, src,
+                src = cvar ? ffb_color_byte(r) | ffb_color_byte(g) << 8 |
+                             ffb_color_byte(b) << 16
+                           : fg;
+                ffb_pp_put(s, &pp, py * FFB_STRIDE + px, src,
                            z <= 0 ? 0 : MIN((uint64_t)z >> 2, FFB_Z_MASK));
+            } else if (seen) {
+                break;
+            }
+            e[0] -= step[0];
+            e[1] -= step[1];
+            e[2] -= step[2];
         }
     }
     ffb_dirty_lines(s, ymin, ymax - ymin + 1);
@@ -1138,6 +1217,7 @@ static void ffb_ddline(FFBState *s)
     bool xmajor;
     int64_t a, b, step, i;
     int ylo = FFB_LINES, yhi = -1;
+    FFBPP pp;
 
     dx = x1 - x0;
     dy = y1 - y0;
@@ -1151,6 +1231,7 @@ static void ffb_ddline(FFBState *s)
     }
     trace_ffb_triangle(x0 >> 16, y0 >> 16, x1 >> 16, y1 >> 16, -1, -1,
                        s->fbc_regs[FBC_FBC / 4], s->fbc_regs[FBC_CMP / 4]);
+    ffb_pp_prepare(s, &pp);
     /*
      * the whole numbers along the major axis from the start (in) to the end
      * (out): a pixel's sample point is on its whole number
@@ -1200,8 +1281,8 @@ static void ffb_ddline(FFBState *s)
         src = cvar ? ffb_color_byte(r) | ffb_color_byte(g) << 8 |
                      ffb_color_byte(bl) << 16
                    : s->fbc_regs[FBC_FG / 4];
-        ffb_pp_write_z(s, py * FFB_STRIDE + px, src,
-                       z <= 0 ? 0 : MIN((uint64_t)z >> 2, FFB_Z_MASK));
+        ffb_pp_put(s, &pp, py * FFB_STRIDE + px, src,
+                   z <= 0 ? 0 : MIN((uint64_t)z >> 2, FFB_Z_MASK));
         ylo = MIN(ylo, py);
         yhi = MAX(yhi, py);
     }
@@ -1221,16 +1302,18 @@ static void ffb_font(FFBState *s, uint32_t val)
     bool opaque = (s->fbc_regs[FBC_PPC / 4] & PPC_TBE_MASK) !=
                   PPC_TBE_TRANSPARENT;
     int i;
+    FFBPP pp;
 
     if (w > 32) {
         w = 32;
     }
+    ffb_pp_prepare(s, &pp);
     for (i = 0; i < w; i++) {
         bool on = val & (0x80000000u >> i);
 
         if ((on || opaque) && !ffb_clipped(s, x + i, y)) {
-            ffb_pp_write(s, y * FFB_STRIDE + x + i,
-                         s->fbc_regs[(on ? FBC_FG : FBC_BG) / 4]);
+            ffb_pp_put(s, &pp, y * FFB_STRIDE + x + i,
+                       s->fbc_regs[(on ? FBC_FG : FBC_BG) / 4], pp.constz);
         }
     }
     ffb_dirty_lines(s, y, 1);
