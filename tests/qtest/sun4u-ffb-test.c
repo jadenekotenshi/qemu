@@ -3,7 +3,8 @@
  *
  * The DAC's indirect registers (device ID, auto-increment, the window
  * lookup transfer), the board's strapping bits, the FBC's FIFO status and
- * its operations (rectangle fill and invert, VSCROLL, the FONT register),
+ * its operations (rectangle fill and invert, VSCROLL, the FONT register,
+ * also as Linux's fbcon drives it),
  * the views (dfb8 byte lanes, dfb24 by bytes too, dfb32) and alpha
  * blending through sfb32, read back through dfb32; what Solaris's Xsun
  * draws with: FASTFILL, the area pattern, lines, dots and polygons, the
@@ -270,6 +271,74 @@ static void test_font(void)
     fbc(qts, FBC_FONT, 0x40000000);         /* 0100 */
     g_assert_cmphex(pix(qts, 40, 50), ==, 0x000000ff);
     g_assert_cmphex(pix(qts, 41, 50), ==, 0x00001100);
+    qtest_quit(qts);
+}
+
+/*
+ * fbcon's text as Linux's ffb driver draws it: ffb_switch_from_graph's
+ * state (PPC with the alpha clip field left as it was, ROP 0x83, FONTINC
+ * one line down), FG and BG in one 64-bit store, then ffb_imageblit's
+ * FONTW, FONTXY and a FONT word per line of an 8x8 glyph. Opaque: each
+ * cell becomes FG on BG whatever was under it. The ROP holds for FONT as
+ * for fills: an invert left in ROP turns the cell into the inverse of
+ * what was there, the glyph lost (what a console left behind once did
+ * to Linux's text, a white cell for each character on black).
+ */
+static void test_font_linux(void)
+{
+    static const uint8_t glyph[8] = {       /* font_8x8's 'A' */
+        0x38, 0x6c, 0xc6, 0xfe, 0xc6, 0xc6, 0xc6, 0x00
+    };
+    QTestState *qts = start();
+    int i, x, y;
+
+    /* what the PROM's console left: its PPC, a white screen */
+    fbc(qts, FBC_PPC, 0x00041a03);
+    fbc(qts, FBC_FBC, FBC_RGB);
+    fbc(qts, FBC_PMASK, 0xffffffff);
+    fbc(qts, FBC_ROP, 0x83);
+    fbc(qts, FBC_FG, 0x00ffffff);
+    rect(qts, 8, 96, 60, 24, 8);
+
+    /* ffb_switch_from_graph */
+    fbc(qts, FBC_PPC, 0x00001a03);  /* VCE off, TBE opaque, APE off, CS const */
+    fbc(qts, FBC_FBC, 0x2000707f);
+    fbc(qts, FBC_ROP, 0x83);
+    fbc(qts, FBC_PMASK, 0xffffffff);
+    fbc(qts, FBC_FONTINC, 0x10000);
+    fbc(qts, FBC_FG, 0);
+    fbc(qts, FBC_BG, 0);
+
+    /* ffb_imageblit: upa_writeq((fg << 32) | bg, &fbc->fg) */
+    qtest_writeq(qts, FBC + FBC_FG, (uint64_t)0x00aaaaaa << 32);
+    g_assert_cmphex(qtest_readl(qts, FBC + FBC_FG), ==, 0x00aaaaaa);
+    g_assert_cmphex(qtest_readl(qts, FBC + FBC_BG), ==, 0);
+    fbc(qts, FBC_FONTW, 8);
+    fbc(qts, FBC_FONTXY, (60 << 16) | 96);
+    for (i = 0; i < 8; i++) {
+        fbc(qts, FBC_FONT, (uint32_t)glyph[i] << 24);
+    }
+    for (y = 0; y < 8; y++) {
+        for (x = 0; x < 8; x++) {
+            uint32_t want = (glyph[y] & (0x80 >> x)) ? 0x00aaaaaa : 0;
+
+            g_assert_cmphex(pix(qts, 96 + x, 60 + y) & 0xffffff, ==, want);
+        }
+    }
+    g_assert_cmphex(pix(qts, 104, 60), ==, 0x00ffffff);
+    g_assert_cmphex(qtest_readl(qts, FBC + FBC_FONTXY), ==, (68 << 16) | 96);
+
+    /* the next cell with an invert left in ROP: ~dst, the glyph lost */
+    fbc(qts, FBC_ROP, 0x8a);
+    fbc(qts, FBC_FONTXY, (60 << 16) | 104);
+    for (i = 0; i < 8; i++) {
+        fbc(qts, FBC_FONT, (uint32_t)glyph[i] << 24);
+    }
+    for (y = 0; y < 8; y++) {
+        for (x = 0; x < 8; x++) {
+            g_assert_cmphex(pix(qts, 104 + x, 60 + y) & 0xffffff, ==, 0);
+        }
+    }
     qtest_quit(qts);
 }
 
@@ -1918,6 +1987,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sun4u/ffb/fill", test_fill);
     qtest_add_func("/sun4u/ffb/vscroll", test_vscroll);
     qtest_add_func("/sun4u/ffb/font", test_font);
+    qtest_add_func("/sun4u/ffb/font-linux", test_font_linux);
     qtest_add_func("/sun4u/ffb/dfb24-bytes", test_dfb24_bytes);
     qtest_add_func("/sun4u/ffb/views", test_views);
     qtest_add_func("/sun4u/ffb/blend", test_blend);
