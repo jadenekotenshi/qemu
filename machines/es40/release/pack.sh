@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Pack an ES40 kit: the disk, flash and firmware from VMDIR, run.sh,
 # run.cmd and README.txt from ../GUEST, the binaries from BINDIR
-# usage: pack.sh decunix40|openvms84 VMDIR BINDIR OUT.tar.lz
+# usage: pack.sh tru6451|decunix40|openvms84 VMDIR BINDIR OUT.tar.lz
 #   VMDIR   holds GUEST.qcow2, flash.rom, fw/cl67srmrom.exe and
 #           fw/86c764x1.bin; it is only read
 #   BINDIR  STAGE/alpha of ../../release/stage.sh
 set -e
-[ $# -eq 4 ] || { echo "usage: $0 decunix40|openvms84 VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
+[ $# -eq 4 ] || { echo "usage: $0 tru6451|decunix40|openvms84 VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 top=$(cd "$here/../../.." && pwd)
 g=$1 vm=$2 bin=$3
