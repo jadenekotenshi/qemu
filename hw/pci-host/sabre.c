@@ -79,6 +79,15 @@
  * The ivec-irq line of an ino is up while its vector is on its way or
  * pending.
  */
+/*
+ * The graphics inos of the UPA64S slot (0x32, 0x33: the Creator3D's
+ * vertical retrace on the Ultra 5/10) are edges: Solaris's ffb driver clears
+ * the card's interrupt, not the ino's clear register. So an ino of these
+ * the CPU has taken is idle again at once, and the card's line going down
+ * doesn't take back an edge the CPU hasn't taken yet.
+ */
+#define SABRE_EDGE_INOS ((1ULL << 0x32) | (1ULL << 0x33))
+
 static inline bool sabre_ino_waiting(SabreState *s, unsigned int ino)
 {
     return s->irq_request == ino || (s->ino_pending & (1ULL << ino));
@@ -141,14 +150,20 @@ static inline void sabre_clear_request(SabreState *s, unsigned int irq_num)
     s->ino_pending &= ~(1ULL << irq_num);
 }
 
-/* The guest took the vector on its way: that ino is pending, send the next */
+/* The guest took the vector on its way. Send the next one. */
 static void sabre_ivec_taken(void *opaque, int n, int level)
 {
     SabreState *s = opaque;
 
     if (level && s->irq_request != NO_IRQ_REQUEST) {
         trace_sabre_ivec_taken(s->irq_request);
-        s->ino_pending |= 1ULL << s->irq_request;
+        if (SABRE_EDGE_INOS & (1ULL << s->irq_request)) {
+            /* an edge: taking the vector is the whole interrupt */
+            s->pci_irq_in &= ~(1ULL << s->irq_request);
+            qemu_set_irq(s->ivec_irqs[s->irq_request], 0);
+        } else {
+            s->ino_pending |= 1ULL << s->irq_request;
+        }
         s->irq_request = NO_IRQ_REQUEST;
         sabre_check_irqs(s);
     }
@@ -199,6 +214,7 @@ static void sabre_config_write(void *opaque, hwaddr addr,
         }
         break;
     case 0x1000 ... 0x107f: /* OBIO interrupt control */
+    case 0x1090 ... 0x109f: /* the UPA64S graphics inos' (0x32, 0x33) */
         if (addr & 4) {
             unsigned int ino = ((addr & 0xff) >> 3);
             s->obio_irq_map[ino] &= PBM_PCI_IMR_MASK;
@@ -221,8 +237,13 @@ static void sabre_config_write(void *opaque, hwaddr addr,
         }
         break;
     case 0x1800 ... 0x1860: /* OBIO interrupt clear */
+    case 0x1890 ... 0x189f:
         if (addr & 4) {
             unsigned int ino = ((addr & 0xff) >> 3) | 0x20;
+
+            if (SABRE_EDGE_INOS & (1ULL << ino)) {
+                s->pci_irq_in &= ~(1ULL << ino);
+            }
             if (sabre_ino_waiting(s, ino)) {
                 sabre_clear_request(s, ino);
                 sabre_check_irqs(s);
@@ -286,6 +307,7 @@ static uint64_t sabre_config_read(void *opaque,
         }
         break;
     case 0x1000 ... 0x107f: /* OBIO interrupt control */
+    case 0x1090 ... 0x109f:
         if (addr & 4) {
             val = s->obio_irq_map[(addr & 0xff) >> 3];
         }
@@ -417,7 +439,7 @@ static void pci_sabre_set_irq(void *opaque, int irq_num, int level)
             && sabre_ino_enabled(s, irq_num)) {
             sabre_set_request(s, irq_num);
         }
-    } else {
+    } else if (!(SABRE_EDGE_INOS & (1ULL << irq_num))) {
         s->pci_irq_in &= ~(1ULL << irq_num);
     }
 }
