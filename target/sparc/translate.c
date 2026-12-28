@@ -6794,14 +6794,13 @@ static const uint32_t linux20_idle_top[][2] = {
     { 0x01000000, 0xffffffff },     /*         nop */
 };
 
-/* Linux 2.0: the call of schedule() in sys_idle() at dc->pc? */
-static bool gen_linux_idle_20(DisasContext *dc, CPUSPARCState *env,
-                              uint32_t insn)
+static bool linux_idle_20_sun4c_check(DisasContext *dc, CPUSPARCState *env,
+                                      uint32_t insn)
 {
     enum { LEN = ARRAY_SIZE(linux20_idle_loop) };
     enum { TOP_LEN = ARRAY_SIZE(linux20_idle_top) };
     target_ulong branch = dc->pc + 4 * LINUX20_IDLE_BRANCH;
-    target_ulong top, schedule, vars[4];
+    target_ulong top;
     uint32_t w[LEN], t[TOP_LEN];
     int i, r;
 
@@ -6837,6 +6836,41 @@ static bool gen_linux_idle_20(DisasContext *dc, CPUSPARCState *env,
     if (extract32(t[0], 14, 5) != r ||
         extract32(t[1], 14, 5) != extract32(t[0], 25, 5) ||
         top + 8 + 4 * sextract32(t[2], 0, 22) != dc->pc) {
+        return false;
+    }
+
+    return true;
+}
+
+/*
+ * Red Hat 4.0's sys_idle() sets current->counter to -100, then calls
+ * schedule(). The delay slot subtracts 8 from %o7, so schedule() returns
+ * to the call itself.
+ */
+static bool linux_idle_20_self_return(DisasContext *dc, CPUSPARCState *env)
+{
+    uint32_t mov, st;
+
+    return translator_is_same_page(&dc->base, dc->pc + 4) &&
+           translator_ldl_end(env, &dc->base, dc->pc + 4, MO_BE) ==
+               0x9e03fff8 &&                 /* add %o7, -8, %o7 */
+           sparc_linux_idle_code(env, dc->pc - 8, &mov) &&
+           (mov & 0xc1ffffff) == 0x80103f9c && /* mov -100, %r */
+           extract32(mov, 25, 5) != 0 &&
+           sparc_linux_idle_code(env, dc->pc - 4, &st) &&
+           (st & 0xc1f83fff) == 0xc0202004 &&  /* st %r, [%task + 4] */
+           extract32(st, 14, 5) != 0 &&
+           extract32(st, 25, 5) == extract32(mov, 25, 5);
+}
+
+/* Linux 2.0: the call of schedule() in sys_idle() at dc->pc? */
+static bool gen_linux_idle_20(DisasContext *dc, CPUSPARCState *env,
+                              uint32_t insn)
+{
+    target_ulong schedule, vars[4];
+
+    if (!linux_idle_20_sun4c_check(dc, env, insn) &&
+        !linux_idle_20_self_return(dc, env)) {
         return false;
     }
 
