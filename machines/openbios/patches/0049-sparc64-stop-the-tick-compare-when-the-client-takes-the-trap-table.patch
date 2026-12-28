@@ -1,0 +1,53 @@
+From: Hans Christian Winther-Sorensen <hc@wsh.no>
+Subject: [PATCH] sparc64: stop the tick compare when the client takes the
+ trap table
+
+entry.S arms %tick_cmpr for a 100 Hz firmware clock and nothing ever
+disables it, so the client inherits an enabled compare. When the client
+writes %tick, the count passes the old compare value again and the CPU
+raises a level 14 tick interrupt that the client did not ask for.
+
+NetBSD 11.1 zeroes %tick in cpu_initclocks() and then prints "No
+counter-timer -- using %tick ...", whose spin mutex drops %pil to 0,
+before it sets ci_tick_ih. If the interrupt comes in that window, its
+handler loads through a NULL ci_tick_ih and the kernel panics
+("data fault: pc=1011984 ... addr=0", tt=4e). The window is about
+13 ms of the compare value, so it takes a host stall on QEMU, where
+the virtual clock follows the host. QEMU only raises the interrupt since
+pve-qemu wsh/0246 (LEMU a671b6d160), which re-arms the compare when the
+count is written, as the hardware does.
+
+Sun's OpenBoot 3.31 writes %tick_cmpr with the interrupt disabled just
+before the client's trap table takes over (seen with a trace of the
+%tick_cmpr writes under QEMU), so NetBSD never sees that interrupt there.
+Do the same in SUNW,set-trap-table: disable the compare and clear a tick
+interrupt that is still pending. From then on the client's trap table
+takes the interrupt, so the firmware's clock could not run anyway.
+---
+ arch/sparc64/openbios.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/arch/sparc64/openbios.c b/arch/sparc64/openbios.c
+index de0e2a2..0f8078f 100644
+--- a/arch/sparc64/openbios.c
++++ b/arch/sparc64/openbios.c
+@@ -110,6 +110,19 @@ set_trap_table(void)
+ 
+     /* Update %tba to be updated on exit */
+     ctx->tba = (uint64_t)addr;
++
++    /*
++     * Stop the firmware's 100 Hz %tick_cmpr clock (entry.S): from now on
++     * the client's trap table takes its interrupt, and the client may not
++     * be ready for it. A client that writes %tick, as NetBSD does before
++     * it sets up its own clock, would otherwise get a level 14 interrupt
++     * when the count reaches the firmware's old compare value. Sun's
++     * OpenBoot also disables %tick_cmpr when the client takes over, and
++     * clearing a tick interrupt still pending keeps it from the client.
++     */
++    asm volatile("wr %0, 0, %%tick_cmpr\n\t"
++                 "wr %%g0, 1, %%clear_softint"
++                 : : "r" (0x8000000000000000ULL));
+ }
+ 
+ /* Reset control register is defined in 17.2.7.3 of US IIi User Manual */
