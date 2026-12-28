@@ -68,6 +68,13 @@ struct HppaMachineState {
 static hwaddr fw_cfg_io_base = FW_CFG_IO_BASE;
 static unsigned int min_fw_version = MIN_SEABIOS_HPPA_VERSION;
 
+/*
+ * The switch is released while its status bit is 1.  Linux reads the
+ * lowest bit, NeXTSTEP 3.3 the highest one, so both hold the status.
+ */
+#define SOFT_POWER_RELEASED     0x80000001u
+#define SOFT_POWER_SW_CONTROL   0x00000100u
+
 static hwaddr soft_power_reg;
 
 static void hppa_powerdown_req(Notifier *n, void *opaque)
@@ -75,14 +82,14 @@ static void hppa_powerdown_req(Notifier *n, void *opaque)
     uint32_t val;
 
     val = ldl_be_phys(&address_space_memory, soft_power_reg);
-    if ((val >> 8) == 0) {
+    if ((val & SOFT_POWER_SW_CONTROL) == 0) {
         /* immediately shut down when under hardware control */
         qemu_system_shutdown_request(SHUTDOWN_CAUSE_GUEST_SHUTDOWN);
         return;
     }
 
-    /* clear bit 31 to indicate that the power switch was pressed. */
-    val &= ~1;
+    /* clear the status bits to indicate that the switch was pressed. */
+    val &= ~SOFT_POWER_RELEASED;
     stl_be_phys(&address_space_memory, soft_power_reg, val);
 }
 
@@ -614,11 +621,13 @@ static void machine_HP_common_init_tail(MachineState *machine, PCIBus *pci_bus,
 }
 
 /*
- * Local broadcast I/O space: a write to IO_EIR (offset 0) posts an external
+ * Broadcast I/O space: a write to IO_EIR (offset 0) posts an external
  * interrupt on all processors, CMD_RESET (5) written to IO_COMMAND (0x30)
- * resets the system.  HP-UX 9 reboots through the latter.
+ * resets the system.  HP-UX 9 reboots through the local broadcast page,
+ * NeXTSTEP 3.3 through the global one.
  */
 #define HPPA_BROADCAST_HPA      0xfffc0000
+#define HPPA_GLOBAL_BROADCAST_HPA 0xfffe0000
 #define HPPA_IO_COMMAND         0x30
 #define HPPA_CMD_RESET          5
 
@@ -686,6 +695,14 @@ static void machine_HP_715_init(MachineState *machine)
     memory_region_add_subregion(addr_space,
                                 translate(NULL, HPPA_BROADCAST_HPA),
                                 dev_mr_bcast);
+
+    /* Global broadcast I/O space: there is one bus, so it does the same */
+    MemoryRegion *dev_mr_gbcast = g_new(MemoryRegion, 1);
+    memory_region_init_alias(dev_mr_gbcast, NULL, "global-broadcast",
+                             dev_mr_bcast, 0, 0x1000);
+    memory_region_add_subregion(addr_space,
+                                translate(NULL, HPPA_GLOBAL_BROADCAST_HPA),
+                                dev_mr_gbcast);
 
     /* Init Lasi chip */
     lasi_dev = DEVICE(lasi_init());

@@ -53,6 +53,9 @@ struct ARTISTState {
     uint8_t *wid;               /* window id of each pixel, see artist_fill_wid() */
     uint32_t wid_size;
     bool wid_used;              /* some pixel had a window id other than 0 */
+    uint32_t *rgb;              /* 24 bit pixels, see artist_rop_rgb() */
+    uint32_t rgb_size;
+    bool rgb_used;              /* some pixel was written with 24 bits */
 
     bool disable;
     uint16_t width;
@@ -135,6 +138,7 @@ typedef enum {
     FONT_WRITE_START = 0x100aa0,
     BLOCK_MOVE_DEST_TRIGGER = 0x100b00,
     BLOCK_MOVE_SIZE_TRIGGER = 0x100b04,
+    BLOCK_MOVE_SOURCE_TRIGGER = 0x100b08,
     LINE_XY = 0x100ccc,
     PATTERN_LINE_START = 0x100ecc,
     LINE_SIZE = 0x100e04,
@@ -184,6 +188,7 @@ static const char *artist_reg_name(uint64_t addr)
     REG_NAME(VRAM_SIZE_TRIGGER);
     REG_NAME(BLOCK_MOVE_DEST_TRIGGER);
     REG_NAME(BLOCK_MOVE_SIZE_TRIGGER);
+    REG_NAME(BLOCK_MOVE_SOURCE_TRIGGER);
     REG_NAME(TRANSFER_DATA);
     REG_NAME(CONTROL_PLANE);
     REG_NAME(IMAGE_BITMAP_OP);
@@ -291,6 +296,70 @@ static artist_rop_t artist_get_op(ARTISTState *s)
     return (s->image_bitmap_op >> 8) & 0xf;
 }
 
+/*
+ * Color recovery: NeXTSTEP 3.3 uses the Artist as a 24 bit display. It writes
+ * xRGB pixels with the bitmap access 0xbba0 (24 bits in, 8 bits stored). The
+ * chip dithers them to 8 bits and its video output makes 24 bits of them
+ * again, which then go through the colour map, one look-up for each of R, G
+ * and B. The guest never sees the dithered pixels, so keep the 24 bits as they
+ * came, beside the 8 bit frame buffer. RGB_VALID marks the pixels last written
+ * this way; writing 8 bits to a pixel makes it an indexed one again.
+ */
+#define RGB_VALID   0x80000000
+#define RGB_MASK    0x00ffffff
+
+static bool artist_dst_is_rgb(ARTISTState *s)
+{
+    /* the image planes are buffer 0 here and buffer 1 for the 8 bit modes */
+    return (s->dst_bm_access >> 16) == 0xbba0 &&
+           ((s->dst_bm_access >> 12) & 0x0f) <= ARTIST_BUFFER_AP;
+}
+
+static uint32_t artist_get_rgb(ARTISTState *s, unsigned int offset)
+{
+    if (s->rgb[offset] & RGB_VALID) {
+        return s->rgb[offset] & RGB_MASK;
+    }
+    /* The colour map gives this the colour of the indexed pixel. */
+    return s->vram_buffer[ARTIST_BUFFER_AP].data[offset] * 0x010101;
+}
+
+static void artist_rop_rgb(ARTISTState *s, unsigned int offset, uint32_t val)
+{
+    const artist_rop_t op = artist_get_op(s);
+
+    if (offset >= s->rgb_size) {
+        return;
+    }
+
+    switch (op) {
+    case ARTIST_ROP_CLEAR:
+        val = 0;
+        break;
+
+    case ARTIST_ROP_COPY:
+        break;
+
+    case ARTIST_ROP_XOR:
+        val ^= artist_get_rgb(s, offset);
+        break;
+
+    case ARTIST_ROP_NOT_DST:
+        val = ~artist_get_rgb(s, offset);
+        break;
+
+    case ARTIST_ROP_SET:
+        val = RGB_MASK;
+        break;
+
+    default:
+        qemu_log_mask(LOG_UNIMP, "%s: unsupported rop %d\n", __func__, op);
+        return;
+    }
+    s->rgb[offset] = (val & RGB_MASK) | RGB_VALID;
+    s->rgb_used = true;
+}
+
 static void artist_rop8(ARTISTState *s, struct vram_buffer *buf,
                         unsigned int offset, uint8_t val)
 {
@@ -305,6 +374,9 @@ static void artist_rop8(ARTISTState *s, struct vram_buffer *buf,
     }
     dst = buf->data + offset;
     plane_mask = s->plane_mask & 0xff;
+    if (s->rgb_used && buf == &s->vram_buffer[ARTIST_BUFFER_AP]) {
+        s->rgb[offset] = 0;
+    }
 
     switch (op) {
     case ARTIST_ROP_CLEAR:
@@ -408,6 +480,7 @@ static void block_move(ARTISTState *s,
     struct vram_buffer *buf;
     int line, endline, lineincr, startcolumn, endcolumn, columnincr, column;
     unsigned int dst, src;
+    const bool rgb = artist_dst_is_rgb(s);
 
     trace_artist_block_move(source_x, source_y, dest_x, dest_y, width, height);
 
@@ -458,7 +531,11 @@ static void block_move(ARTISTState *s,
             if (dst >= buf->size || src >= buf->size) {
                 continue;
             }
-            artist_rop8(s, buf, dst, buf->data[src]);
+            if (rgb) {
+                artist_rop_rgb(s, dst, artist_get_rgb(s, src));
+            } else {
+                artist_rop8(s, buf, dst, buf->data[src]);
+            }
             src += columnincr;
             dst += columnincr;
         }
@@ -511,6 +588,7 @@ static void fill_window(ARTISTState *s,
 {
     unsigned int offset;
     uint8_t color = artist_get_color(s);
+    const bool rgb = artist_dst_is_rgb(s);
     struct vram_buffer *buf;
     int x, y;
 
@@ -539,7 +617,11 @@ static void fill_window(ARTISTState *s,
         offset = y * s->width;
 
         for (x = startx; x < startx + width; x++) {
-            artist_rop8(s, buf, offset + x, color);
+            if (rgb) {
+                artist_rop_rgb(s, offset + x, s->transfer_data);
+            } else {
+                artist_rop8(s, buf, offset + x, color);
+            }
         }
     }
     artist_invalidate_lines(buf, starty, height);
@@ -817,6 +899,32 @@ static void combine_write_reg(hwaddr addr, uint64_t val, int size, void *out)
     }
 }
 
+static uint64_t combine_read_reg(hwaddr addr, int size, void *in)
+{
+    /*
+     * FIXME: is there a qemu helper for this?
+     */
+
+#if !HOST_BIG_ENDIAN
+    addr ^= 3;
+#endif
+
+    switch (size) {
+    case 1:
+        return *(uint8_t *)(in + (addr & 3));
+
+    case 2:
+        return *(uint16_t *)(in + (addr & 2));
+
+    case 4:
+        return *(uint32_t *)in;
+
+    default:
+        qemu_log_mask(LOG_UNIMP, "unsupported read size: %d\n", size);
+        return 0;
+    }
+}
+
 static void artist_vram_write4(ARTISTState *s, struct vram_buffer *buf,
                                uint32_t offset, uint32_t data)
 {
@@ -868,10 +976,32 @@ static int get_vram_offset(ARTISTState *s, struct vram_buffer *buf,
     return posy * width + posx;
 }
 
+/* One 32 bit word for each pixel. */
+static void artist_rgb_write(ARTISTState *s, uint32_t pos, int posy,
+                             uint32_t data, int size)
+{
+    struct vram_buffer *buf = &s->vram_buffer[ARTIST_BUFFER_AP];
+    unsigned int offset = get_vram_offset(s, buf, pos >> 2, posy);
+    uint32_t val;
+
+    if (ADDR_TO_X(pos >> 2) >= buf->width || offset >= buf->size) {
+        return;
+    }
+    val = artist_get_rgb(s, offset);
+    combine_write_reg(pos, data, size, &val);
+    artist_rop_rgb(s, offset, val);
+    artist_set_dirty(buf, offset, 1);
+}
+
 static int vram_bit_write(ARTISTState *s, uint32_t pos, int posy,
                           uint32_t data, int size)
 {
     struct vram_buffer *buf = vram_write_buffer(s);
+
+    if (artist_dst_is_rgb(s)) {
+        artist_rgb_write(s, pos, posy, data, size);
+        return pos + 4;
+    }
 
     if (!buf->size && !(s->unimp_logged & (1 << vram_write_bufidx(s)))) {
         /* HP PEX Drive writes to such a buffer, millions of times: say it once */
@@ -951,6 +1081,20 @@ static uint64_t artist_vram_read(void *opaque, hwaddr addr, unsigned size)
     struct vram_buffer *buf;
     unsigned int offset;
     uint64_t val;
+
+    if ((s->src_bm_access >> 16) == 0xbba0 &&
+        vram_read_bufidx(s) <= ARTIST_BUFFER_AP) {
+        buf = &s->vram_buffer[ARTIST_BUFFER_AP];
+        offset = get_vram_offset(s, buf, addr >> 2, 0);
+        val = 0;
+        if (ADDR_TO_X(addr >> 2) < buf->width && offset < buf->size) {
+            uint32_t pixel = artist_get_rgb(s, offset);
+
+            val = combine_read_reg(addr, size, &pixel);
+        }
+        trace_artist_vram_read(size, addr, val);
+        return val;
+    }
 
     buf = vram_read_buffer(s);
     if (!buf->size) {
@@ -1101,6 +1245,19 @@ static void artist_reg_write(void *opaque, hwaddr addr, uint64_t val,
                    artist_get_y(s->blockmove_size));
         break;
 
+    case BLOCK_MOVE_SOURCE_TRIGGER:
+        /* NeXTSTEP moves windows with this one, the source written last */
+        combine_write_reg(addr, val, size, &s->blockmove_source);
+
+        block_move(s,
+                   artist_get_x(s->blockmove_source),
+                   artist_get_y(s->blockmove_source),
+                   artist_get_x(s->vram_start),
+                   artist_get_y(s->vram_start),
+                   artist_get_x(s->blockmove_size),
+                   artist_get_y(s->blockmove_size));
+        break;
+
     case BLOCK_MOVE_SIZE_TRIGGER:
         combine_write_reg(addr, val, size, &s->blockmove_size);
 
@@ -1203,32 +1360,6 @@ static void artist_reg_write(void *opaque, hwaddr addr, uint64_t val,
     }
 }
 
-static uint64_t combine_read_reg(hwaddr addr, int size, void *in)
-{
-    /*
-     * FIXME: is there a qemu helper for this?
-     */
-
-#if !HOST_BIG_ENDIAN
-    addr ^= 3;
-#endif
-
-    switch (size) {
-    case 1:
-        return *(uint8_t *)(in + (addr & 3));
-
-    case 2:
-        return *(uint16_t *)(in + (addr & 2));
-
-    case 4:
-        return *(uint32_t *)in;
-
-    default:
-        qemu_log_mask(LOG_UNIMP, "unsupported read size: %d\n", size);
-        return 0;
-    }
-}
-
 static uint64_t artist_reg_read(void *opaque, hwaddr addr, unsigned size)
 {
     ARTISTState *s = opaque;
@@ -1246,8 +1377,17 @@ static uint64_t artist_reg_read(void *opaque, hwaddr addr, unsigned size)
         }
         break;
 
-    case 0x100000:
     case 0x300000:
+        /*
+         * Status word. The top byte is the busy flag, which HP-UX and Linux
+         * read on its own: never busy. The boot loader of NeXTSTEP 3.3 polls
+         * the low byte for free FIFO slots before each write, so give the same
+         * count as FIFO1.
+         */
+        val = 0x7f;
+        break;
+
+    case 0x100000:
     case 0x300004:
     case 0x380000:
         break;
@@ -1286,6 +1426,43 @@ static uint64_t artist_reg_read(void *opaque, hwaddr addr, unsigned size)
 
     case MISC_CTRL:
         val = s->misc_ctrl;
+        break;
+
+    /*
+     * The drawing state reads back: the cursor interrupt of NeXTSTEP 3.3
+     * saves it, draws, and restores it in the middle of other drawing.
+     */
+    case FG_COLOR:
+        val = s->fg_color;
+        break;
+
+    case BG_COLOR:
+        val = s->bg_color;
+        break;
+
+    case PLANE_MASK:
+        val = s->plane_mask;
+        break;
+
+    case CONTROL_PLANE:
+        val = s->control_plane;
+        break;
+
+    case TRANSFER_DATA:
+        val = s->transfer_data;
+        break;
+
+    case IMAGE_BITMAP_OP:
+        val = s->image_bitmap_op;
+        break;
+
+    case DST_SRC_BM_ACCESS:
+    case DST_BM_ACCESS:
+        val = s->dst_bm_access;
+        break;
+
+    case SRC_BM_ACCESS:
+        val = s->src_bm_access;
         break;
 
     case 0x30023c:
@@ -1386,11 +1563,18 @@ static void artist_draw_line(void *opaque, uint8_t *d, const uint8_t *src,
 
     cmap = (uint32_t *)(s->vram_buffer[ARTIST_BUFFER_CMAP].data + 0x400);
 
-    if (s->wid_used) {
+    if (s->rgb_used || s->wid_used) {
         const struct vram_buffer *ap = &s->vram_buffer[ARTIST_BUFFER_AP];
         const uint8_t *wid = s->wid + (src - ap->data);
+        const uint32_t *rgb = s->rgb + (src - ap->data);
 
         for (x = 0; x < s->width; x++) {
+            if (rgb[x] & RGB_VALID) {
+                *data++ = (cmap[(rgb[x] >> 16) & 0xff] & 0xff0000) |
+                          (cmap[(rgb[x] >> 8) & 0xff] & 0x00ff00) |
+                          (cmap[rgb[x] & 0xff] & 0x0000ff);
+                continue;
+            }
             *data++ = cmap[(wid[x] ? 256 : 0) + src[x]];
         }
         return;
@@ -1523,6 +1707,8 @@ static void artist_realizefn(DeviceState *dev, Error **errp)
                                       buf->width, buf->height);
     s->wid_size = buf->size;
     s->wid = g_malloc0(s->wid_size);
+    s->rgb_size = buf->size;
+    s->rgb = g_new0(uint32_t, s->rgb_size);
     /*
      * Artist cursor max size
      */
@@ -1577,6 +1763,33 @@ static const VMStateDescription vmstate_artist_wid = {
     }
 };
 
+static bool artist_rgb_needed(void *opaque)
+{
+    return ARTIST(opaque)->rgb_used;
+}
+
+static int artist_rgb_post_load(void *opaque, int version_id)
+{
+    ARTISTState *s = ARTIST(opaque);
+
+    s->rgb_used = true;
+    artist_invalidate(s);
+    return 0;
+}
+
+static const VMStateDescription vmstate_artist_rgb = {
+    .name = "artist/rgb",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = artist_rgb_needed,
+    .post_load = artist_rgb_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_VARRAY_UINT32(rgb, ARTISTState, rgb_size, 1,
+                              vmstate_info_uint32, uint32_t),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static const VMStateDescription vmstate_artist = {
     .name = "artist",
     .version_id = 3,
@@ -1622,6 +1835,7 @@ static const VMStateDescription vmstate_artist = {
     },
     .subsections = (const VMStateDescription * const []) {
         &vmstate_artist_wid,
+        &vmstate_artist_rgb,
         NULL
     }
 };
