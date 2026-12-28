@@ -213,6 +213,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(FFBState, SUN_FFB)
 #define FBC_DCSS            0x21c
 #define FBC_VCLIPMIN        0x220
 #define FBC_VCLIPMAX        0x224
+#define FBC_AUXCLIP         0x2a0           /* four min/max pairs */
 #define FBC_DCSF            0x230
 #define FBC_DCSB            0x234
 #define FBC_DCZF            0x238
@@ -251,6 +252,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(FFBState, SUN_FFB)
 #define FBC_AFB_FEM         0x1540
 #define FBC_NREGS           (FFB_REGS_SIZE / 4)
 
+#define PPC_ACE_MASK        0x0c0000
+#define PPC_ACE_ENA         0x0c0000
 #define PPC_VCE_MASK        0x003000
 #define PPC_VCE_DIS         0x001000
 #define PPC_ABE_MASK        0x00c000
@@ -959,26 +962,48 @@ static void ffb_pp_write(FFBState *s, uint32_t idx, uint32_t src)
     ffb_pp_write_z(s, idx, src, s->fbc_regs[FBC_CONSTZ / 4]);
 }
 
+static bool ffb_aux_enabled(FFBState *s)
+{
+    return (s->fbc_regs[FBC_PPC / 4] & PPC_ACE_MASK) == PPC_ACE_ENA;
+}
+
+static bool ffb_in_clip(FFBState *s, int reg, int x, int y)
+{
+    uint32_t lo = s->fbc_regs[reg / 4];
+    uint32_t hi = s->fbc_regs[reg / 4 + 1];
+
+    return x >= (int)(lo & 0xfff) && y >= (int)((lo >> 16) & 0xfff) &&
+           x <= (int)(hi & 0xfff) && y <= (int)((hi >> 16) & 0xfff);
+}
+
+/*
+ * Xsun partitions an exposure into groups of up to five inclusive boxes.
+ * Take their union so that even an invert touches each pixel only once.
+ * Unused auxiliary boxes have a minimum greater than their maximum.
+ */
 static bool ffb_clipped(FFBState *s, int x, int y)
 {
-    uint32_t lo, hi;
+    uint32_t vce = s->fbc_regs[FBC_PPC / 4] & PPC_VCE_MASK;
 
     if (x < 0 || y < 0 || x >= FFB_STRIDE || y >= FFB_LINES) {
         return true;
     }
-    if ((s->fbc_regs[FBC_PPC / 4] & PPC_VCE_MASK) == PPC_VCE_DIS ||
-        !(s->fbc_regs[FBC_PPC / 4] & PPC_VCE_MASK)) {
+    if (!vce || vce == PPC_VCE_DIS || ffb_in_clip(s, FBC_VCLIPMIN, x, y)) {
         return false;
     }
-    lo = s->fbc_regs[FBC_VCLIPMIN / 4];
-    hi = s->fbc_regs[FBC_VCLIPMAX / 4];
-    return x < (int)(lo & 0xfff) || y < (int)((lo >> 16) & 0xfff) ||
-           x > (int)(hi & 0xfff) || y > (int)((hi >> 16) & 0xfff);
+    if (ffb_aux_enabled(s)) {
+        for (int i = 0; i < 4; i++) {
+            if (ffb_in_clip(s, FBC_AUXCLIP + i * 8, x, y)) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 /*
- * What ffb_clipped() lets through as a box, (*x0, *y0) to (*x1, *y1) both
- * included, narrowed from the one given; false when nothing is left.
+ * Bound the raster loop. With auxiliary clips the caller must still
+ * test individual pixels, as the visible area can be disjoint.
  */
 static bool ffb_clip_box(FFBState *s, int *x0, int *y0, int *x1, int *y1)
 {
@@ -988,7 +1013,7 @@ static bool ffb_clip_box(FFBState *s, int *x0, int *y0, int *x1, int *y1)
     *y0 = MAX(*y0, 0);
     *x1 = MIN(*x1, FFB_STRIDE - 1);
     *y1 = MIN(*y1, FFB_LINES - 1);
-    if (vce && vce != PPC_VCE_DIS) {
+    if (vce && vce != PPC_VCE_DIS && !ffb_aux_enabled(s)) {
         uint32_t lo = s->fbc_regs[FBC_VCLIPMIN / 4];
         uint32_t hi = s->fbc_regs[FBC_VCLIPMAX / 4];
 
@@ -1012,6 +1037,7 @@ static void ffb_fill_rect(FFBState *s, int x0, int y0, int w, int h)
     uint32_t ppc = s->fbc_regs[FBC_PPC / 4];
     uint32_t fg = s->fbc_regs[FBC_FG / 4];
     uint32_t bg = s->fbc_regs[FBC_BG / 4];
+    bool aux = ffb_aux_enabled(s);
     bool pattern = (ppc & PPC_APE_MASK) == PPC_APE_ENA;
     bool opaque = (ppc & PPC_TBE_MASK) != PPC_TBE_TRANSPARENT;
     int x, y, cx0 = x0, cy0 = y0, cx1 = x0 + w - 1, cy1 = y0 + h - 1;
@@ -1025,7 +1051,7 @@ static void ffb_fill_rect(FFBState *s, int x0, int y0, int w, int h)
             for (x = cx0; x <= cx1; x++) {
                 bool on = !pattern || (bits & (0x80000000u >> (x & 31)));
 
-                if (on || opaque) {
+                if ((on || opaque) && (!aux || !ffb_clipped(s, x, y))) {
                     ffb_pp_put(s, &pp, y * FFB_STRIDE + x, on ? fg : bg,
                                pp.constz);
                 }
@@ -1316,6 +1342,7 @@ static void ffb_triangle(FFBState *s)
     uint32_t ppc = s->fbc_regs[FBC_PPC / 4];
     uint32_t fg = s->fbc_regs[FBC_FG / 4];
     bool cvar = (ppc & PPC_CS_MASK) != PPC_CS_CONST;
+    bool aux = ffb_aux_enabled(s);
     bool tie[3];
     int i, px, py, xmin, xmax, ymin, ymax;
     int o[3] = { 0, 1, 2 };
@@ -1371,8 +1398,8 @@ static void ffb_triangle(FFBState *s)
     /*
      * e > 0 inside; on the edge, the top edge (going right) and the left
      * ones (going up) are inside. Along a row each edge function falls by
-     * ey * 65536 per pixel, and a row of a triangle is one span: past it, the
-     * rest of the row is outside.
+     * ey * 65536 per pixel. Without auxiliary clips there is at most
+     * one span per row, so we can stop at its end.
      */
     for (i = 0; i < 3; i++) {
         step[i] = ey[i] * 65536;
@@ -1391,7 +1418,8 @@ static void ffb_triangle(FFBState *s)
         for (px = xmin; px <= xmax; px++) {
             if ((e[0] > 0 || (e[0] == 0 && tie[0])) &&
                 (e[1] > 0 || (e[1] == 0 && tie[1])) &&
-                (e[2] > 0 || (e[2] == 0 && tie[2]))) {
+                (e[2] > 0 || (e[2] == 0 && tie[2])) &&
+                (!aux || !ffb_clipped(s, px, py))) {
                 double l[3], z = 0, r = 0, g = 0, b = 0;
                 uint32_t src;
 
@@ -1422,7 +1450,7 @@ static void ffb_triangle(FFBState *s)
                 }
                 ffb_pp_put(s, &pp, py * FFB_STRIDE + px, src,
                            z <= 0 ? 0 : MIN((uint64_t)z >> 2, FFB_Z_MASK));
-            } else if (seen) {
+            } else if (seen && !aux) {
                 break;
             }
             e[0] -= step[0];

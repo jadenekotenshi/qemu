@@ -446,6 +446,48 @@ static void test_lines(void)
     qtest_quit(qts);
 }
 
+/* Xsun clips Motif bevels and text to VCLIP plus four auxiliary boxes. */
+static void test_auxclip(void)
+{
+    QTestState *qts = start();
+
+    setup_2d(qts);
+    fbc(qts, FBC_PPC, 0x000c2000);
+    fbc(qts, 0x220, (10 << 16) | 2);
+    fbc(qts, 0x224, (12 << 16) | 4);
+    for (int i = 0; i < 4; i++) {
+        fbc(qts, 0x2a0 + 8 * i, (10 << 16) | (6 + i * 4));
+        fbc(qts, 0x2a4 + 8 * i, (12 << 16) | (8 + i * 4));
+    }
+
+    fbc(qts, FBC_ROP, 0x83);
+    fbc(qts, FBC_FG, 0x42);
+    rect(qts, 2, 0, 10, 24, 10);               /* BRLINECAP */
+    fbc(qts, FBC_FONTXY, 11 << 16);
+    fbc(qts, FBC_FONTW, 24);
+    fbc(qts, FBC_FONT, 0xffffffff);
+    rect(qts, 8, 0, 12, 24, 2);
+    for (int y = 10; y <= 13; y++) {
+        for (int x = 0; x < 24; x++) {
+            bool visible = y < 13 && x >= 2 && x <= 20 && x % 4 != 1;
+
+            g_assert_cmphex(pix(qts, x, y), ==, visible ? 0x42 : 0);
+        }
+    }
+
+    /* Overlap, then disable ACE without changing VCLIP. */
+    fbc(qts, 0x2a0, (10 << 16) | 4);
+    fbc(qts, FBC_ROP, 0x8a);
+    rect(qts, 8, 2, 10, 7, 1);
+    g_assert_cmphex(pix(qts, 4, 10), ==, 0xffffbd);
+    g_assert_cmphex(pix(qts, 6, 10), ==, 0xffffbd);
+    fbc(qts, FBC_PPC, 0x00040000);
+    rect(qts, 8, 2, 10, 7, 1);
+    g_assert_cmphex(pix(qts, 4, 10), ==, 0x42);
+    g_assert_cmphex(pix(qts, 6, 10), ==, 0xffffbd);
+    qtest_quit(qts);
+}
+
 /*
  * POLYGON: a vertex for each X written (BX, BW, EBX, with BY, BH, EBY),
  * drawn at EBX; pixels whose centres are inside, left and top included
@@ -874,6 +916,27 @@ static void test_triangle_clip_z(void)
     qtest_quit(qts);
 }
 
+/* The bounding box optimisation must preserve gaps between clips. */
+static void test_triangle_auxclip(void)
+{
+    QTestState *qts = start();
+
+    setup_3d(qts);
+    fbc(qts, FBC_PPC, 0xc20c3);
+    fbc(qts, 0x220, (10 << 16) | 10);
+    fbc(qts, 0x224, (10 << 16) | 12);
+    fbc(qts, 0x2a0, (10 << 16) | 14);
+    fbc(qts, 0x2a4, (10 << 16) | 16);
+    fbc(qts, FBC_CONSTZ, 100);
+    fbc(qts, FBC_FG, 0xff);
+    triangle(qts, 8, 8, 18, 8, 8, 18, 0, 0);
+    g_assert_cmphex(pix(qts, 12, 10), ==, 0xff);
+    g_assert_cmphex(pix(qts, 13, 10), ==, 0);
+    g_assert_cmphex(pix(qts, 14, 10), ==, 0xff);
+    /* Inside the second clip, past the sloping triangle edge. */
+    g_assert_cmphex(pix(qts, 16, 10), ==, 0);
+    qtest_quit(qts);
+}
 
 /*
  * Gouraud shading: the colours interpolated linearly across the triangle,
@@ -1721,6 +1784,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sun4u/ffb/fastfill", test_fastfill);
     qtest_add_func("/sun4u/ffb/pattern", test_pattern);
     qtest_add_func("/sun4u/ffb/lines", test_lines);
+    qtest_add_func("/sun4u/ffb/auxclip", test_auxclip);
+    qtest_add_func("/sun4u/ffb/triangle-auxclip", test_triangle_auxclip);
     qtest_add_func("/sun4u/ffb/polygon", test_polygon);
     qtest_add_func("/sun4u/ffb/fields", test_fields);
     qtest_add_func("/sun4u/ffb/triangle-z", test_triangle_z);
