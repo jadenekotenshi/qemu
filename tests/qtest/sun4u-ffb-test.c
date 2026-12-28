@@ -11,7 +11,10 @@
  * Sun's OpenGL (its Creator pipeline) draws with: Gouraud shaded triangle
  * strips and fans with the Z test in buffer C, buffer B, read back through
  * sfb32's read buffer, and shown by a window lookup entry (the swap of a
- * double-buffered window).
+ * double-buffered window); the video modes: the start mode as the PROM
+ * leaves it (PLL, pixel format, timing generator, FBCFG0), the screen's
+ * size following the timing generator, and the high resolution modes'
+ * one buffer (B part of A, no Z).
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -621,8 +624,12 @@ static void dac_write(QTestState *qts, uint32_t reg, uint32_t val)
     qtest_writel(qts, DAC + DAC_VALUE, val);
 }
 
-/* The colour of a pixel of the screen, from a screendump (PPM) */
-static uint32_t screen_pixel(QTestState *qts, int x, int y)
+/*
+ * The colour of a pixel of the screen, from a screendump (PPM); the
+ * screen's size into w and h when they are not NULL (x and y then may be
+ * -1: no pixel)
+ */
+static uint32_t screen_dump(QTestState *qts, int x, int y, int *pw, int *ph)
 {
     g_autofree char *path = NULL, *data = NULL;
     QDict *resp;
@@ -640,9 +647,21 @@ static uint32_t screen_pixel(QTestState *qts, int x, int y)
     g_assert(g_file_get_contents(path, &data, &len, NULL));
     unlink(path);
     g_assert(sscanf(data, "P6 %d %d %d%n", &w, &h, &max, &n) == 3);
+    if (pw) {
+        *pw = w;
+        *ph = h;
+    }
+    if (x < 0) {
+        return 0;
+    }
     g_assert(x < w && y < h);
     p = (const uint8_t *)data + n + 1 + (y * w + x) * 3;
     return p[0] | (p[1] << 8) | (p[2] << 16);
+}
+
+static uint32_t screen_pixel(QTestState *qts, int x, int y)
+{
+    return screen_dump(qts, x, y, NULL, NULL);
 }
 
 /*
@@ -736,6 +755,258 @@ static void test_fastfill_bw(void)
     qtest_quit(qts);
 }
 
+/* ---- video modes ---------------------------------------------------------- */
+
+#define DAC_PLL     0x0000
+#define DAC_PFC     0x1000
+#define DAC_UCTRL   0x1001
+#define DAC_TGC     0x6000
+#define DAC_VBE     0x6001
+#define DAC_VBS     0x6002
+#define DAC_VSS     0x6004
+#define DAC_HBE     0x6006
+#define DAC_HBS     0x6007
+#define DAC_HSS     0x6009
+#define FBC_FBCFG0  0x270
+#define KREG_FBCFG0 (0x10000 + 0x270)
+
+static void assert_screen(QTestState *qts, int w, int h)
+{
+    int sw, sh;
+
+    screen_dump(qts, -1, -1, &sw, &sh);
+    g_assert_cmpint(sw, ==, w);
+    g_assert_cmpint(sh, ==, h);
+}
+
+/* The refresh the PLL and the timing generator give, in tenths of a Hz */
+static unsigned refresh_dhz(QTestState *qts)
+{
+    static const unsigned post[8] = { 1, 2, 4, 1, 8, 1, 1, 1 };
+    uint32_t pll = dac_read(qts, DAC_PLL);
+    uint64_t hz = 13500000ull * (pll & 0x7f) / ((pll >> 7) & 0xf) /
+                  post[(pll >> 11) & 7];
+    unsigned x = (dac_read(qts, DAC_PFC) & 3) == 3 ? 4 : 2;
+    uint64_t htotal = (dac_read(qts, DAC_HSS) + 1) * x;
+    uint64_t vtotal = dac_read(qts, DAC_VSS) + 1;
+
+    return hz * 10 / (htotal * vtotal);
+}
+
+/*
+ * The default mode, 1152x900 at 66 Hz, as the PROM leaves it: a standard
+ * resolution (FBCFG0 0x20) with pixel format 4/2:1 and double buffering in
+ * the DAC; the picture (HBS - HBE) clocks of 2 pixels wide, VBS - VBE high
+ */
+static void test_mode_default(void)
+{
+    QTestState *qts = start();
+
+    g_assert_cmphex(qtest_readl(qts, FBC + FBC_FBCFG0), ==, 0x20);
+    g_assert_cmphex(qtest_readl(qts, FBC + KREG_FBCFG0), ==, 0x20);
+    g_assert_cmphex(dac_read(qts, DAC_PFC), ==, 0x02);
+    g_assert_cmphex(dac_read(qts, DAC_UCTRL) & 0xff, ==, 0x2c);
+    g_assert_cmphex(dac_read(qts, DAC_TGC) & 3, ==, 3);
+    g_assert_cmpint(dac_read(qts, DAC_HBS) - dac_read(qts, DAC_HBE), ==, 576);
+    g_assert_cmpint(dac_read(qts, DAC_VBS) - dac_read(qts, DAC_VBE), ==, 900);
+    g_assert_cmpuint(refresh_dhz(qts), >=, 655);
+    g_assert_cmpuint(refresh_dhz(qts), <=, 664);
+    assert_screen(qts, 1152, 900);
+    qtest_quit(qts);
+}
+
+/*
+ * The top mode, 1920x1200 at 75 Hz: high resolution (FBCFG0 0x30), pixel
+ * format 8/2:1 (clocks of 4 pixels), no double buffering in the DAC
+ */
+static void test_mode_max(void)
+{
+    QTestState *qts = qtest_init("-M sun4u -vga ffb -global sun-ffb.width=1920 "
+                                 "-global sun-ffb.height=1200 "
+                                 "-global sun-ffb.refresh=75");
+
+    g_assert_cmphex(qtest_readl(qts, FBC + FBC_FBCFG0), ==, 0x30);
+    g_assert_cmphex(dac_read(qts, DAC_PFC), ==, 0x03);
+    g_assert_cmphex(dac_read(qts, DAC_UCTRL) & 0xff, ==, 0x08);
+    g_assert_cmpint(dac_read(qts, DAC_HBS) - dac_read(qts, DAC_HBE), ==, 480);
+    g_assert_cmpint(dac_read(qts, DAC_VBS) - dac_read(qts, DAC_VBE), ==, 1200);
+    g_assert_cmpuint(refresh_dhz(qts), >=, 745);
+    g_assert_cmpuint(refresh_dhz(qts), <=, 764);
+    assert_screen(qts, 1920, 1200);
+    qtest_quit(qts);
+}
+
+/* A size without a refresh takes its highest rate: 1280x1024 at 85 Hz */
+static void test_mode_size_only(void)
+{
+    QTestState *qts = qtest_init("-M sun4u -vga ffb -global sun-ffb.width=1280 "
+                                 "-global sun-ffb.height=1024");
+
+    g_assert_cmphex(qtest_readl(qts, FBC + FBC_FBCFG0), ==, 0x20);
+    g_assert_cmpuint(refresh_dhz(qts), >=, 845);
+    g_assert_cmpuint(refresh_dhz(qts), <=, 854);
+    assert_screen(qts, 1280, 1024);
+    qtest_quit(qts);
+}
+
+/* A mode the card doesn't have is refused */
+static void test_mode_refused(void)
+{
+    g_autofree char *out = NULL, *err = NULL;
+    const char *argv[] = { qtest_qemu_binary(NULL), "-M", "sun4u", "-vga", "ffb",
+                           "-global", "sun-ffb.width=1920",
+                           "-global", "sun-ffb.height=1200",
+                           "-global", "sun-ffb.refresh=85",
+                           "-display", "none", "-S", NULL };
+    int status = 0;
+
+    g_assert(g_spawn_sync(NULL, (char **)argv, NULL, 0, NULL,
+                          NULL, &out, &err, &status, NULL));
+    g_assert_cmpint(status, !=, 0);
+    g_assert(strstr(err, "no video mode 1920x1200 at 85 Hz"));
+    g_assert(strstr(err, "1920x1200x75"));
+}
+
+/*
+ * The screen follows the timing generator: NetBSD's way of setting a mode
+ * (the generator off, the timings, FBCFG0, the generator on), first
+ * 1280x1024 at standard resolution, then 1600x1200 at high resolution
+ */
+static void set_timing(QTestState *qts, int pfc, int w, int hblank, int h,
+                       int vblank, uint32_t fbcfg0)
+{
+    int x = pfc == 3 ? 4 : 2;
+
+    dac_write(qts, DAC_TGC, 0);
+    dac_write(qts, DAC_PFC, pfc);
+    qtest_writel(qts, DAC + DAC_TYPE, DAC_VBE);
+    qtest_writel(qts, DAC + DAC_VALUE, vblank);           /* VBE */
+    qtest_writel(qts, DAC + DAC_VALUE, vblank + h);       /* VBS */
+    qtest_writel(qts, DAC + DAC_VALUE, 2);                /* VSE */
+    qtest_writel(qts, DAC + DAC_VALUE, vblank + h + 3);   /* VSS */
+    qtest_writel(qts, DAC + DAC_VALUE, 0);                /* HRE */
+    qtest_writel(qts, DAC + DAC_VALUE, hblank / x - 1);   /* HBE */
+    qtest_writel(qts, DAC + DAC_VALUE, (hblank + w) / x - 1);   /* HBS */
+    qtest_writel(qts, DAC + DAC_VALUE, 0);                /* HSE */
+    qtest_writel(qts, DAC + DAC_VALUE, (hblank + w + 64) / x - 1);  /* HSS */
+    fbc(qts, FBC_FBCFG0, fbcfg0);
+    dac_write(qts, DAC_TGC, 0x23);
+}
+
+static void test_mode_follow(void)
+{
+    QTestState *qts = start();
+
+    set_timing(qts, 2, 1280, 352, 1024, 40, 0x20);
+    assert_screen(qts, 1280, 1024);
+    set_timing(qts, 3, 1600, 496, 1200, 48, 0x30);
+    assert_screen(qts, 1600, 1200);
+    g_assert_cmphex(qtest_readl(qts, FBC + KREG_FBCFG0), ==, 0x30);
+    /* while the generator is off the size stays */
+    dac_write(qts, DAC_TGC, 0);
+    dac_write(qts, 0x6007, 10);
+    assert_screen(qts, 1600, 1200);
+    qtest_quit(qts);
+}
+
+/*
+ * High resolution: A and B are one buffer and there is no buffer C, so a
+ * write to B lands in A, the Z test (which fails at standard resolution
+ * here) is not made, buffer C reads 0 and the window lookup's buffer B bit
+ * shows A
+ */
+static void test_res_high(void)
+{
+    QTestState *qts = qtest_init("-M sun4u -vga ffb -global sun-ffb.width=1600 "
+                                 "-global sun-ffb.height=1200");
+
+    setup_2d(qts);
+    fbc(qts, FBC_ROP, 0x83);
+    fbc(qts, FBC_FBC, 0x4000707f);              /* B */
+    fbc(qts, FBC_FG, 0x0000ff00);
+    rect(qts, 8, 0, 0, 4, 4);
+    g_assert_cmphex(pix(qts, 1, 1), ==, 0x0000ff00);
+    fbc(qts, FBC_FBC, RB_B);
+    g_assert_cmphex(qtest_readl(qts, SFB32 + (1 * 2048 + 1) * 4), ==,
+                    0x0000ff00);
+
+    /* A and C, pass when the new Z is less: C holds 0, the new Z is not */
+    fbc(qts, FBC_PPC, PPC_2D);
+    fbc(qts, FBC_FBC, FBC_AC_Z);
+    fbc(qts, FBC_ZPMASK, 0x0fffffff);
+    fbc(qts, FBC_MAGNC, 0x0fffffff);
+    fbc(qts, FBC_CMP, CMP_Z_LT);
+    fbc(qts, FBC_CONSTZ, 0x1000);
+    fbc(qts, FBC_FG, 0x00ff0000);
+    rect(qts, 8, 10, 0, 4, 4);
+    g_assert_cmphex(pix(qts, 11, 1), ==, 0x00ff0000);
+    fbc(qts, FBC_FBC, RB_C);
+    g_assert_cmphex(qtest_readl(qts, SFB32 + (1 * 2048 + 11) * 4), ==, 0);
+
+    dac_write(qts, 0x3200, 0xc000);             /* WID 0: true colour, B */
+    dac_write(qts, 0x3150, 2);
+    g_assert_cmphex(screen_pixel(qts, 1, 1), ==, 0x00ff00);
+
+    /*
+     * window IDs as Solaris's X server writes them here: XE 11 with the
+     * WID plane mask 0, through the X plane mask alone
+     */
+    fbc(qts, FBC_PPC, 0x0000000c);              /* X from FG */
+    fbc(qts, FBC_ROP, 0x8300);                  /* X only */
+    fbc(qts, FBC_XPMASK, 0xff);
+    fbc(qts, FBC_WIDPMASK, 0);
+    fbc(qts, FBC_FG, 0xe1000000);
+    fbc(qts, FBC_FBC, 0x600000d5);              /* A and B, XE 11 */
+    rect(qts, 8, 20, 0, 4, 4);
+    g_assert_cmphex(pix(qts, 21, 1) >> 24, ==, 0xe1);
+    qtest_quit(qts);
+
+    /* the same at standard resolution: the Z test holds the write back */
+    qts = start();
+    setup_2d(qts);
+    fbc(qts, FBC_FBC, FBC_AC_Z);
+    fbc(qts, FBC_ZPMASK, 0x0fffffff);
+    fbc(qts, FBC_MAGNC, 0x0fffffff);
+    fbc(qts, FBC_CMP, CMP_Z_LT);
+    fbc(qts, FBC_CONSTZ, 0x1000);
+    fbc(qts, FBC_ROP, 0x83);
+    fbc(qts, FBC_FG, 0x00ff0000);
+    rect(qts, 8, 10, 0, 4, 4);
+    g_assert_cmphex(pix(qts, 11, 1), ==, 0);
+
+    /* and the WID plane mask 0 holds the window IDs back */
+    fbc(qts, FBC_CMP, 0);
+    fbc(qts, FBC_PPC, 0x0000000c);
+    fbc(qts, FBC_ROP, 0x8300);
+    fbc(qts, FBC_XPMASK, 0xff);
+    fbc(qts, FBC_WIDPMASK, 0);
+    fbc(qts, FBC_FG, 0xe1000000);
+    fbc(qts, FBC_FBC, 0x600000d5);
+    rect(qts, 8, 20, 0, 4, 4);
+    g_assert_cmphex(pix(qts, 21, 1) >> 24, ==, 0);
+    qtest_quit(qts);
+}
+
+/*
+ * The window address mask: the X byte's bits that pick the window lookup
+ * entry. Reset as the PROM leaves it (0x3f); Solaris's X server sets 0x1f
+ * at high resolution, where the X byte's top bits are the overlay's.
+ */
+static void test_wamask(void)
+{
+    QTestState *qts = start();
+
+    g_assert_cmphex(dac_read(qts, 0x3153), ==, 0x3f);
+    dac_write(qts, 0x2002, 0x00ffffff);         /* palette 0, colour 2 */
+    dac_write(qts, 0x321e, 0x1100);             /* WID 30: R through it */
+    dac_write(qts, 0x3150, 2);
+    set_pix(qts, 1, 1, 0xfe000002);             /* overlay bits, WID 30 */
+    g_assert_cmphex(screen_pixel(qts, 1, 1), !=, 0xffffff);
+    dac_write(qts, 0x3153, 0x1f);
+    g_assert_cmphex(screen_pixel(qts, 1, 1), ==, 0xffffff);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -758,5 +1029,12 @@ int main(int argc, char **argv)
     qtest_add_func("/sun4u/ffb/buffers", test_buffers);
     qtest_add_func("/sun4u/ffb/fastfill-bw", test_fastfill_bw);
     qtest_add_func("/sun4u/ffb/ddline", test_ddline);
+    qtest_add_func("/sun4u/ffb/mode-default", test_mode_default);
+    qtest_add_func("/sun4u/ffb/mode-max", test_mode_max);
+    qtest_add_func("/sun4u/ffb/mode-size-only", test_mode_size_only);
+    qtest_add_func("/sun4u/ffb/mode-refused", test_mode_refused);
+    qtest_add_func("/sun4u/ffb/mode-follow", test_mode_follow);
+    qtest_add_func("/sun4u/ffb/res-high", test_res_high);
+    qtest_add_func("/sun4u/ffb/wamask", test_wamask);
     return g_test_run();
 }
