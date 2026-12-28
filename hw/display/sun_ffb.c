@@ -16,8 +16,9 @@
  * draws Gouraud shaded triangles (strips and fans) and lines (DDLINE) with
  * a Z test into the three buffers of a Creator3D: A and B (colour, double
  * buffered) and C (28 bits of Z and 4 of Y). Line patterns,
- * anti-aliasing, depth cueing, blending of triangles and the stencil
- * functions are not. A pixel's X byte holds its window ID (the buffers
+ * anti-aliasing, depth cueing and stencil operations are not modelled.
+ * Triangles support additive blending with source-alpha factors.
+ * A pixel's X byte holds its window ID (the buffers
  * share it), which picks the active window lookup table entry: true
  * colour, or pseudo colour through one of the four colour tables from one
  * of the bytes, and the buffer shown, A or B. At reset every entry is true
@@ -268,6 +269,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(FFBState, SUN_FFB)
 #define FBCR_XE_WIDPMASK    0x000000c0
 
 #define ROP_EDIT            0x80
+#define BLENDC_ALPHA        0x10
 
 #define DRAWOP_DOT          0x00
 #define DRAWOP_BRLINECAP    0x02
@@ -423,7 +425,7 @@ struct FFBState {
     uint32_t poly_n;
     /* the triangle's vertices: oldest first; how many since the restart */
     int32_t tri_x[3], tri_y[3];
-    uint32_t tri_z[3], tri_r[3], tri_g[3], tri_b[3];
+    uint32_t tri_z[3], tri_r[3], tri_g[3], tri_b[3], tri_a[3];
     uint32_t tri_n;
 
     /* display */
@@ -613,7 +615,7 @@ static bool ffb_magn(unsigned f, uint32_t new, uint32_t old)
  */
 typedef struct FFBPP {
     uint32_t rop, wb, rgbm, xm, y, cmp, magnc, matchc, cmask;
-    uint32_t xs, wid, fgx, constz;
+    uint32_t xs, wid, fgx, constz, blendc;
     bool zconst, test, b_on;
 } FFBPP;
 
@@ -623,6 +625,7 @@ static void ffb_pp_prepare(FFBState *s, FFBPP *p)
     unsigned ab;
 
     p->rop = s->fbc_regs[FBC_ROP / 4];
+    p->blendc = 0;
     p->wb = ffb_write_buffers(s);
     p->rgbm = ffb_rgb_mask(s);
     p->xm = ffb_x_mask(s);
@@ -688,6 +691,27 @@ static inline bool ffb_cmp_pass(const FFBPP *p, uint32_t cnew, uint32_t cold)
 }
 
 /*
+ * BLENDC selects separate source and destination factors: zero, one,
+ * one minus source alpha, or source alpha. The RGB sum saturates.
+ */
+static uint32_t ffb_blend(uint32_t control, uint32_t src, uint32_t dst,
+                          unsigned alpha)
+{
+    unsigned factors[] = { 0, 255, 255 - alpha, alpha };
+    unsigned sf = factors[control & 3];
+    unsigned df = factors[(control >> 2) & 3];
+    uint32_t color = 0;
+    int shift;
+
+    for (shift = 0; shift < 24; shift += 8) {
+        unsigned s = (src >> shift) & 0xff, d = (dst >> shift) & 0xff;
+
+        color |= MIN((s * sf + d * df + 127) / 255, 255u) << shift;
+    }
+    return color;
+}
+
+/*
  * One pixel through the pixel processor, with the Z the source has (the
  * interpolated one of a triangle, the data written through sfb32): the
  * tests on buffer C, then the raster operations (the X byte has its own),
@@ -700,6 +724,7 @@ static inline void ffb_pp_put(FFBState *s, const FFBPP *p, uint32_t idx,
     uint32_t *pc = ffb_pix_c(s, idx);
     uint32_t cold = ldl_be_p(pc);
     uint32_t cnew, old, res, mask;
+    unsigned alpha = PIX_X(src);
 
     if (p->zconst) {
         z = p->constz;
@@ -718,9 +743,11 @@ static inline void ffb_pp_put(FFBState *s, const FFBPP *p, uint32_t idx,
     /* buffer A, and the X byte whichever buffer is written */
     old = ffb_get(s, idx);
     res = old;
-    if (p->rop & ROP_EDIT) {
-        res = (res & 0xff000000) |
-              (ffb_rop4(p->rop, src, old) & 0x00ffffff);
+    if ((p->wb & FBCR_WB_A) && (p->rop & ROP_EDIT)) {
+        uint32_t color = p->blendc ? ffb_blend(p->blendc, src, old, alpha) :
+                                   ffb_rop4(p->rop, src, old);
+
+        res = (res & 0xff000000) | (color & 0x00ffffff);
     }
     if ((p->rop >> 8) & ROP_EDIT) {
         res = (res & 0x00ffffff) |
@@ -736,7 +763,8 @@ static inline void ffb_pp_put(FFBState *s, const FFBPP *p, uint32_t idx,
         uint32_t *pb = ffb_pix_b(s, idx);
 
         old = ldl_be_p(pb);
-        res = ffb_rop4(p->rop, src, old);
+        res = p->blendc ? ffb_blend(p->blendc, src, old, alpha) :
+                          ffb_rop4(p->rop, src, old);
         stl_be_p(pb, (old & ~p->rgbm) | (res & p->rgbm));
     }
 
@@ -1069,6 +1097,8 @@ static void ffb_tri_vertex(FFBState *s, uint32_t yreg, uint32_t x, bool mid)
                 (2 - from) * sizeof(s->tri_g[0]));
         memmove(&s->tri_b[from], &s->tri_b[from + 1],
                 (2 - from) * sizeof(s->tri_b[0]));
+        memmove(&s->tri_a[from], &s->tri_a[from + 1],
+                (2 - from) * sizeof(s->tri_a[0]));
     }
     s->tri_x[i] = x;
     s->tri_y[i] = s->fbc_regs[yreg / 4];
@@ -1076,6 +1106,7 @@ static void ffb_tri_vertex(FFBState *s, uint32_t yreg, uint32_t x, bool mid)
     s->tri_r[i] = s->fbc_regs[FBC_RED / 4];
     s->tri_g[i] = s->fbc_regs[FBC_GREEN / 4];
     s->tri_b[i] = s->fbc_regs[FBC_BLUE / 4];
+    s->tri_a[i] = s->fbc_regs[FBC_ALPHA / 4];
     if (s->tri_n < 3) {
         s->tri_n++;
     }
@@ -1135,10 +1166,9 @@ static void ffb_triangle(FFBState *s)
     trace_ffb_triangle(x[0] >> 16, y[0] >> 16, x[1] >> 16, y[1] >> 16,
                        x[2] >> 16, y[2] >> 16, s->fbc_regs[FBC_FBC / 4],
                        s->fbc_regs[FBC_CMP / 4]);
-    if ((ppc & PPC_DCE_MASK) == PPC_DCE_ENA ||
-        (ppc & PPC_ABE_MASK) == PPC_ABE_ENA) {
-        qemu_log_mask(LOG_UNIMP, "ffb: triangle with depth cueing or "
-                      "blending (ppc 0x%x) not implemented\n", ppc);
+    if ((ppc & PPC_DCE_MASK) == PPC_DCE_ENA) {
+        qemu_log_mask(LOG_UNIMP, "ffb: triangle depth cueing "
+                      "(ppc 0x%x) not implemented\n", ppc);
     }
 
     /* edge i is the one opposite vertex o[i] */
@@ -1157,6 +1187,13 @@ static void ffb_triangle(FFBState *s)
         return;
     }
     ffb_pp_prepare(s, &pp);
+    if ((ppc & PPC_ABE_MASK) == PPC_ABE_ENA) {
+        uint32_t blendc = s->fbc_regs[FBC_BLENDC / 4];
+
+        if (blendc & BLENDC_ALPHA) {
+            pp.blendc = blendc;
+        }
+    }
 
     /*
      * e > 0 inside; on the edge, the top edge (going right) and the left
@@ -1198,6 +1235,18 @@ static void ffb_triangle(FFBState *s)
                 src = cvar ? ffb_color_byte(r) | ffb_color_byte(g) << 8 |
                              ffb_color_byte(b) << 16
                            : fg;
+                if (pp.blendc) {
+                    uint32_t alpha = fg & 0xff000000;
+
+                    if (pp.xs != PPC_XS_CONST) {
+                        double a = l[0] * (int32_t)s->tri_a[o[0]] +
+                                   l[1] * (int32_t)s->tri_a[o[1]] +
+                                   l[2] * (int32_t)s->tri_a[o[2]];
+
+                        alpha = ffb_color_byte(a) << 24;
+                    }
+                    src = (src & 0x00ffffff) | alpha;
+                }
                 ffb_pp_put(s, &pp, py * FFB_STRIDE + px, src,
                            z <= 0 ? 0 : MIN((uint64_t)z >> 2, FFB_Z_MASK));
             } else if (seen) {
@@ -2530,6 +2579,7 @@ static int ffb_pre_load(void *opaque)
 
     timer_del(s->vbl_timer);
     s->vbl_seen = false;
+    memset(s->tri_a, 0, sizeof(s->tri_a));
     /* Streams from before hires-3d used the physical buffer layout. */
     s->hires_3d = false;
     return 0;
@@ -2590,6 +2640,24 @@ static const VMStateDescription vmstate_ffb_hires_3d = {
     }
 };
 
+static bool ffb_tri_alpha_needed(void *opaque)
+{
+    FFBState *s = opaque;
+
+    return s->tri_n && (s->tri_a[0] || s->tri_a[1] || s->tri_a[2]);
+}
+
+static const VMStateDescription vmstate_ffb_tri_alpha = {
+    .name = "sun-ffb/tri-alpha",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = ffb_tri_alpha_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32_ARRAY(tri_a, FFBState, 3),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static const VMStateDescription vmstate_ffb = {
     .name = "sun-ffb",
     .version_id = 3,
@@ -2637,6 +2705,7 @@ static const VMStateDescription vmstate_ffb = {
     .subsections = (const VMStateDescription * const []) {
         &vmstate_ffb_vblank,
         &vmstate_ffb_hires_3d,
+        &vmstate_ffb_tri_alpha,
         NULL
     }
 };
