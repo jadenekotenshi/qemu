@@ -76,6 +76,7 @@ qtests_i386 = \
   (config_all_devices.has_key('CONFIG_PCKBD') ? ['i8042-test'] : []) +                      \
   (config_all_devices.has_key('CONFIG_I440FX') ? ['fw_cfg-test'] : []) +                    \
   (config_all_devices.has_key('CONFIG_I440FX') ? ['x86-fpu-page-cross-test'] : []) +        \
+  (config_all_devices.has_key('CONFIG_I440FX') ? ['x86-bt-flags-test'] : []) +              \
   (config_all_devices.has_key('CONFIG_Q35') ? ['e820-test'] : []) +                          \
   (config_all_devices.has_key('CONFIG_FW_CFG_DMA') ? ['vmcoreinfo-test'] : []) +            \
   (config_all_devices.has_key('CONFIG_Q35') ? ['dump-test'] : []) +                         \
