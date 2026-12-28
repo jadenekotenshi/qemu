@@ -60,6 +60,7 @@
 #define FBC_PPC     0x200
 #define FBC_FG      0x208
 #define FBC_BG      0x20c
+#define FBC_CONSTY  0x210
 #define FBC_CONSTZ  0x214
 #define FBC_DCSS    0x21c
 #define FBC_DCSF    0x230
@@ -75,12 +76,16 @@
 #define FBC_MAGNC   0x26c
 #define FBC_PMASK   0x290
 #define FBC_XPMASK  0x294
+#define FBC_YPMASK  0x298
 #define FBC_ZPMASK  0x29c
+#define FBC_RAWSTENCILCTL 0x2cc
 #define FBC_DRAWOP  0x300
 #define FBC_FONTXY  0x314
 #define FBC_FONTW   0x318
 #define FBC_FONTINC 0x31c
 #define FBC_FONT    0x320
+#define FBC_STENCIL 0x338
+#define FBC_STENCILCTL 0x33c
 #define FBC_DCSS1   0x350
 #define FBC_WIDPMASK 0x35c
 #define FBC_DCS2    0x360
@@ -98,6 +103,7 @@
 #define ONE         0x40000000u     /* 1.0 of a colour or Z */
 #define FBC_AC_Z    0xa0000a6a      /* buffers A and C: RGB on, Z on, X off */
 #define CMP_Z_LT    0x80878080      /* pass when the new Z is less */
+#define FBC_AC_STENCIL (FBC_AC_Z | 0x300)
 #define RB_B        0x00008000
 #define RB_C        0x0000c000
 
@@ -629,6 +635,127 @@ static void test_triangle_depth_cue(void)
     fbc(qts, FBC_FBC, RB_B);
     g_assert_cmphex(qtest_readl(qts, SFB32 + (21 * 2048 + 11) * 4), ==,
                     0x00302040);
+    qtest_quit(qts);
+}
+
+static uint64_t smart_pixel(int x, int y)
+{
+    return SFB32 + ((uint64_t)y * 2048 + x) * 4;
+}
+
+static uint32_t pixel_c(QTestState *qts, int x, int y)
+{
+    fbc(qts, FBC_FBC, RB_C);
+    return qtest_readl(qts, smart_pixel(x, y));
+}
+
+static void seed_stencil(QTestState *qts, int x, unsigned y)
+{
+    fbc(qts, FBC_PPC, 0xf0);               /* constant Y and Z */
+    fbc(qts, FBC_CMP, 0x80808080);
+    fbc(qts, FBC_FBC, 0x80000a55);         /* C, Y and Z on, X and RGB off */
+    fbc(qts, FBC_YPMASK, 0xf);
+    fbc(qts, FBC_CONSTY, y);
+    fbc(qts, FBC_CONSTZ, 0x04000000);
+    qtest_writel(qts, smart_pixel(x, 11), 0);
+    fbc(qts, FBC_PPC, PPC_3D | 0x30);
+    fbc(qts, FBC_CMP, CMP_Z_LT);
+}
+
+static void load_stencil_control(QTestState *qts, uint32_t control)
+{
+    fbc(qts, FBC_STENCILCTL, control);
+    fbc(qts, FBC_FBC, 0x80000000);
+    fbc(qts, FBC_RAWSTENCILCTL, control | (1u << 19));
+    fbc(qts, FBC_FBC, FBC_AC_STENCIL);
+}
+
+static void test_stencil_compare(void)
+{
+    static const bool pass[] = { true, false, false, false,
+                                 false, true, true, true };
+    QTestState *qts = start();
+
+    setup_3d(qts);
+    fbc(qts, FBC_STENCIL, 0x00700000);       /* compare only low three bits */
+    for (int func = 0; func < ARRAY_SIZE(pass); func++) {
+        int x = 11 + 5 * func;
+
+        seed_stencil(qts, x, 5);
+        fbc(qts, FBC_CONSTY, 12);           /* ref 4 < stored 5 after masking */
+        load_stencil_control(qts, 0x11100000 | (func << 16));
+        /* The regular write does not transfer to C on an FFB2+. */
+        fbc(qts, FBC_STENCILCTL, 0x11140000);
+        /* The raw request is also ignored if C is not selected. */
+        fbc(qts, FBC_FBC, 0x20000000);
+        fbc(qts, FBC_RAWSTENCILCTL, 0x111c0000);
+        triangle(qts, x - 1, 10, x + 3, 10, x - 1, 14, 1, ONE / 8);
+        g_assert_cmphex(pix(qts, x, 11), ==, pass[func] ? 0xff : 0);
+        g_assert_cmphex(pixel_c(qts, x, 11), ==, 0x54000000);
+    }
+    seed_stencil(qts, 61, 5);
+    fbc(qts, FBC_CONSTY, 13);               /* equal after masking */
+    load_stencil_control(qts, 0x11120000);
+    triangle(qts, 60, 10, 64, 10, 60, 14, 1, ONE / 8);
+    g_assert_cmphex(pix(qts, 61, 11), ==, 0xff);
+    g_assert_cmphex(pixel_c(qts, 61, 11), ==, 0x52000000);
+    qtest_quit(qts);
+}
+
+static void test_stencil_ops(void)
+{
+    static const struct {
+        uint32_t control;
+        unsigned old, ref, mask, result;
+        bool nearer, drawn;
+    } samples[] = {
+        { 0x34540000,  5, 10, 15, 10, true,  false }, /* fail: replace */
+        { 0x32100000,  5, 10, 15, 10, false, false }, /* depth fail: invert */
+        { 0x32400000,  5, 10, 15,  6, true,  true  }, /* pass: increment */
+        { 0x11400000, 15,  0, 15, 15, true,  true  },
+        { 0x11500000,  0,  0, 15,  0, true,  true  },
+        { 0x11500000,  8,  0, 15,  7, true,  true  },
+        { 0x11000000,  9,  0, 15,  0, true,  true  },
+        { 0x11100000,  6,  0, 15,  6, true,  true  },
+        { 0x11300000, 10,  5,  3,  9, true,  true  }, /* partial plane mask */
+    };
+    QTestState *qts = start();
+
+    setup_3d(qts);
+    fbc(qts, FBC_STENCIL, 0x00f00000);
+    for (int i = 0; i < ARRAY_SIZE(samples); i++) {
+        int x = 11 + 5 * i;
+
+        seed_stencil(qts, x, samples[i].old);
+        set_pix(qts, x, 11, 0x00123456);
+        fbc(qts, FBC_CONSTY, samples[i].ref);
+        fbc(qts, FBC_YPMASK, samples[i].mask);
+        load_stencil_control(qts, samples[i].control);
+        triangle(qts, x - 1, 10, x + 3, 10, x - 1, 14, 1,
+                 samples[i].nearer ? ONE / 8 : ONE / 2);
+        g_assert_cmphex(pix(qts, x, 11), ==,
+                        samples[i].drawn ? 0xff : 0x00123456);
+        g_assert_cmphex(pixel_c(qts, x, 11), ==,
+                        (samples[i].result << 28) |
+                        (samples[i].drawn ? 0x02000000 : 0x04000000));
+    }
+    qtest_quit(qts);
+}
+
+static void test_stencil_aperture(void)
+{
+    QTestState *qts = start();
+
+    setup_3d(qts);
+    seed_stencil(qts, 11, 5);
+    load_stencil_control(qts, 0x11140000);  /* reject only in stencil mode */
+    fbc(qts, FBC_FBC, 0x80000655);         /* C, Y on, Z and RGB off */
+    fbc(qts, FBC_PPC, 0xe0);               /* variable Y, constant Z */
+    fbc(qts, FBC_CMP, 0x80808080);
+    fbc(qts, FBC_YPMASK, 0xc);
+    qtest_writel(qts, smart_pixel(11, 11), 0xaabcdef0);
+    g_assert_cmphex(pixel_c(qts, 11, 11), ==, 0x94000000);
+    g_assert_cmphex(pix(qts, 11, 11), ==, 0);
     qtest_quit(qts);
 }
 
@@ -1525,6 +1652,9 @@ int main(int argc, char **argv)
     qtest_add_func("/sun4u/ffb/triangle-blend", test_triangle_blend);
     qtest_add_func("/sun4u/ffb/triangle-depth-cue", test_triangle_depth_cue);
     qtest_add_func("/sun4u/ffb/triangle-clip-z", test_triangle_clip_z);
+    qtest_add_func("/sun4u/ffb/stencil-compare", test_stencil_compare);
+    qtest_add_func("/sun4u/ffb/stencil-ops", test_stencil_ops);
+    qtest_add_func("/sun4u/ffb/stencil-aperture", test_stencil_aperture);
     qtest_add_func("/sun4u/ffb/gouraud", test_gouraud);
     qtest_add_func("/sun4u/ffb/strip-fan", test_strip_fan);
     qtest_add_func("/sun4u/ffb/buffers", test_buffers);
