@@ -515,6 +515,7 @@ static void ibm_40p_init(MachineState *machine)
     /* RTC */
     isa_dev = isa_new(TYPE_MC146818_RTC);
     isa_realize_and_unref(isa_dev, isa_bus, &error_fatal);
+    isa_connect_gpio_out(isa_dev, 0, RTC_ISA_IRQ);
 
     /* initialize CMOS checksums */
     cmos_checksum = 0x6aa9;
