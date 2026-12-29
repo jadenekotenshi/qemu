@@ -16,8 +16,9 @@
  * draws Gouraud shaded triangles (strips and fans) and lines (DDLINE) with
  * a Z test into the three buffers of a Creator3D: A and B (colour, double
  * buffered) and C (28 bits of Z and 4 of Y). AALINE and AADOT apply
- * subpixel coverage. The 3D primitives support depth cueing. Line
- * patterns and stencil operations are not modelled.
+ * subpixel coverage. The 3D primitives support depth cueing and FFB2+'s
+ * stencil test and operations on buffer C's Y bits. Line patterns are not
+ * modelled.
  * Triangles support additive blending with source-alpha factors.
  * A pixel's X byte holds its window ID (the buffers
  * share it), which picks the active window lookup table entry: true
@@ -567,25 +568,44 @@ static void ffb_unhold(FFBState *s)
     s->n_held = 0;
 }
 
-/* Pixels the device changed: for the display and for migration */
-static void ffb_dirty(FFBState *s, uint32_t idx, uint32_t n)
+/*
+ * Pixels the device changed, in the buffers named by FBC's write buffer
+ * bits: for the display (A and B) and for migration, which sends a page
+ * again only when it is marked. The X bytes are in buffer A.
+ */
+static void ffb_dirty(FFBState *s, uint32_t bufs, uint32_t idx, uint32_t n)
 {
+    hwaddr off, len;
+
     idx &= FFB_STRIDE * FFB_LINES - 1;
     n = MIN(n, FFB_STRIDE * FFB_LINES - idx);
-    memory_region_set_dirty(&s->vram, (hwaddr)idx * 4, (hwaddr)n * 4);
+    off = (hwaddr)idx * 4;
+    len = (hwaddr)n * 4;
+    if (bufs & FBCR_WB_A) {
+        memory_region_set_dirty(&s->vram, off, len);
+    }
+    if (bufs & FBCR_WB_B) {
+        memory_region_set_dirty(&s->vram_b, off, len);
+    }
+    /* nothing shows C, and a migration sends every page once first */
+    if ((bufs & FBCR_WB_C) && (memory_region_get_dirty_log_mask(&s->vram_c) &
+                               (1 << DIRTY_MEMORY_MIGRATION))) {
+        memory_region_set_dirty(&s->vram_c, off, len);
+    }
     if ((s->new_wid || s->new_color) && n) {
         ffb_drawn(s, idx / FFB_STRIDE, (idx + n - 1) / FFB_STRIDE + 1);
     }
 }
 
-static void ffb_dirty_lines(FFBState *s, int y, int h)
+static void ffb_dirty_lines(FFBState *s, uint32_t bufs, int y, int h)
 {
     if (y < 0) {
         h += y;
         y = 0;
     }
     if (h > 0 && y < FFB_LINES) {
-        ffb_dirty(s, y * FFB_STRIDE, MIN(h, FFB_LINES - y) * FFB_STRIDE);
+        ffb_dirty(s, bufs, y * FFB_STRIDE,
+                  MIN(h, FFB_LINES - y) * FFB_STRIDE);
     }
 }
 
@@ -731,6 +751,7 @@ typedef struct FFBPP {
     uint32_t rop, wb, rgbm, xm, y, cmp, magnc, matchc, cmask;
     uint32_t xs, wid, fgx, constz, blendc;
     uint32_t stencilctl, stencil_mask;
+    uint32_t bufs;              /* the buffers it can change, for ffb_dirty() */
     bool zconst, yvar, test, b_on;
     const FFBDepthCue *cue;
 } FFBPP;
@@ -780,6 +801,11 @@ static void ffb_pp_prepare(FFBState *s, FFBPP *p)
         if (ffb_fbc_on(s, FBCR_YE_SHIFT)) {
             p->cmask |= (s->fbc_regs[FBC_YPMASK / 4] & 0xf) << FFB_Y_SHIFT;
         }
+    }
+    p->bufs = (p->b_on ? FBCR_WB_B : 0) | (p->cmask ? FBCR_WB_C : 0);
+    if (((p->wb & FBCR_WB_A) && (p->rop & ROP_EDIT) && p->rgbm) ||
+        (((p->rop >> 8) & ROP_EDIT) && p->xm)) {
+        p->bufs |= FBCR_WB_A;
     }
     for (ab = p->cmp & 0xffff; p->test && ab; ab >>= 8) {
         if ((ab & 0x80) && (ab & 0x0f)) {
@@ -1028,18 +1054,20 @@ static inline void ffb_pp_put(FFBState *s, const FFBPP *p, uint32_t idx,
     ffb_pp_put_coverage(s, p, idx, src, z, 255);
 }
 
-static void ffb_pp_write_z(FFBState *s, uint32_t idx, uint32_t src,
-                           uint32_t z)
+/* One pixel by itself; returns the buffers for the caller to mark dirty */
+static uint32_t ffb_pp_write_z(FFBState *s, uint32_t idx, uint32_t src,
+                               uint32_t z)
 {
     FFBPP p;
 
     ffb_pp_prepare(s, &p);
     ffb_pp_put(s, &p, idx, src, z);
+    return p.bufs;
 }
 
-static void ffb_pp_write(FFBState *s, uint32_t idx, uint32_t src)
+static uint32_t ffb_pp_write(FFBState *s, uint32_t idx, uint32_t src)
 {
-    ffb_pp_write_z(s, idx, src, s->fbc_regs[FBC_CONSTZ / 4]);
+    return ffb_pp_write_z(s, idx, src, s->fbc_regs[FBC_CONSTZ / 4]);
 }
 
 static bool ffb_aux_enabled(FFBState *s)
@@ -1137,8 +1165,8 @@ static void ffb_fill_rect(FFBState *s, int x0, int y0, int w, int h)
                 }
             }
         }
+        ffb_dirty_lines(s, pp.bufs, cy0, cy1 - cy0 + 1);
     }
-    ffb_dirty_lines(s, y0, h);
 }
 
 static void ffb_fill(FFBState *s)
@@ -1198,7 +1226,7 @@ static void ffb_copy(FFBState *s)
     uint32_t d, old;
     int i, j, ystep, xstep, ys, xs;
 
-    if (h <= 0 || w <= 0) {
+    if (h <= 0 || w <= 0 || !mask) {
         return;
     }
     ystep = dy > sy ? -1 : 1;
@@ -1218,15 +1246,19 @@ static void ffb_copy(FFBState *s)
                       mask & 0x00ffffff);
         }
     }
-    ffb_dirty_lines(s, dy, h);
+    ffb_dirty_lines(s, FBCR_WB_A, dy, h);
 }
 
-/* One pixel in the foreground colour, through the clip */
-static void ffb_dot(FFBState *s, int x, int y)
+/*
+ * One pixel in the foreground colour, through the clip; returns the buffers
+ * for the caller to mark dirty
+ */
+static uint32_t ffb_dot(FFBState *s, int x, int y)
 {
-    if (!ffb_clipped(s, x, y)) {
-        ffb_pp_write(s, y * FFB_STRIDE + x, s->fbc_regs[FBC_FG / 4]);
+    if (ffb_clipped(s, x, y)) {
+        return 0;
     }
+    return ffb_pp_write(s, y * FFB_STRIDE + x, s->fbc_regs[FBC_FG / 4]);
 }
 
 /*
@@ -1246,6 +1278,7 @@ static void ffb_line(FFBState *s, bool cap)
     int sx = x1 < x0 ? -1 : 1, sy = y1 < y0 ? -1 : 1;
     int n = MAX(dx, dy) + (cap ? 1 : 0);
     int err, i, x = x0, y = y0;
+    uint32_t bufs = 0;
 
     if (s->fbc_regs[FBC_LPAT / 4]) {
         qemu_log_mask(LOG_UNIMP, "ffb: line pattern 0x%x not implemented\n",
@@ -1254,7 +1287,7 @@ static void ffb_line(FFBState *s, bool cap)
     if (dx >= dy) {
         err = 2 * dy - dx;
         for (i = 0; i < n; i++) {
-            ffb_dot(s, x, y);
+            bufs |= ffb_dot(s, x, y);
             if (err > 0 || (err == 0 && sx > 0)) {
                 y += sy;
                 err -= 2 * dx;
@@ -1265,7 +1298,7 @@ static void ffb_line(FFBState *s, bool cap)
     } else {
         err = 2 * dx - dy;
         for (i = 0; i < n; i++) {
-            ffb_dot(s, x, y);
+            bufs |= ffb_dot(s, x, y);
             if (err > 0 || (err == 0 && sy > 0)) {
                 x += sx;
                 err -= 2 * dy;
@@ -1274,7 +1307,7 @@ static void ffb_line(FFBState *s, bool cap)
             y += sy;
         }
     }
-    ffb_dirty_lines(s, MIN(y0, y1), dy + 1);
+    ffb_dirty_lines(s, bufs, MIN(y0, y1), dy + 1);
     s->fbc_regs[FBC_BX / 4] = s->fbc_regs[FBC_BW / 4];
     s->fbc_regs[FBC_BY / 4] = s->fbc_regs[FBC_BH / 4];
 }
@@ -1307,6 +1340,7 @@ static void ffb_polygon(FFBState *s)
 {
     int n = s->poly_n, ymin = INT_MAX, ymax = INT_MIN, i, j, y, x;
     int xs[FFB_POLY_MAX];
+    uint32_t bufs = 0;
 
     s->poly_n = 0;
     if (n < 3) {
@@ -1343,12 +1377,12 @@ static void ffb_polygon(FFBState *s)
         qsort(xs, k, sizeof(int), ffb_cmp_int);
         for (i = 0; i + 1 < k; i += 2) {
             for (x = MAX(xs[i], 0); x < MIN(xs[i + 1], FFB_STRIDE); x++) {
-                ffb_dot(s, x, y);
+                bufs |= ffb_dot(s, x, y);
             }
         }
     }
     if (ymax > ymin) {
-        ffb_dirty_lines(s, ymin, ymax - ymin);
+        ffb_dirty_lines(s, bufs, ymin, ymax - ymin);
     }
 }
 
@@ -1543,7 +1577,7 @@ static void ffb_triangle(FFBState *s)
             e[2] -= step[2];
         }
     }
-    ffb_dirty_lines(s, ymin, ymax - ymin + 1);
+    ffb_dirty_lines(s, pp.bufs, ymin, ymax - ymin + 1);
 }
 
 /*
@@ -1580,7 +1614,7 @@ static void ffb_aadot(FFBState *s, int32_t x, int32_t y)
         ffb_aa_pixel(s, &pp, px + 1, py + row, src, z,
                      ((uint64_t)fx * wy) >> 16);
     }
-    ffb_dirty_lines(s, py, 2);
+    ffb_dirty_lines(s, pp.bufs, py, 2);
 }
 
 /*
@@ -1680,7 +1714,7 @@ static void ffb_3dline(FFBState *s, bool aa)
         yhi = MAX(yhi, py + (aa && xmajor));
     }
     if (yhi >= ylo) {
-        ffb_dirty_lines(s, ylo, yhi - ylo + 1);
+        ffb_dirty_lines(s, pp.bufs, ylo, yhi - ylo + 1);
     }
 }
 
@@ -1709,7 +1743,7 @@ static void ffb_font(FFBState *s, uint32_t val)
                        s->fbc_regs[(on ? FBC_FG : FBC_BG) / 4], pp.constz);
         }
     }
-    ffb_dirty_lines(s, y, 1);
+    ffb_dirty_lines(s, pp.bufs, y, 1);
     y += (int16_t)(inc >> 16);
     x += (int16_t)inc;
     s->fbc_regs[FBC_FONTXY / 4] = ((uint32_t)(y & 0xffff) << 16) | (x & 0xffff);
@@ -1894,8 +1928,9 @@ static void ffb_fbc_write(void *opaque, hwaddr addr, uint64_t val,
                        s->fbc_regs[FBC_ROP / 4]);
         switch (s->fbc_regs[FBC_DRAWOP / 4] & 0xff) {
         case DRAWOP_DOT:
-            ffb_dot(s, (int16_t)val, (int16_t)s->fbc_regs[FBC_BH / 4]);
-            ffb_dirty_lines(s, (int16_t)s->fbc_regs[FBC_BH / 4], 1);
+            ffb_dirty_lines(s, ffb_dot(s, (int16_t)val,
+                                       (int16_t)s->fbc_regs[FBC_BH / 4]),
+                            (int16_t)s->fbc_regs[FBC_BH / 4], 1);
             break;
         case DRAWOP_BRLINECAP:
         case DRAWOP_BRLINEOPEN:
@@ -2336,7 +2371,7 @@ static void ffb_fb8_write_common(FFBState *s, hwaddr addr, uint64_t val,
 
         ffb_store(s, idx + i, old, new, mask & 0x00ffffff);
     }
-    ffb_dirty(s, idx, size);
+    ffb_dirty(s, FBCR_WB_A, idx, size);
 }
 
 static void ffb_dfb8_write(void *opaque, hwaddr addr, uint64_t val,
@@ -2397,7 +2432,7 @@ static void ffb_dfb24_write(void *opaque, hwaddr addr, uint64_t val,
     trace_ffb_view_write("dfb24", addr, size, val);
     if (new != old) {
         ffb_put(s, addr / 4, new);
-        ffb_dirty(s, addr / 4, 1);
+        ffb_dirty(s, FBCR_WB_A, addr / 4, 1);
     }
 }
 
@@ -2418,6 +2453,7 @@ static const MemoryRegionOps ffb_dfb24_ops = {
 static void ffb_sfb_write(FFBState *s, uint32_t idx, uint32_t val)
 {
     uint32_t ppc = s->fbc_regs[FBC_PPC / 4];
+    uint32_t bufs;
 
     if ((ppc & PPC_ABE_MASK) == PPC_ABE_ENA &&
         (ppc & PPC_CS_MASK) == PPC_CS_CONST) {
@@ -2431,16 +2467,16 @@ static void ffb_sfb_write(FFBState *s, uint32_t idx, uint32_t val)
 
             res |= ((f * a + d * (255 - a) + 127) / 255) << sh;
         }
-        ffb_pp_write(s, idx, res | (old & 0xff000000));
+        bufs = ffb_pp_write(s, idx, res | (old & 0xff000000));
     } else {
         if ((ppc & PPC_CS_MASK) == PPC_CS_CONST) {
             val = (val & 0xff000000) |
                   (s->fbc_regs[FBC_FG / 4] & 0x00ffffff);
         }
         /* the data is also the Z written to buffer C, Z source variable */
-        ffb_pp_write_z(s, idx, val, val);
+        bufs = ffb_pp_write_z(s, idx, val, val);
     }
-    ffb_dirty(s, idx, 1);
+    ffb_dirty(s, bufs, idx, 1);
 }
 
 static void ffb_sfb32_write(void *opaque, hwaddr addr, uint64_t val,
@@ -2750,7 +2786,9 @@ static void ffb_render(FFBState *s)
                  !(s->dac_uctrl & DAC_UCTRL_ABLANK);
     bool cursor = (s->cur_ctrl & 3) != 3;
     int cur_y = ffb_cursor_coord(s->cur_pos >> 16);
-    DirtyBitmapSnapshot *snap;
+    bool shows_b = s->buffer_b && !ffb_res_high(s);
+    g_autofree DirtyBitmapSnapshot *snap = NULL;
+    g_autofree DirtyBitmapSnapshot *snap_b = NULL;
     int y;
 
     if (surface_bits_per_pixel(surface) != 32 ||
@@ -2760,13 +2798,20 @@ static void ffb_render(FFBState *s)
     }
     snap = memory_region_snapshot_and_clear_dirty(&s->vram, 0,
                (hwaddr)FFB_STRIDE * 4 * s->height, DIRTY_MEMORY_VGA);
+    if (shows_b) {
+        snap_b = memory_region_snapshot_and_clear_dirty(&s->vram_b, 0,
+                     (hwaddr)FFB_STRIDE * 4 * s->height, DIRTY_MEMORY_VGA);
+    }
     for (y = 0; y < s->height; y++) {
         hwaddr off = (hwaddr)y * FFB_STRIDE * 4;
         bool dirty = s->redraw ||
             (cursor && y >= cur_y && y < cur_y + CUR_SIZE) ||
             (y >= s->cur_y_drawn && y < s->cur_y_drawn + CUR_SIZE) ||
             memory_region_snapshot_get_dirty(&s->vram, snap, off,
-                                             s->width * 4);
+                                             s->width * 4) ||
+            (shows_b &&
+             memory_region_snapshot_get_dirty(&s->vram_b, snap_b, off,
+                                              s->width * 4));
 
         if (dirty) {
             uint32_t *p = (uint32_t *)(d + y * stride);
@@ -2789,7 +2834,6 @@ static void ffb_render(FFBState *s)
     }
     s->redraw = false;
     s->cur_y_drawn = cursor ? cur_y : INT_MIN / 2;
-    g_free(snap);
 }
 
 static bool ffb_update_display(void *opaque)
@@ -2939,6 +2983,8 @@ static void ffb_realize(DeviceState *dev, Error **errp)
     if (*errp) {
         return;
     }
+    /* what is drawn in it shows when a window lookup picks it */
+    memory_region_set_log(&s->vram_b, true, DIRTY_MEMORY_VGA);
     s->vb = memory_region_get_ram_ptr(&s->vram_b);
     memory_region_init_ram(&s->vram_c, obj, "ffb.vram-c", FFB_VRAM_SIZE, errp);
     if (*errp) {
