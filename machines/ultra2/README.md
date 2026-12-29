@@ -73,6 +73,7 @@ cg6 of `-vga cg6` is in slot 2. In Solaris run `devfsadm` once after adding a ca
 | QuadEthernet, four 10 Mbit/s ports | `sun-qe-sbus,netdev0=n1` to `netdev3=` | `qe`, up to 8 |
 | Fast/wide SCSI, QLogic ISP1000 | `sun-isp-sbus,id=fw` | `isp` |
 | SunSwift: fast/wide SCSI and `hme` | `sun-swift-sbus,id=swift,netdev=n1` | `fas` and `hme` |
+| USB 1.1, four ports: see "USB" below | `sun-ohci-sbus,id=usb` | `ohci`, 8 and 9 |
 
 A disk goes on a SCSI card's bus, which is named after its `id`:
 
@@ -95,6 +96,49 @@ A disk goes on a SCSI card's bus, which is named after its `id`:
   does not install.
 - FreeBSD 12.4 has no `qe` driver, and Linux none for the SBus version of the `gem`.
 
+## USB
+
+No SBus USB card ever existed. `sun-ohci-sbus` is an invented one that Sun's own,
+unchanged USB drivers accept, for a mouse with a wheel and for disks. It works in the
+Ultra 2 and in sun4m machines:
+
+```sh
+-device sun-ohci-sbus,id=usb \
+    -device usb-mouse,bus=usb.0 \
+    -drive file=stick.img,if=none,id=st,format=raw -device usb-storage,bus=usb.0,drive=st
+```
+
+- Sun's `ohci` is a PCI driver. The card's first registers look like the
+  configuration space of a PCI card, the OHCI comes second, and `compatible` is what
+  `/etc/driver_aliases` already has for `ohci`. There is no `add_drv` to run.
+- **Disks.** Run `devfsadm` once, find the disk with `ls -l /dev/dsk/*s2 | grep usb`,
+  and mount a PC's FAT16 stick with `mount -F pcfs /dev/dsk/c2t0d0s2:c /mnt`. It reads
+  1 MB/s on the Ultra 2, as USB 1.1 does, and 0.5 MB/s on the SS-20.
+- **Mouse.** Solaris on the Ultra 2 has one console mouse, OpenBoot's alias `mouse`,
+  or else the Sun mouse. With a `usb-mouse` at the start the card's PROM sets the
+  alias, so the USB mouse works and the Sun mouse does not. Without one nothing
+  changes. `mouse-port=N` sets the alias for a mouse on port N that is not a
+  `usb-mouse`.
+- **Wheel.** Solaris 9 has it as buttons 4 and 5. Solaris 8 moves and clicks only.
+- **sun4m** always takes the Sun mouse. For the USB mouse and its wheel in Solaris 9
+  change the entry `IMOUSE` in `/usr/openwin/server/etc/OWconfig`, and restart X:
+
+  ```
+  class="XINPUT" name="IMOUSE"
+          ddxHandler="ddxSUNWmouse.so.1"
+          ddxInitFunc="ddxSUNWmouseProc" dev="/dev/usb/hid0" strmod="usbms";
+  ```
+
+- On sun4m the PROM also raises the smallest size in the upper half of
+  `burst-sizes` of the bus to 16 bytes. Solaris aligns DMA memory to it, Sun's driver
+  asks for nothing itself, and with 8 bytes the kernel panicked in `ohci`.
+- USB disks report SCSI-2 on the Ultra 2 and sun4m (`usb-storage`, `scsi_version=2`).
+  To later ones Solaris' volume manager sends a write of no blocks, and that panics
+  Sun's `scsa2usb`, on every boot once `/dev` has the disk.
+- `usb-storage` brings a SCSI bus of its own. Give the other disks theirs, with
+  `bus=scsi.0`, or QEMU may look for them on the stick.
+- Solaris 2.6 and 7 have no USB. OpenBoot cannot use USB devices itself.
+
 ## The machine
 
 | Part | Where | Source |
@@ -108,6 +152,7 @@ A disk goes on a SCSI card's bus, which is named after its `id`:
 | SBus cards, shared with sun4m: slot, PROM, interrupts | slots 0 to 3 | `hw/sbus/sbus_card.c` |
 | `hme` and `qfe` cards | | `hw/net/sunhme-sbus.c` |
 | `gem`, `le` and `qe` cards | | `hw/net/sungem-sbus.c`, `lance-sbus.c`, `sunqe.c` |
+| USB card, over the OHCI model | | `hw/usb/hcd-ohci-sbus.c` |
 | ISP1000 and SunSwift cards | | `hw/scsi/isp1000.c`, `hw/sbus/sun_swift.c` |
 | cg6 (`-vga cg6`, slot 2, and `-device sun-cg6`) | slots 0 to 3 | `hw/display/cg6.c` |
 | Creator3D (`SUNW,ffb`) | UPA port 0x1e | `hw/display/sun_ffb.c`, FCode in `ffb/` |
@@ -327,6 +372,10 @@ On an Apple M-series Mac:
   "-" is no driver.
 - Solaris 7 with the QuadEthernet stopped once very early in its boot, on a busy
   host. 36 more boots with the card and 36 without did not show it. Not explained.
+- USB: Solaris 8 and 9 on the Ultra 2 and the SS-20 read a 3 MB file from a FAT16
+  stick without a wrong byte, and a Mac read what Solaris 9 on the SS-20 wrote. The
+  mouse: Solaris 8 and 9 on the Ultra 2 and 9 on the SS-20, the wheel in both 9s. The
+  SS-20 was booted from the Solaris CDs, not from an installed disk.
 - A Creator and two cg6 cards: OpenBoot finds all three and can have its console on
   a cg6; X on the three screens at once in Solaris 8 and 10.
 - Eject: OpenBoot, Solaris 2.6, 8 and 10, NetBSD, OpenBSD and Debian. A new
@@ -345,6 +394,8 @@ On an Apple M-series Mac:
 - Sound: recording is not tested.
 - Parallel port: Solaris finds it, nothing was printed.
 - Other SBus cards than those above.
+- USB: Solaris 10, the BSDs and Linux, USB keyboards, sound and network, the host's
+  own USB devices (`usb-host`), plugging in while Solaris runs, and migration.
 - Booting from a disk or the network on an SBus card: the FCode only describes it.
 - The ISP1000 cannot be migrated.
 - Bridged networking: not tested.

@@ -687,6 +687,51 @@ static void test_sbus_cards(void)
 #define LE_RAP          SBUS(0, 0x60002)
 
 /* the Lance sends a packet out of its buffer, and gets one into it */
+/*
+ * The USB card: what looks like the configuration space of a PCI card, for
+ * Solaris' driver, then an OHCI. The PROM tells OpenBoot about a USB mouse.
+ */
+static void test_sbus_ohci(void)
+{
+    static const char *const names[] = { "usb", "pciclass,0c0310", NULL };
+    static const char *const alias[] = {
+        "devalias mouse /sbus@1f,0/usb@2,10000/mouse@3", NULL };
+    uint8_t fcode[1024];
+    QTestState *qts = qtest_init("-M ultra2 -vga none -nodefaults "
+        "-device sun-ohci-sbus,id=a,slot=0 "
+        "-device sun-ohci-sbus,id=b,slot=2 -device usb-kbd,bus=b.0,port=1 "
+        "-device usb-mouse,bus=b.0,port=3 -blockdev null-co,node-name=n "
+        "-device usb-storage,bus=b.0,port=2,drive=n,id=st");
+    QDict *rsp;
+
+    check_fcode(qts, 0, names);
+    check_fcode(qts, 2, names);
+    check_fcode(qts, 2, alias);
+    qtest_memread(qts, SBUS(0, 0), fcode, sizeof(fcode));
+    g_assert_null(memmem(fcode, sizeof(fcode), "devalias", 8));
+
+    /* with SCSI-3 Solaris' driver for USB disks panics */
+    rsp = qtest_qmp(qts, "{ 'execute': 'qom-get', 'arguments': { 'path': "
+        "'/machine/peripheral/st/st.0/legacy[0]', 'property': "
+        "'scsi_version' } }");
+    g_assert_cmpint(qdict_get_int(rsp, "return"), ==, 2);
+    qobject_unref(rsp);
+
+    /* both are little-endian: the class code, the revision and the ports */
+    g_assert_cmphex(qtest_readl(qts, SBUS(2, 0x10008)), ==, 0x0110030c);
+    g_assert_cmphex(qtest_readl(qts, SBUS(2, 0x20000)), ==, 0x10000000);
+    g_assert_cmphex(qtest_readb(qts, SBUS(2, 0x20048)), ==, 4);
+    /* a low speed device is connected to port 3, and nothing to port 4 */
+    g_assert_cmphex(bswap32(qtest_readl(qts, SBUS(2, 0x2005c))) & 1, ==, 1);
+    g_assert_cmphex(bswap32(qtest_readl(qts, SBUS(2, 0x20060))) & 1, ==, 0);
+    /* the command register keeps what is written, the vendor does not */
+    qtest_writew(qts, SBUS(2, 0x10004), 0x0600);
+    g_assert_cmphex(qtest_readw(qts, SBUS(2, 0x10004)), ==, 0x0600);
+    qtest_writew(qts, SBUS(2, 0x10000), 0);
+    g_assert_cmphex(qtest_readw(qts, SBUS(2, 0x10000)), ==, 0x3412);
+    qtest_quit(qts);
+}
+
 static void test_sbus_le(void)
 {
     QTestState *qts = qtest_init("-M ultra2 -nographic -serial null "
@@ -1217,6 +1262,7 @@ int main(int argc, char **argv)
     qtest_add_func("/ultra2/cg6-cards", test_cg6_cards);
     qtest_add_func("/ultra2/sbus-hme", test_sbus_hme);
     qtest_add_func("/ultra2/sbus-cards", test_sbus_cards);
+    qtest_add_func("/ultra2/sbus-ohci", test_sbus_ohci);
     qtest_add_func("/ultra2/sbus-le", test_sbus_le);
     qtest_add_func("/ultra2/sbus-qe", test_sbus_qe);
     qtest_add_func("/ultra2/sbus-isp", test_sbus_isp);

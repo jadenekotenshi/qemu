@@ -203,6 +203,59 @@ void sbus_fcode_interrupts(SBusCard *card, unsigned level)
     sbus_fcode_int(card, "interrupts", level);
 }
 
+unsigned sbus_fcode_evaluate(SBusCard *card, const char *text)
+{
+    unsigned pos;
+
+    fcode_text(card, text, strlen(text));
+    pos = card->fcode->len - strlen(text);
+    fcode_token(card, 0xcd);                    /* evaluate */
+    return pos;
+}
+
+void sbus_fcode_bus_min_burst(SBusCard *card, unsigned bytes)
+{
+    static const uint8_t no_offset[2];
+    unsigned pos;
+
+    fcode_text(card, "burst-sizes", strlen("burst-sizes"));
+    fcode_token(card, 0x21d);                   /* get-inherited-property */
+    fcode_token(card, 0x34);                    /* 0= */
+    fcode_token(card, 0x14);                    /* b?branch */
+    pos = card->fcode->len;
+    g_byte_array_append(card->fcode, no_offset, 2);
+    fcode_token(card, 0x46);                    /* drop: the length */
+    fcode_token(card, 0x47);                    /* dup */
+    fcode_token(card, 0x6e);                    /* l@ */
+    fcode_literal(card, (bytes | bytes << 1) << 16);
+    fcode_token(card, 0x24);                    /* or */
+    fcode_literal(card, ~((bytes - 1) << 16));
+    fcode_token(card, 0x23);                    /* and */
+    fcode_token(card, 0x49);                    /* swap */
+    fcode_token(card, 0x73);                    /* l! */
+    fcode_token(card, 0xb2);                    /* b(>resolve) */
+    stw_be_p(card->fcode->data + pos, card->fcode->len - pos);
+}
+
+static void sbus_prom_checksum(uint8_t *p)
+{
+    uint16_t sum = 0;
+
+    for (unsigned i = FCODE_HEADER; i < ldl_be_p(p + 4); i++) {
+        sum += p[i];
+    }
+    stw_be_p(p + 2, sum);
+}
+
+void sbus_prom_patch(SBusCard *card, unsigned pos, const char *text)
+{
+    uint8_t *p = memory_region_get_ram_ptr(&card->prom);
+
+    assert(pos + strlen(text) <= ldl_be_p(p + 4));
+    memcpy(p + pos, text, strlen(text));
+    sbus_prom_checksum(p);
+}
+
 static void sbus_card_realize(DeviceState *dev, Error **errp)
 {
     ERRP_GUARD();
@@ -211,7 +264,6 @@ static void sbus_card_realize(DeviceState *dev, Error **errp)
     const char *type = object_get_typename(OBJECT(dev));
     static const uint8_t header[FCODE_HEADER] = { 0xf1, 0x08 };
     g_autofree char *name = NULL;
-    uint16_t sum = 0;
     uint8_t *p;
 
     if (!card->dma_mr || card->slot == SBUS_SLOT_AUTO) {
@@ -238,11 +290,8 @@ static void sbus_card_realize(DeviceState *dev, Error **errp)
     assert(card->fcode->len <= PROM_SIZE);
     p = memory_region_get_ram_ptr(&card->prom);
     memcpy(p, card->fcode->data, card->fcode->len);
-    for (unsigned i = FCODE_HEADER; i < card->fcode->len; i++) {
-        sum += p[i];
-    }
-    stw_be_p(p + 2, sum);
     stl_be_p(p + 4, card->fcode->len);
+    sbus_prom_checksum(p);
     g_byte_array_free(card->fcode, true);
     card->fcode = NULL;
 
