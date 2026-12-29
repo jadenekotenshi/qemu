@@ -280,6 +280,24 @@ if multi_target_objects != []
        suite: ['unit'])
 endif
 
+if 'm68k-softmmu' in target_dirs
+  i860_test = executable(
+    'test-i860',
+    [
+      'test-i860.c',
+      meson.project_source_root() / 'hw/display/i860/i860.c',
+      meson.project_source_root() / 'fpu/softfloat.c',
+    ],
+    dependencies: [qemuutil],
+    include_directories: include_directories('../..'))
+
+  test('test-i860', i860_test,
+       args: ['--tap', '-k'],
+       protocol: 'tap',
+       timeout: 30,
+       suite: ['unit'])
+endif
+
 if 'ia64-softmmu' in target_dirs
   ia64_decoder_test = executable(
     'test-ia64-decoder',
