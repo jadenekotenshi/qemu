@@ -98,14 +98,16 @@
 /*
  * The vector an ino sends carries the interrupt number (INR) of its
  * mapping register: the interrupt group (IGN, bits 10:6) and the ino.
- * The IGN is the Sabre's own (0x1f) and read-only, but for the two
+ * Both are read-only (the IGN is the Sabre's own, 0x1f), but for the two
  * graphics inos, which stand in for the UPA64S card: there the guest
- * writes it. Solaris 8 gives the Creator3D's interrupt the card's UPA
- * port id (IGN 0x1e, INR 0x7b3) and registers its handler there; Solaris
- * 9 and 10 use the Sabre's (0x7f3).
+ * writes the whole number, and registers its handler for it. Solaris 2.6
+ * and 7 make it of the card's UPA port id and its "interrupts" property
+ * (0x781 with 1), Solaris 8 of the port id and the ino (0x7b3), and
+ * Solaris 9 and 10 use the Sabre's group (0x7f3).
+ * A graphics ino with the number 0 sends nothing: the line's level is the
+ * number.
  */
 #define SABRE_GFX_INOS      ((1ULL << 0x32) | (1ULL << 0x33))
-#define PBM_IMR_IGN         0x7c0
 #define PBM_IMR_INR         0x7ff
 #define SABRE_OBIO_INR(i)   (((0x1f << 6) | 0x20) + (i))
 
@@ -253,8 +255,8 @@ static void sabre_config_write(void *opaque, hwaddr addr,
             s->obio_irq_map[ino] &= PBM_PCI_IMR_MASK;
             s->obio_irq_map[ino] |= val & ~PBM_PCI_IMR_MASK;
             if (SABRE_GFX_INOS & (1ULL << (ino | 0x20))) {
-                s->obio_irq_map[ino] &= ~PBM_IMR_IGN;
-                s->obio_irq_map[ino] |= val & PBM_IMR_IGN;
+                s->obio_irq_map[ino] &= ~PBM_IMR_INR;
+                s->obio_irq_map[ino] |= val & PBM_IMR_INR;
             }
             if (sabre_ino_waiting(s, ino | 0x20)
                  && !(val & ~PBM_PCI_IMR_MASK)) {
@@ -492,7 +494,7 @@ static void sabre_reset(DeviceState *d)
         s->pci_irq_map[i] &= PBM_PCI_IMR_MASK;
     }
     for (i = 0; i < 32; i++) {
-        /* disabled; the graphics inos' IGN back to the Sabre's */
+        /* disabled; the graphics inos' INR back to the Sabre's */
         s->obio_irq_map[i] = SABRE_OBIO_INR(i);
     }
 

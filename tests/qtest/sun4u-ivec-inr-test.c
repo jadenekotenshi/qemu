@@ -2,12 +2,13 @@
  * QTest: the interrupt number a sun4u interrupt vector carries
  *
  * The Sabre sends each ino's vector with the interrupt number (INR) of its
- * mapping register: the interrupt group (IGN, bits 10:6) and the ino. The
- * IGN is the Sabre's (0x1f) and read-only, but for the two graphics inos
+ * mapping register: the interrupt group (IGN, bits 10:6) and the ino. It is
+ * the Sabre's own (IGN 0x1f) and read-only, but for the two graphics inos
  * (0x32, 0x33), which stand in for the card in the UPA64S slot: there the
  * guest writes it. Solaris 8 gives the Creator3D's retrace interrupt the
- * card's UPA port id, 0x1e: it writes 0x800007b3 to the
- * mapping register at 0x1098 and registers its handler for vector 0x7b3.
+ * card's UPA port id, 0x1e: it writes 0x800007b3 to the mapping register at
+ * 0x1098 and registers its handler for vector 0x7b3. Solaris 2.6 and 7 write
+ * 0x80000781.
  * The CPU got (0x1f << 6) | ino, 0x7f3, for every vector, so Solaris 8
  * found no handler ("invalid vector intr: number 0x7f3, pil 0x0") and Xsun
  * on its ffb driver waited for the retrace for good. Solaris 9 writes the
@@ -166,18 +167,19 @@ static void test_gfx_sabre_ign(void)
 }
 
 /*
- * Only the IGN is the guest's: the ino stays the register's, and the
- * other OBIO inos' IGN is the Sabre's whatever the guest writes
+ * Solaris 2.6 and 7: the card's UPA port id and its own interrupt number, 1.
+ * Only the graphics inos have that: the number of the other OBIO inos is the
+ * Sabre's whatever the guest writes.
  */
-static void test_ign_only_gfx(void)
+static void test_inr_only_gfx(void)
 {
     Run r;
 
     run_start(&r);
-    qtest_writel(r.qts, IMR(INO_GFX), IMR_ENABLED | (0x1e << 6) | 0x05);
+    qtest_writel(r.qts, IMR(INO_GFX), IMR_ENABLED | (0x1e << 6) | 1);
     g_assert_cmphex(qtest_readl(r.qts, IMR(INO_GFX)), ==,
-                    IMR_ENABLED | 0x7b3);
-    g_assert_cmphex(vector(&r, INO_GFX), ==, 0x7b3);
+                    IMR_ENABLED | 0x781);
+    g_assert_cmphex(vector(&r, INO_GFX), ==, 0x781);
 
     qtest_writel(r.qts, IMR(INO_SERIAL), IMR_ENABLED | (0x1e << 6) | 0x2b);
     g_assert_cmphex(qtest_readl(r.qts, IMR(INO_SERIAL)), ==,
@@ -205,7 +207,7 @@ int main(int argc, char **argv)
     if (qtest_has_accel("tcg")) {
         qtest_add_func("sun4u-ivec-inr/gfx-card-ign", test_gfx_card_ign);
         qtest_add_func("sun4u-ivec-inr/gfx-sabre-ign", test_gfx_sabre_ign);
-        qtest_add_func("sun4u-ivec-inr/ign-only-gfx", test_ign_only_gfx);
+        qtest_add_func("sun4u-ivec-inr/inr-only-gfx", test_inr_only_gfx);
         qtest_add_func("sun4u-ivec-inr/gfx-reset", test_gfx_reset);
     }
 
