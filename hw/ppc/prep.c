@@ -484,7 +484,13 @@ static void ibm_40p_init(MachineState *machine)
     isa_dev = isa_new("prep-systemio");
     dev = DEVICE(isa_dev);
     qdev_prop_set_uint32(dev, "ibm-planar-id", 0xfc);
-    qdev_prop_set_uint32(dev, "equipment", 0xc0);
+    /*
+     * No L2 cache card is emulated. The L2 present, L2 256 KB and L2
+     * copy-back bits are active low, so set all three to report absent.
+     *
+     * This also makes the L2 cache test not appear on SMS.
+     */
+    qdev_prop_set_uint32(dev, "equipment", 0xc0 | 0x01 | 0x04 | 0x08);
     isa_realize_and_unref(isa_dev, isa_bus, &error_fatal);
 
     qdev_connect_gpio_out(dev, 0, qdev_get_gpio_in(DEVICE(pcihost), 0));
@@ -521,14 +527,14 @@ static void ibm_40p_init(MachineState *machine)
 
         /*
          * The 40p base system wires the CS4231A to DMA 6 (playback) and
-         * DMA 7 (capture), leaving DMA 0, 1, 3 and 5 free. QEMU's codec
-         * only plays, so it uses channel 6; capture is not modelled.
+         * DMA 7 (capture), leaving DMA 0, 1, 3 and 5 free.
          */
         isa_dev = isa_new("cs4231a");
         dev = DEVICE(isa_dev);
         qdev_prop_set_uint32(dev, "iobase", 0x830);
         qdev_prop_set_uint32(dev, "irq", 10);
         qdev_prop_set_uint32(dev, "dma", 6);
+        qdev_prop_set_uint32(dev, "dma-capture", 7);
         if (machine->audiodev) {
             qdev_prop_set_string(dev, "audiodev", machine->audiodev);
         }
