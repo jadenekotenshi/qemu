@@ -15,9 +15,10 @@ config USB_OHCI_SYSBUS
     bool
     select USB_OHCI
 
-config USB_OHCI_SBUS
+config USB_SBUS
     bool
     select USB_OHCI
+    select USB_EHCI
     select SBUS_CARD
 
 config USB_OHCI_PCI

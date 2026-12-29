@@ -145,14 +145,16 @@ static void test_dbri_fcode(const void *data)
  * The USB card's PROM: the path of the mouse is the SS-20's, and it changes
  * "burst-sizes" of the bus, which it has to look up for that.
  */
-static void test_ss20_usb_card(void)
+static void test_ss20_usb_card(const void *data)
 {
-    static const char alias[] =
-        "devalias mouse /iommu@f,e0000000/sbus@f,e0001000/usb@1,10000/mouse@2";
+    bool ehci = data != NULL;
+    g_autofree char *alias = g_strdup_printf("devalias mouse /iommu@f,e0000000"
+        "/sbus@f,e0001000/usb@1,%s/mouse@2", ehci ? "30000" : "10000");
     static const uint8_t burst[] = "\x12\x0b" "burst-sizes\x02\x1d";
-    QTestState *qts = qtest_init("-machine SS-20 -m 64 -vga none -display none "
-                                 "-device sun-ohci-sbus,id=usb,slot=1 "
-                                 "-device usb-mouse,bus=usb.0,port=2");
+    QTestState *qts = qtest_initf("-machine SS-20 -m 64 -vga none "
+                                  "-display none -device %s,id=usb,slot=1 "
+                                  "-device usb-mouse,bus=usb.0,port=2",
+                                  ehci ? "sun-ehci-sbus" : "sun-ohci-sbus");
     uint32_t len = qtest_readl(qts, 0xe10000004ULL);
     uint8_t fcode[1024];
 
@@ -176,7 +178,10 @@ int main(int argc, char **argv)
                         test_dbri_fcode);
     qtest_add_data_func("sun4m-onboard-sbus/ss10/dbri-fcode", &ss10,
                         test_dbri_fcode);
-    qtest_add_func("sun4m-onboard-sbus/ss20/usb-card", test_ss20_usb_card);
+    qtest_add_data_func("sun4m-onboard-sbus/ss20/usb-card", NULL,
+                        test_ss20_usb_card);
+    qtest_add_data_func("sun4m-onboard-sbus/ss20/usb2-card", "ehci",
+                        test_ss20_usb_card);
 
     return g_test_run();
 }

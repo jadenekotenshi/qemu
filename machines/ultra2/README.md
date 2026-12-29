@@ -98,22 +98,28 @@ A disk goes on a SCSI card's bus, which is named after its `id`:
 
 ## USB
 
-No SBus USB card ever existed. `sun-ohci-sbus` is an invented one that Sun's own,
-unchanged USB drivers accept, for a mouse with a wheel and for disks. It works in the
-Ultra 2 and in sun4m machines:
+No SBus USB card ever existed. `sun-ehci-sbus` (USB 2.0) and `sun-ohci-sbus` (USB 1.1)
+are invented ones that Sun's own, unchanged USB drivers accept, for a mouse with a wheel
+and for disks. They work in the Ultra 2 and in sun4m machines:
 
 ```sh
--device sun-ohci-sbus,id=usb \
+-device sun-ehci-sbus,id=usb \
     -device usb-mouse,bus=usb.0 \
     -drive file=stick.img,if=none,id=st,format=raw -device usb-storage,bus=usb.0,drive=st
 ```
 
-- Sun's `ohci` is a PCI driver. The card's first registers look like the
-  configuration space of a PCI card, the OHCI comes second, and `compatible` is what
-  `/etc/driver_aliases` already has for `ohci`. There is no `add_drv` to run.
+- Sun's `ohci` and `usba10_ehci` are PCI drivers. The first registers of the card's
+  node look like the configuration space of a PCI card, the controller comes second, and
+  `compatible` is what `/etc/driver_aliases` already has for the driver. There is no
+  `add_drv` to run.
+- The USB 2.0 card has two nodes called `usb`, the EHCI and an OHCI for devices that
+  are not fast. QEMU's `usb-mouse` and `usb-storage` are fast ones.
+- NeXTSTEP 3.3 and OPENSTEP 4.2 for SPARC have no USB. A driver for the USB 2.0 card,
+  `SunEhci`, is kept apart from QEMU, with other drivers for those systems.
 - **Disks.** Run `devfsadm` once, find the disk with `ls -l /dev/dsk/*s2 | grep usb`,
-  and mount a PC's FAT16 stick with `mount -F pcfs /dev/dsk/c2t0d0s2:c /mnt`. It reads
-  1 MB/s on the Ultra 2, as USB 1.1 does, and 0.5 MB/s on the SS-20.
+  and mount a PC's FAT16 stick with `mount -F pcfs /dev/dsk/c2t0d0s2:c /mnt`. The
+  USB 2.0 card reads more than 10 MB/s, the other one 1 MB/s on the Ultra 2 and 0.5
+  MB/s on the SS-20.
 - **Mouse.** Solaris on the Ultra 2 has one console mouse, OpenBoot's alias `mouse`,
   or else the Sun mouse. With a `usb-mouse` at the start the card's PROM sets the
   alias, so the USB mouse works and the Sun mouse does not. Without one nothing
@@ -130,8 +136,8 @@ Ultra 2 and in sun4m machines:
   ```
 
 - On sun4m the PROM also raises the smallest size in the upper half of
-  `burst-sizes` of the bus to 16 bytes. Solaris aligns DMA memory to it, Sun's driver
-  asks for nothing itself, and with 8 bytes the kernel panicked in `ohci`.
+  `burst-sizes` of the bus to 16 bytes, or 32 for EHCI. Solaris aligns DMA memory to
+  it, Sun's `ohci` asks for nothing itself, and with 8 bytes the kernel panicked.
 - USB disks report SCSI-2 on the Ultra 2 and sun4m (`usb-storage`, `scsi_version=2`).
   To later ones Solaris' volume manager sends a write of no blocks, and that panics
   Sun's `scsa2usb`, on every boot once `/dev` has the disk.
@@ -152,7 +158,7 @@ Ultra 2 and in sun4m machines:
 | SBus cards, shared with sun4m: slot, PROM, interrupts | slots 0 to 3 | `hw/sbus/sbus_card.c` |
 | `hme` and `qfe` cards | | `hw/net/sunhme-sbus.c` |
 | `gem`, `le` and `qe` cards | | `hw/net/sungem-sbus.c`, `lance-sbus.c`, `sunqe.c` |
-| USB card, over the OHCI model | | `hw/usb/hcd-ohci-sbus.c` |
+| USB card, over the OHCI model | | `hw/usb/hcd-sbus.c` |
 | ISP1000 and SunSwift cards | | `hw/scsi/isp1000.c`, `hw/sbus/sun_swift.c` |
 | cg6 (`-vga cg6`, slot 2, and `-device sun-cg6`) | slots 0 to 3 | `hw/display/cg6.c` |
 | Creator3D (`SUNW,ffb`) | UPA port 0x1e | `hw/display/sun_ffb.c`, FCode in `ffb/` |

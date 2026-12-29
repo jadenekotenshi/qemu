@@ -732,6 +732,43 @@ static void test_sbus_ohci(void)
     qtest_quit(qts);
 }
 
+static void test_sbus_ehci(void)
+{
+    static const char *const names[] = {
+        "usb", "pciclass,0c0320", "pciclass,0c0310", NULL };
+    static const char *const fast[] = {
+        "devalias mouse /sbus@1f,0/usb@1,30000/mouse@2", NULL };
+    static const char *const slow[] = {
+        "devalias mouse /sbus@1f,0/usb@2,10000/mouse@1", NULL };
+    QTestState *qts = qtest_init("-M ultra2 -vga none -nodefaults "
+        "-device sun-ehci-sbus,id=a,slot=1 -device usb-mouse,bus=a.0,port=2 "
+        "-device sun-ehci-sbus,id=b,slot=2 "
+        "-device usb-mouse,bus=b.0,port=1,usb_version=1");
+
+    check_fcode(qts, 1, names);
+    check_fcode(qts, 1, fast);
+    /* a slow mouse is the OHCI's */
+    check_fcode(qts, 2, slow);
+
+    /* Sun's driver gives up if memory access is not enabled */
+    g_assert_cmphex(qtest_readl(qts, SBUS(1, 0x30008)), ==, 0x0120030c);
+    g_assert_cmphex(qtest_readw(qts, SBUS(1, 0x30004)), ==, 0x0600);
+    g_assert_cmphex(qtest_readl(qts, SBUS(1, 0x10008)), ==, 0x0110030c);
+
+    /* operational registers at 0x20, version 1.0, one OHCI for four ports */
+    g_assert_cmphex(qtest_readl(qts, SBUS(1, 0x40000)), ==, 0x20000001);
+    g_assert_cmphex(bswap32(qtest_readl(qts, SBUS(1, 0x40004))) & 0xff0f, ==,
+                    0x1404);
+
+    /* until the driver sets the configure flag the OHCI has all ports */
+    g_assert_cmphex(bswap32(qtest_readl(qts, SBUS(1, 0x40068))) & 0x2001, ==,
+                    0x2000);
+    qtest_writel(qts, SBUS(1, 0x40060), bswap32(1));
+    g_assert_cmphex(bswap32(qtest_readl(qts, SBUS(1, 0x40068))) & 0x2001, ==,
+                    0x0001);
+    qtest_quit(qts);
+}
+
 static void test_sbus_le(void)
 {
     QTestState *qts = qtest_init("-M ultra2 -nographic -serial null "
@@ -1263,6 +1300,7 @@ int main(int argc, char **argv)
     qtest_add_func("/ultra2/sbus-hme", test_sbus_hme);
     qtest_add_func("/ultra2/sbus-cards", test_sbus_cards);
     qtest_add_func("/ultra2/sbus-ohci", test_sbus_ohci);
+    qtest_add_func("/ultra2/sbus-ehci", test_sbus_ehci);
     qtest_add_func("/ultra2/sbus-le", test_sbus_le);
     qtest_add_func("/ultra2/sbus-qe", test_sbus_qe);
     qtest_add_func("/ultra2/sbus-isp", test_sbus_isp);
