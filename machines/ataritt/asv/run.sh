@@ -1,7 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Atari System V 1.1-06 on an Atari TT030 (ataritt): 68030, 68882, 10 MB ST-RAM,
-# 64 MB TT-RAM, TT high resolution (1280 x 960 mono), Riebl network card.
+# 256 MB TT-RAM (the disk has the Service Pack 1 TT-RAM patch), TT high resolution
+# (1280 x 960 mono), Riebl network card.
 #   ./run.sh                    boot ASV
 #   FWD=... ./run.sh            other port forwards, QEMU hostfwd rules, comma separated
 #                               (FWD= for none). Default: telnet 127.0.0.1 2337, rsh port
@@ -25,7 +26,7 @@ nic=user,model=atari-riebl
 for f in $(echo "$FWD" | tr , ' '); do nic="$nic,hostfwd=$f"; done
 exec "$q" \
 	-name "Atari System V 68030 ATARI TT" \
-	-M ataritt,nvram=asv.nvram,riebl-addr=0xc10000 -m 64 -bios tos306us.img \
+	-M ataritt,nvram=asv.nvram,riebl-addr=0xc10000 -m 256 -bios tos306us.img \
 	-serial mon:stdio \
 	-drive file=asv.qcow2,format=qcow2,if=scsi,index=0 \
 	-nic "$nic" \
