@@ -192,7 +192,14 @@ at ID 6:
 
 ## Gaps
 
-- The 0.8 v31 ROM fails its SCC test: it needs the SCC's DMA in loopback.
+- The 0.8 v31 and 1.0 v41 ROMs fail their SCC test (codes 5000f and 51): it
+  needs the SCC's DMA in loopback.
+- The 2.5 v66 ROM fails its RTC test (code 91): it waits 1.1 s for the clock to
+  tick in a counted loop, which this CPU runs far faster than a 68040. The
+  machine works all the same.
+- The 3.3 v74 ROM passes, but on a busy host its event counter test may fail
+  (codes d1 to d3): it measures a delay of 1 ms to 10%. With `-icount shift=5`
+  it does not depend on the host.
 - The DSP's SSI port (sound in at 44.1 kHz through the DSP) is not
   emulated.
 - NeXTdimension is not emulated.
