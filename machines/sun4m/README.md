@@ -133,6 +133,26 @@ What changes for a guest:
 `tests/functional/sparc/test_openbios.py` checks the device tree at the
 firmware's prompt.
 
+## NeXTSTEP 3.3 and OPENSTEP 4.2
+
+NeXTSTEP and OPENSTEP for SPARC need one more option, or they hang, often
+while they install:
+
+```
+-global sysbus-esp.irq-latency-us=250
+```
+
+Their SCSI driver starts a command while it holds a lock that its interrupt
+handler takes too. A real disk takes a while to answer; LEMU's answers at once.
+The option makes each interrupt of the SCSI chip come that many microseconds
+later.
+
+- **It is off (0) by default.** Solaris, SunOS, Linux and the BSDs don't need
+  it, and it slows the disk: these systems take four interrupts for a read.
+- **250 is the recommended value.** OPENSTEP 4.2 on an SS-20 makes about 750
+  reads of 8 KB a second with it. With 125 or less it can still hang when the
+  host is busy. If it hangs with 250, try 500 (about 415 reads a second).
+
 ## Sun boot ROMs: the SS-10/SS-20 and what runs on them
 
 `-bios ss20-obp-2.25.bin` starts Sun's own boot ROM of the SS-10 and SS-20,
