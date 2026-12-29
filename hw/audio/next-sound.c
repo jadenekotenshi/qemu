@@ -37,7 +37,10 @@
 #define IN_FREQ         8012
 #define OUT_FRAME_NS    (NANOSECONDS_PER_SECOND / OUT_FREQ)
 #define IN_SAMPLE_NS    (NANOSECONDS_PER_SECOND / IN_FREQ)
-#define IN_BLOCK        256         /* samples at a time */
+#define IN_BLOCK        256         /* samples at a time, at most */
+#define IN_LATE_NS      (100 * SCALE_MS)    /* do not catch up with more */
+#define IN_WAIT_NS      (100 * SCALE_MS)    /* for the host's samples */
+#define IN_HIGH         2048        /* take samples faster above this */
 
 /* Keep this much for the host; take blocks faster below the low mark */
 #define RING_HIGH       (16 * 1024)
@@ -344,8 +347,10 @@ static bool next_sound_codec_word(NeXTSoundState *s, uint32_t word)
 static void next_sound_in_tick(void *opaque)
 {
     NeXTSoundState *s = opaque;
-    int16_t samples[IN_BLOCK];
-    size_t got = 0;
+    NeXTDMAChan *c = next_dma_chan(s->dma, NEXT_DMA_SOUNDIN);
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    size_t count = IN_BLOCK;
+    int64_t delay;
 
     if (!s->in_active) {
         return;
@@ -354,15 +359,36 @@ static void next_sound_in_tick(void *opaque)
         next_kms_sound_in_overrun(s->kms);
         return;
     }
-    if (s->voice_in) {
-        got = audio_be_read(s->audio_be, s->voice_in, samples,
-                            sizeof(samples)) / 2;
+    /*
+     * Go no further than the end of the DMA buffer: the driver has the
+     * time that the next one takes to chain another. NeXTSTEP's are of
+     * 128 bytes.
+     */
+    if (c->next < c->limit) {
+        count = MIN(count, ROUND_UP(c->limit - c->next, 4) - s->in_count);
     }
-    /* without enough from the host, the rest is silence */
-    memset(samples + got, 0, (IN_BLOCK - got) * 2);
+    if (s->voice_in && s->in_len < count && !s->in_silent) {
+        /* the host's samples come in lumps: wait, rather than leave a gap */
+        if (now - s->in_due < IN_WAIT_NS) {
+            s->in_waiting = true;
+            timer_mod(s->in_timer, now + SCALE_MS);
+            return;
+        }
+        /* it has none: silence, until there are some again */
+        s->in_silent = true;
+    } else if (s->in_len >= count) {
+        s->in_silent = false;
+    }
 
-    for (int i = 0; i < IN_BLOCK; i++) {
-        s->in_word = (s->in_word << 8) | next_sound_ulaw(samples[i]);
+    for (size_t i = 0; i < count; i++) {
+        int16_t sample = 0;
+
+        if (s->in_len) {
+            sample = s->in_ring[s->in_head];
+            s->in_head = (s->in_head + 1) % NEXT_SOUND_IN_RING;
+            s->in_len--;
+        }
+        s->in_word = (s->in_word << 8) | next_sound_ulaw(sample);
         if (++s->in_count == 4) {
             s->in_count = 0;
             if (!next_sound_codec_word(s, s->in_word)) {
@@ -370,13 +396,39 @@ static void next_sound_in_tick(void *opaque)
             }
         }
     }
-    timer_mod(s->in_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-              IN_BLOCK * IN_SAMPLE_NS);
+    delay = count * IN_SAMPLE_NS;
+    if (s->in_len > IN_HIGH) {
+        delay /= 2;         /* catch up with the host */
+    }
+    /* from when this block was due, so that a late timer costs no time */
+    if (s->in_waiting || s->in_due > now || now - s->in_due > IN_LATE_NS) {
+        s->in_due = now;
+    }
+    s->in_due += delay;
+    s->in_waiting = false;
+    timer_mod(s->in_timer, s->in_due);
 }
 
+/* Keep the host's samples, one channel of them, for the input timer */
 static void next_sound_in_callback(void *opaque, int avail)
 {
-    /* the input timer takes the samples */
+    NeXTSoundState *s = opaque;
+    int16_t buf[IN_BLOCK * 2];
+
+    while (avail >= 4 && s->in_len < NEXT_SOUND_IN_RING) {
+        size_t n = MIN(MIN((size_t)avail / 4, IN_BLOCK),
+                       NEXT_SOUND_IN_RING - s->in_len);
+
+        n = audio_be_read(s->audio_be, s->voice_in, buf, n * 4) / 4;
+        if (!n) {
+            break;
+        }
+        for (size_t i = 0; i < n; i++) {
+            s->in_ring[(s->in_head + s->in_len++) % NEXT_SOUND_IN_RING] =
+                (buf[i * 2] + buf[i * 2 + 1]) / 2;
+        }
+        avail -= n * 4;
+    }
 }
 
 static void next_sound_start_input(NeXTSoundState *s)
@@ -384,11 +436,15 @@ static void next_sound_start_input(NeXTSoundState *s)
     if (!s->in_active) {
         s->in_active = true;
         s->in_count = 0;
+        s->in_len = 0;
+        s->in_silent = false;
     }
     if (s->voice_in) {
         audio_be_set_active_in(s->audio_be, s->voice_in, true);
     }
-    timer_mod(s->in_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + SCALE_US);
+    s->in_waiting = false;
+    s->in_due = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + SCALE_US;
+    timer_mod(s->in_timer, s->in_due);
 }
 
 static void next_sound_stop_input(NeXTSoundState *s)
@@ -448,7 +504,8 @@ static void next_sound_realize(DeviceState *dev, Error **errp)
 {
     NeXTSoundState *s = NEXT_SOUND(dev);
     struct audsettings out_as = { OUT_FREQ, 2, AUDIO_FORMAT_S16, 1 };
-    struct audsettings in_as = { IN_FREQ, 1, AUDIO_FORMAT_S16,
+    /* stereo: QEMU's mixer adds the channels up for mono, which is too loud */
+    struct audsettings in_as = { IN_FREQ, 2, AUDIO_FORMAT_S16,
                                  HOST_BIG_ENDIAN };
 
     if (!s->dma || !s->kms) {
