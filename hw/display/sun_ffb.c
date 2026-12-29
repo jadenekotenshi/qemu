@@ -978,8 +978,16 @@ static inline bool ffb_cmp_pass(const FFBPP *p, uint32_t cnew, uint32_t cold)
 
         switch (mc & 3) {
         case 1: return false;
-        case 2: if (!eq) return false; break;
-        case 3: if (eq) return false; break;
+        case 2:
+            if (!eq) {
+                return false;
+            }
+            break;
+        case 3:
+            if (eq) {
+                return false;
+            }
+            break;
         }
     }
     return true;
@@ -2266,6 +2274,7 @@ static uint64_t ffb_dac_read(void *opaque, hwaddr addr, unsigned size)
     case DAC_TYPE2:
         return s->dac_addr2;
     case DAC_VALUE:
+        r = ffb_dac_reg(s, s->dac_addr);
         if (s->dac_addr == DAC_DID) {
             val = DAC_DID_PAC2;
         } else if (s->dac_addr == DAC_MPSENSE) {
@@ -2277,7 +2286,7 @@ static uint64_t ffb_dac_read(void *opaque, hwaddr addr, unsigned size)
             int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) % frame;
 
             val = now * ((uint64_t)s->dac_timing[TG_VSS] + 1) / frame;
-        } else if ((r = ffb_dac_reg(s, s->dac_addr))) {
+        } else if (r) {
             val = *r;
             if (s->dac_addr == DAC_UCTRL) {
                 val |= DAC_UCTRL_MANREV;
@@ -2287,7 +2296,8 @@ static uint64_t ffb_dac_read(void *opaque, hwaddr addr, unsigned size)
         s->dac_addr = (s->dac_addr + 1) & 0xffff;
         return val;
     case DAC_VALUE2:
-        if ((r = ffb_cur_reg(s, s->dac_addr2))) {
+        r = ffb_cur_reg(s, s->dac_addr2);
+        if (r) {
             val = *r;
         }
         trace_ffb_cursor_read(s->dac_addr2, val);
@@ -2312,6 +2322,7 @@ static void ffb_dac_write(void *opaque, hwaddr addr, uint64_t val,
         return;
     case DAC_VALUE:
         trace_ffb_dac_write(s->dac_addr, val);
+        r = ffb_dac_reg(s, s->dac_addr);
         if (s->dac_addr == DAC_WTCTRL) {
             if (val & DAC_WTCTRL_TCMD) {
                 /* the shadow window lookups become the active ones */
@@ -2321,7 +2332,7 @@ static void ffb_dac_write(void *opaque, hwaddr addr, uint64_t val,
                 ffb_dac_check_truecolor(s);
             }
             s->dac_wtctrl = val & ~(DAC_WTCTRL_TCMD | 1);
-        } else if ((r = ffb_dac_reg(s, s->dac_addr))) {
+        } else if (r) {
             *r = val;
             if (timer_pending(s->vbl_timer) &&
                 (r == &s->dac_ppll || r == &s->dac_pfctrl ||
@@ -2343,7 +2354,8 @@ static void ffb_dac_write(void *opaque, hwaddr addr, uint64_t val,
         return;
     case DAC_VALUE2:
         trace_ffb_cursor_write(s->dac_addr2, val);
-        if ((r = ffb_cur_reg(s, s->dac_addr2))) {
+        r = ffb_cur_reg(s, s->dac_addr2);
+        if (r) {
             *r = val;
         }
         s->dac_addr2 = (s->dac_addr2 + 1) & 0xfff;
@@ -2749,10 +2761,18 @@ static uint32_t ffb_color(FFBState *s, uint32_t p, uint32_t idx)
             uint8_t ci;
 
             switch (WLUT_PCS(e)) {
-            case 0:  ci = PIX_X(p); break;
-            case 1:  ci = PIX_R(p); break;
-            case 2:  ci = PIX_G(p); break;
-            default: ci = PIX_B(p); break;
+            case 0:
+                ci = PIX_X(p);
+                break;
+            case 1:
+                ci = PIX_R(p);
+                break;
+            case 2:
+                ci = PIX_G(p);
+                break;
+            default:
+                ci = PIX_B(p);
+                break;
             }
             c = s->dac_clut[WLUT_PTBL(e) * 256 + ci];
             return rgb_to_pixel32(PIX_R(c), PIX_G(c), PIX_B(c));
