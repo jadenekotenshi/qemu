@@ -186,6 +186,7 @@ typedef struct S3TrioState {
     uint16_t maj_axis, min_axis;
     PortioList portio;
     bool crtc_seq_shared;
+    uint8_t dac_mask;
 
     bitbang_i2c_interface bbi2c;
     I2CDDCState i2cddc;
@@ -1642,7 +1643,12 @@ static void s3_trio_enable_writeb(void *opaque, uint32_t addr, uint32_t val)
  */
 static uint32_t s3_dac_read(S3TrioState *s, uint32_t addr)
 {
-    uint32_t val = vga_ioport_read(&s->vga, addr);
+    uint32_t val;
+
+    if (addr == VGA_PEL_MSK) {
+        return s->dac_mask;
+    }
+    val = vga_ioport_read(&s->vga, addr);
 
     if (addr == VGA_PEL_D && !s->vga.dac_sub_index) {
         s->vga.dac_write_index++;
@@ -1652,6 +1658,10 @@ static uint32_t s3_dac_read(S3TrioState *s, uint32_t addr)
 
 static void s3_dac_write(S3TrioState *s, uint32_t addr, uint32_t val)
 {
+    if (addr == VGA_PEL_MSK) {
+        s->dac_mask = val;
+        return;
+    }
     vga_ioport_write(&s->vga, addr, val);
     if (addr == VGA_PEL_IR) {
         s->vga.dac_write_index = val + 1;
@@ -2415,6 +2425,9 @@ static uint32_t s3_trio_vga_ioport_read(void *opaque, uint32_t addr)
             break;
         }
         break;
+    case VGA_PEL_MSK:
+        val = s->dac_mask;
+        break;
     case VGA_PEL_D:
         val = s3_dac_read(s, addr);
         break;
@@ -2596,6 +2609,9 @@ static void s3_trio_vga_ioport_write(void *opaque, uint32_t addr, uint32_t val)
             s->vga.sr[s->vga.sr_index] = val;
             break;
         }
+        break;
+    case VGA_PEL_MSK:
+        s->dac_mask = val;
         break;
     case VGA_PEL_IR:
         s3_dac_write(s, addr, val);
@@ -2866,6 +2882,9 @@ static int s3_trio_post_load(void *opaque, int version_id)
 {
     S3TrioState *s = S3_TRIO(opaque);
 
+    if (version_id < 4) {
+        s->dac_mask = 0xff;
+    }
     if (s->xfer_pixel_len < 0 || s->xfer_pixel_len > 3) {
         qemu_log_mask(LOG_GUEST_ERROR,
                       "s3_trio: invalid pixel transfer length %d\n",
@@ -2888,7 +2907,7 @@ static int s3_trio_post_load(void *opaque, int version_id)
 
 static VMStateDescription vmstate_s3_trio = {
     .name = TYPE_S3_TRIO,
-    .version_id = 3,
+    .version_id = 4,
     .minimum_version_id = 2,
     .pre_load = s3_trio_pre_load,
     .post_load = s3_trio_post_load,
@@ -2974,6 +2993,7 @@ static VMStateDescription vmstate_s3_trio = {
         VMSTATE_UINT8_V(origin_x, S3TrioState, 3),
         VMSTATE_UINT8_V(origin_y, S3TrioState, 3),
         VMSTATE_BOOL_V(mmio_window_mapped, S3TrioState, 3),
+        VMSTATE_UINT8_V(dac_mask, S3TrioState, 4),
         VMSTATE_END_OF_LIST()
     },
 };
@@ -3006,6 +3026,7 @@ static void s3_trio_reset(DeviceState *d)
     s->last_cursor_hash = 0;
 
     s->crtc_seq_shared = s3_is_vision864(s);
+    s->dac_mask = 0xff;
 
     /* Power-on strap values, as in 86Box s3_init(). */
     s->vga.cr[0x37] = 0xe5; /* PCI configuration register 2 */
