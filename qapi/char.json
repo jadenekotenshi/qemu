@@ -451,12 +451,13 @@
 # @ChardevBbs:
 #     Configuration info for the LEMU BBS: a command line for the
 #     guest on a serial port, with file transfers (ZMODEM, YMODEM,
-#     XMODEM, Kermit), telnet and ssh.
+#     XMODEM, Kermit), telnet and ssh, and TCP/IP for the guest with
+#     SLIP or PPP.
 #
 # @dir: host folder for the file transfers (default: none, no file
 #     transfers)
 #
-# @net: allow telnet and ssh (default: true)
+# @net: allow telnet, ssh, SLIP and PPP (default: true)
 #
 # @ssh-keys: let ssh use the host user's keys, ssh agent, ssh
 #     configuration and known_hosts (default: false)
@@ -470,6 +471,9 @@
 # @baud: send to the guest no faster than the speed it set on its
 #     serial port, like a real line (default: false)
 #
+# @hostfwd: host ports that lead to the guest over SLIP or PPP, in the
+#     form of the user netdev's hostfwd option
+#
 # Since: 11.2
 ##
 { 'struct': 'ChardevBbs',
@@ -478,7 +482,8 @@
             '*ssh-keys': 'bool',
             '*rtscts': 'bool',
             '*xonxoff': 'bool',
-            '*baud': 'bool' },
+            '*baud': 'bool',
+            '*hostfwd': ['str'] },
   'base': 'ChardevCommon' }
 
 ##

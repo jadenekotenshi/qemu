@@ -354,6 +354,9 @@
 #
 # @tftp-server-name: RFC2132 "TFTP server name" string (Since 3.1)
 #
+# @mtu: largest packet for the guest, 68 to 65521; TCP data comes in
+#     pieces that fit (default is 1500)
+#
 # Since: 1.2
 ##
 { 'struct': 'NetdevUserOptions',
@@ -379,7 +382,8 @@
     '*smbserver': 'str',
     '*hostfwd':   ['NetdevUserHostForward'],
     '*guestfwd':  ['NetdevUserGuestForward'],
-    '*tftp-server-name': 'str' } }
+    '*tftp-server-name': 'str',
+    '*mtu':       'uint32' } }
 
 ##
 # @NetdevTapOptions:

@@ -8,7 +8,8 @@
  * there it moves files to and from the host folder with ZMODEM, YMODEM,
  * XMODEM and Kermit, and logs in to other computers with telnet and ssh:
  * a network for guests that have none. Terminal programs can also dial
- * telnet hosts with ATDT, like with a modem.
+ * telnet hosts with ATDT, like with a modem. A guest with TCP/IP gets
+ * a real network, with SLIP or PPP (bbs-ip.c).
  *
  * The session runs in a thread of its own and works on the line like a
  * program on a terminal (bbs-shell.c). This file only moves the bytes
@@ -75,6 +76,7 @@ typedef struct BbsChardev {
     int tiocm;
     bool hangup;
     bool quit;
+    bool wake;                  /* a read must not wait */
 
     /* Flow control */
     int flow;                   /* BBS_FLOW_* in use now */
@@ -439,7 +441,8 @@ static int bbs_io_read(void *opaque, uint8_t *buf, int len, int ms)
             }
             break;
         }
-        if (ms == 0) {
+        if (ms == 0 || d->wake) {
+            d->wake = false;
             r = BBS_TIMEOUT;
             break;
         }
@@ -498,6 +501,16 @@ static void bbs_io_drop_output(void *opaque)
     qemu_mutex_unlock(&d->lock);
 }
 
+static void bbs_io_wake(void *opaque)
+{
+    BbsChardev *d = opaque;
+
+    qemu_mutex_lock(&d->lock);
+    d->wake = true;
+    qemu_cond_broadcast(&d->cond);
+    qemu_mutex_unlock(&d->lock);
+}
+
 static void bbs_io_reset(void *opaque)
 {
     BbsChardev *d = opaque;
@@ -552,6 +565,7 @@ static const BbsOps bbs_chardev_ops = {
     .write = bbs_io_write,
     .drop_output = bbs_io_drop_output,
     .reset = bbs_io_reset,
+    .wake = bbs_io_wake,
     .flow = bbs_io_flow,
     .escape = bbs_io_escape,
 };
@@ -586,6 +600,10 @@ static bool bbs_chr_open(Chardev *chr, ChardevBackend *backend, Error **errp)
 #endif
     }
     d->bbs.net = !opts->has_net || opts->net;
+    if (opts->hostfwd && !d->bbs.net) {
+        error_setg(errp, "bbs: hostfwd needs net=on");
+        return false;
+    }
     d->bbs.ssh_keys = opts->has_ssh_keys && opts->ssh_keys;
     d->bbs.flow_opt = 0;
     if (!opts->has_rtscts || opts->rtscts) {
@@ -610,6 +628,8 @@ static bool bbs_chr_open(Chardev *chr, ChardevBackend *backend, Error **errp)
     d->esc_timer = timer_new_ms(QEMU_CLOCK_REALTIME, bbs_esc_timer, d);
     d->esc_char = -1;
     d->pace_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, bbs_bh, d);
+    d->bbs.label = chr->label ? chr->label : "bbs";
+    d->bbs.ipnet = bbs_net_new(&d->bbs, opts->hostfwd);
     qemu_thread_create(&d->thread, "bbs", bbs_thread, d,
                        QEMU_THREAD_JOINABLE);
     d->running = true;
@@ -626,7 +646,9 @@ static void bbs_finalize(Object *obj)
         d->quit = true;
         qemu_cond_broadcast(&d->cond);
         qemu_mutex_unlock(&d->lock);
+        bbs_net_quit(d->bbs.ipnet);
         qemu_thread_join(&d->thread);
+        bbs_net_free(d->bbs.ipnet);
         qemu_bh_delete(d->bh);
         timer_free(d->esc_timer);
         timer_free(d->pace_timer);
@@ -649,11 +671,15 @@ static void bbs_chr_parse(QemuOpts *opts, ChardevBackend *backend,
 {
     ChardevBbs *bbs;
     const char *dir = qemu_opt_get(opts, "dir");
+    const char *fwd;
+    QemuOptsIter iter;
+    strList **tail;
 
     backend->type = CHARDEV_BACKEND_KIND_BBS;
     bbs = backend->u.bbs.data = g_new0(ChardevBbs, 1);
     qemu_chr_parse_common(opts, qapi_ChardevBbs_base(bbs));
     bbs->dir = g_strdup(dir);
+    tail = &bbs->hostfwd;
     bbs->has_net = qemu_opt_get(opts, "net");
     bbs->net = qemu_opt_get_bool(opts, "net", true);
     bbs->has_ssh_keys = qemu_opt_get(opts, "ssh-keys");
@@ -664,6 +690,10 @@ static void bbs_chr_parse(QemuOpts *opts, ChardevBackend *backend,
     bbs->xonxoff = qemu_opt_get_bool(opts, "xonxoff", false);
     bbs->has_baud = qemu_opt_get(opts, "baud");
     bbs->baud = qemu_opt_get_bool(opts, "baud", false);
+    qemu_opt_iter_init(&iter, opts, "hostfwd");
+    while ((fwd = qemu_opt_iter_next(&iter))) {
+        QAPI_LIST_APPEND(tail, g_strdup(fwd));
+    }
 }
 
 static void bbs_class_init(ObjectClass *oc, const void *data)

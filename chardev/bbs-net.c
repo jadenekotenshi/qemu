@@ -1,5 +1,5 @@
 /*
- * LEMU BBS: telnet and ssh to other computers
+ * LEMU BBS: telnet and ssh to other computers, and the connections
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -152,12 +152,13 @@ typedef struct Tn {
     bool cr;
 } Tn;
 
-/* A telnet or ssh connection; +++ keeps it open for ATO */
+/* A telnet, ssh, SLIP or PPP connection; +++ keeps it open for ATO */
 struct BbsLink {
     char *host;
     bool escape;                /* Ctrl-] leaves */
     bool dialed;                /* from ATD: talks like a modem */
     Tn tn;                      /* telnet, if tn.fd >= 0 */
+    BbsIp *ip;                  /* or SLIP or PPP */
 #ifdef CONFIG_LIBSSH
     ssh_session s;              /* or ssh */
     ssh_channel ch;
@@ -685,10 +686,32 @@ void bbs_ssh(Bbs *b, int argc, char **argv)
 
 #endif
 
+/* slip and ppp; @dialed came from ATD and talks like a modem */
+void bbs_ip(Bbs *b, bool ppp, bool dialed)
+{
+    BbsLink *l;
+    BbsIp *ip;
+
+    bbs_link_close(b);
+    ip = bbs_ip_new(b, ppp, dialed);
+    if (!ip) {
+        return;
+    }
+    l = g_new0(BbsLink, 1);
+    l->dialed = dialed;
+    l->tn.fd = -1;
+    l->ip = ip;
+    b->link = l;
+    bbs_link_run(b);
+}
+
 /* The connection */
 
 static void bbs_link_free(BbsLink *l)
 {
+    if (l->ip) {
+        bbs_ip_free(l->ip);
+    }
 #ifdef CONFIG_LIBSSH
     if (l->ch) {
         ssh_channel_close(l->ch);
@@ -710,6 +733,9 @@ static void bbs_link_run(Bbs *b)
     BbsLink *l = b->link;
     int r;
 
+    if (l->ip) {
+        r = bbs_ip_relay(l->ip);
+    } else
 #ifdef CONFIG_LIBSSH
     if (l->ch) {
         r = ssh_relay(b, l->ch, l->escape);
@@ -726,6 +752,8 @@ static void bbs_link_run(Bbs *b)
         if (l->dialed) {
             bbs_puts(b, "\n");
             bbs_result(b, BBS_NO_CARRIER);
+        } else if (l->ip) {
+            bbs_puts(b, "\nPPP ended.\n");
         } else if (l->tn.fd < 0) {
             bbs_printf(b, "\nConnection to %s closed.\n", l->host);
         } else {

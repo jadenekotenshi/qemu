@@ -142,7 +142,8 @@ static void mcp_net_list(strList **tail, GString *types)
         const char *type = NetClientDriver_str(nc->info->type);
         GString *s;
 
-        if (nc->info->type == NET_CLIENT_DRIVER_HUBPORT) {
+        if (nc->info->type == NET_CLIENT_DRIVER_HUBPORT ||
+            nc->info->type == NET_CLIENT_DRIVER_NONE) {
             continue;
         }
         s = g_string_new(type);
@@ -156,6 +157,9 @@ static void mcp_net_list(strList **tail, GString *types)
             g_string_append_printf(s, ", NIC %s %s",
                                    peer->model ? peer->model : peer->name,
                                    mac);
+        } else if (peer && peer->info->type == NET_CLIENT_DRIVER_NONE) {
+            /* The serial gateway's own network, for SLIP and PPP */
+            g_string_append_printf(s, ", serial port %s", peer->name);
         }
         if (nc->link_down) {
             g_string_append(s, ", link down");

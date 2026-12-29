@@ -242,6 +242,13 @@ static void slirp_free_fwd(gpointer data)
     g_free(data);
 }
 
+void net_slirp_unregister_savevm(NetClientState *nc)
+{
+    SlirpState *s = DO_UPCAST(SlirpState, nc, nc);
+
+    unregister_savevm(NULL, "slirp", s->slirp);
+}
+
 static void net_slirp_cleanup(NetClientState *nc)
 {
     SlirpState *s = DO_UPCAST(SlirpState, nc, nc);
@@ -527,7 +534,7 @@ static int net_slirp_init(NetClientState *peer, const char *model,
                           const char *vnameserver, const char *vnameserver6,
                           const char *smb_export, const char *vsmbserver,
                           const char **dnssearch, const char *vdomainname,
-                          const char *tftp_server_name,
+                          const char *tftp_server_name, uint32_t mtu,
                           Error **errp)
 {
     /* default settings according to historic slirp */
@@ -718,6 +725,11 @@ static int net_slirp_init(NetClientState *peer, const char *model,
         return -1;
     }
 
+    if (mtu && (mtu < 68 || mtu > 65521)) {
+        error_setg(errp, "'mtu' must be 68 to 65521");
+        return -1;
+    }
+
     if (tftp_server_name && strlen(tftp_server_name) > 255) {
         error_setg(errp, "'tftp-server-name' parameter cannot exceed 255 bytes");
         return -1;
@@ -751,6 +763,7 @@ static int net_slirp_init(NetClientState *peer, const char *model,
     cfg.vnameserver6 = ip6_dns;
     cfg.vdnssearch = dnssearch;
     cfg.vdomainname = vdomainname;
+    cfg.if_mtu = mtu;
     s->slirp = slirp_new(&cfg, &slirp_cb, s);
     QTAILQ_INSERT_TAIL(&slirp_stacks, s, entry);
 
@@ -1425,7 +1438,8 @@ int net_init_slirp(const Netdev *netdev, const char *name,
                          user->bootfile, user->dhcpstart,
                          user->dns, user->ipv6_dns, user->smb,
                          user->smbserver, dnssearch, user->domainname,
-                         user->tftp_server_name, errp);
+                         user->tftp_server_name,
+                         user->has_mtu ? user->mtu : 0, errp);
 
     while (slirp_configs) {
         config = slirp_configs;

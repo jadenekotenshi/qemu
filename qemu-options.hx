@@ -3115,7 +3115,8 @@ DEF("netdev", HAS_ARG, QEMU_OPTION_netdev,
     "         [,ipv6=on|off][,ipv6-net=addr[/int]][,ipv6-host=addr]\n"
     "         [,restrict=on|off][,hostname=host][,dhcpstart=addr]\n"
     "         [,dns=addr][,ipv6-dns=addr][,dnssearch=domain][,domainname=domain]\n"
-    "         [,tftp=dir][,tftp-server-name=name][,bootfile=f][,hostfwd=rule][,guestfwd=rule]"
+    "         [,tftp=dir][,tftp-server-name=name][,bootfile=f][,mtu=n]\n"
+    "         [,hostfwd=rule][,guestfwd=rule]"
 #ifndef _WIN32
                                              "[,smb=dir[,smbserver=addr]]\n"
 #endif
@@ -3560,6 +3561,12 @@ SRST
         (RFC2132 option 66). This can be used to advise the guest to
         load boot files or configurations from a different server than
         the host address.
+
+    ``mtu=n``
+        Send packets of at most n bytes to the guest (default is 1500).
+        TCP data comes in pieces that fit. For old guests with a TCP
+        window of 4096 bytes, 572 (512 bytes of data) or 1084 (1024
+        bytes) can make downloads faster.
 
     ``bootfile=file``
         When using the user mode network stack, broadcast file as the
@@ -4221,7 +4228,7 @@ DEF("chardev", HAS_ARG, QEMU_OPTION_chardev,
     "         [,ctrl-h=on|off]\n"
     "-chardev ringbuf,id=id[,size=size][,logfile=PATH][,logappend=on|off]\n"
     "-chardev bbs,id=id[,dir=PATH][,net=on|off][,ssh-keys=on|off]\n"
-    "         [,rtscts=on|off][,xonxoff=on|off][,baud=on|off]\n"
+    "         [,rtscts=on|off][,xonxoff=on|off][,baud=on|off][,hostfwd=rule]\n"
     "-chardev file,id=id,path=path[,input-path=input-file][,mux=on|off][,logfile=PATH][,logappend=on|off]\n"
     "-chardev pipe,id=id,path=path[,mux=on|off][,logfile=PATH][,logappend=on|off]\n"
 #ifdef _WIN32
@@ -4490,7 +4497,7 @@ The available backends are:
     Create a ring buffer with fixed size ``size``. size must be a power
     of two and defaults to ``64K``.
 
-``-chardev bbs,id=id[,dir=PATH][,net=on|off][,ssh-keys=on|off][,rtscts=on|off][,xonxoff=on|off][,baud=on|off]``
+``-chardev bbs,id=id[,dir=PATH][,net=on|off][,ssh-keys=on|off][,rtscts=on|off][,xonxoff=on|off][,baud=on|off][,hostfwd=rule]``
     The LEMU BBS: a command line for the guest's terminal program, with
     a ``lemu>`` prompt. From there the guest moves files to and from the
     host folder ``dir`` with ZMODEM (``sz``, ``rz``), YMODEM (``sb``,
@@ -4506,8 +4513,25 @@ The available backends are:
     and the quiet time. The prompt also takes ``ATE``, ``ATV``, ``ATQ``,
     ``ATZ`` and the other commands of init strings.
 
+    SLIP and PPP give the guest's own TCP/IP a network, with the same
+    NAT as ``-netdev user``: the gateway is 10.0.2.2, the DNS server
+    10.0.2.3. They start by themselves when the guest's first SLIP
+    packet or PPP frame comes, so a direct (null modem) connection needs
+    no login script. The commands ``slip`` and ``ppp`` start them too,
+    and for dialers ``ATDT SLIP``, ``ATDT PPP`` or any phone number. With
+    PPP the guest gets the address 10.0.2.15 and the DNS server, with no
+    password. With SLIP it sets its address itself, and any address
+    works; header compression (CSLIP) from the guest is understood. They
+    end when the guest ends PPP or lowers DTR, or with ``+++``.
+
+    ``hostfwd=[tcp|udp]:[hostaddr]:hostport-[guestaddr]:guestport`` leads
+    a host port to the guest over SLIP or PPP, as with ``-netdev user``,
+    for example ``hostfwd=tcp:127.0.0.1:2323-:23``. It can be given more
+    than once. A guest that uses another address than 10.0.2.15 needs
+    ``guestaddr``.
+
     Without ``dir`` there are no file transfers. ``net=off`` turns off
-    telnet and ssh. ``ssh-keys=on`` lets ssh log in with the host
+    telnet, ssh, SLIP and PPP. ``ssh-keys=on`` lets ssh log in with the host
     user's keys and ssh agent, and use their ssh configuration and
     ``known_hosts``; by default ssh asks for a password.
 
@@ -4523,7 +4547,9 @@ The available backends are:
     at 240 characters a second. Before the guest sets a speed, the BBS
     uses 9600. What the guest sends is not slowed. By default the speed
     does not matter: any speed works, and the BBS sends as fast as the
-    guest takes the bytes.
+    guest takes the bytes. If a fast download stops in the middle,
+    try ``baud=on``: some serial drivers can't stop a sender that is
+    faster than their line.
 
 ``-chardev file,id=id,path=path[,input-path=input-path]``
     Log all traffic received from the guest to a file.
@@ -5132,7 +5158,8 @@ SRST
     ``bbs[:dir]``
         The LEMU BBS: a ``lemu>`` command line for the guest's terminal
         program, with file transfers to and from the host folder
-        ``dir``, telnet and ssh. See ``-chardev bbs``.
+        ``dir``, telnet and ssh, and SLIP and PPP for its TCP/IP. See
+        ``-chardev bbs``.
 ERST
 
 DEF("parallel", HAS_ARG, QEMU_OPTION_parallel, \

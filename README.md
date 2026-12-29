@@ -99,6 +99,7 @@ The guest's terminal program gets a `lemu>` prompt. Type `help` there.
 |---|---|
 | Files to and from the host folder | ZMODEM `sz` `rz`, YMODEM `sb` `rb`, XMODEM `sx` `rx`, Kermit `kermit` |
 | Log in to other computers | `telnet HOST [PORT]`, `ssh [USER@]HOST` |
+| TCP/IP for the guest | SLIP or PPP, with NAT. Starts by itself, or with `slip`, `ppp`, `ATDT PPP`. PPP gives the address, SLIP takes any |
 | Hayes modem commands | `ATDT HOST:PORT` dials telnet. `+++` stops a command, `ATO` goes back, `ATH` hangs up |
 | Flow control | RTS/CTS (on by default), XON/XOFF, `flow` |
 | Line speed | Any speed works. With `baud=on`, text comes at the speed the guest set |

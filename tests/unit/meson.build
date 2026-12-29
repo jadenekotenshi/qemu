@@ -36,6 +36,7 @@ tests = {
   'test-rcu-tailq': [],
   'test-rcu-slist': [],
   'test-qdist': [],
+  'test-serial-ip': [meson.project_source_root() / 'chardev/serial-ip.c'],
   'test-qht': [],
   'test-qtree': [],
   'test-bitops': [],

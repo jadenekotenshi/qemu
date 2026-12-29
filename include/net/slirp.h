@@ -32,6 +32,9 @@ void hmp_hostfwd_remove(MonitorHMP *hmp, const QDict *qdict);
 
 void hmp_info_usernet(MonitorHMP *hmp, const QDict *qdict);
 
+/* Leave the state of the user netdev @nc out of snapshots and migration */
+void net_slirp_unregister_savevm(NetClientState *nc);
+
 #endif
 
 #endif /* QEMU_NET_SLIRP_H */

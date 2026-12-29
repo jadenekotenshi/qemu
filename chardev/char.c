@@ -1017,6 +1017,9 @@ QemuOptsList qemu_chardev_opts = {
             .name = "baud",
             .type = QEMU_OPT_BOOL,
         },{
+            .name = "hostfwd",
+            .type = QEMU_OPT_STRING,
+        },{
             .name = "width",
             .type = QEMU_OPT_NUMBER,
         },{
