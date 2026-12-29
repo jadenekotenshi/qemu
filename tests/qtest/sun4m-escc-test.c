@@ -9,7 +9,8 @@
  * go down then. Each key must give one code when it goes down and one when
  * it comes up, also Caps Lock and a key that the host repeats, and the
  * mouse must send whole packets of five bytes. A channel reset must take
- * the interrupt down.
+ * the interrupt down. The wheel must send nothing unless sunmouse-wheel is
+ * on, and then one byte between two packets.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -64,13 +65,18 @@ static bool irq(QTestState *qts)
     return qtest_readl(qts, INTCTL_PENDING) & KBD_MS_IRQ;
 }
 
-static QTestState *start(void)
+static QTestState *start_with(const char *args)
 {
-    QTestState *qts = qtest_init("-machine SS-5 -display none");
+    QTestState *qts = qtest_initf("-machine SS-5 -display none %s", args);
 
     wreg(qts, KBD_CTRL, 1, WR1_RXINTALL);
     wreg(qts, MS_CTRL, 1, WR1_RXINTALL);
     return qts;
+}
+
+static QTestState *start(void)
+{
+    return start_with("");
 }
 
 static void key(QTestState *qts, const char *qcode, bool down)
@@ -87,6 +93,21 @@ static void move(QTestState *qts, int dx)
         "{ 'execute': 'input-send-event', 'arguments': { 'events': ["
         "  { 'type': 'rel', 'data': { 'axis': 'x', 'value': %d } } ] } }",
         dx);
+}
+
+/* Turn the wheel, down if steps is positive */
+static void wheel(QTestState *qts, int steps)
+{
+    const char *button = steps > 0 ? "wheel-down" : "wheel-up";
+    int i;
+
+    for (i = 0; i < abs(steps); i++) {
+        qtest_qmp_assert_success(qts,
+            "{ 'execute': 'input-send-event', 'arguments': { 'events': ["
+            "  { 'type': 'btn', 'data': { 'down': true, 'button': %s } },"
+            "  { 'type': 'btn', 'data': { 'down': false, 'button': %s } }"
+            "] } }", button, button);
+    }
 }
 
 /* Read all that the keyboard has sent, up to len codes */
@@ -280,6 +301,77 @@ static void test_mouse_pairs(void)
     qtest_quit(qts);
 }
 
+/* No Sun mouse has a wheel: without the property the guest sees nothing */
+static void test_wheel_off(void)
+{
+    QTestState *qts = start();
+
+    wheel(qts, 3);
+    wheel(qts, -3);
+    g_assert_false(irq(qts));
+    g_assert_cmphex(rreg(qts, MS_CTRL, 0) & 1, ==, 0);
+
+    move(qts, 2);
+    g_assert_cmpint(packet(qts, NULL, NULL), ==, 2);
+    g_assert_false(irq(qts));
+
+    qtest_quit(qts);
+}
+
+/*
+ * The steps are one byte, 0x91 to 0x97 or 0x99 to 0x9f, between two whole
+ * packets. Steps that the guest is slow to read add up, and none is lost.
+ */
+static void test_wheel(void)
+{
+    QTestState *qts = start_with("-global escc.sunmouse-wheel=on");
+    int i, sum, n, moved = 0;
+    uint8_t c;
+
+    wheel(qts, 1);
+    g_assert_true(irq(qts));
+    g_assert_cmphex(qtest_readb(qts, MS_DATA), ==, 0x91);
+    g_assert_false(irq(qts));
+    wheel(qts, -1);
+    g_assert_cmphex(qtest_readb(qts, MS_DATA), ==, 0x9f);
+    g_assert_false(irq(qts));
+
+    for (i = 1; i >= -1; i -= 2) {
+        wheel(qts, 100 * i);
+        for (sum = n = 0; n < 101 && (rreg(qts, MS_CTRL, 0) & 1); n++) {
+            c = qtest_readb(qts, MS_DATA);
+            g_assert_cmphex(c & 0xf0, ==, 0x90);
+            g_assert_cmphex(c & 0x07, !=, 0);
+            sum += (c & 8) ? (c & 0xf) - 16 : (c & 0xf);
+        }
+        g_assert_cmpint(sum, ==, 100 * i);
+        g_assert_false(irq(qts));
+    }
+
+    /* Together with motion, with a guest that falls behind */
+    for (i = 0; i < 50; i++) {
+        move(qts, 1);
+        wheel(qts, 1);
+    }
+    for (sum = n = 0; n < 200 && (rreg(qts, MS_CTRL, 0) & 1); n++) {
+        c = qtest_readb(qts, MS_DATA);
+        if ((c & 0xf0) == 0x90) {
+            sum += c & 0xf;
+            continue;
+        }
+        g_assert_cmphex(c, ==, MS_START);
+        moved += (int8_t)qtest_readb(qts, MS_DATA);
+        g_assert_cmphex(qtest_readb(qts, MS_DATA), ==, 0);
+        moved += (int8_t)qtest_readb(qts, MS_DATA);
+        g_assert_cmphex(qtest_readb(qts, MS_DATA), ==, 0);
+    }
+    g_assert_cmpint(sum, ==, 50);
+    g_assert_cmpint(moved, ==, 50);
+    g_assert_false(irq(qts));
+
+    qtest_quit(qts);
+}
+
 static void test_channel_reset(void)
 {
     QTestState *qts = start();
@@ -305,6 +397,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sun4m/escc/keys", test_keys);
     qtest_add_func("/sun4m/escc/mouse-packets", test_mouse_packets);
     qtest_add_func("/sun4m/escc/mouse-pairs", test_mouse_pairs);
+    qtest_add_func("/sun4m/escc/wheel-off", test_wheel_off);
+    qtest_add_func("/sun4m/escc/wheel", test_wheel);
     qtest_add_func("/sun4m/escc/channel-reset", test_channel_reset);
 
     return g_test_run();

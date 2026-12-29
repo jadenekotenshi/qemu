@@ -227,6 +227,13 @@ What SunOS does by itself, which a script that moves the mouse must know:
   acceleration 2/1, threshold 15), so moves out and back may not end where
   they began. `xset m 1 1` turns it off, and then they do.
 
+**A wheel.** No Sun mouse has one, and the mouse's protocol has no place for
+it. `-global escc.sunmouse-wheel=on` sends it in a way made up for LEMU: one
+byte between two packets, `0x90` plus the steps as a signed number of four
+bits, down positive. The guest needs a driver for it; there is
+[one](https://github.com/jadenekotenshi/WheelMouse) for NeXTSTEP 3.3 and
+OPENSTEP 4.2. It is off by default.
+
 The emulated keyboard is a Type 5 with the US layout. Stop (L1) and the
 other keys on its left side have no key on a PC or Mac keyboard.
 
