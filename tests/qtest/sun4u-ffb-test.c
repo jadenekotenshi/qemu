@@ -184,13 +184,14 @@ static void test_dac(void)
     qtest_quit(qts);
 }
 
-/* The strapping bits (a Creator3D) and a FIFO that always has room */
+/* The strapping bits (a Creator3D), the FBC's ID and a FIFO with room */
 static void test_status(void)
 {
     QTestState *qts = start();
     uint32_t ucsr;
 
     g_assert_cmphex(qtest_readb(qts, EXP), ==, 0x33);
+    g_assert_cmphex(qtest_readl(qts, FBC + 0x800), ==, 0x3241906d);
     ucsr = qtest_readl(qts, FBC + FBC_UCSR);
     g_assert_cmphex(ucsr & 0xfff, >, 8);
     g_assert_cmphex(ucsr & 0x03000000, ==, 0);

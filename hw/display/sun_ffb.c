@@ -147,6 +147,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(FFBState, SUN_FFB)
 #define DAC_MPDATA          0x8001
 #define DAC_MPSENSE         0x8002
 
+/* the JTAG ID of an FFB2+'s FBC, as a 501-4788's PROM has it: revision 3 */
+#define FBC_DEVID_FFB2P     0x3241906d
 #define DAC_DID_PAC2        0xa236e1ad      /* rev 10, part 0x236e, Brooktree */
 #define DAC_UCTRL_MANREV    0x00000300      /* manufacturing revision 3 */
 #define DAC_UCTRL_ABLANK    0x02            /* the picture is blanked */
@@ -1841,6 +1843,9 @@ static uint64_t ffb_fbc_read(void *opaque, hwaddr addr, unsigned size)
         break;
     case FBC_AFB_FEM:
         val = 0;
+        break;
+    case FBC_DEVID:
+        val = FBC_DEVID_FFB2P;
         break;
     default:
         val = s->fbc_regs[(addr & (FFB_REGS_SIZE - 1)) / 4];
