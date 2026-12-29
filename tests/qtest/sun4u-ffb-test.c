@@ -478,7 +478,7 @@ static void test_fastfill(void)
     qtest_quit(qts);
 }
 
-/* The right margin of the Solaris 9 greeter, including its WID. */
+/* The right margin of the Solaris 9 greeter, including its overlay. */
 static void test_fastfill_edges(void)
 {
     QTestState *qts = start();
@@ -497,8 +497,10 @@ static void test_fastfill_edges(void)
     fbc(qts, FBC_BX, 22);
     g_assert_cmphex(pix(qts, 1478, 477), ==, 0);
     g_assert_cmphex(pix(qts, 1479, 476), ==, 0);
-    g_assert_cmphex(pix(qts, 1479, 477), ==, 0x01020304);
-    g_assert_cmphex(pix(qts, 1493, 721), ==, 0x01020304);
+    g_assert_cmphex(pix(qts, 1479, 477), ==, 0x00020304);
+    g_assert_cmphex(pix(qts, 1493, 721), ==, 0x00020304);
+    g_assert_cmphex(qtest_readl(qts, SFB32 + (477 * 2048 + 1479) * 4), ==,
+                    0x01020304);
     g_assert_cmphex(pix(qts, 1494, 721), ==, 0);
     g_assert_cmphex(pix(qts, 1493, 722), ==, 0);
     qtest_quit(qts);
@@ -1430,6 +1432,91 @@ static void test_window_moved(void)
 
     qtest_writeb(qts, DFB8X + 2048 + 9, 1);
     g_assert_cmphex(screen_pixel(qts, 9, 1), ==, 0xffff00);
+    qtest_quit(qts);
+}
+
+/*
+ * The overlay, as Solaris's X server has it for its overlay visuals: with
+ * window mode separate the X planes of buffer A are its pixels, those of
+ * buffer B the window IDs, whose top two bits choose the overlay's lookup:
+ * none, opaque or with a transparent pixel. The registers are Solaris 10's.
+ */
+static void test_overlay(void)
+{
+    QTestState *qts = start();
+    const uint32_t ids = 0x403cb5d5, ovl = 0x201c75d5;
+    int i;
+
+    setup_2d(qts);
+    fbc(qts, FBC_ROP, 0x8383);
+    fbc(qts, FBC_FG, 0x000000ff);
+    rect(qts, 8, 0, 0, 16, 4);                  /* red under it all */
+
+    dac_write(qts, 0x3153, 0x33f);              /* window address mask */
+    dac_write(qts, 0x3151, 0xff);               /* transparent: 0xff */
+    dac_write(qts, 0x3152, 0xff);
+    dac_write(qts, 0x3101, 0x900);              /* 0x40: opaque, table 0 */
+    dac_write(qts, 0x3102, 0x510);              /* 0x80: 0xff transparent */
+    dac_write(qts, 0x3150, 2);
+    dac_write(qts, 0x2005, 0x00ff00);
+    dac_write(qts, 0x20ff, 0x808080);
+    dac_write(qts, 0x2105, 0xff0000);
+
+    fbc(qts, FBC_PPC, 0x0000000c);              /* X from FG */
+    fbc(qts, FBC_FBC, ids);
+    fbc(qts, FBC_WIDPMASK, 0xff);
+    for (i = 0; i < 3; i++) {
+        fbc(qts, FBC_FG, i << 30);              /* 0, 0x40, 0x80 */
+        rect(qts, 8, i * 4, 0, 4, 4);
+    }
+
+    /* 5 and 0xff in each window; the WID plane mask is not for them */
+    fbc(qts, FBC_FBC, ovl);
+    fbc(qts, FBC_WIDPMASK, 0xc0);
+    fbc(qts, FBC_XPMASK, 0xff);
+    for (i = 0; i < 3; i++) {
+        fbc(qts, FBC_FG, 0x05000000);
+        rect(qts, 8, i * 4, 0, 2, 4);
+        fbc(qts, FBC_FG, 0xff000000);
+        rect(qts, 8, i * 4 + 2, 0, 2, 4);
+    }
+    g_assert_cmphex(pix(qts, 0, 1), ==, 0x000000ff);
+    g_assert_cmphex(pix(qts, 4, 1), ==, 0x400000ff);
+    g_assert_cmphex(pix(qts, 10, 1), ==, 0x800000ff);
+    g_assert_cmphex(screen_pixel(qts, 0, 1), ==, 0x0000ff);
+    g_assert_cmphex(screen_pixel(qts, 2, 1), ==, 0x0000ff);
+    g_assert_cmphex(screen_pixel(qts, 4, 1), ==, 0x00ff00);
+    g_assert_cmphex(screen_pixel(qts, 6, 1), ==, 0x808080);
+    g_assert_cmphex(screen_pixel(qts, 8, 1), ==, 0xff0000);
+    g_assert_cmphex(screen_pixel(qts, 10, 1), ==, 0x0000ff);
+
+    /* the read buffer says which X planes are read */
+    g_assert_cmphex(qtest_readl(qts, SFB8X + 2048 + 8), ==, 0x0505ffff);
+    g_assert_cmphex(qtest_readl(qts, SFB32 + (2048 + 8) * 4), ==, 0x050000ff);
+    fbc(qts, FBC_FBC, ids);
+    g_assert_cmphex(qtest_readl(qts, SFB8X + 2048 + 8), ==, 0x80808080);
+    g_assert_cmphex(qtest_readl(qts, SFB32 + (2048 + 8) * 4) >> 24, ==, 0x80);
+
+    /* and the write buffer, through sfb8 */
+    fbc(qts, FBC_FBC, ovl);
+    qtest_writeb(qts, SFB8X + 2048 + 10, 5);
+    g_assert_cmphex(pix(qts, 10, 1), ==, 0x800000ff);
+    g_assert_cmphex(screen_pixel(qts, 10, 1), ==, 0xff0000);
+
+    /* a copy takes the overlay along */
+    fbc(qts, FBC_DRAWOP, 0x0b);
+    fbc(qts, FBC_BY, 0);
+    fbc(qts, FBC_BX, 10);
+    fbc(qts, FBC_DY, 2);
+    fbc(qts, FBC_DX, 10);
+    fbc(qts, FBC_BH, 2);
+    fbc(qts, FBC_BW, 1);
+    g_assert_cmphex(screen_pixel(qts, 10, 2), ==, 0x0000ff);
+    g_assert_cmphex(screen_pixel(qts, 10, 3), ==, 0xff0000);
+
+    /* no overlay in window mode combined */
+    dac_write(qts, 0x1001, 0x0c);
+    g_assert_cmphex(screen_pixel(qts, 4, 1), ==, 0x0000ff);
     qtest_quit(qts);
 }
 
@@ -2377,6 +2464,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sun4u/ffb/buffers", test_buffers);
     qtest_add_func("/sun4u/ffb/buffers-shown", test_buffers_shown);
     qtest_add_func("/sun4u/ffb/window-moved", test_window_moved);
+    qtest_add_func("/sun4u/ffb/overlay", test_overlay);
     qtest_add_func("/sun4u/ffb/fastfill-bw", test_fastfill_bw);
     qtest_add_func("/sun4u/ffb/ddline", test_ddline);
     qtest_add_func("/sun4u/ffb/aaline", test_aaline);

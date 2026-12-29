@@ -20,11 +20,15 @@
  * stencil test and operations on buffer C's Y bits. Line patterns are not
  * modelled.
  * Triangles support additive blending with source-alpha factors.
- * A pixel's X byte holds its window ID (the buffers
- * share it), which picks the active window lookup table entry: true
+ * A pixel's window ID (the X byte, buffer B's when the FBC's window mode is
+ * separate) picks the active window lookup table entry: true
  * colour, or pseudo colour through one of the four colour tables from one
  * of the bytes, and the buffer shown, A or B. At reset every entry is true
- * colour from buffer A.
+ * colour from buffer A. With window mode separate buffer A's X byte is a
+ * pixel of the overlay, shown over that where one of four more lookups,
+ * picked by the top bits of the window ID, says so. Not modelled: an
+ * overlay in window modes separate 4 and combined (so none at high
+ * resolution).
  *
  * The board is a Creator3D Series 3 (501-4788: FFB2+, three 3D-RAM buffers
  * of 5 MB sized for 1280x1024). Its video modes are the ones Sun lists for
@@ -182,6 +186,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(FFBState, SUN_FFB)
 #define WLUT_PCS(e)         (((e) >> 12) & 3)
 #define WLUT_TRUECOLOR      0x4000
 #define WLUT_BUFFER_B       0x8000
+#define OVWLUT_TYPE         0x0c00          /* overlay lookups: 0 no overlay */
+#define OVWLUT_TRANSPARENT  0x0400          /* the colour key shows through */
+#define OVWLUT_OPAQUE       0x0800
 
 /* The cursor's registers, through the second port */
 #define DAC_CUR_BITS        0x000           /* 2 planes of 64x64, 0x80 each */
@@ -290,6 +297,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(FFBState, SUN_FFB)
 #define FBCR_YE_SHIFT       8
 #define FBCR_YE_STENCIL     (3u << FBCR_YE_SHIFT)
 #define FFB_STENCIL_LOAD    (1u << 19)
+#define FBCR_WM_MASK        0x000c0000      /* 10 combined, 11 separate */
+#define FBCR_WM_SEPARATE    0x000c0000
 #define FBCR_XE_MASK        0x000000c0
 #define FBCR_XE_OFF         0x00000040
 #define FBCR_XE_WIDPMASK    0x000000c0
@@ -415,8 +424,8 @@ struct FFBState {
     MemoryRegion prom, exp, dac, fbc, kreg;
     MemoryRegion dfb8, dfb24, dfb32, sfb8, sfb32, sfb64;
     MemoryRegion vram, vram_b, vram_c;
-    uint8_t *v;                 /* the pixels: buffer A with the X bytes */
-    uint8_t *vb;                /* buffer B's colours */
+    uint8_t *v;                 /* buffer A's colours, the window IDs */
+    uint8_t *vb;                /* buffer B's colours, the overlay (~) */
     uint8_t *vc;                /* buffer C: Z and Y */
     uint8_t *rom;
     uint32_t rom_len;
@@ -461,6 +470,7 @@ struct FFBState {
     /* display */
     bool truecolor;             /* every active window lookup is true colour */
     bool buffer_b;              /* and some show buffer B */
+    bool overlay;               /* the picture drawn last could have one */
     bool redraw;
     int cur_y_drawn;            /* top line of the cursor last drawn */
     /* a window that is being moved: see ffb_drawn() */
@@ -571,7 +581,9 @@ static void ffb_unhold(FFBState *s)
 /*
  * Pixels the device changed, in the buffers named by FBC's write buffer
  * bits: for the display (A and B) and for migration, which sends a page
- * again only when it is marked. The X bytes are in buffer A.
+ * again only when it is marked. The window IDs are in A's memory; the
+ * overlay is in B's, and its writers name A too, whose marks the display
+ * looks at.
  */
 static void ffb_dirty(FFBState *s, uint32_t bufs, uint32_t idx, uint32_t n)
 {
@@ -637,6 +649,21 @@ static inline uint32_t *ffb_pix_b(FFBState *s, uint32_t idx)
     return (uint32_t *)(s->vb + (idx & (FFB_STRIDE * FFB_LINES - 1)) * 4);
 }
 
+/* The overlay's pixel, in the top byte */
+static inline uint32_t ffb_get_overlay(FFBState *s, uint32_t idx)
+{
+    return ~ldl_be_p(ffb_pix_b(s, idx)) & 0xff000000;
+}
+
+static inline void ffb_put_overlay(FFBState *s, uint32_t idx, uint32_t val,
+                                   uint32_t mask)
+{
+    uint32_t *pb = ffb_pix_b(s, idx);
+    uint32_t old = ldl_be_p(pb);
+
+    stl_be_p(pb, (old & ~mask) | (~val & mask));
+}
+
 static inline uint32_t *ffb_pix_c(FFBState *s, uint32_t idx)
 {
     return (uint32_t *)(s->vc + (idx & (FFB_STRIDE * FFB_LINES - 1)) * 4);
@@ -682,7 +709,25 @@ static inline uint32_t ffb_rgb_mask(FFBState *s)
 }
 
 /*
- * The X channel (the window IDs, which the buffers share): its plane mask,
+ * With separate window mode the X planes of the two buffers are two things:
+ * the window IDs are in B's, and A's are the pixels of the overlay. With
+ * combined window mode, and at high resolution, where A and B are one
+ * buffer, there are only window IDs.
+ *
+ * The memory is laid out otherwise: a window ID is the X byte of vram,
+ * whichever buffer the guest wrote it to, and the overlay is that of
+ * vram_b, inverted. There it is out of the way of a machine without this
+ * (a migration to one loses the overlay, no more), and the zeroes of a
+ * migration from one are 0xff, which Solaris uses as the transparent pixel.
+ */
+static inline bool ffb_x_separate(FFBState *s)
+{
+    return (s->fbc_regs[FBC_FBC / 4] & FBCR_WM_MASK) == FBCR_WM_SEPARATE &&
+           !ffb_res_high(s);
+}
+
+/*
+ * The X channel as window IDs: its plane mask,
  * with 11 the WID plane mask instead, but at high resolution, where A and
  * B are one buffer, the X plane mask: Solaris's X server writes window IDs
  * there with XE 11, the WID plane mask 0 and the X plane mask 0xff. At
@@ -695,12 +740,31 @@ static inline uint32_t ffb_x_mask(FFBState *s)
     uint32_t fbc = s->fbc_regs[FBC_FBC / 4];
     uint32_t xm = 0;
 
+    if (ffb_x_separate(s) && !(ffb_write_buffers(s) & FBCR_WB_B)) {
+        return 0;
+    }
     if ((fbc & FBCR_XE_MASK) == FBCR_XE_WIDPMASK && !ffb_res_high(s)) {
         xm = s->fbc_regs[FBC_WIDPMASK / 4] & 0xff;
     } else if ((fbc & FBCR_XE_MASK) && (fbc & FBCR_XE_MASK) != FBCR_XE_OFF) {
         xm = s->fbc_regs[FBC_XPMASK / 4] & 0xff;
     }
     return xm << 24;
+}
+
+/*
+ * The X channel as the overlay's pixels: they go through the X plane mask
+ * with XE 11 too, for which Solaris sets it to 0xff while the WID plane
+ * mask still is what the last window IDs wanted.
+ */
+static inline uint32_t ffb_overlay_mask(FFBState *s)
+{
+    uint32_t xe = s->fbc_regs[FBC_FBC / 4] & FBCR_XE_MASK;
+
+    if (!ffb_x_separate(s) || !(ffb_write_buffers(s) & FBCR_WB_A) ||
+        !xe || xe == FBCR_XE_OFF) {
+        return 0;
+    }
+    return s->fbc_regs[FBC_XPMASK / 4] << 24;
 }
 
 /*
@@ -748,7 +812,7 @@ typedef struct FFBDepthCue {
  * registers, which don't change while the FBC draws it.
  */
 typedef struct FFBPP {
-    uint32_t rop, wb, rgbm, xm, y, cmp, magnc, matchc, cmask;
+    uint32_t rop, wb, rgbm, xm, om, y, cmp, magnc, matchc, cmask;
     uint32_t xs, wid, fgx, constz, blendc;
     uint32_t stencilctl, stencil_mask;
     uint32_t bufs;              /* the buffers it can change, for ffb_dirty() */
@@ -767,6 +831,7 @@ static void ffb_pp_prepare(FFBState *s, FFBPP *p)
     p->wb = ffb_write_buffers(s);
     p->rgbm = ffb_rgb_mask(s);
     p->xm = ffb_x_mask(s);
+    p->om = ((p->rop >> 8) & ROP_EDIT) ? ffb_overlay_mask(s) : 0;
     p->y = s->fbc_regs[FBC_CONSTY / 4] & 0xf;
     p->cmp = s->fbc_regs[FBC_CMP / 4];
     p->magnc = s->fbc_regs[FBC_MAGNC / 4];
@@ -806,6 +871,9 @@ static void ffb_pp_prepare(FFBState *s, FFBPP *p)
     if (((p->wb & FBCR_WB_A) && (p->rop & ROP_EDIT) && p->rgbm) ||
         (((p->rop >> 8) & ROP_EDIT) && p->xm)) {
         p->bufs |= FBCR_WB_A;
+    }
+    if (p->om) {
+        p->bufs |= FBCR_WB_A | FBCR_WB_B;
     }
     for (ab = p->cmp & 0xffff; p->test && ab; ab >>= 8) {
         if ((ab & 0x80) && (ab & 0x0f)) {
@@ -1019,7 +1087,7 @@ static inline void ffb_pp_put_coverage(FFBState *s, const FFBPP *p,
         src = (src & 0x00ffffff) | p->fgx;
     }
 
-    /* buffer A, and the X byte whichever buffer is written */
+    /* buffer A, and the window ID whichever buffer is written */
     old = ffb_get(s, idx);
     res = old;
     if ((p->wb & FBCR_WB_A) && (p->rop & ROP_EDIT)) {
@@ -1034,6 +1102,11 @@ static inline void ffb_pp_put_coverage(FFBState *s, const FFBPP *p,
     mask = ((p->wb & FBCR_WB_A) ? p->rgbm : 0) | p->xm;
     res = (old & ~mask) | (res & mask);
     ffb_store(s, idx, old, res, (p->wb & FBCR_WB_A) || p->b_on);
+
+    if (p->om) {
+        ffb_put_overlay(s, idx, ffb_rop4(p->rop >> 8, src,
+                                         ffb_get_overlay(s, idx)), p->om);
+    }
 
     if (p->b_on) {
         uint32_t *pb = ffb_pix_b(s, idx);
@@ -1223,10 +1296,11 @@ static void ffb_copy(FFBState *s)
     int h = s->fbc_regs[FBC_BH / 4] & 0xfff;
     int w = s->fbc_regs[FBC_BW / 4] & 0xfff;
     uint32_t mask = ffb_write_mask(s);
-    uint32_t d, old;
+    uint32_t om = ffb_overlay_mask(s);
+    uint32_t d, from, old;
     int i, j, ystep, xstep, ys, xs;
 
-    if (h <= 0 || w <= 0 || !mask) {
+    if (h <= 0 || w <= 0 || !(mask | om)) {
         return;
     }
     ystep = dy > sy ? -1 : 1;
@@ -1240,13 +1314,16 @@ static void ffb_copy(FFBState *s)
                 continue;
             }
             d = (dy + ys) * FFB_STRIDE + dx + xs;
+            from = (sy + ys) * FFB_STRIDE + sx + xs;
             old = ffb_get(s, d);
-            ffb_store(s, d, old, (old & ~mask) |
-                      (ffb_get(s, (sy + ys) * FFB_STRIDE + sx + xs) & mask),
+            ffb_store(s, d, old, (old & ~mask) | (ffb_get(s, from) & mask),
                       mask & 0x00ffffff);
+            if (om) {
+                ffb_put_overlay(s, d, ffb_get_overlay(s, from), om);
+            }
         }
     }
-    ffb_dirty_lines(s, FBCR_WB_A, dy, h);
+    ffb_dirty_lines(s, FBCR_WB_A | (om ? FBCR_WB_B : 0), dy, h);
 }
 
 /*
@@ -2251,7 +2328,8 @@ static void ffb_dac_write(void *opaque, hwaddr addr, uint64_t val,
             if (s->dac_addr >= DAC_APWLUT && s->dac_addr < DAC_APWLUT + 64) {
                 ffb_dac_check_truecolor(s);
             } else if (s->dac_addr < DAC_SOVWLUT ||
-                       s->dac_addr == DAC_WAMASK ||
+                       (s->dac_addr >= DAC_TMCTRL &&
+                        s->dac_addr <= DAC_WAMASK) ||
                        s->dac_addr == DAC_TGEN) {
                 s->redraw = true;
             }
@@ -2328,22 +2406,48 @@ static const MemoryRegionOps ffb_exp_ops = {
 
 /* ---- the frame buffer views -------------------------------------------- */
 
-/* dfb8 and sfb8: one byte per pixel; which byte is the lane */
+/*
+ * dfb8 and sfb8: one byte per pixel; which byte is the lane. The X lane of
+ * sfb8 is the overlay where FBC's window mode and buffer say so; that of
+ * dfb8, the dumb view, is always the window IDs here.
+ */
 static const int ffb_lane_shift[4] = { 0, 8, 16, 24 };   /* r, g, b, x */
 
-static uint64_t ffb_fb8_read(void *opaque, hwaddr addr, unsigned size)
+/* Reads through the smart views see the overlay, not the window IDs */
+static bool ffb_reads_overlay(FFBState *s)
 {
-    FFBState *s = opaque;
+    unsigned rb = (s->fbc_regs[FBC_FBC / 4] >> FBCR_RB_SHIFT) & 3;
+
+    return rb <= 1 && ffb_x_separate(s);
+}
+
+static uint64_t ffb_fb8_read_common(FFBState *s, hwaddr addr, unsigned size,
+                                    bool smart)
+{
     int shift = ffb_lane_shift[addr / FFB_LANE_SIZE];
     uint32_t idx = addr % FFB_LANE_SIZE;
+    bool overlay = smart && shift == 24 && ffb_reads_overlay(s);
     uint64_t val = 0;
     unsigned i;
 
     for (i = 0; i < size; i++) {
-        val = (val << 8) | ((ffb_get(s, idx + i) >> shift) & 0xff);
+        uint32_t p = overlay ? ffb_get_overlay(s, idx + i)
+                             : ffb_get(s, idx + i);
+
+        val = (val << 8) | ((p >> shift) & 0xff);
     }
-    trace_ffb_view_read("fb8", addr, size, val);
+    trace_ffb_view_read(smart ? "sfb8" : "dfb8", addr, size, val);
     return val;
+}
+
+static uint64_t ffb_dfb8_read(void *opaque, hwaddr addr, unsigned size)
+{
+    return ffb_fb8_read_common(opaque, addr, size, false);
+}
+
+static uint64_t ffb_sfb8_read(void *opaque, hwaddr addr, unsigned size)
+{
+    return ffb_fb8_read_common(opaque, addr, size, true);
 }
 
 static void ffb_fb8_write_common(FFBState *s, hwaddr addr, uint64_t val,
@@ -2352,6 +2456,7 @@ static void ffb_fb8_write_common(FFBState *s, hwaddr addr, uint64_t val,
     int shift = ffb_lane_shift[addr / FFB_LANE_SIZE];
     uint32_t idx = addr % FFB_LANE_SIZE;
     uint32_t mask = 0xffu << shift;
+    uint32_t om = 0;
     unsigned i;
 
     trace_ffb_view_write(smart ? "sfb8" : "dfb8", addr, size, val);
@@ -2361,6 +2466,14 @@ static void ffb_fb8_write_common(FFBState *s, hwaddr addr, uint64_t val,
         /* with XE 11 the window IDs go through the WID plane mask */
         if ((s->fbc_regs[FBC_FBC / 4] & FBCR_XE_MASK) == FBCR_XE_WIDPMASK) {
             xm = ffb_x_mask(s);
+        }
+        if (shift == 24 && ffb_x_separate(s)) {
+            if (ffb_write_buffers(s) & FBCR_WB_A) {
+                om = s->fbc_regs[FBC_XPMASK / 4] << 24;
+            }
+            if (!(ffb_write_buffers(s) & FBCR_WB_B)) {
+                xm = 0;
+            }
         }
         mask &= (s->fbc_regs[FBC_PMASK / 4] & 0x00ffffff) | xm;
     }
@@ -2375,8 +2488,11 @@ static void ffb_fb8_write_common(FFBState *s, hwaddr addr, uint64_t val,
             /* the dumb view: no server moves a window with it */
             ffb_put(s, idx + i, new);
         }
+        if (om) {
+            ffb_put_overlay(s, idx + i, b << 24, om);
+        }
     }
-    ffb_dirty(s, FBCR_WB_A, idx, size);
+    ffb_dirty(s, FBCR_WB_A | (om ? FBCR_WB_B : 0), idx, size);
 }
 
 static void ffb_dfb8_write(void *opaque, hwaddr addr, uint64_t val,
@@ -2392,7 +2508,7 @@ static void ffb_sfb8_write(void *opaque, hwaddr addr, uint64_t val,
 }
 
 static const MemoryRegionOps ffb_dfb8_ops = {
-    .read = ffb_fb8_read,
+    .read = ffb_dfb8_read,
     .write = ffb_dfb8_write,
     .endianness = DEVICE_BIG_ENDIAN,
     .valid = { .min_access_size = 1, .max_access_size = 8 },
@@ -2400,7 +2516,7 @@ static const MemoryRegionOps ffb_dfb8_ops = {
 };
 
 static const MemoryRegionOps ffb_sfb8_ops = {
-    .read = ffb_fb8_read,
+    .read = ffb_sfb8_read,
     .write = ffb_sfb8_write,
     .endianness = DEVICE_BIG_ENDIAN,
     .valid = { .min_access_size = 1, .max_access_size = 8 },
@@ -2514,6 +2630,9 @@ static uint32_t ffb_sfb_read(FFBState *s, uint32_t idx)
         break;
     default:
         val = ffb_get(s, idx);
+        if (ffb_reads_overlay(s)) {
+            val = (val & 0x00ffffff) | ffb_get_overlay(s, idx);
+        }
         break;
     }
     return val;
@@ -2605,6 +2724,17 @@ static uint32_t ffb_color(FFBState *s, uint32_t p, uint32_t idx)
 {
     uint32_t e, c;
 
+    if (s->overlay) {
+        uint32_t x = PIX_X(ffb_get_overlay(s, idx));
+
+        e = s->dac_aovwlut[(PIX_X(p) >> 6) & (s->dac_wamask >> 8) & 3];
+        if ((e & OVWLUT_TYPE) == OVWLUT_OPAQUE ||
+            ((e & OVWLUT_TYPE) == OVWLUT_TRANSPARENT &&
+             ((x ^ s->dac_tcolorkey) & s->dac_tmctrl & 0xff))) {
+            c = s->dac_clut[WLUT_PTBL(e) * 256 + x];
+            return rgb_to_pixel32(PIX_R(c), PIX_G(c), PIX_B(c));
+        }
+    }
     if (!s->truecolor || s->buffer_b) {
         e = s->dac_apwlut[PIX_X(p) & s->dac_wamask & 0x3f];
         if ((e & WLUT_BUFFER_B) && !ffb_res_high(s)) {
@@ -2781,6 +2911,23 @@ static void ffb_follow_timing(FFBState *s)
     }
 }
 
+/*
+ * Whether some window can have an overlay: the DAC has it on, in window
+ * mode separate 8, and one of its four lookups, which the top two bits of
+ * the window ID choose, shows it
+ */
+static bool ffb_overlay_on(FFBState *s)
+{
+    bool on = false;
+
+    for (int i = 0; i < ARRAY_SIZE(s->dac_aovwlut); i++) {
+        on |= s->dac_aovwlut[i] & OVWLUT_TYPE;
+    }
+    return on && (s->dac_uctrl & DAC_UCTRL_OVERLAY) &&
+           (s->dac_uctrl & DAC_UCTRL_WMODE) == DAC_UCTRL_WMODE_S8 &&
+           !ffb_res_high(s);
+}
+
 /* Bring the surface up to date; ffb_update_display() tells the console */
 static void ffb_render(FFBState *s)
 {
@@ -2801,6 +2948,7 @@ static void ffb_render(FFBState *s)
         surface_height(surface) != s->height) {
         return;
     }
+    s->overlay = ffb_overlay_on(s);
     snap = memory_region_snapshot_and_clear_dirty(&s->vram, 0,
                (hwaddr)FFB_STRIDE * 4 * s->height, DIRTY_MEMORY_VGA);
     if (shows_b) {
