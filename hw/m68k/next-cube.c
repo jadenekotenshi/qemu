@@ -1635,6 +1635,7 @@ static void next_machine_init(MachineState *machine)
     /* Turbo memory controller, with the ADB keyboard and mouse */
     if (nc->turbo) {
         BusState *adb;
+        DeviceState *mouse;
 
         object_initialize_child(OBJECT(m), "tmc", &m->tmc, TYPE_NEXT_TMC);
         qdev_prop_set_uint8(DEVICE(&m->tmc), "machine-type",
@@ -1671,7 +1672,10 @@ static void next_machine_init(MachineState *machine)
         adb = qdev_get_child_bus(DEVICE(&m->tmc), "adb.0");
         qdev_realize_and_unref(qdev_new(TYPE_ADB_KEYBOARD), adb,
                                &error_fatal);
-        qdev_realize_and_unref(qdev_new(TYPE_ADB_MOUSE), adb, &error_fatal);
+        mouse = qdev_new(TYPE_ADB_MOUSE);
+        /* nothing changes until the guest asks for it */
+        qdev_prop_set_bit(mouse, "extended", true);
+        qdev_realize_and_unref(mouse, adb, &error_fatal);
     }
 
     /* Sound, in the monitor at the other end of the KMS link */

@@ -6,7 +6,9 @@
  * Each machine starts without its ROM. The test reads SCR1, raises the
  * software interrupts through SCR2, reads the clock chip and the NVRAM
  * one bit at a time as the ROM does, and copies memory with the
- * memory-to-memory DMA channels, chained.
+ * memory-to-memory DMA channels, chained. On the Turbo machines it talks to
+ * the ADB mouse: with two bytes as at the start, and with the Extended Mouse
+ * Protocol, where the wheel is clicks of the buttons 4 and 5.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -38,6 +40,23 @@
 #define DMA_RESET       0x00100000
 #define DMA_R2M         0x1c0
 #define DMA_M2R         0x1d0
+
+/* The Turbo memory controller's ADB interface */
+#define TMC_ADB         0x02208000
+#define ADB_CTRL        (TMC_ADB + 0x20)
+#define ADB_STATUS      (TMC_ADB + 0x28)
+#define ADB_CMD         (TMC_ADB + 0x30)
+#define ADB_COUNT       (TMC_ADB + 0x38)
+#define ADB_DATA0       (TMC_ADB + 0x80)
+#define ADB_DATA1       (TMC_ADB + 0x88)
+#define ADB_XMIT        0x04
+#define ADB_REQUEST     0x02
+#define ADB_TIMEOUT     0x04
+#define ADB_MOUSE_TALK0 0x3c
+#define ADB_MOUSE_TALK1 0x3d
+#define ADB_MOUSE_TALK3 0x3f
+#define ADB_MOUSE_LISTEN3 0x3b
+#define ADB_KBD_TALK0   0x2c
 
 typedef struct NeXTModel {
     const char *machine;
@@ -202,6 +221,100 @@ static void test_dma_chain(const void *data)
     qtest_quit(qts);
 }
 
+/* Ask a device for a register: how many bytes came, the first four here */
+static int adb_talk(QTestState *qts, uint8_t cmd, uint32_t *data)
+{
+    qtest_writel(qts, ADB_CMD, cmd);
+    qtest_writel(qts, ADB_CTRL, ADB_XMIT);
+    if (qtest_readl(qts, ADB_STATUS) & ADB_TIMEOUT) {
+        return 0;
+    }
+    *data = qtest_readl(qts, ADB_DATA0);
+    return qtest_readl(qts, ADB_COUNT) / 8;
+}
+
+static void adb_mouse_handler(QTestState *qts, uint8_t handler)
+{
+    qtest_writel(qts, ADB_CMD, ADB_MOUSE_LISTEN3);
+    qtest_writel(qts, ADB_COUNT, 16);
+    qtest_writel(qts, ADB_DATA0, 0x03000000 | handler << 16);
+    qtest_writel(qts, ADB_CTRL, ADB_XMIT);
+}
+
+static void adb_wheel(QTestState *qts, const char *button)
+{
+    qtest_qmp_assert_success(qts,
+        "{ 'execute': 'input-send-event', 'arguments': { 'events': ["
+        "  { 'type': 'btn', 'data': { 'down': true, 'button': %s } },"
+        "  { 'type': 'btn', 'data': { 'down': false, 'button': %s } }"
+        "] } }", button, button);
+}
+
+static void adb_move(QTestState *qts, int dx)
+{
+    qtest_qmp_assert_success(qts,
+        "{ 'execute': 'input-send-event', 'arguments': { 'events': ["
+        "  { 'type': 'rel', 'data': { 'axis': 'x', 'value': %d } } ] } }",
+        dx);
+}
+
+static void test_adb_wheel(const void *data)
+{
+    QTestState *qts = next_start(data);
+    uint32_t d;
+    int i;
+
+    /* as the mouse starts: two bytes, no wheel, no register 1 */
+    adb_wheel(qts, "wheel-down");
+    g_assert_cmpint(adb_talk(qts, ADB_MOUSE_TALK0, &d), ==, 0);
+    g_assert_cmpint(adb_talk(qts, ADB_MOUSE_TALK1, &d), ==, 0);
+    adb_move(qts, -3);
+    g_assert_cmpint(adb_talk(qts, ADB_MOUSE_TALK0, &d), ==, 2);
+    g_assert_cmphex(d, ==, 0x80fd0000);
+
+    /* a handler it does not have changes nothing, the extended one does */
+    adb_mouse_handler(qts, 3);
+    g_assert_cmpint(adb_talk(qts, ADB_MOUSE_TALK3, &d), ==, 2);
+    g_assert_cmphex(d & 0x00ff0000, ==, 0x00020000);
+    adb_mouse_handler(qts, 4);
+    g_assert_cmpint(adb_talk(qts, ADB_MOUSE_TALK3, &d), ==, 2);
+    g_assert_cmphex(d & 0x00ff0000, ==, 0x00040000);
+    g_assert_cmpint(adb_talk(qts, ADB_MOUSE_TALK1, &d), ==, 8);
+    g_assert_cmphex(qtest_readl(qts, ADB_DATA1), ==, 0x00c80105);
+
+    /* the wheel from before is gone; the motion has its sign in byte 3 */
+    g_assert_cmpint(adb_talk(qts, ADB_MOUSE_TALK0, &d), ==, 0);
+    adb_move(qts, -3);
+    g_assert_cmpint(adb_talk(qts, ADB_MOUSE_TALK0, &d), ==, 4);
+    g_assert_cmphex(d, ==, 0x80fd8f8f);
+
+    /* two steps down, one with motion, then one up */
+    adb_wheel(qts, "wheel-down");
+    adb_wheel(qts, "wheel-down");
+    adb_move(qts, 5);
+    g_assert_cmpint(adb_talk(qts, ADB_KBD_TALK0, &d), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, ADB_STATUS) & ADB_REQUEST, !=, 0);
+    static const uint32_t down[] = {
+        0x80858808, 0x80808888, 0x80808808, 0x80808888
+    };
+    for (i = 0; i < ARRAY_SIZE(down); i++) {
+        g_assert_cmpint(adb_talk(qts, ADB_MOUSE_TALK0, &d), ==, 4);
+        g_assert_cmphex(d, ==, down[i]);
+    }
+    g_assert_cmpint(adb_talk(qts, ADB_MOUSE_TALK0, &d), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, ADB_STATUS) & ADB_REQUEST, ==, 0);
+    adb_wheel(qts, "wheel-up");
+    g_assert_cmpint(adb_talk(qts, ADB_MOUSE_TALK0, &d), ==, 4);
+    g_assert_cmphex(d, ==, 0x80808088);
+
+    /* back to two bytes, in the middle of a click */
+    adb_mouse_handler(qts, 2);
+    g_assert_cmpint(adb_talk(qts, ADB_MOUSE_TALK0, &d), ==, 0);
+    adb_move(qts, 1);
+    g_assert_cmpint(adb_talk(qts, ADB_MOUSE_TALK0, &d), ==, 2);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -219,6 +332,12 @@ int main(int argc, char **argv)
         qtest_add_data_func(scr1, m, test_scr1);
         qtest_add_data_func(intr, m, test_softint);
         qtest_add_data_func(rtc, m, test_rtc);
+        if (m->turbo) {
+            g_autofree char *adb = g_strdup_printf("next/%s/adb-wheel",
+                                                   m->machine);
+
+            qtest_add_data_func(adb, m, test_adb_wheel);
+        }
         /* the Turbo DMA does not do memory to memory here */
         if (!m->turbo) {
             g_autofree char *dma = g_strdup_printf("next/%s/dma-chain",
