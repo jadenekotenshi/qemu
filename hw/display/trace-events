@@ -356,3 +356,8 @@ sun_ffb_dac_write(uint32_t reg, uint64_t val) "0x%04x = 0x%08"PRIx64
 sun_ffb_cur_write(uint32_t reg, uint64_t val) "0x%03x = 0x%08"PRIx64
 sun_ffb_retrace(void) ""
 sun_ffb_draw(uint32_t op, int32_t bx, int32_t by, int32_t dx, int32_t dy, int32_t bw, int32_t bh) "op %u b %d,%d d %d,%d size %d,%d"
+
+# next-dimension.c
+next_dimension_mc_read(int reg, uint32_t val) "register %d = 0x%08x"
+next_dimension_mc_write(int reg, uint32_t val) "register %d = 0x%08x"
+next_dimension_iic(bool start, uint32_t val) "start %d 0x%08x"
