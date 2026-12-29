@@ -1385,9 +1385,51 @@ static void test_buffers_shown(void)
     dac_write(qts, 0x3150, 2);
     g_assert_cmphex(screen_pixel(qts, 1, 1), ==, 0x808080);
     qtest_writeb(qts, DFB8X + 1 * 2048 + 1, 1);
-    /* a new window ID alone is held back for a moment: see ffb_drawn() */
-    qtest_clock_step(qts, 100 * 1000 * 1000);
     g_assert_cmphex(screen_pixel(qts, 1, 1), ==, 0x0000ff);
+    qtest_quit(qts);
+}
+
+/*
+ * A window that moves, as Solaris's X server does it: the window IDs through
+ * sfb8's X lane, then the colours. The screen keeps the old picture until
+ * the colours are there, or for 100 ms if none come. A window ID through
+ * the dumb view shows at once.
+ */
+static void test_window_moved(void)
+{
+    QTestState *qts = start();
+    const uint32_t ids = 0x403cb5d5;
+
+    setup_2d(qts);
+    fbc(qts, FBC_ROP, 0x83);
+    fbc(qts, FBC_FG, 0x000000ff);
+    rect(qts, 8, 0, 0, 16, 4);                  /* red */
+    dac_write(qts, 0x3201, 0x1000);             /* WID 1: table 0, by R */
+    dac_write(qts, 0x3150, 2);
+    dac_write(qts, 0x20ff, 0xffff00);
+    dac_write(qts, 0x2005, 0x808080);
+    g_assert_cmphex(screen_pixel(qts, 1, 1), ==, 0x0000ff);
+
+    fbc(qts, FBC_FBC, ids);
+    fbc(qts, FBC_WIDPMASK, 0x3f);
+    qtest_writel(qts, SFB8X + 2048, 0x01010101);
+    g_assert_cmphex(qtest_readl(qts, DFB8X + 2048), ==, 0x01010101);
+    g_assert_cmphex(screen_pixel(qts, 1, 1), ==, 0x0000ff);
+    fbc(qts, FBC_FBC, 0x2000707f);
+    fbc(qts, FBC_FG, 5);
+    rect(qts, 8, 0, 0, 4, 4);
+    g_assert_cmphex(screen_pixel(qts, 1, 1), ==, 0x808080);
+    g_assert_cmphex(screen_pixel(qts, 5, 1), ==, 0x0000ff);
+
+    /* window IDs alone */
+    fbc(qts, FBC_FBC, ids);
+    qtest_writel(qts, SFB8X + 2048 + 4, 0x01010101);
+    g_assert_cmphex(screen_pixel(qts, 5, 1), ==, 0x0000ff);
+    qtest_clock_step(qts, 100 * 1000 * 1000);
+    g_assert_cmphex(screen_pixel(qts, 5, 1), ==, 0xffff00);
+
+    qtest_writeb(qts, DFB8X + 2048 + 9, 1);
+    g_assert_cmphex(screen_pixel(qts, 9, 1), ==, 0xffff00);
     qtest_quit(qts);
 }
 
@@ -2334,6 +2376,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sun4u/ffb/strip-fan", test_strip_fan);
     qtest_add_func("/sun4u/ffb/buffers", test_buffers);
     qtest_add_func("/sun4u/ffb/buffers-shown", test_buffers_shown);
+    qtest_add_func("/sun4u/ffb/window-moved", test_window_moved);
     qtest_add_func("/sun4u/ffb/fastfill-bw", test_fastfill_bw);
     qtest_add_func("/sun4u/ffb/ddline", test_ddline);
     qtest_add_func("/sun4u/ffb/aaline", test_aaline);

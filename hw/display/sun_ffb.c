@@ -2369,7 +2369,12 @@ static void ffb_fb8_write_common(FFBState *s, hwaddr addr, uint64_t val,
         uint32_t old = ffb_get(s, idx + i);
         uint32_t new = (old & ~mask) | ((b << shift) & mask);
 
-        ffb_store(s, idx + i, old, new, mask & 0x00ffffff);
+        if (smart) {
+            ffb_store(s, idx + i, old, new, mask & 0x00ffffff);
+        } else if (new != old) {
+            /* the dumb view: no server moves a window with it */
+            ffb_put(s, idx + i, new);
+        }
     }
     ffb_dirty(s, FBCR_WB_A, idx, size);
 }
