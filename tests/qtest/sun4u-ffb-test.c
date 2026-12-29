@@ -17,12 +17,14 @@
  * size following the timing generator, and the high resolution modes'
  * physical and extended buffer layouts; the vertical retrace interrupt (kernel
  * register 0x900, the Sabre's graphics ino 0x33) at the mode's refresh,
- * and across a migration.
+ * and across a migration; what is drawn into buffers A, B and C while a
+ * migration runs.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
 #include "qemu/osdep.h"
+#include "qemu/bswap.h"
 #include "libqtest.h"
 #include "qobject/qdict.h"
 
@@ -1354,6 +1356,41 @@ static void test_buffers(void)
     qtest_quit(qts);
 }
 
+/* Drawing into the buffer the screen shows updates the screen, also B alone */
+static void test_buffers_shown(void)
+{
+    QTestState *qts = start();
+
+    setup_2d(qts);
+    fbc(qts, FBC_ROP, 0x83);
+    g_assert_cmphex(screen_pixel(qts, 1, 1), ==, 0);
+    fbc(qts, FBC_FG, 0x000000ff);
+    rect(qts, 8, 0, 0, 4, 4);                   /* A red */
+    g_assert_cmphex(screen_pixel(qts, 1, 1), ==, 0x0000ff);
+    fbc(qts, FBC_FBC, 0x4000707f);              /* B green */
+    fbc(qts, FBC_FG, 0x0000ff00);
+    rect(qts, 8, 0, 0, 4, 4);
+    g_assert_cmphex(screen_pixel(qts, 1, 1), ==, 0x0000ff);
+    dac_write(qts, 0x3200, 0xc000);             /* WID 0: true colour, B */
+    dac_write(qts, 0x3150, 2);
+    g_assert_cmphex(screen_pixel(qts, 1, 1), ==, 0x00ff00);
+    fbc(qts, FBC_FG, 0x00ff0000);
+    rect(qts, 8, 0, 0, 4, 4);
+    g_assert_cmphex(screen_pixel(qts, 1, 1), ==, 0xff0000);
+    fbc(qts, FBC_FG, 0x00808080);
+    qtest_writel(qts, SFB32 + (1 * 2048 + 1) * 4, 0);
+    g_assert_cmphex(screen_pixel(qts, 1, 1), ==, 0x808080);
+    /* and the window IDs, which are in A */
+    dac_write(qts, 0x3201, 0x4000);             /* WID 1: true colour, A */
+    dac_write(qts, 0x3150, 2);
+    g_assert_cmphex(screen_pixel(qts, 1, 1), ==, 0x808080);
+    qtest_writeb(qts, DFB8X + 1 * 2048 + 1, 1);
+    /* a new window ID alone is held back for a moment: see ffb_drawn() */
+    qtest_clock_step(qts, 100 * 1000 * 1000);
+    g_assert_cmphex(screen_pixel(qts, 1, 1), ==, 0x0000ff);
+    qtest_quit(qts);
+}
+
 /*
  * DDLINE: RYF, RXF starts a line, Y, X draws it (from vertex to vertex, the
  * last pixel out), and Y, X again goes on from there; colour interpolated,
@@ -2012,6 +2049,254 @@ static void test_vblank_migrate(void)
     qtest_quit(dst);
 }
 
+/* What draws while the migration runs, each with its own eight lines */
+#define MIG_LINES       8
+#define MIG_WIDTH       64
+#define MIG_COPY_FROM   1000
+#define FBC_ALL         0xe0000a6a      /* A, B and C: RGB, Z and Y on */
+
+static const char *const mig_paths[] = {
+    "rectangle", "fastfill", "dot", "line", "polygon", "triangle", "ddline",
+    "aaline", "aadot", "font", "sfb32", "sfb64", "sfb32-blend",
+    /* these reach only one buffer */
+    "stencil-fail", "vscroll", "dfb8", "dfb24", "dfb32", "sfb8",
+};
+
+#define MIG_PP_PATHS    13
+
+static void mig_draw(QTestState *qts, int path, uint32_t bufs, int y)
+{
+    fbc(qts, FBC_PPC, PPC_2D | 0xf0);           /* constant Y and Z too */
+    fbc(qts, FBC_FBC, bufs | (FBC_ALL & 0x1fffffff));
+    fbc(qts, FBC_FG, 0x00a0b0c0 + path);
+    fbc(qts, FBC_CONSTZ, 0x0abcde0 + path);
+    fbc(qts, FBC_CONSTY, 5);
+    switch (path) {
+    case 0:
+        rect(qts, 8, 3, y, 9, 3);
+        break;
+    case 1:
+        fbc(qts, FBC_DRAWOP, 9);
+        fbc(qts, FBC_BY, 1);
+        fbc(qts, FBC_DY, y);
+        fbc(qts, FBC_DX, 0);
+        fbc(qts, FBC_BH, 4);
+        fbc(qts, FBC_BX, 32);
+        break;
+    case 2:
+        fbc(qts, FBC_DRAWOP, 0);
+        fbc(qts, FBC_BH, y);
+        fbc(qts, FBC_BW, 5);
+        break;
+    case 3:
+        rect(qts, 2, 3, y, 12, y + 4);
+        break;
+    case 4:
+        fbc(qts, FBC_DRAWOP, 7);
+        fbc(qts, FBC_BY, y);
+        fbc(qts, FBC_BX, 2);
+        fbc(qts, FBC_BH, y);
+        fbc(qts, FBC_BW, 12);
+        fbc(qts, FBC_EBY, y + 5);
+        fbc(qts, FBC_EBX, 2);
+        break;
+    case 5:
+        triangle(qts, 2, y, 12, y, 2, y + 5, 1, ONE / 4);
+        break;
+    case 6:
+    case 7:
+        fbc(qts, FBC_DRAWOP, path == 6 ? 4 : 5);
+        vertex(qts, FBC_RYF, y + 1, 2, ONE, 0, 0, ONE / 4);
+        vertex(qts, FBC_Y, y + 4, 12, ONE, 0, 0, ONE / 4);
+        break;
+    case 8:
+        fbc(qts, FBC_DRAWOP, 1);
+        fbc(qts, FBC_Y, (y << 16) + 0xa000);
+        fbc(qts, FBC_X, (5 << 16) + 0x8000);
+        break;
+    case 9:
+        fbc(qts, FBC_BG, 0x00010203);
+        fbc(qts, FBC_FONTW, 16);
+        fbc(qts, FBC_FONTINC, 0x10000);
+        fbc(qts, FBC_FONTXY, (y << 16) | 3);
+        fbc(qts, FBC_FONT, 0xa5a50000);
+        fbc(qts, FBC_FONT, 0x5a5a0000);
+        break;
+    case 12:
+        fbc(qts, FBC_PPC, PPC_BLEND);
+        /* fall through */
+    case 10:
+        qtest_writel(qts, smart_pixel(4, y), 0x80112233);
+        break;
+    case 11:
+        qtest_writeq(qts, SFB64 + ((uint64_t)y * 2048 + 4) * 8, 0x00112233);
+        break;
+    case 13:
+        fbc(qts, FBC_FBC, 0x80000b55);          /* C: Z and stencil on */
+        fbc(qts, FBC_RAWSTENCILCTL, 0x345c0000);   /* never; fail: replace */
+        rect(qts, 8, 3, y, 9, 3);
+        break;
+    case 14:
+        fbc(qts, FBC_FBC, FBC_RGB);
+        fbc(qts, FBC_DRAWOP, 0x0b);
+        fbc(qts, FBC_BY, MIG_COPY_FROM);
+        fbc(qts, FBC_BX, 0);
+        fbc(qts, FBC_DY, y);
+        fbc(qts, FBC_DX, 0);
+        fbc(qts, FBC_BH, 2);
+        fbc(qts, FBC_BW, 8);
+        break;
+    case 15:
+        qtest_writeb(qts, DFB8R + y * 2048 + 4, 0x77);
+        break;
+    case 16:
+        qtest_writel(qts, DFB24 + (y * 2048 + 4) * 4, 0x00332211);
+        break;
+    case 17:
+        set_pix(qts, 4, y, 0x00332211);
+        break;
+    case 18:
+        qtest_writeb(qts, SFB8X + y * 2048 + 4, 0x77);
+        break;
+    }
+}
+
+/* The left MIG_WIDTH pixels of the first n lines of buffers A, B and C */
+static uint32_t *mig_read(QTestState *qts, int n)
+{
+    uint32_t *all = g_new(uint32_t, 3 * n * MIG_WIDTH);
+
+    for (int buf = 0; buf < 3; buf++) {
+        fbc(qts, FBC_FBC, (buf + 1) << 14);
+        for (int y = 0; y < n; y++) {
+            uint32_t *line = all + (buf * n + y) * MIG_WIDTH;
+
+            qtest_memread(qts, smart_pixel(0, y), line, MIG_WIDTH * 4);
+            for (int x = 0; x < MIG_WIDTH; x++) {
+                /* B's X bytes are A's */
+                line[x] = ldl_be_p(&line[x]) &
+                          (buf == 1 ? 0x00ffffff : 0xffffffff);
+            }
+        }
+    }
+    return all;
+}
+
+static bool mig_same(const uint32_t *a, const uint32_t *b, int n, int buf,
+                     int slot)
+{
+    size_t off = (buf * n + slot * MIG_LINES) * MIG_WIDTH;
+
+    return !memcmp(a + off, b + off, MIG_LINES * MIG_WIDTH * 4);
+}
+
+static void wait_migration(QTestState *qts, const char *wanted)
+{
+    for (int i = 0; i < 6000; i++) {
+        QDict *rsp = qtest_qmp_assert_success_ref(qts,
+                                             "{'execute': 'query-migrate'}");
+        const char *status = qdict_get_try_str(rsp, "status");
+        bool done = status && !strcmp(status, wanted);
+
+        g_assert_cmpstr(status, !=, "failed");
+        qobject_unref(rsp);
+        if (done) {
+            return;
+        }
+        g_usleep(10 * 1000);
+    }
+    g_error("migration not %s after 60 s", wanted);
+}
+
+/*
+ * Every way to draw, into each buffer and into all three, after the
+ * migration has sent all memory once: what was drawn must be sent again.
+ * pause-before-switchover holds the migration at that point.
+ */
+static void test_migrate_buffers(void)
+{
+    static const uint32_t bufs[] = { 0x20000000, 0x40000000, 0x80000000,
+                                     0xe0000000 };
+    const int slots = MIG_PP_PATHS * ARRAY_SIZE(bufs) +
+                      ARRAY_SIZE(mig_paths) - MIG_PP_PATHS;
+    const int n = slots * MIG_LINES;
+    g_autofree char *path = NULL, *uri = NULL;
+    g_autofree uint32_t *before = NULL, *sent = NULL, *got = NULL;
+    g_autoptr(GString) lost = g_string_new(NULL);
+    QTestState *src = start(), *dst;
+    int fd, slot;
+
+    /* something else everywhere first */
+    setup_2d(src);
+    fbc(src, FBC_PPC, PPC_2D | 0xf0);
+    fbc(src, FBC_CMP, 0x80808080);
+    fbc(src, FBC_ZPMASK, 0x0fffffff);
+    fbc(src, FBC_YPMASK, 0xf);
+    fbc(src, FBC_ROP, 0x00838383);
+    fbc(src, FBC_FBC, FBC_ALL);
+    fbc(src, FBC_FG, 0x00203040);
+    fbc(src, FBC_CONSTZ, 0x01020304);
+    rect(src, 8, 0, 0, MIG_WIDTH, n);
+    fbc(src, FBC_FG, 0x00506070);
+    rect(src, 8, 0, MIG_COPY_FROM, MIG_WIDTH, 2);
+    before = mig_read(src, n);
+
+    fd = g_file_open_tmp("sun4u-ffb-XXXXXX.mig", &path, NULL);
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    uri = g_strdup_printf("file:%s", path);
+    qtest_qmp_assert_success(src, "{'execute': 'migrate-set-capabilities',"
+                             " 'arguments': {'capabilities': [{"
+                             " 'capability': 'pause-before-switchover',"
+                             " 'state': true}]}}");
+    qtest_qmp_assert_success(src, "{'execute': 'migrate',"
+                             " 'arguments': {'uri': %s}}", uri);
+    wait_migration(src, "pre-switchover");
+
+    for (slot = 0; slot < slots; slot++) {
+        bool pp = slot < MIG_PP_PATHS * ARRAY_SIZE(bufs);
+
+        mig_draw(src, pp ? slot / ARRAY_SIZE(bufs) :
+                           slot - MIG_PP_PATHS * (ARRAY_SIZE(bufs) - 1),
+                 pp ? bufs[slot % ARRAY_SIZE(bufs)] : 0x20000000,
+                 slot * MIG_LINES);
+    }
+    sent = mig_read(src, n);
+    qtest_qmp_assert_success(src, "{'execute': 'migrate-continue',"
+                             " 'arguments': {'state': 'pre-switchover'}}");
+    wait_migration(src, "completed");
+    qtest_quit(src);
+
+    dst = qtest_initf("-M sun4u -vga ffb -incoming %s", uri);
+    wait_running(dst);
+    unlink(path);
+    got = mig_read(dst, n);
+    qtest_quit(dst);
+
+    for (slot = 0; slot < slots; slot++) {
+        bool pp = slot < MIG_PP_PATHS * ARRAY_SIZE(bufs);
+        int p = pp ? slot / ARRAY_SIZE(bufs) :
+                     slot - MIG_PP_PATHS * (ARRAY_SIZE(bufs) - 1);
+        uint32_t wb = pp ? bufs[slot % ARRAY_SIZE(bufs)] :
+                      p == MIG_PP_PATHS ? 0x80000000 : 0x20000000;
+
+        for (int buf = 0; buf < 3; buf++) {
+            /* it drew where it should, and only there */
+            if (mig_same(before, sent, n, buf, slot) ==
+                !!(wb & (0x20000000u << buf))) {
+                g_error("%s to buffers 0x%x: buffer %c is wrong here",
+                        mig_paths[p], wb, 'A' + buf);
+            }
+            if (!mig_same(sent, got, n, buf, slot)) {
+                g_string_append_printf(lost, " %s:%c%s", mig_paths[p],
+                                       'A' + buf,
+                                       wb == 0xe0000000 ? "(ABC)" : "");
+            }
+        }
+    }
+    g_assert_cmpstr(lost->str, ==, "");
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -2048,6 +2333,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sun4u/ffb/gouraud", test_gouraud);
     qtest_add_func("/sun4u/ffb/strip-fan", test_strip_fan);
     qtest_add_func("/sun4u/ffb/buffers", test_buffers);
+    qtest_add_func("/sun4u/ffb/buffers-shown", test_buffers_shown);
     qtest_add_func("/sun4u/ffb/fastfill-bw", test_fastfill_bw);
     qtest_add_func("/sun4u/ffb/ddline", test_ddline);
     qtest_add_func("/sun4u/ffb/aaline", test_aaline);
@@ -2063,5 +2349,6 @@ int main(int argc, char **argv)
     qtest_add_func("/sun4u/ffb/vblank", test_vblank);
     qtest_add_func("/sun4u/ffb/vblank-rate", test_vblank_rate);
     qtest_add_func("/sun4u/ffb/vblank-migrate", test_vblank_migrate);
+    qtest_add_func("/sun4u/ffb/migrate-buffers", test_migrate_buffers);
     return g_test_run();
 }
