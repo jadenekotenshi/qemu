@@ -2993,6 +2993,8 @@ DISAS_INSN(reset)
         return;
     }
 
+    /* The devices reset reads the clock: with -icount it must be I/O */
+    translator_io_start(&s->base);
     gen_helper_reset(tcg_env);
 }
 #endif
