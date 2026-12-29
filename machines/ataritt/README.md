@@ -23,7 +23,7 @@ or `netbsd614.img`, and `tos306us.img`).
 
     qemu-system-m68k -M ataritt,nvram=asv.nvram,riebl-addr=0xc10000 -m 256 \
         -bios tos306us.img -drive file=hd0.img,format=raw,if=scsi \
-        -nic user,model=atari-riebl
+        -nic user,model=atari-riebl -icount shift=auto
 
 ## Machine options
 
@@ -93,6 +93,7 @@ monitor makes Geneva pick ST medium, where NVDI 5 crashes (4 bombs).
 
 - The disk boots from TOS: SCSI ID 0, raw image.
 - More than 64 MB of TT-RAM needs Slaapliedje's Service Pack 1 TT-RAM patch in the kernel (`asv-ultimate+sp1`, up to 256 MB). The stock 1.1-06 kernel resets right after "Loading unix" with `-m 256`.
+- Run ASV with `-icount shift=auto`. The boot loader and the kernel time their delay loop with MFP Timer A, which wraps after 21 ms. On the host clock, a moment the host held the vCPU back can spoil the count: the loop then never ends, and the boot hangs after "Loading unix" (garbage on the screen).
 - The boot loader goes to `-serial` 0 (Modem 1, `/dev/term/m1`). The kit disk has a login there: SAC port monitor `ttymon1`.
 - The network driver is `la` (en0). Set the guest to 10.0.2.15, gateway 10.0.2.2 for `-nic user` (the +sp1 disk gets them by DHCP).
 - Shut down with `init 0`. Wait for "System secured for powering down".

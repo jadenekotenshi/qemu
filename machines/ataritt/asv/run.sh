@@ -17,6 +17,9 @@ Linux-aarch64) q=bin/linux-aarch64/qemu-system-m68k ;;
 esac
 # TOS 3.06 (tos306us.img) starts the disk at SCSI ID 0. asv.nvram holds the
 # TT's NVRAM. The Riebl card RAM is at VME 0xC10000, as ASV wants it.
+# -icount shift=auto: the guest clock counts instructions. ASV times its
+# delay loop with the MFP timer at boot; on the host clock a moment that
+# QEMU or the host held the CPU back could spoil it, and the boot hung.
 # The terminal holds the TT's serial port (the boot loader and the console
 # messages) and the QEMU monitor: Ctrl-A C switches.
 # Network: QEMU user networking (NAT). ASV en0 is 10.0.2.15, gateway 10.0.2.2.
@@ -27,6 +30,7 @@ for f in $(echo "$FWD" | tr , ' '); do nic="$nic,hostfwd=$f"; done
 exec "$q" \
 	-name "Atari System V 68030 ATARI TT" \
 	-M ataritt,nvram=asv.nvram,riebl-addr=0xc10000 -m 256 -bios tos306us.img \
+	-icount shift=auto \
 	-serial mon:stdio \
 	-drive file=asv.qcow2,format=qcow2,if=scsi,index=0 \
 	-nic "$nic" \

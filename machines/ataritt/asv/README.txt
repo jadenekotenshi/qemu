@@ -26,8 +26,10 @@ Start
   Root has no password: at "Password:" push Return. Set one with passwd.
 - If the boot stops at "Boot: hd(0,0)unix", push Return. A key or a
   mouse move in the window during the boot loader's countdown stops it
-  there. On a slow or emulated computer (such as the Intel binary under
-  Rosetta) it can stop there by itself.
+  there.
+- run.sh and run.cmd start QEMU with -icount shift=auto: the TT's clock
+  then counts instructions. Without it, a busy host could stop the boot
+  at "Boot:" or hang it after "Loading unix".
 - Click in the window to grab the mouse; Ctrl-Alt-G (Ctrl-Option-G on a
   Mac) lets it go. In X, click in a window before you type in it.
 - The left mouse button on the desktop opens the menu. New Window
