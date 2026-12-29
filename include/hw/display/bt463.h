@@ -31,4 +31,8 @@ struct BT463State {
     uint8_t ram[0x630];
 };
 
+/* The four registers, for boards that do not map the memory region */
+uint8_t bt463_reg_read(BT463State *s, unsigned addr);
+void bt463_reg_write(BT463State *s, unsigned addr, uint8_t val);
+
 #endif
