@@ -7,7 +7,7 @@
  * software interrupts through SCR2, reads the clock chip and the NVRAM
  * one bit at a time as the ROM does, and copies memory with the
  * memory-to-memory DMA channels, chained. It also runs the hardclock against
- * the event counter.
+ * the event counter, and gives the SCSI chip a command that it does not have.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -22,6 +22,7 @@
 #define INT_MASK        (NEXT_IO + 0x7800)
 #define SCR1            (NEXT_IO + 0xc000)
 #define SCR2            (NEXT_IO + 0xd000)
+#define SCSI            (NEXT_IO + 0x14000)
 #define HARDCLOCK       (NEXT_IO + 0x16000)
 #define HARDCLOCK_CSR   (NEXT_IO + 0x16004)
 #define EVENTC          (NEXT_IO + 0x1a000)
@@ -240,6 +241,20 @@ static void test_hardclock(const void *data)
     qtest_quit(qts);
 }
 
+static void test_scsi_illegal(const void *data)
+{
+    const NeXTModel *m = data;
+    QTestState *qts = next_start(m);
+
+    /* as the ROM's extended SCSI test does */
+    qtest_readb(qts, SCSI + 5);
+    qtest_writeb(qts, SCSI + 3, 0xff);
+    g_assert_cmphex(qtest_readb(qts, SCSI + 5), ==, 0x40);
+    /* and reading takes it */
+    g_assert_cmphex(qtest_readb(qts, SCSI + 5), ==, 0);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -252,6 +267,8 @@ int main(int argc, char **argv)
         g_autofree char *rtc = g_strdup_printf("next/%s/rtc", m->machine);
         g_autofree char *clk = g_strdup_printf("next/%s/hardclock",
                                                m->machine);
+        g_autofree char *ill = g_strdup_printf("next/%s/scsi-illegal",
+                                               m->machine);
 
         if (!qtest_has_machine(m->machine)) {
             continue;
@@ -260,6 +277,7 @@ int main(int argc, char **argv)
         qtest_add_data_func(intr, m, test_softint);
         qtest_add_data_func(rtc, m, test_rtc);
         qtest_add_data_func(clk, m, test_hardclock);
+        qtest_add_data_func(ill, m, test_scsi_illegal);
         /* the Turbo DMA does not do memory to memory here */
         if (!m->turbo) {
             g_autofree char *dma = g_strdup_printf("next/%s/dma-chain",
