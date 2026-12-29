@@ -267,7 +267,12 @@ static void next_dma_csr_write(NeXTDMAState *s, NeXTDMAChannel ch,
         if (val & NEXT_DMA_SETENABLE) {
             c->csr |= NEXT_DMA_ENABLE;
         }
-        if (val & NEXT_DMA_CLRCOMPLETE) {
+        /*
+         * Only while the channel runs, as below: if it stopped after the
+         * driver read the CSR, the interrupt has to stay, or the driver
+         * never learns that it must start the channel again.
+         */
+        if ((val & NEXT_DMA_CLRCOMPLETE) && (c->csr & NEXT_DMA_ENABLE)) {
             c->csr &= ~NEXT_DMA_COMPLETE;
         }
     } else {

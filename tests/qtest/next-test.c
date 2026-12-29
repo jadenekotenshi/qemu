@@ -283,6 +283,13 @@ static void test_sound_in(const void *data)
     qtest_clock_step(qts, 40 * 1000 * 1000);
     g_assert_cmphex(qtest_readl(qts, csr) & (DMA_COMPLETE | DMA_ENABLE),
                     ==, DMA_COMPLETE);
+    /*
+     * A driver that read the CSR before the channel stopped goes on
+     * chaining: that must not take away the interrupt that says so.
+     */
+    qtest_writel(qts, csr, DMA_DEV2M | DMA_SETSUPDATE | DMA_CLRCOMPLETE);
+    g_assert_cmphex(qtest_readl(qts, csr) & (DMA_COMPLETE | DMA_ENABLE),
+                    ==, DMA_COMPLETE);
     g_assert_cmphex(qtest_readb(qts, KMS) & SNDIN_OVERRUN, ==, SNDIN_OVERRUN);
 
     /* nobody plays into it: silence, in mu-law */
