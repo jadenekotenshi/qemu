@@ -46,6 +46,9 @@ int pit_get_out(PITChannelState *s, int64_t current_time)
     uint64_t d = 0;
     int out;
 
+    if (!s->gate && (s->mode == 2 || s->mode == 3)) {
+        return 1;
+    }
     if (pit_counting(s)) {
         d = muldiv64(current_time - s->count_load_time, PIT_FREQ,
                      NANOSECONDS_PER_SECOND);
@@ -162,6 +165,7 @@ void pit_reset_common(PITCommonState *pit)
         s->gate = (i != 2);
         s->count_load_time = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
         s->count = 0x10000;
+        s->gate_count = s->count;
         if (i == 0 && !s->irq_disabled) {
             s->next_transition_time =
                 pit_get_next_transition_time(s, s->count_load_time);
@@ -181,10 +185,11 @@ static void pit_common_realize(DeviceState *dev, Error **errp)
 
 static const VMStateDescription vmstate_pit_channel = {
     .name = "pit channel",
-    .version_id = 2,
+    .version_id = 3,
     .minimum_version_id = 2,
     .fields = (const VMStateField[]) {
         VMSTATE_INT32(count, PITChannelState),
+        VMSTATE_INT32_V(gate_count, PITChannelState, 3),
         VMSTATE_UINT16(latched_count, PITChannelState),
         VMSTATE_UINT8(count_latched, PITChannelState),
         VMSTATE_UINT8(status_latched, PITChannelState),
