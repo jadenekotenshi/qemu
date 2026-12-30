@@ -494,19 +494,41 @@ static int64_t next_us(void)
     return qemu_clock_get_us(QEMU_CLOCK_VIRTUAL);
 }
 
-static void next_hardclock_tick(void *opaque)
+static void next_hardclock_arm(NeXTPC *s)
 {
-    NeXTPC *s = opaque;
-    int64_t now = next_us();
+    timer_mod(s->hardclock_timer,
+              (s->hardclock_last + s->hardclock_counter) * SCALE_US);
+}
 
+/*
+ * The host may run the timer milliseconds late, and the CPU can tell from
+ * the event counter: the ROM's self-test wants the interrupt of a 1000 us
+ * period within 1100 us. So whoever looks at either clock also calls this.
+ */
+static void next_hardclock_check(NeXTPC *s)
+{
+    int64_t late;
+
+    if (!(s->hardclock_csr & HARDCLOCK_ENABLE) || !s->hardclock_counter) {
+        return;
+    }
+    late = next_us() - s->hardclock_last - s->hardclock_counter;
+    if (late < 0) {
+        return;
+    }
     next_pc_set_int(s, NEXT_INT_TIMER, true);
+    /* the next period began when this one was due, not when it was seen */
+    s->hardclock_last += s->hardclock_counter;
     s->hardclock_counter = s->hardclock_latch;
     if (s->hardclock_counter) {
-        s->hardclock_last = now;
-        timer_mod(s->hardclock_timer,
-                  qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-                  (int64_t)s->hardclock_counter * SCALE_US);
+        s->hardclock_last += QEMU_ALIGN_DOWN(late, s->hardclock_counter);
+        next_hardclock_arm(s);
     }
+}
+
+static void next_hardclock_tick(void *opaque)
+{
+    next_hardclock_check(opaque);
 }
 
 static uint16_t next_hardclock_now(NeXTPC *s)
@@ -527,6 +549,7 @@ static MemTxResult next_hardclock_read(void *opaque, hwaddr addr,
 
     switch (addr & 7) {
     case 0:
+        next_hardclock_check(s);
         *data = next_hardclock_now(s) >> 8;
         break;
     case 1:
@@ -535,6 +558,8 @@ static MemTxResult next_hardclock_read(void *opaque, hwaddr addr,
     case 4:
         *data = s->hardclock_csr;
         next_pc_set_int(s, NEXT_INT_TIMER, false);
+        /* after that: one that is due now has not been seen yet */
+        next_hardclock_check(s);
         break;
     default:
         return MEMTX_DECODE_ERROR;
@@ -566,9 +591,7 @@ static MemTxResult next_hardclock_write(void *opaque, hwaddr addr,
             ((val & HARDCLOCK_LATCH) || (changed & HARDCLOCK_ENABLE))) {
             if (s->hardclock_counter) {
                 s->hardclock_last = next_us();
-                timer_mod(s->hardclock_timer,
-                          qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-                          (int64_t)s->hardclock_counter * SCALE_US);
+                next_hardclock_arm(s);
             }
         } else if (!(val & HARDCLOCK_ENABLE) &&
                    (changed & HARDCLOCK_ENABLE)) {
@@ -607,6 +630,7 @@ static uint64_t next_eventc_read(void *opaque, hwaddr addr, unsigned size)
     NeXTPC *s = opaque;
 
     if ((addr & 3) == 0) {
+        next_hardclock_check(s);
         s->eventc_latch = (next_us() - s->eventc_offset) & 0xFFFFF;
     }
     return extract32(s->eventc_latch, (4 - (addr & 3) - size) * 8, size * 8);

@@ -7,7 +7,8 @@
  * software interrupts through SCR2, reads the clock chip and the NVRAM
  * one bit at a time as the ROM does, copies memory with the
  * memory-to-memory DMA channels, chained, and records sound into small
- * chained buffers.
+ * chained buffers. It also runs the hardclock against the event counter,
+ * and gives the SCSI chip a command that it does not have.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -23,6 +24,13 @@
 #define SCR1            (NEXT_IO + 0xc000)
 #define SCR2            (NEXT_IO + 0xd000)
 #define KMS             (NEXT_IO + 0xe000)
+#define SCSI            (NEXT_IO + 0x14000)
+#define HARDCLOCK       (NEXT_IO + 0x16000)
+#define HARDCLOCK_CSR   (NEXT_IO + 0x16004)
+#define EVENTC          (NEXT_IO + 0x1a000)
+
+#define INT_TIMER       0x20000000
+#define HARDCLOCK_START 0xc0        /* enable, and take the new period */
 #define RAM             0x04000000
 
 /* SCR2 byte 0: software interrupts; byte 2: the clock chip's lines */
@@ -267,6 +275,51 @@ static void test_sound_in(const void *data)
     qtest_quit(qts);
 }
 
+/* The hardclock counts microseconds, and so does the event counter */
+static void test_hardclock(const void *data)
+{
+    const NeXTModel *m = data;
+    QTestState *qts = next_start(m);
+    uint32_t start;
+
+    qtest_writeb(qts, HARDCLOCK, 1000 >> 8);
+    qtest_writeb(qts, HARDCLOCK + 1, 1000 & 0xff);
+    start = qtest_readl(qts, EVENTC);
+    qtest_writeb(qts, HARDCLOCK_CSR, HARDCLOCK_START);
+
+    qtest_clock_step(qts, 990 * 1000);
+    g_assert_cmphex(qtest_readl(qts, INT_STATUS) & INT_TIMER, ==, 0);
+    qtest_clock_step(qts, 10 * 1000);
+    g_assert_cmpuint(qtest_readl(qts, EVENTC) - start, ==, 1000);
+    g_assert_cmphex(qtest_readl(qts, INT_STATUS) & INT_TIMER, ==, INT_TIMER);
+
+    /* reading the CSR takes the interrupt, and the next period goes on */
+    qtest_readb(qts, HARDCLOCK_CSR);
+    g_assert_cmphex(qtest_readl(qts, INT_STATUS) & INT_TIMER, ==, 0);
+    qtest_clock_step(qts, 1000 * 1000);
+    g_assert_cmphex(qtest_readl(qts, INT_STATUS) & INT_TIMER, ==, INT_TIMER);
+
+    /* off: no more of them */
+    qtest_writeb(qts, HARDCLOCK_CSR, 0);
+    qtest_clock_step(qts, 5000 * 1000);
+    g_assert_cmphex(qtest_readl(qts, INT_STATUS) & INT_TIMER, ==, 0);
+    qtest_quit(qts);
+}
+
+static void test_scsi_illegal(const void *data)
+{
+    const NeXTModel *m = data;
+    QTestState *qts = next_start(m);
+
+    /* as the ROM's extended SCSI test does */
+    qtest_readb(qts, SCSI + 5);
+    qtest_writeb(qts, SCSI + 3, 0xff);
+    g_assert_cmphex(qtest_readb(qts, SCSI + 5), ==, 0x40);
+    /* and reading takes it */
+    g_assert_cmphex(qtest_readb(qts, SCSI + 5), ==, 0);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -279,6 +332,10 @@ int main(int argc, char **argv)
         g_autofree char *rtc = g_strdup_printf("next/%s/rtc", m->machine);
         g_autofree char *snd = g_strdup_printf("next/%s/sound-in",
                                                m->machine);
+        g_autofree char *clk = g_strdup_printf("next/%s/hardclock",
+                                               m->machine);
+        g_autofree char *ill = g_strdup_printf("next/%s/scsi-illegal",
+                                               m->machine);
 
         if (!qtest_has_machine(m->machine)) {
             continue;
@@ -287,6 +344,8 @@ int main(int argc, char **argv)
         qtest_add_data_func(intr, m, test_softint);
         qtest_add_data_func(rtc, m, test_rtc);
         qtest_add_data_func(snd, m, test_sound_in);
+        qtest_add_data_func(clk, m, test_hardclock);
+        qtest_add_data_func(ill, m, test_scsi_illegal);
         /* the Turbo DMA does not do memory to memory here */
         if (!m->turbo) {
             g_autofree char *dma = g_strdup_printf("next/%s/dma-chain",
