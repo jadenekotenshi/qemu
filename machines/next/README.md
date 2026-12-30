@@ -176,6 +176,8 @@ at ID 6:
   machine off, and QEMU exits.
 - NeXTSTEP 3.3 plays mu-law sounds through the DSP, and its sounds and
   beeps through the sound hardware.
+- NeXTSTEP 3.3 records with `sndrecord`. The sound comes from the audiodev's
+  input: the `coreaudio` one has none and gives silence, `sdl` has one.
 - NeXTSTEP 2.2 boots from an optical disk that its BuildDisk made, on the
   NeXT Computer.
 - NeXTSTEP 2.2 installs from its CD and floppy on the NeXTstation (ROM

@@ -24,6 +24,7 @@ typedef struct NeXTKMSState NeXTKMSState;
 
 #define NEXT_SOUND_DMA_MAX  2048    /* bytes taken from memory at a time */
 #define NEXT_SOUND_RING     32768   /* bytes waiting for the host */
+#define NEXT_SOUND_IN_RING  8192    /* samples from the host */
 
 struct NeXTSoundState {
     SysBusDevice parent_obj;
@@ -63,6 +64,12 @@ struct NeXTSoundState {
     bool in_active;
     uint32_t in_word;
     uint32_t in_count;
+    int64_t in_due;     /* when the next block is */
+    bool in_waiting;    /* for the host's samples */
+    bool in_silent;     /* the host has none */
+    int16_t in_ring[NEXT_SOUND_IN_RING];
+    uint32_t in_head;
+    uint32_t in_len;
 };
 
 #endif

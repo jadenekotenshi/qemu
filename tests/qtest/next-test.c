@@ -5,8 +5,9 @@
  *
  * Each machine starts without its ROM. The test reads SCR1, raises the
  * software interrupts through SCR2, reads the clock chip and the NVRAM
- * one bit at a time as the ROM does, and copies memory with the
- * memory-to-memory DMA channels, chained.
+ * one bit at a time as the ROM does, copies memory with the
+ * memory-to-memory DMA channels, chained, and records sound into small
+ * chained buffers.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -21,6 +22,7 @@
 #define INT_MASK        (NEXT_IO + 0x7800)
 #define SCR1            (NEXT_IO + 0xc000)
 #define SCR2            (NEXT_IO + 0xd000)
+#define KMS             (NEXT_IO + 0xe000)
 #define RAM             0x04000000
 
 /* SCR2 byte 0: software interrupts; byte 2: the clock chip's lines */
@@ -35,9 +37,19 @@
 #define DMA_COMPLETE    0x08000000
 #define DMA_SETENABLE   0x00010000
 #define DMA_SETSUPDATE  0x00020000
+#define DMA_DEV2M       0x00040000
+#define DMA_CLRCOMPLETE 0x00080000
 #define DMA_RESET       0x00100000
+#define DMA_SOUNDIN     0x080
 #define DMA_R2M         0x1c0
 #define DMA_M2R         0x1d0
+
+/* KMS: byte 0 is the sound status, byte 2 the link, byte 3 the command */
+#define SNDIN_ENABLE    0x08
+#define SNDIN_OVERRUN   0x02
+#define KMS_ENABLE      0x02
+#define KMSCMD_REC_ON   0x0b
+#define KMSCMD_REC_OFF  0x03
 
 typedef struct NeXTModel {
     const char *machine;
@@ -202,6 +214,59 @@ static void test_dma_chain(const void *data)
     qtest_quit(qts);
 }
 
+/*
+ * Record into two chained buffers of 128 bytes, as NeXTSTEP does. Each one
+ * takes 16 ms, and the driver has that long to chain the next.
+ */
+static void test_sound_in(const void *data)
+{
+    const NeXTModel *m = data;
+    /* wav has no input: with one, the samples would come in host time */
+    QTestState *qts = qtest_initf("-audiodev wav,id=snd,path=/dev/null "
+                                  "-M %s,audiodev=snd", m->machine);
+    const uint32_t buf = RAM + 0x10000;
+    const uint32_t csr = DMA_CSR + DMA_SOUNDIN;
+    uint8_t out[128 * 4];
+
+    qtest_memset(qts, buf, 0x55, sizeof(out));
+    qtest_writeb(qts, KMS + 2, KMS_ENABLE);
+    qtest_writel(qts, csr, DMA_RESET);
+    dma_set(qts, DMA_SOUNDIN, buf, buf + 128, buf + 128, buf + 256);
+    qtest_writel(qts, csr, DMA_DEV2M | DMA_SETSUPDATE | DMA_SETENABLE);
+    qtest_writeb(qts, KMS, SNDIN_ENABLE);
+    qtest_writeb(qts, KMS + 3, KMSCMD_REC_ON);
+    qtest_writel(qts, KMS + 4, 0);
+
+    for (int i = 0; i < 2; i++) {
+        /* one buffer is done and the other is not */
+        qtest_clock_step(qts, i ? 16 * 1000 * 1000 : 1000 * 1000);
+        g_assert_cmphex(qtest_readl(qts, csr) & (DMA_COMPLETE | DMA_ENABLE),
+                        ==, DMA_COMPLETE | DMA_ENABLE);
+        g_assert_cmphex(qtest_readl(qts, DMA_REGS + DMA_SOUNDIN),
+                        ==, buf + 128 * (i + 1));
+        g_assert_cmphex(qtest_readb(qts, KMS) & SNDIN_OVERRUN, ==, 0);
+        /* chain another */
+        qtest_writel(qts, DMA_REGS + DMA_SOUNDIN + 0x8, buf + 128 * (i + 2));
+        qtest_writel(qts, DMA_REGS + DMA_SOUNDIN + 0xc, buf + 128 * (i + 3));
+        qtest_writel(qts, csr, DMA_DEV2M | DMA_SETSUPDATE | DMA_CLRCOMPLETE);
+    }
+
+    /* the driver chains no more: the last buffer fills, and then overrun */
+    qtest_clock_step(qts, 40 * 1000 * 1000);
+    g_assert_cmphex(qtest_readl(qts, csr) & (DMA_COMPLETE | DMA_ENABLE),
+                    ==, DMA_COMPLETE);
+    g_assert_cmphex(qtest_readb(qts, KMS) & SNDIN_OVERRUN, ==, SNDIN_OVERRUN);
+
+    /* nobody plays into it: silence, in mu-law */
+    qtest_memread(qts, buf, out, sizeof(out));
+    for (int i = 0; i < sizeof(out); i++) {
+        g_assert_cmphex(out[i], ==, 0xff);
+    }
+    qtest_writeb(qts, KMS + 3, KMSCMD_REC_OFF);
+    qtest_writel(qts, KMS + 4, 0);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -212,6 +277,8 @@ int main(int argc, char **argv)
         g_autofree char *intr = g_strdup_printf("next/%s/softint",
                                                 m->machine);
         g_autofree char *rtc = g_strdup_printf("next/%s/rtc", m->machine);
+        g_autofree char *snd = g_strdup_printf("next/%s/sound-in",
+                                               m->machine);
 
         if (!qtest_has_machine(m->machine)) {
             continue;
@@ -219,6 +286,7 @@ int main(int argc, char **argv)
         qtest_add_data_func(scr1, m, test_scr1);
         qtest_add_data_func(intr, m, test_softint);
         qtest_add_data_func(rtc, m, test_rtc);
+        qtest_add_data_func(snd, m, test_sound_in);
         /* the Turbo DMA does not do memory to memory here */
         if (!m->turbo) {
             g_autofree char *dma = g_strdup_printf("next/%s/dma-chain",
