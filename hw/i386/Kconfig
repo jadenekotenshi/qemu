@@ -104,6 +104,20 @@ config SEQUENT
     select SEQUENT_SSM
     select INTERPHASE_EAGLE
 
+config SUN386I
+    bool
+    default y
+    depends on I386
+    select ESCC
+    select FDC_ISA
+    select I82380
+    select I82586
+    select ISA_BUS
+    select M48T59
+    select PARALLEL
+    select SUN386I_FB
+    select WD33C93
+
 config ISAPC
     bool
     default y

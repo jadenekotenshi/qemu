@@ -361,3 +361,6 @@ sun_ffb_draw(uint32_t op, int32_t bx, int32_t by, int32_t dx, int32_t dy, int32_
 next_dimension_mc_read(int reg, uint32_t val) "register %d = 0x%08x"
 next_dimension_mc_write(int reg, uint32_t val) "register %d = 0x%08x"
 next_dimension_iic(bool start, uint32_t val) "start %d 0x%08x"
+
+# sun386i_fb.c
+sun386i_fb_write(unsigned int addr, uint32_t val) "0x%02x <- 0x%08x"
