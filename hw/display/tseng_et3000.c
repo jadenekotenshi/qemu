@@ -239,16 +239,23 @@ static void et4000_update_linear(ET3000State *s)
  * keeps chain 4 pixels in byte order and takes CRTC 14h double word mode
  * as byte mode: the core gets that from double word on with chain 4 and
  * off without it. The caller puts back GR06, CRTC 14h and the bank.
+ * Without chain 4 an address holds a byte in each plane, so the planes
+ * take a quarter of the addresses and the map repeats above that, as on
+ * the card: NetBSD's et4k probe checks the pattern it wrote at 1 MB - 4.
+ * Returns the address in the map.
  */
-static void et4000_linear_enter(VGACommonState *vga, hwaddr addr)
+static hwaddr et4000_linear_enter(VGACommonState *vga, hwaddr addr)
 {
     vga->gr[VGA_GFX_MISC] = (vga->gr[VGA_GFX_MISC] & ~0x0c) | 0x04;
     if (vga->sr[VGA_SEQ_MEMORY_MODE] & VGA_SR04_CHN_4M) {
         vga->cr[VGA_CRTC_UNDERLINE] |= VGA_CR14_DW;
+        addr &= vga->vram_size - 1;
     } else {
         vga->cr[VGA_CRTC_UNDERLINE] &= ~VGA_CR14_DW;
+        addr &= vga->vram_size / 4 - 1;
     }
     vga->bank_offset = addr & ~0xffff;
+    return addr;
 }
 
 static uint64_t et4000_linear_read(void *opaque, hwaddr addr, unsigned size)
@@ -260,7 +267,7 @@ static uint64_t et4000_linear_read(void *opaque, hwaddr addr, unsigned size)
     int32_t bank = vga->bank_offset;
     uint64_t val;
 
-    et4000_linear_enter(vga, addr);
+    addr = et4000_linear_enter(vga, addr);
     val = vga_mem_readb(vga, addr & 0xffff);
     vga->gr[VGA_GFX_MISC] = misc;
     vga->cr[VGA_CRTC_UNDERLINE] = ul;
@@ -277,7 +284,7 @@ static void et4000_linear_write(void *opaque, hwaddr addr, uint64_t val,
     uint8_t ul = vga->cr[VGA_CRTC_UNDERLINE];
     int32_t bank = vga->bank_offset;
 
-    et4000_linear_enter(vga, addr);
+    addr = et4000_linear_enter(vga, addr);
     vga_mem_writeb(vga, addr & 0xffff, val);
     vga->gr[VGA_GFX_MISC] = misc;
     vga->cr[VGA_CRTC_UNDERLINE] = ul;
@@ -495,6 +502,13 @@ static void et3000_reset(DeviceState *dev)
     ET3000State *s = ET3000(dev);
 
     vga_common_reset(&s->vga);
+    /*
+     * All planes and all bits, as a mode set leaves them. A card with no
+     * BIOS (the Crazy Dots) has no mode set before the OS, and NetBSD's
+     * et4k probe writes planar memory without setting SR02 and GR08.
+     */
+    s->vga.sr[VGA_SEQ_PLANE_WRITE] = VGA_SR02_ALL_PLANES;
+    s->vga.gr[VGA_GFX_BIT_MASK] = 0xff;
     memset(s->atc, 0, sizeof(s->atc));
     memset(s->sr, 0, sizeof(s->sr));
     s->segment = 0;
