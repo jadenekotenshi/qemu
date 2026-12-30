@@ -19,6 +19,7 @@
  */
 #include "qemu/osdep.h"
 #include "qemu/log.h"
+#include "qemu/main-loop.h"
 #include "qemu/error-report.h"
 #include "qemu/cutils.h"
 #include "cpu.h"
@@ -91,6 +92,18 @@ static uint32_t m68010_rte_restart(CPUM68KState *env, uint32_t sp, int idx,
     return cpu_ldl_be_mmuidx_ra(env, frame + M68010_FRAME_RESTART, idx, 0);
 }
 
+/* The level 7 handler is done, or lets the next level 7 interrupt in */
+static void m68k_nmi_end(CPUM68KState *env)
+{
+    M68kCPU *cpu = env_archcpu(env);
+
+    env->nmi_frame = 0;
+    if (cpu->nmi_done) {
+        BQL_LOCK_GUARD();
+        cpu->nmi_done(cpu->nmi_done_opaque);
+    }
+}
+
 static void m68k_rte(CPUM68KState *env)
 {
     uint32_t sp;
@@ -98,11 +111,13 @@ static void m68k_rte(CPUM68KState *env)
     uint16_t sr;
     uint32_t rte_pc = env->pc;
     int idx = MMU_KERNEL_IDX;
+    bool nmi_done;
 
     if (m68k_feature(env, M68K_FEATURE_M68030)) {
         m68k_mmu030_df_flush(env);
     }
     sp = env->aregs[7];
+    nmi_done = env->nmi_frame && env->nmi_frame == sp;
 throwaway:
     sr = cpu_lduw_be_mmuidx_ra(env, sp, idx, 0);
     sp += 2;
@@ -158,6 +173,9 @@ throwaway:
     }
     env->aregs[7] = sp;
     cpu_m68k_set_sr(env, sr);
+    if (nmi_done) {
+        m68k_nmi_end(env);
+    }
     if (m68k_group0_frames(env)) {
         /* For a bus error on the fetch at the PC it returns to */
         env->jump_pc = rte_pc + 2;
@@ -168,6 +186,16 @@ throwaway:
 }
 
 #endif /* !CONFIG_USER_ONLY */
+
+void HELPER(set_sr)(CPUM68KState *env, uint32_t val)
+{
+    cpu_m68k_set_sr(env, val);
+#ifndef CONFIG_USER_ONLY
+    if (env->nmi_frame && ((val & SR_I) >> SR_I_SHIFT) < 7) {
+        m68k_nmi_end(env);
+    }
+#endif
+}
 
 const char *m68k_exception_name(int excp)
 {
@@ -833,12 +861,18 @@ bool m68k_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
             env->pending_level = level;
             cs->exception_index = vector;
             do_interrupt_m68k_hardirq(env);
+            if (level == 7 && cpu->nmi_edge) {
+                env->nmi_frame = env->aregs[7];
+            }
             env->pending_level = new_level;
             env->pending_vector = new_vector;
             return true;
         }
         cs->exception_index = env->pending_vector;
         do_interrupt_m68k_hardirq(env);
+        if (env->pending_level == 7 && cpu->nmi_edge) {
+            env->nmi_frame = env->aregs[7];
+        }
         return true;
     }
     return false;

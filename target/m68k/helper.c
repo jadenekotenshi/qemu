@@ -1169,11 +1169,12 @@ void m68k_set_irq_level(M68kCPU *cpu, int level, uint8_t vector)
     CPUState *cs = CPU(cpu);
     CPUM68KState *env = &cpu->env;
 
-    if (level == 7 && env->pending_level != 7 && m68k_group0_frames(env)) {
+    if (level == 7 && env->pending_level != 7 &&
+        (m68k_group0_frames(env) || cpu->nmi_edge)) {
         /*
          * Level 7 is non-maskable: a 68000 takes it on its rising edge,
          * even with the mask at 7.  The other CPUs keep QEMU's level
-         * interrupts.
+         * interrupts, unless the machine asks for the edge.
          */
         env->nmi_pending = true;
     }
@@ -1321,11 +1322,6 @@ void cpu_m68k_set_sr(CPUM68KState *env, uint32_t sr)
     env->sr = sr & 0xffe0;
     cpu_m68k_set_ccr(env, sr);
     m68k_switch_sp(env);
-}
-
-void HELPER(set_sr)(CPUM68KState *env, uint32_t val)
-{
-    cpu_m68k_set_sr(env, val);
 }
 
 /* MAC unit.  */

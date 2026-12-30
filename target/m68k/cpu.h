@@ -174,6 +174,8 @@ typedef struct CPUArchState {
     int pending_level;
     /* level 7 is an edge: it was raised and not taken yet */
     bool nmi_pending;
+    /* with nmi_edge: the frame of the level 7 handler that runs, or 0 */
+    uint32_t nmi_frame;
 
     /*
      * The 68000's group 0 exceptions (bus and address errors) push a
@@ -257,6 +259,17 @@ struct ArchCPU {
      */
     int (*iack)(void *opaque, int level);
     void *iack_opaque;
+
+    /*
+     * A machine may set this to have level 7 taken on its rising edge even
+     * with the mask at 7, as all 680x0 do. Without it only the 68000 and the
+     * 68010 do so here. nmi_done is called at the RTE of the handler, or when
+     * it lowers the mask, for a device that must not interrupt the handler
+     * itself with its next request: nothing can mask it.
+     */
+    bool nmi_edge;
+    void (*nmi_done)(void *opaque);
+    void *nmi_done_opaque;
 
     /*
      * The board's look at an exception (not an interrupt) before the CPU

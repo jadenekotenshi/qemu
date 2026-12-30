@@ -673,6 +673,25 @@ static const VMStateDescription vmstate_m68000_g0 = {
     }
 };
 
+static bool m68k_nmi_needed(void *opaque)
+{
+    M68kCPU *s = opaque;
+
+    return s->nmi_edge && (s->env.nmi_pending || s->env.nmi_frame);
+}
+
+static const VMStateDescription vmstate_m68k_nmi = {
+    .name = "cpu/nmi",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = m68k_nmi_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BOOL(env.nmi_pending, M68kCPU),
+        VMSTATE_UINT32(env.nmi_frame, M68kCPU),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static bool cf_spregs_needed(void *opaque)
 {
     M68kCPU *s = opaque;
@@ -816,6 +835,7 @@ static const VMStateDescription vmstate_m68k_cpu = {
         &vmstate_68040_spregs,
         &vmstate_68010_spregs,
         &vmstate_m68000_g0,
+        &vmstate_m68k_nmi,
         NULL
     },
 };
