@@ -76,6 +76,22 @@ mouse into a window to type in it. To stop X, type exit in the "login"
 xterm, then   clear.
 
 
+Crazy Dots II
+-------------
+
+./run.sh crazydots (Windows: run.cmd crazydots) adds a Crazy Dots II,
+a Tseng ET4000 colour card on the VME bus, with 2 MB (the real card has
+1 MB). Its screen is a second window. Log in as root and type
+startcd2   for X on it: 1600x1200 in 256 colours (XF68_SVGA with
+/usr/X11R6/lib/X11/XF86Config.cd2). Ctrl-Alt-Keypad+ and - change the
+mode: 1280x1024, 1024x768, 800x600, 640x480.
+
+The NetBSD 6.1.4 kernel finds the card (et4k0), but it has no
+/dev/etvme (its device table keeps the driver's old name, et), and it
+lets X map only 1 MB. /netbsd has a 14-byte patch for both. /netbsd.orig
+is the kernel without it.
+
+
 Web browser
 -----------
 

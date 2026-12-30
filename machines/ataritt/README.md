@@ -79,6 +79,13 @@ one window each; with cocoa, View picks one. The MCP tools take `console`.
 - `tos/cd2check.S` (`m68k-atari-mint-gcc -nostdlib -s -o CD2CHECK.PRG cd2check.S`), first in `AUTO`, turns
   REDIRECT and SLCT_DEV on or off by whether the card answers, so one disk boots with and without it.
   It also sets Geneva's start resolution (`GENEVA.CNF` line 3) from the monitor and `rez=`.
+- NetBSD 6.1.4: `et4k0 at vme0`; X with XF68_SVGA (`netbsd614/run.sh crazydots`, then `startcd2`: 1600x1200 in
+  256 colours with 2 MB). Its probe writes planar memory without setting SR02 and GR08, and checks the word it
+  wrote at 1 MB - 4: the card starts with all planes and bits open, and planar addresses wrap. The NetBSD
+  kernel (all releases since the et to et4k rename) has no cdevsw for major 40 (`/dev/etvme`), and et4kmmap
+  stops at the card's 1 MB: the kit's /netbsd is patched (cdevsw0[40] = &et4k_cdevsw at file 0x20bc6c;
+  `move.l #0x800000,d1; nop; nop` at file 0x2ad2a, et4kmmap+130). X runs without its `crazy_dots` option,
+  which maps 1 MB, and with `dac_8_bit` (the palette takes 8 bits).
 
 ## Start resolution
 
