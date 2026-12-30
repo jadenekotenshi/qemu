@@ -37,3 +37,6 @@ config LASIPS2
 config VMMOUSE_MMIO
     bool
     select PS2
+
+config NEWS_HID
+    bool
