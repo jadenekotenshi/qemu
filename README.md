@@ -47,6 +47,7 @@ kit, so their `run.sh` is an example.
 | MIPS Magnum (Jazz) | [Windows NT 3.1](machines/jazz/nt31/run.sh), [Windows NT 3.51](machines/jazz/nt351/run.sh), [Windows NT 4.0](machines/jazz/nt40/run.sh) |
 | SGI Indy (IP24, R4400) | [IRIX 5.3](machines/indy/irix53/run.sh) |
 | Sony NEWS NWS-3260 (R3000A) | [NEWS-OS 4.1R](machines/news/newsos41r/run.sh) |
+| Sony NEWS NWS-1250 (68030) | [NEWS-OS 4.1C](machines/news/newsos41c/run.sh) |
 | DEC Jensen (DECpc AXP 150, Alpha) | [Windows NT 3.1](machines/jensen/nt31/run.sh), [Windows NT 3.51](machines/jensen/nt351/run.sh), [Windows NT 4.0](machines/jensen/nt40/run.sh), [OpenVMS AXP 1.5-1H1](machines/jensen/vms15/run.sh), [DEC OSF/1 2.0](machines/jensen/osf20/run.sh), [DEC OSF/1 3.0](machines/jensen/osf30/run.sh), [DEC OSF/1 3.2B](machines/jensen/osf32b/run.sh), [Digital UNIX 3.2C](machines/jensen/osf32c/run.sh), [Digital UNIX 3.2G](machines/jensen/osf32g/run.sh) |
 | Compaq AlphaServer ES40 (EV68, Alpha) | [Tru64 UNIX 5.1B](machines/es40/tru6451/run.sh) |
 | Intel PC (PCI) | [Windows NT 3.1](machines/pc/nt31/run.sh), [Windows NT 3.51](machines/pc/nt351/run.sh), [Windows NT 4.0](machines/pc/nt40/run.sh), [AIX PS/2 1.3](machines/pc/aix13/run.sh) ([TCF cluster of 2](machines/pc/aix13tcf/run.sh)), [Dell UNIX SVR4 2.2](machines/pc/dellunix/run.sh), [2.2.1](machines/pc/dellunix221/run.sh) ([with apps](machines/pc/dellunix221apps/run.sh)), [DG/UX R4.20](machines/pc/dgux/run.sh), [SINIX-Z 5.42](machines/pc/sinixz/run.sh), [UnixWare 1.0](machines/pc/unixware10/run.sh), [QNX 2.21](machines/pc/qnx221/run.sh) |

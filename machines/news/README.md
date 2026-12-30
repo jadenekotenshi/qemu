@@ -7,6 +7,7 @@ release 5 on.
 | Machine | What it is | State |
 |---|---|---|
 | `nws3260` | NWS-3260, a laptop from 1991: R3000A at 20 MHz, LCD of 1120x780 in black and white | NEWS-OS 4.1R, 5.0.1U and 5.0.2U install and run: console, X11, Motif, network, floppy |
+| `nws1250` | NWS-1250, a laptop from 1990: 68030 and 68882 at 25 MHz, the same LCD | NEWS-OS 4.1C installs and runs: console, X11, Motif, network, floppy, tape |
 
 ## The board of the NWS-3260
 
@@ -16,7 +17,7 @@ release 5 on.
 | DMAC 0448, 4 channels: SCSI, floppy, audio, video | 1fe00000 | `hw/dma/news_dmac.c` |
 | Keyboard and mouse ports | 1fd00000 | `hw/input/news_hid.c` |
 | LCD | 10200000 | `hw/display/news_lcd.c` |
-| Am7990 Ethernet with 16 KB of its own memory | 1ff80000, 1ffc0000 | `hw/net/pcnet.c` |
+| Am7990 Ethernet with 16 KB of its own memory | 1ff80000, 1ffc0000 | `hw/net/news_lance.c` |
 | Z85C30 serial ports | 1fec0000 | `hw/char/escc.c` |
 | uPD72067 floppy | 1fe00200 | `hw/block/fdc.c` |
 | M48T02 clock and NVRAM | 1ff40000 | `hw/rtc/m48t59.c` |
@@ -24,10 +25,20 @@ release 5 on.
 
 There is no sound yet. RAM is 4 to 48 MB (`-m`, default 16).
 
+## The board of the NWS-1250
+
+The same chips at other addresses: the map is at the top of
+`hw/m68k/news_68k.c`. What is different:
+
+- The SCSI DMA is a DMAC 0266 with one channel (`hw/dma/news_dmac_0266.c`).
+- The floppy controller is a 82077 with no DMA. Each byte is a level 7
+  interrupt.
+- RAM is 4, 8 or 12 MB (default 12).
+
 ## Running it
 
 The monitor ROM and the fonts of the console are not in LEMU. Unpack
-MAME's `nws3260.zip` and give its folder with `-L`:
+MAME's `nws3260.zip` or `nws1250.zip` and give its folder with `-L`:
 
     qemu-system-mips64 -M nws3260,autoboot=on -L nws3260 \
         -rtc base="$(date -u -v-28y +%Y-%m-%dT%H:%M:%S)" \
@@ -39,7 +50,7 @@ MAME's `nws3260.zip` and give its folder with `-L`:
 | `autoboot=on` | DIP switch 5: the ROM boots the disk by itself. Without it, type `bo` at `NEWS>` |
 | `serial-console=on` | The console is the first serial port, not the LCD |
 | `diag=on` | DIP switch 6: the ROM runs its long tests |
-| `news-idle=off` | Let the CPU spin in the idle loop of NEWS-OS 4 and 5 |
+| `news-idle=off` | `nws3260` only: let the CPU spin in the idle loop of NEWS-OS 4 and 5 |
 
 - **The year:** NEWS-OS 4 and 5 do not know the years from 2000 on. Give it the
   time of 28 years ago: the days of the week are the same.
@@ -70,6 +81,26 @@ is the biggest one of the 4.1R list, `hd1280`:
    partitions, then move space from `f` (`/export`) to `h` (`/usr`) if you
    want all packages: they need about 260 MB.
 3. All 37 packages take about a minute.
+
+## Installing NEWS-OS 4.1C
+
+You need the first installation floppy and the two QIC-120 tapes of the kit
+NWF-671C. The tape drive has SCSI ID 5 and records of 512 bytes:
+
+    qemu-system-m68k -M nws1250 -L nws1250 \
+        -device scsi-hd,drive=hd,scsi-id=0,vendor=HITACHI,product=DK516C,ver=CS01 \
+        -drive file=newsos41c.img,format=raw,if=none,id=hd \
+        -device scsi-tape,scsi-id=5,drive=t0 \
+        -drive file=tape1.tap,format=raw,if=none,id=t0,readonly=on \
+        -drive file=install.img,format=raw,if=floppy
+
+1. `NEWS> bo fh()copy/i` copies a small system from the tape to the disk.
+   `NEWS> bo sd(0,0,1)` boots it.
+2. The installer takes single keys: no Return after them. The kit type is
+   `b`, two QIC-120 tapes.
+3. All packages (187 MB) fit in the default partitions. When it asks for
+   volume 2, give the monitor `change t0 tape2.tap raw read-only`, then type
+   `next`.
 
 ## Installing NEWS-OS 5.0.1U and 5.0.2U
 
