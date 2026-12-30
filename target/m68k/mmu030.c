@@ -724,10 +724,28 @@ void HELPER(pmove_imm)(CPUM68KState *env, uint32_t ext, uint32_t hi,
 /* PFLUSH and PLOAD */
 void HELPER(pflush030)(CPUM68KState *env, uint32_t ext, uint32_t addr)
 {
+    CPUState *cs = env_cpu(env);
+
     if ((ext >> 10) & 7) {
-        tlb_flush(env_cpu(env));
+        tlb_flush(cs);
+        return;
     }
-    /* PLOAD only loads the cache of translations, which QEMU does itself */
+    /*
+     * PLOAD walks the tables and puts the result in the cache of
+     * translations, in the place of an older one for that page. QEMU walks
+     * when the page is used, but the older one has to go: NEWS-OS clears and
+     * copies physical pages through one PTE that it changes, with a PLOAD
+     * and no PFLUSH.
+     */
+    if (env->mmu030.tc & TC_E) {
+        uint32_t page = 1u << extract32(env->mmu030.tc, 20, 4);
+
+        page = MAX(page, TARGET_PAGE_SIZE);
+        addr &= -page;
+        for (uint32_t i = 0; i < page; i += TARGET_PAGE_SIZE) {
+            tlb_flush_page(cs, addr + i);
+        }
+    }
 }
 
 /* PTEST: walk the tables for addr and leave the result in the MMUSR */
