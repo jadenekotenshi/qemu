@@ -20,17 +20,12 @@
 #include "qemu/module.h"
 #include "qemu/log.h"
 #include "qapi/error.h"
-#include "hw/pci/pci_device.h"
-#include "hw/core/qdev-properties.h"
+#include "hw/display/p9100.h"
 #include "migration/vmstate.h"
 #include "ui/console.h"
 #include "qom/object.h"
 #include "trace.h"
 
-#define P9100_BAR_SIZE          (16 * MiB)
-#define P9100_FB_BASE           (8 * MiB)
-#define P9100_FB_WINDOW         (8 * MiB)
-#define P9100_REG_WINDOW        0x80000
 #define P9100_REG_MASK          0x7fff
 
 #define P9100_ACC_SWAP_HALF     (1u << 18)
@@ -150,26 +145,6 @@
 #define P9100_INT_VBLANKED      (1 << 4)
 #define P9100_INT_MASTER        (1 << 6)
 
-#define PU_CONFIG_BUS_PCI       (0x1U << 30)
-#define PU_CONFIG_MODESELECT    (1U << 26)     /* 1 = VGA, 0 = native */
-#define PU_CONFIG_VGA_ABSENT    (1U << 25)
-#define PU_CONFIG_DAC_RGB525    (0x8U << 12)
-#define PU_CONFIG_CLOCK_50MHZ   (0x1U << 5)
-#define PU_CONFIG_MEM_DEPTH     (1U << 4)
-#define PU_CONFIG_SAM_HALF      (1U << 3)
-#define PU_CONFIG_ADD_IN_BOARD  (1U << 0)
-
-#define PU_CONFIG_DEFAULT       (PU_CONFIG_BUS_PCI | PU_CONFIG_DAC_RGB525 | \
-                                 PU_CONFIG_CLOCK_50MHZ | PU_CONFIG_ADD_IN_BOARD)
-
-#define P9100_CFG64             0x40
-#define P9100_CFG65             0x41
-#define P9100_CFG66             0x42
-
-#define CFG65_MODESELECT        (1 << 1)
-#define CFG65_NA_ENABLE         (1 << 2)
-#define CFG65_NA_SELECT         (1 << 3)
-
 #define RGB525_PAL_WR_ADDR      0x0
 #define RGB525_PAL_DATA         0x1
 #define RGB525_PIXEL_MASK       0x2
@@ -192,8 +167,6 @@
 #define RGB525_IDX_CURSOR_HOTY  0x36
 #define RGB525_IDX_CURSOR_COL   0x40
 #define RGB525_CURSOR_ARRAY     0x100
-#define RGB525_CURSOR_MAX       64
-#define RGB525_CURSOR_BYTES     (RGB525_CURSOR_MAX * RGB525_CURSOR_MAX / 4)
 #define RGB525_INDEX_LAST       (RGB525_CURSOR_ARRAY + RGB525_CURSOR_BYTES)
 
 #define RGB525_CURSOR_DIM(ctl)  (((ctl) & 0x4) ? RGB525_CURSOR_MAX : 32)
@@ -203,72 +176,12 @@
 #define RGB525_CURSOR_X11       0x3
 #define RGB525_CURSOR_LTOR      0x20
 
-#define TYPE_P9100 "p9100"
-OBJECT_DECLARE_SIMPLE_TYPE(P9100State, P9100)
-
-struct P9100State {
-    PCIDevice parent_obj;
-
-    QemuConsole *con;
-
-    MemoryRegion bar;
-    MemoryRegion fb[P9100_FB_WINDOW / (1 * MiB)];
-    MemoryRegion regs;
-    MemoryRegion vram;
-
-    uint32_t vram_size;
-    uint32_t pu_config;
-    uint8_t silicon_rev;
-    bool intx;
-
-    /* system control group */
-    uint32_t sysconfig;
-    uint32_t interrupt;
-    uint32_t interrupt_en;
-    uint32_t alt_read_bank;
-    uint32_t alt_write_bank;
-
-    /* video control group, indexed by (offset - 0x100) / 4 */
-    uint32_t video[32];
-    /* VRAM control group, indexed by (offset - 0x180) / 4 */
-    uint32_t vram_ctl[32];
-    /* parameter engine, indexed by (offset - 0x2000) / 4 */
-    uint32_t pe[128];
-    /* drawing engine, indexed by (offset - 0x2200) / 4 */
-    uint32_t de[128];
-    /* device coordinate registers */
-    int32_t x[4], y[4];
-    unsigned load_idx;
-
-    /* IBM RGB525 RAMDAC */
-    uint8_t dac_index_lo;
-    uint8_t dac_index_hi;
-    uint8_t dac_indexed[256];
-    uint8_t dac_cursor[RGB525_CURSOR_BYTES];
-    bool dac_index_inc;
-    bool cursor_dirty;
-    bool cursor_drawn;
-    int cursor_drawn_x, cursor_drawn_y, cursor_drawn_dim;
-    uint8_t dac_pal_addr;
-    uint8_t dac_pal_hold[2];
-    int32_t last_vx, last_vy;
-    uint8_t dac_pal_seq;
-    uint8_t dac_pixel_mask;
-    uint8_t r[256], g[256], b[256];
-    uint32_t width, height, depth, pitch;
-    bool full_update;
-};
-
 static void p9100_update_irq(P9100State *s)
 {
     uint32_t mask = P9100_INT_DE_IDLE | P9100_INT_PICKED | P9100_INT_VBLANKED;
     uint32_t active = s->interrupt & s->interrupt_en & mask;
 
-    /* Without intx the status bits still latch, for drivers that poll */
-    if (s->intx) {
-        pci_set_irq(PCI_DEVICE(s),
-                    (s->interrupt_en & P9100_INT_MASTER) && active);
-    }
+    qemu_set_irq(s->irq, (s->interrupt_en & P9100_INT_MASTER) && active);
 }
 
 static const uint32_t shift0_bytes[8] = { 0, 0, 0, 128, 256, 512, 1024, 2048 };
@@ -1568,10 +1481,22 @@ static const MemoryRegionOps p9100_reg_ops = {
     },
 };
 
-static void p9100_reset_hold(Object *obj, ResetType type)
-{
-    P9100State *s = P9100(obj);
+static const MemoryRegionOps p9100_reg_be_ops = {
+    .read = p9100_reg_read,
+    .write = p9100_reg_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .impl = {
+        .min_access_size = 4,
+        .max_access_size = 4,
+    },
+    .valid = {
+        .min_access_size = 1,
+        .max_access_size = 4,
+    },
+};
 
+void p9100_chip_reset(P9100State *s)
+{
     s->sysconfig = 0;
     s->interrupt = 0;
     s->interrupt_en = 0;
@@ -1603,20 +1528,11 @@ static void p9100_reset_hold(Object *obj, ResetType type)
 
     s->width = s->height = s->depth = s->pitch = 0;
     s->full_update = true;
-    if (s->intx) {
-        pci_set_irq(PCI_DEVICE(s), 0);
-    }
-
-    if (s->pu_config & PU_CONFIG_MODESELECT) {
-        s->parent_obj.config[P9100_CFG65] |= CFG65_MODESELECT;
-    } else {
-        s->parent_obj.config[P9100_CFG65] &= ~CFG65_MODESELECT;
-    }
+    qemu_set_irq(s->irq, 0);
 }
 
-static void p9100_realize(PCIDevice *dev, Error **errp)
+bool p9100_chip_realize(P9100State *s, DeviceState *dev, Error **errp)
 {
-    P9100State *s = P9100(dev);
     Object *obj = OBJECT(dev);
     unsigned i;
 
@@ -1624,14 +1540,14 @@ static void p9100_realize(PCIDevice *dev, Error **errp)
         s->vram_size & (s->vram_size - 1)) {
         error_setg(errp, "p9100: vram_size must be a power of two between "
                    "1 and %u MB", (unsigned)(P9100_FB_WINDOW / MiB));
-        return;
+        return false;
     }
 
-    s->con = qemu_graphic_console_create(DEVICE(dev), 0, &p9100_gfx_ops, s);
+    s->con = qemu_graphic_console_create(dev, 0, &p9100_gfx_ops, s);
 
     if (!memory_region_init_ram(&s->vram, obj, "p9100.vram", s->vram_size,
                                 errp)) {
-        return;
+        return false;
     }
 
     memory_region_set_log(&s->vram, true, DIRTY_MEMORY_VGA);
@@ -1651,33 +1567,21 @@ static void p9100_realize(PCIDevice *dev, Error **errp)
     memory_region_init_io(&s->regs, obj, &p9100_reg_ops, s, "p9100.regs",
                           P9100_REG_WINDOW);
     memory_region_add_subregion(&s->bar, 0, &s->regs);
-
-    pci_register_bar(dev, 0, PCI_BASE_ADDRESS_SPACE_MEMORY, &s->bar);
-
-    pci_set_byte(&dev->config[PCI_REVISION_ID], s->silicon_rev);
-
-    if (s->pu_config & PU_CONFIG_VGA_ABSENT) {
-        pci_config_set_class(dev->config, PCI_CLASS_DISPLAY_OTHER);
-    }
-    dev->config[PCI_INTERRUPT_PIN] = s->intx ? 1 : 0;
-    dev->config[P9100_CFG64] = (s->pu_config >> 24) & 0xfc;
-    dev->wmask[P9100_CFG65] = 0xff;
-    dev->wmask[P9100_CFG66] = 0xff;
+    memory_region_init_io(&s->regs_be, obj, &p9100_reg_be_ops, s,
+                          "p9100.regs-be", P9100_REG_WINDOW);
+    return true;
 }
 
-static void p9100_exit(PCIDevice *dev)
+void p9100_chip_unrealize(P9100State *s)
 {
-    P9100State *s = P9100(dev);
-
     qemu_graphic_console_close(s->con);
 }
 
-static const VMStateDescription vmstate_p9100 = {
-    .name = "p9100",
+const VMStateDescription vmstate_p9100_chip = {
+    .name = "p9100-chip",
     .version_id = 1,
     .minimum_version_id = 1,
     .fields = (const VMStateField[]) {
-        VMSTATE_PCI_DEVICE(parent_obj, P9100State),
         VMSTATE_UINT32(sysconfig, P9100State),
         VMSTATE_UINT32(interrupt, P9100State),
         VMSTATE_UINT32(interrupt_en, P9100State),
@@ -1703,46 +1607,3 @@ static const VMStateDescription vmstate_p9100 = {
         VMSTATE_END_OF_LIST()
     }
 };
-
-static const Property p9100_properties[] = {
-    DEFINE_PROP_UINT32("vram_size", P9100State, vram_size, 4 * MiB),
-    DEFINE_PROP_UINT32("pu-config", P9100State, pu_config, PU_CONFIG_DEFAULT),
-    DEFINE_PROP_UINT8("silicon-rev", P9100State, silicon_rev, 4),
-    /* drive PCI INTA# from the interrupt register */
-    DEFINE_PROP_BOOL("intx", P9100State, intx, true),
-};
-
-static void p9100_class_init(ObjectClass *klass, const void *data)
-{
-    DeviceClass *dc = DEVICE_CLASS(klass);
-    ResettableClass *rc = RESETTABLE_CLASS(klass);
-    PCIDeviceClass *k = PCI_DEVICE_CLASS(klass);
-
-    k->realize = p9100_realize;
-    k->exit = p9100_exit;
-    k->vendor_id = PCI_VENDOR_ID_WEITEK;
-    k->device_id = PCI_DEVICE_ID_WEITEK_P9100;
-    k->class_id = PCI_CLASS_DISPLAY_VGA;
-
-    rc->phases.hold = p9100_reset_hold;
-
-    dc->desc = "Weitek Power 9100";
-    dc->vmsd = &vmstate_p9100;
-    device_class_set_props(dc, p9100_properties);
-    set_bit(DEVICE_CATEGORY_DISPLAY, dc->categories);
-}
-
-static const TypeInfo p9100_types[] = {
-    {
-        .name          = TYPE_P9100,
-        .parent        = TYPE_PCI_DEVICE,
-        .instance_size = sizeof(P9100State),
-        .class_init    = p9100_class_init,
-        .interfaces    = (const InterfaceInfo[]) {
-            { INTERFACE_CONVENTIONAL_PCI_DEVICE },
-            { }
-        },
-    },
-};
-
-DEFINE_TYPES(p9100_types)

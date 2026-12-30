@@ -119,8 +119,12 @@ config CG3
 
 config P9100
     bool
+
+config P9100_PCI
+    bool
     default y if PCI_DEVICES
     depends on PCI
+    select P9100
 
 config CG14
     bool
