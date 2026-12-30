@@ -983,7 +983,7 @@ static uint32_t rb_board_name(RomBuf *r, NubusLemuFbState *s)
     uint32_t at;
 
     snprintf(name, sizeof(name), LFB_NAME " %dx%d",
-             lfb_cur(s)->w, lfb_cur(s)->h);
+             MIN(lfb_cur(s)->w, 4096), MIN(lfb_cur(s)->h, 4096));
     rb_align(r);
     at = rb_pos(r);
     g_byte_array_append(r->b, (const guint8 *)name, sizeof(name));

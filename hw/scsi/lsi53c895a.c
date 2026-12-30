@@ -507,9 +507,6 @@ static void lsi_reg_writeb(LSIState *s, int offset, uint8_t val);
 static void lsi_execute_script(LSIState *s);
 static void lsi_reselect(LSIState *s, lsi_request *p);
 
-static uint8_t lsi_reg_readb(LSIState *s, int offset);
-static void lsi_reg_writeb(LSIState *s, int offset, uint8_t val);
-
 /*
  * Look up a PCI memory address for the SCRIPTS. The answer stays good until
  * the SCRIPTS engine stops: it holds the BQL, so neither the memory map nor

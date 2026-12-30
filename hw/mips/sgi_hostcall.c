@@ -77,20 +77,24 @@ static size_t guest_page(CPUMIPSState *env, uint64_t addr, size_t len,
 
 static size_t guest_read(void *opaque, uint64_t addr, void *buf, size_t len)
 {
-    void *host;
+    void *host = NULL;
     size_t n = guest_page(opaque, addr, len, MMU_DATA_LOAD, &host);
 
-    memcpy(buf, host, n);
+    if (n) {
+        memcpy(buf, host, n);
+    }
     return n;
 }
 
 static size_t guest_write(void *opaque, uint64_t addr, const void *buf,
                           size_t len)
 {
-    void *host;
+    void *host = NULL;
     size_t n = guest_page(opaque, addr, len, MMU_DATA_STORE, &host);
 
-    memcpy(host, buf, n);
+    if (n) {
+        memcpy(host, buf, n);
+    }
     return n;
 }
 

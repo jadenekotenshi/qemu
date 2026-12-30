@@ -3748,7 +3748,6 @@ static bool coroutine_fn pointer_co_calibrate(QemuPointer *p,
         double g1x = (double)d1x / POINTER_CAL_DIST;
         double g1y = (double)d1y / POINTER_CAL_DIST;
         double kx, ky;
-        const char *how;
         int sx = bx, sy = by, lx, ly;
 
         /*

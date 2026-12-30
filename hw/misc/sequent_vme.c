@@ -132,7 +132,7 @@ static uint64_t vme_window_read(void *opaque, hwaddr addr, unsigned size)
 {
     SequentVMEState *s = opaque;
     uint32_t *reg;
-    uint8_t buf[4];
+    uint8_t buf[8];                 /* room for all that ld/stn_le_p take */
 
     if (addr >= S2V_1ST_MAP * S2V_MAP_SIZE) {
         memset(buf, 0xff, sizeof(buf));
@@ -153,7 +153,7 @@ static void vme_window_write(void *opaque, hwaddr addr, uint64_t val,
 {
     SequentVMEState *s = opaque;
     uint32_t *reg;
-    uint8_t buf[4];
+    uint8_t buf[8];                 /* room for all that ld/stn_le_p take */
 
     if (addr >= S2V_1ST_MAP * S2V_MAP_SIZE) {
         stn_le_p(buf, size, val);
