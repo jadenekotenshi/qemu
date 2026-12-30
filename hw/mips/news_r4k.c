@@ -616,6 +616,7 @@ static void news_scsi(NewsR4KState *s, int n, hwaddr base, qemu_irq irq)
 
 /* The Ethernet chip has its registers in the low halves of 64-bit words */
 #define SONIC_SHIFT     3
+#define SONIC_TX_NS     50000
 
 static void news_ethernet(NewsR4KState *s, MACAddr *mac)
 {
@@ -635,6 +636,7 @@ static void news_ethernet(NewsR4KState *s, MACAddr *mac)
     qemu_configure_nic_device(chip, true, "dp83932");
     qdev_prop_set_uint8(chip, "it_shift", SONIC_SHIFT);
     qdev_prop_set_bit(chip, "big_endian", true);
+    qdev_prop_set_uint32(chip, "tx-delay", SONIC_TX_NS);
     object_property_set_link(OBJECT(chip), "dma_mr",
                              OBJECT(news_sonic3_chip_mr(NEWS_SONIC3(dma))),
                              &error_abort);
