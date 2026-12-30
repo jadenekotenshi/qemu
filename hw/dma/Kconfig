@@ -7,6 +7,10 @@ config PL080
 config PL330
     bool
 
+config I82380
+    bool
+    select ISA_BUS
+
 config I82374
     bool
     select I8257

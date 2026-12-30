@@ -61,3 +61,13 @@ k230_gsdma_read_sdma_llt_failed(uint64_t addr) "K230 GSDMA read SDMA LLT failed:
 news_dmac_read(int channel, uint64_t addr, unsigned val) "channel %d reg 0x%"PRIx64" -> 0x%02x"
 news_dmac_write(int channel, uint64_t addr, unsigned val) "channel %d reg 0x%"PRIx64" <- 0x%02x"
 news_dmac_transfer(int channel, bool to_mem, uint64_t addr, unsigned len) "channel %d to memory %d at 0x%"PRIx64", %u bytes"
+
+# i82380.c
+i82380_read(unsigned int addr, unsigned int val) "0x%02x -> 0x%02x"
+i82380_write(unsigned int addr, unsigned int val) "0x%02x <- 0x%02x"
+i82380_irq(int n) "IRQ %d"
+i82380_intack(int n, int vector) "IRQ %d, vector 0x%02x"
+i82380_timer(int n, int mode, unsigned int count) "timer %d: mode %d, count %u"
+i82380_dma_load(int n, uint32_t addr, uint32_t count, bool chain) "channel %d: address 0x%08x, count 0x%06x, chain %d"
+i82380_dma_end(int n, bool active, bool chain, bool tc) "channel %d: next buffer %d, chain %d, terminal count %d"
+i82380_isa_dma(int n, uint32_t total, int moved) "channel %d: %u bytes, device moved %d"
