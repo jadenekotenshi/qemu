@@ -45,6 +45,7 @@
 
 #define FFB             0x1fc00000000ULL
 #define FFB_FBC(r)      (FFB + 0x600000 + (r))
+#define FFB_DFB8R(x, y) (FFB + 0x1000000 + (y) * 2048 + (x))
 #define FFB_DFB24(x, y) (FFB + 0x2000000 + (y) * 8192 + (x) * 4)
 
 #define CG6_FBC(r)      SBUS(2, 0x700000 + (r))
@@ -542,6 +543,25 @@ static void test_creator(void)
     g_assert_cmphex(ffb_red(qts, 47, 54), ==, 1);
     g_assert_cmphex(ffb_red(qts, 41, 41), ==, 1);
 
+    qtest_quit(qts);
+}
+
+/*
+ * Solaris gives a process that maps the card registers of its own, all 0. What
+ * it writes for them must not turn off buffer A, or SunPC's window stays black.
+ */
+static void test_creator_new_context(void)
+{
+    QTestState *qts = qtest_init("-M ultra2,creator=on");
+
+    ffb_fbc(qts, 0x254, 0x201c7557);
+    qtest_writeb(qts, FFB_DFB8R(5, 6), 0x11);
+    ffb_fbc(qts, 0x254, 0x00000000);
+    ffb_fbc(qts, 0x254, 0x80000000);
+    ffb_fbc(qts, 0x254, 0x00000000);
+    g_assert_cmphex(ffb_red(qts, 5, 6), ==, 0x11);
+    qtest_writeb(qts, FFB_DFB8R(5, 6), 0x22);
+    g_assert_cmphex(ffb_red(qts, 5, 6), ==, 0x22);
     qtest_quit(qts);
 }
 
@@ -1210,6 +1230,7 @@ int main(int argc, char **argv)
         qtest_add_func("/ultra2/ivec-queue", test_ivec_queue);
     }
     qtest_add_func("/ultra2/creator", test_creator);
+    qtest_add_func("/ultra2/creator-new-context", test_creator_new_context);
     qtest_add_func("/ultra2/creator-retrace", test_creator_retrace);
     qtest_add_func("/ultra2/creator-cursor", test_creator_cursor);
     qtest_add_func("/ultra2/creator-wid-first", test_creator_wid_first);

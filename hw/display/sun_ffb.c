@@ -737,9 +737,15 @@ static uint32_t ffb_merge(uint32_t old, uint32_t val, const uint32_t *fields)
     return old;
 }
 
+/*
+ * Write buffer C, which is not modelled, is a field apart from A and B. For a
+ * process that maps the card Solaris loads registers that are all 0, and
+ * writes C and then 0 here: A has to stay, for a program that only uses the
+ * dumb apertures, as SunPC does.
+ */
 static const uint32_t ffb_fbc_fields[] = {
-    0xe0000000, 0x00300000, 0x000c0000, 0x0000c000, 0x00003000, 0x00000c00,
-    0x00000300, 0x000000c0, 0x00000030, 0x0000000c, 0x00000003, 0
+    0x80000000, 0x60000000, 0x00300000, 0x000c0000, 0x0000c000, 0x00003000,
+    0x00000c00, 0x00000300, 0x000000c0, 0x00000030, 0x0000000c, 0x00000003, 0
 };
 
 static const uint32_t ffb_ppc_fields[] = {
