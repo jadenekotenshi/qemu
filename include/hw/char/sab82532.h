@@ -31,6 +31,7 @@ typedef struct SAB82532Channel {
     uint8_t isr0, isr1;
     uint8_t imr0, imr1;
     uint8_t reg[0x40];          /* written values, by offset */
+    QEMUTimer *rx_timer;        /* pending: a character is on the line */
 } SAB82532Channel;
 
 struct SAB82532State {
