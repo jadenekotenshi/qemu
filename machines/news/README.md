@@ -10,6 +10,7 @@ release 5 on.
 | `nws1250` | NWS-1250, a laptop from 1990: 68030 and 68882 at 25 MHz, the same LCD | NEWS-OS 4.1C installs and runs: console, X11, Motif, network, floppy, tape |
 | `nws1580` | NWS-1580, a workstation from 1989: 68030 and 68882 at 25 MHz, POP-COLOR screen of 1024x768 in 256 colours | NEWS-OS 3.2 and 3.3 install and run: console, X11, network, floppy, tape |
 | `nws5000x` | NWS-5000X, a workstation from 1994: R4400SC at 150 MHz, DSC-32 screen of 1280x1024 in 256 colours | NEWS-OS 4.2.1R installs and runs: console, X11, NEWS Desk, network, floppy, CD-ROM |
+| `nws4000` | NWS-4000, a workstation of the mid-1990s: R4600, Power 9100 screen of 1280x1024 in up to 16.7 million colours | NEWS-OS 6.1.2 runs from a disk image: console, X11, NEWS Desk, network, floppy. With a monitor ROM of our own |
 
 ## The board of the NWS-3260
 
@@ -73,11 +74,30 @@ plane mask gives a wrong colour: the X server chooses the wrong function for
 it. Dashed lines with an offset start in the wrong place: it turns the
 pattern the wrong way, as far as we can tell without a real card.
 
+## The board of the NWS-4000
+
+| Chip | In LEMU |
+|---|---|
+| "pastel": interrupts and DMA map of the APbus | `hw/misc/news_pastel.c` |
+| "crayon": memory controller with a queue for the display | `hw/mips/news_r4k.c` |
+| Weitek Power 9100 with an IBM RGB525 RAMDAC, 4 MB | `hw/display/news_p9100.c`, `hw/display/p9100.c` |
+| LR4710: DMA for the floppy and sound | `hw/dma/news_lr4710.c` |
+| SCSI, Ethernet, 82077 floppy, serial ports, keyboard | those of the NWS-5000X |
+
+**The monitor ROM** of this machine is lost, as far as we know. So LEMU has a
+monitor of its own, `pc-bios/nws4000-monitor.bin`, with its source in
+`monitor/`. It loads the boot blocks of the disk and answers the calls of the
+boot program and the kernel. NEWS-OS learns from it which devices there are
+and where. That is why this machine has the devices of the NWS-5000X, at
+addresses of our choice: the kernel has drivers for them.
+
+There is no sound. RAM is 16 to 256 MB (default 64).
+
 ## Running it
 
 The monitor ROM and the fonts of the console are not in LEMU. Unpack
 MAME's `nws3260.zip`, `nws1250.zip`, `nws1580.zip` or `nws5000x.zip` and give
-its folder with `-L`:
+its folder with `-L` (`nws4000` needs nothing):
 
     qemu-system-mips64 -M nws3260,autoboot=on -L nws3260 \
         -rtc base="$(date -u -v-28y +%Y-%m-%dT%H:%M:%S)" \
@@ -89,13 +109,15 @@ its folder with `-L`:
 | `autoboot=on` | DIP switch 5: the ROM boots the disk by itself. Without it, type `bo` at `NEWS>` |
 | `serial-console=on` | The console is the first serial port, not the screen |
 | `diag=on` | DIP switch 6: the ROM runs its long tests |
+| `machine-id=N` | `nws5000x` and `nws4000`: the number in the ID ROM, `hostid` in NEWS-OS. Licences are tied to it |
 | `news-idle=off` | `nws3260` only: let the CPU spin in the idle loop of NEWS-OS 4 and 5 |
 
 - **The year:** NEWS-OS 3 to 5 do not know the years from 2000 on. Give it the
-  time of 28 years ago: the days of the week are the same.
+  time of 28 years ago: the days of the week are the same. 6.1.2 knows them.
 - **Power off:** in releases 3 and 4 `shutdown -x now` ends LEMU and
   `shutdown -h now` goes to `NEWS>`. In release 5 `shutdown -y -i0 -g0` ends
-  LEMU. On the NWS-5000X use `halt -x`, or `off` at the monitor's prompt.
+  LEMU, in release 6 `init 0`. On the NWS-5000X use `halt -x`, or `off` at the
+  monitor's prompt.
 
 ## Installing NEWS-OS 3.2
 
@@ -240,3 +262,20 @@ store the flag before the call: a few instructions in `/stand/unix`.
 **DNS:** `/etc/netconfig` needs `tcpip.so,/usr/lib/resolv.so` in 5.0.1 and
 `tcpip.so,resolv.so` in 5.0.2, and `/etc/inet/resolv.conf` needs a `domain`
 line.
+
+## NEWS-OS 6.1.2
+
+No installation medium of it is known, only the image of a disk from an
+NWS-4000. The kernel on it is the one for this machine, so it does not run on
+the NWS-5000X.
+
+    qemu-system-mips64 -M nws4000,autoboot=on,machine-id=0x... \
+        -device scsi-hd,drive=hd,scsi-id=0,vendor=SEAGATE,product=ST12550N,ver=0014 \
+        -drive file=newsos612.img,format=raw,if=none,id=hd
+
+- **Licence:** `init` stops at the monitor if `/etc/licenses/license.dat` is
+  not for this `machine-id`.
+- **The disk's name** must be the one that the system was installed on.
+- **Graphical login:** `DM=sxdm` in `/etc/rc.custom`.
+- **Colours:** `/etc/X0.screens` has a line for the screen, `/dev/fb0` for 256
+  colours, `/dev/fb0 depth:16` or `/dev/fb0 depth:24` for more.
