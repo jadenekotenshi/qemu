@@ -704,6 +704,9 @@ static void ffb_draw(FFBState *s)
         if (MAX(MAX(ABS(bx), ABS(by)), MAX(ABS(bw), ABS(bh))) < 0x8000) {
             ffb_line(s, bx, by, bw, bh, op == DRAWOP_BRLINECAP);
         }
+        /* the next line of a polyline starts here: only its end is written */
+        s->fbc[FBC_BY / 4] = bh;
+        s->fbc[FBC_BX / 4] = bw;
         break;
     case DRAWOP_POLYGON:
         ffb_vertex(s, bw, bh);

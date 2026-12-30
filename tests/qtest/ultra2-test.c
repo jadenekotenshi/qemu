@@ -565,6 +565,39 @@ static void test_creator_new_context(void)
     qtest_quit(qts);
 }
 
+/* A polyline has its start only once: each line goes on from the last end */
+static void test_creator_polyline(void)
+{
+    QTestState *qts = qtest_init("-M ultra2,creator=on");
+
+    ffb_fbc(qts, 0x200, 0x0080180f);
+    ffb_fbc(qts, 0x254, 0x201c7057);
+    ffb_fbc(qts, 0x258, 0x00000083);
+    ffb_fbc(qts, 0x290, 0xffffffff);
+    ffb_fill(qts, 0, 0, 64, 64, 1);
+
+    /* a box, as Java draws the edge of a button */
+    ffb_fbc(qts, 0x208, 2);
+    ffb_fbc(qts, 0x300, 3);
+    ffb_fbc(qts, 0x060, 10);
+    ffb_fbc(qts, 0x064, 10);
+    ffb_fbc(qts, 0x070, 10);
+    ffb_fbc(qts, 0x074, 30);
+    ffb_fbc(qts, 0x070, 30);
+    ffb_fbc(qts, 0x074, 30);
+    ffb_fbc(qts, 0x070, 30);
+    ffb_fbc(qts, 0x074, 10);
+    ffb_fbc(qts, 0x070, 10);
+    ffb_fbc(qts, 0x074, 10);
+    g_assert_cmphex(ffb_red(qts, 20, 10), ==, 2);
+    g_assert_cmphex(ffb_red(qts, 30, 20), ==, 2);
+    g_assert_cmphex(ffb_red(qts, 20, 30), ==, 2);
+    g_assert_cmphex(ffb_red(qts, 10, 20), ==, 2);
+    g_assert_cmphex(ffb_red(qts, 20, 20), ==, 1);
+
+    qtest_quit(qts);
+}
+
 static void cg6_fbc(QTestState *qts, unsigned reg, uint32_t val)
 {
     qtest_writel(qts, CG6_FBC(reg), val);
@@ -1313,6 +1346,7 @@ int main(int argc, char **argv)
     }
     qtest_add_func("/ultra2/creator", test_creator);
     qtest_add_func("/ultra2/creator-new-context", test_creator_new_context);
+    qtest_add_func("/ultra2/creator-polyline", test_creator_polyline);
     qtest_add_func("/ultra2/creator-retrace", test_creator_retrace);
     qtest_add_func("/ultra2/creator-cursor", test_creator_cursor);
     qtest_add_func("/ultra2/creator-wid-first", test_creator_wid_first);
