@@ -7552,6 +7552,8 @@ static void ppc_cpu_instance_init(Object *obj)
 
     cpu->vcpu_id = UNASSIGNED_CPU_INDEX;
 
+    qdev_init_gpio_out_named(DEVICE(obj), &cpu->ext_int_ack, "ext-ack", 1);
+
     env->msr_mask = pcc->msr_mask;
     env->mmu_model = pcc->mmu_model;
     env->excp_model = pcc->excp_model;

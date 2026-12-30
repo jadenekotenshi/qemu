@@ -26,6 +26,7 @@
 #include "qemu/osdep.h"
 #include "qapi/error.h"
 #include "qemu/module.h"
+#include "qemu/log.h"
 #include "chardev/char-parallel.h"
 #include "hw/acpi/acpi_aml_interface.h"
 #include "hw/core/qdev-properties.h"
@@ -97,14 +98,18 @@ parallel_ioport_write_sw(void *opaque, uint32_t addr, uint32_t val)
     case PARA_REG_CTR:
         val |= 0xc0;
         if ((val & PARA_CTR_INIT) == 0 ) {
-            s->status = PARA_STS_BUSY;
-            s->status |= PARA_STS_ACK;
-            s->status |= PARA_STS_ONLINE;
-            s->status |= PARA_STS_ERROR;
+            if (!s->no_printer) {
+                s->status = PARA_STS_BUSY;
+                s->status |= PARA_STS_ACK;
+                s->status |= PARA_STS_ONLINE;
+                s->status |= PARA_STS_ERROR;
+            }
         }
         else if (s->strobe_without_select || (val & PARA_CTR_SELECT)) {
             if (val & PARA_CTR_STROBE) {
-                s->status &= ~PARA_STS_BUSY;
+                if (!s->no_printer) {
+                    s->status &= ~PARA_STS_BUSY;
+                }
                 if ((s->control & PARA_CTR_STROBE) == 0)
                     /* XXX this blocks entire thread. Rewrite to use
                      * qemu_chr_fe_write and background I/O callbacks */
@@ -264,7 +269,8 @@ static uint32_t parallel_ioport_read_sw(void *opaque, uint32_t addr)
     case PARA_REG_STS:
         ret = s->status;
         s->irq_pending = 0;
-        if ((s->status & PARA_STS_BUSY) == 0 && (s->control & PARA_CTR_STROBE) == 0) {
+        if (!s->no_printer && (s->status & PARA_STS_BUSY) == 0 &&
+            (s->control & PARA_CTR_STROBE) == 0) {
             /* XXX Fixme: wait 5 microseconds */
             if (s->status & PARA_STS_ACK)
                 s->status &= ~PARA_STS_ACK;
@@ -434,11 +440,19 @@ static void parallel_reset(void *opaque)
 
     s->datar = ~0;
     s->dataw = ~0;
-    s->status = PARA_STS_BUSY;
-    s->status |= PARA_STS_ACK;
-    s->status |= PARA_STS_ONLINE;
-    s->status |= PARA_STS_ERROR;
-    s->status |= PARA_STS_TMOUT;
+    if (s->no_printer) {
+        /*
+         * A port with no printer: the five status inputs read low and
+         * the three spare bits read high.
+         */
+        s->status = PARA_STS_TMOUT | 0x06;
+    } else {
+        s->status = PARA_STS_BUSY;
+        s->status |= PARA_STS_ACK;
+        s->status |= PARA_STS_ONLINE;
+        s->status |= PARA_STS_ERROR;
+        s->status |= PARA_STS_TMOUT;
+    }
     s->control = PARA_CTR_SELECT;
     s->control |= PARA_CTR_INIT;
     s->control |= 0xc0;

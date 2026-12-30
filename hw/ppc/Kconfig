@@ -154,6 +154,23 @@ config BEBOX
     select CS4231A
     select PFLASH_CFI02
 
+config MVMEPPC
+    bool
+    default y
+    depends on PPC && PREP
+    imply PCI_DEVICES
+    select MPC105_PCI
+    select ESCC
+    select I82378
+    select PC87303
+    select M48T59
+    select PFLASH_CFI02
+    select LSI_SCSI_PCI
+    select VGA_CIRRUS
+    select PCNET_PCI
+    select VME2PCI
+    select Z8536
+
 config RS6000_MC
     bool
 

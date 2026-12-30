@@ -506,6 +506,17 @@ uint32_t m48t59_read(M48t59State *NVRAM, uint32_t addr)
 }
 
 /* IO access to NVRAM */
+
+/*
+ * The address latch of the boards that use this chip can carry more bits
+ * than the chip has address lines, so only the lines the part decodes
+ * reach it. Some firmware relies on that and leaves the spare bits set.
+ */
+static uint32_t nvram_io_address(M48t59State *NVRAM)
+{
+    return NVRAM->addr & (NVRAM->size - 1);
+}
+
 static void NVRAM_writeb(void *opaque, hwaddr addr, uint64_t val,
                          unsigned size)
 {
@@ -522,7 +533,7 @@ static void NVRAM_writeb(void *opaque, hwaddr addr, uint64_t val,
         NVRAM->addr |= val << 8;
         break;
     case 3:
-        m48t59_write(NVRAM, NVRAM->addr, val);
+        m48t59_write(NVRAM, nvram_io_address(NVRAM), val);
         NVRAM->addr = 0x0000;
         break;
     default:
@@ -537,7 +548,7 @@ static uint64_t NVRAM_readb(void *opaque, hwaddr addr, unsigned size)
 
     switch (addr) {
     case 3:
-        retval = m48t59_read(NVRAM, NVRAM->addr);
+        retval = m48t59_read(NVRAM, nvram_io_address(NVRAM));
         break;
     default:
         retval = -1;

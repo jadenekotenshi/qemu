@@ -1565,6 +1565,12 @@ struct ArchCPU {
     bool vhyp_vrma_wrap;
     void *machine_data;
     int32_t node_id; /* NUMA node this CPU belongs to */
+    /*
+     * Pulsed when the CPU takes an external interrupt, so that an
+     * interrupt controller which needs an acknowledge to move the
+     * request out of its pending state gets one, as on real hardware.
+     */
+    qemu_irq ext_int_ack;
     PPCHash64Options *hash64_opts;
     bool rtas_stopped_state;
 

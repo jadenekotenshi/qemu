@@ -24,6 +24,8 @@ typedef struct ParallelState {
     int it_shift;
     /* a strobe prints the byte even without Select In, as printers do */
     bool strobe_without_select;
+    /* nothing is plugged in: the status inputs read low */
+    bool no_printer;
 } ParallelState;
 
 void parallel_hds_isa_init(ISABus *bus, int n);

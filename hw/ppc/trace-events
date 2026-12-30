@@ -238,6 +238,9 @@ rs6k_mse_write(uint64_t addr, unsigned size, uint64_t val) "+0x%" PRIx64 " size 
 rs6k_led(uint32_t code) "LED 0x%03x"
 rs6k_key(const char *pos) "key %s"
 
+# mvmeppc_panel.c
+mvmeppc_panel_led(const char *name, int on) "%s on=%d"
+
 # bebox_glue.c
 bebox_glue_read(int cpu, uint64_t addr, uint32_t val) "cpu%d 0x%03" PRIx64 " -> 0x%08x"
 bebox_glue_write(int cpu, uint64_t addr, uint64_t val) "cpu%d 0x%03" PRIx64 " <- 0x%08" PRIx64

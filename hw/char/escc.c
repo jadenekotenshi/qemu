@@ -393,6 +393,17 @@ static void escc_update_intr_regs(ESCCChannelState *s)
 
 uint8_t escc_iack(ESCCState *s)
 {
+    int i;
+
+    if (s->iack_wr2) {
+        for (i = 0; i < 2; i++) {
+            if (escc_update_irq_chn(&s->chn[i])) {
+                return s->chn[i].wregs[W_IVEC];
+            }
+        }
+        return 0;
+    }
+
     escc_update_intr_regs(&s->chn[0]);
     return s->chn[0].rregs[R_IVEC];
 }
@@ -1667,6 +1678,11 @@ static const Property escc_properties[] = {
     DEFINE_PROP_BOOL("honor-mie", ESCCState, honor_mie, false),
     DEFINE_PROP_BOOL("sunmouse-wheel", ESCCState, chn[0].sunmouse_wheel,
                      false),
+    /*
+     * A pseudo IACK port that puts WR2 on the bus unmodified (MVME1600's
+     * SCC IRQ test sweeps every value of WR2 and compares it verbatim).
+     */
+    DEFINE_PROP_BOOL("iack-wr2", ESCCState, iack_wr2, false),
     DEFINE_PROP_UINT32("chnBtype",  ESCCState, chn[0].type, 0),
     DEFINE_PROP_UINT32("chnAtype",  ESCCState, chn[1].type, 0),
     DEFINE_PROP_CHR("chrB", ESCCState, chn[0].chr),

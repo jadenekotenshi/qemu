@@ -260,6 +260,31 @@ int pic_read_irq(I8259PICState *s)
     return intno;
 }
 
+void i8259_end_of_interrupt(I8259PICState *s, int intno)
+{
+    I8259CommonState *pcs = I8259_COMMON(&s->i8259[0]);
+    I8259CommonState *scs = I8259_COMMON(&s->i8259[1]);
+    int irq;
+
+    if (intno >= scs->irq_base && intno < scs->irq_base + 8) {
+        irq = intno - scs->irq_base;
+        scs->isr &= ~(1 << irq);
+        i8259_update_irq(scs);
+        irq = 2;
+    } else {
+        irq = intno - pcs->irq_base;
+    }
+    pcs->isr &= ~(1 << irq);
+    i8259_update_irq(pcs);
+}
+
+void i8259_set_cascade_drop(I8259PICState *s, bool enabled)
+{
+    I8259CommonState *pcs = I8259_COMMON(&s->i8259[0]);
+
+    pcs->cascade_drop = enabled;
+}
+
 static void i8259_init_reset(I8259CommonState *cs)
 {
     i8259_common_reset(cs);

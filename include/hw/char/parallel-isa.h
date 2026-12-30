@@ -33,5 +33,6 @@ struct ISAParallelState {
 
 void isa_parallel_set_iobase(ISADevice *parallel, hwaddr iobase);
 void isa_parallel_set_enabled(ISADevice *parallel, bool enabled);
+void isa_parallel_set_no_printer(ISADevice *parallel, bool no_printer);
 
 #endif /* HW_PARALLEL_ISA_H */

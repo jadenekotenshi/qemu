@@ -63,3 +63,17 @@ void isa_parallel_set_enabled(ISADevice *parallel, bool enabled)
     portio_list_set_enabled(&s->portio_list_ext,
                             enabled && s->iobase != 0x3bc);
 }
+
+/*
+ * A port with nothing plugged in. The five status inputs read low and the
+ * three spare bits of the status register read high, so it reads 0x07.
+ */
+void isa_parallel_set_no_printer(ISADevice *parallel, bool no_printer)
+{
+    ISAParallelState *s = ISA_PARALLEL(parallel);
+
+    s->state.no_printer = no_printer;
+    if (no_printer) {
+        s->state.status = 0x07;
+    }
+}

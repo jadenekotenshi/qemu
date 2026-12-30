@@ -52,6 +52,13 @@ config I82091AA
     select ISA_SUPERIO
     select IDE_ISA
 
+config PC87303
+    bool
+    select ISA_SUPERIO
+    select I8259
+    select I8254
+    select I8257
+
 config PC87312
     bool
     select ISA_SUPERIO

@@ -28,6 +28,7 @@
 #include "cpu.h"
 #include "internal.h"
 #include "helper_regs.h"
+#include "hw/core/irq.h"
 #include "hw/ppc/ppc.h"
 #include "qemu/plugin.h"
 
@@ -2541,6 +2542,16 @@ static void p9_deliver_interrupt(CPUPPCState *env, int interrupt)
 
 static void ppc_deliver_interrupt(CPUPPCState *env, int interrupt)
 {
+    PowerPCCPU *cpu = env_archcpu(env);
+
+    /*
+     * An external interrupt controller may hold the request until it is
+     * acknowledged. Tell it that the CPU takes this interrupt.
+     */
+    if (interrupt == PPC_INTERRUPT_EXT) {
+        qemu_irq_pulse(cpu->ext_int_ack);
+    }
+
 #ifdef TARGET_PPC64
     switch (env->excp_model) {
     case POWERPC_EXCP_POWER7:
@@ -2555,8 +2566,6 @@ static void ppc_deliver_interrupt(CPUPPCState *env, int interrupt)
         break;
     }
 #endif
-    PowerPCCPU *cpu = env_archcpu(env);
-
     switch (interrupt) {
     case PPC_INTERRUPT_RESET: /* External reset */
         env->pending_interrupts &= ~PPC_INTERRUPT_RESET;

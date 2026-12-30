@@ -30,6 +30,21 @@ qemu_irq *i8259_init_pair(ISABus *bus, qemu_irq parent_irq_in,
 qemu_irq *kvm_i8259_init(ISABus *bus);
 int pic_get_output(I8259PICState *s);
 int pic_read_irq(I8259PICState *s);
+
+/*
+ * i8259_end_of_interrupt()
+ *
+ * End the in-service request that pic_read_irq() returned in @intno, as
+ * a specific end of interrupt would.  For a cascaded request the slave
+ * is cleared first, then the master's cascade input.
+ */
+void i8259_end_of_interrupt(I8259PICState *s, int intno);
+
+/*
+ * Drop the master's latched cascade request when the slave withdraws it
+ * before it is serviced.
+ */
+void i8259_set_cascade_drop(I8259PICState *s, bool enabled);
 void i8259_pic_print_info(InterruptStatsProvider *obj, GString *buf);
 
 #endif
