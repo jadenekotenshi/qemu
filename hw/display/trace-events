@@ -368,3 +368,11 @@ sun386i_fb_write(unsigned int addr, uint32_t val) "0x%02x <- 0x%08x"
 # news_popc.c
 news_popc_read(uint64_t addr, unsigned val) "0x%05"PRIx64" -> 0x%04x"
 news_popc_write(uint64_t addr, uint64_t val) "0x%05"PRIx64" <- 0x%04"PRIx64
+
+# news_dsc32.c
+news_dsc32_read(uint64_t addr, uint32_t val) "0x%04"PRIx64" -> 0x%08x"
+news_dsc32_write(uint64_t addr, uint64_t val) "0x%04"PRIx64" <- 0x%08"PRIx64
+news_dsc32_dac(unsigned addr, unsigned part, unsigned val) "0x%03x.%u <- 0x%02x"
+news_dsc32_start(uint32_t mode, uint32_t func, uint32_t src, int x, int y, int w, int h) "mode 0x%04x func %u source 0x%08x to %d,%d size %dx%d"
+news_dsc32_line(uint32_t ctrl, int x0, int y0, int x1, int y1) "control 0x%05x from %d,%d to %d,%d"
+news_dsc32_text(uint32_t cmd, int x, int y, uint32_t top, uint32_t bottom, uint32_t rop, uint32_t ch) "cmd %u at %d,%d rows %u-%u op %u char 0x%x"
