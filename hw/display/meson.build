@@ -177,3 +177,4 @@ system_ss.add(when: 'CONFIG_SGI_NEWPORT', if_true: files('sgi_newport.c', 'sgi_n
 system_ss.add(when: 'CONFIG_OMAP', if_true: files('omap_lcdc.c'))
 
 modules += { 'hw-display': hw_display_modules }
+system_ss.add(when: 'CONFIG_NEWS_LCD', if_true: files('news_lcd.c'))

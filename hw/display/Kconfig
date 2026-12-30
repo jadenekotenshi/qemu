@@ -227,3 +227,6 @@ config HOSTGL
 
 config SGI_NEWPORT
     bool
+
+config NEWS_LCD
+    bool
