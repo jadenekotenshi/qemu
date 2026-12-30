@@ -27,6 +27,9 @@
 #include "fpu/softfloat.h"
 #include "fpu_helper.h"
 #include "fpu_fast.h"
+#ifndef CONFIG_USER_ONLY
+#include "hw/core/irq.h"
+#endif
 
 
 /* Complex FPU operations which may need stack space. */
@@ -36,6 +39,41 @@
 
 #define FP_TO_INT32_OVERFLOW 0x7fffffff
 #define FP_TO_INT64_OVERFLOW 0x7fffffffffffffffULL
+
+/*
+ * An exception of the FPU that the guest asked for. The FPU of an R3000 is
+ * a chip of its own: boards wire it to an interrupt of the CPU, which is
+ * then on until the guest clears the cause bits (fpu_irq_update()). With the
+ * interrupt masked, the instruction goes on and the interrupt waits.
+ */
+static void raise_fpe(CPUMIPSState *env, uintptr_t pc)
+{
+#ifndef CONFIG_USER_ONLY
+    int irq = env_archcpu(env)->fpu_irq;
+
+    if (irq) {
+        qemu_set_irq(env->irq[irq], 1);
+        if (cpu_mips_hw_interrupts_enabled(env) &&
+            (env->CP0_Status & env->CP0_Cause & (1 << (CP0Ca_IP + irq)))) {
+            do_raise_exception(env, EXCP_EXT_INTERRUPT, pc);
+        }
+        return;
+    }
+#endif
+    do_raise_exception(env, EXCP_FPE, pc);
+}
+
+/* The guest wrote the control register: is there still an exception? */
+static void fpu_irq_update(CPUMIPSState *env)
+{
+#ifndef CONFIG_USER_ONLY
+    int irq = env_archcpu(env)->fpu_irq;
+
+    if (irq && (env->CP0_Cause & (1 << (CP0Ca_IP + irq)))) {
+        qemu_set_irq(env->irq[irq], 0);
+    }
+#endif
+}
 
 target_ulong HELPER(cfc1)(CPUMIPSState *env, uint32_t reg)
 {
@@ -174,7 +212,9 @@ void HELPER(ctc1)(CPUMIPSState *env, target_ulong arg1, uint32_t fs,
     set_float_exception_flags(0, &env->active_fpu.fp_status);
     if ((GET_FP_ENABLE(env->active_fpu.fcr31) | 0x20) &
         GET_FP_CAUSE(env->active_fpu.fcr31)) {
-        do_raise_exception(env, EXCP_FPE, GETPC());
+        raise_fpe(env, GETPC());
+    } else {
+        fpu_irq_update(env);
     }
 }
 
@@ -217,7 +257,7 @@ static inline void update_fcr31(CPUMIPSState *env, uintptr_t pc)
         set_float_exception_flags(0, &env->active_fpu.fp_status);
 
         if (GET_FP_ENABLE(env->active_fpu.fcr31) & mips_exception_flags) {
-            do_raise_exception(env, EXCP_FPE, pc);
+            raise_fpe(env, pc);
         } else {
             UPDATE_FP_FLAGS(env->active_fpu.fcr31, mips_exception_flags);
         }

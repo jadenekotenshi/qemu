@@ -1293,6 +1293,13 @@ struct ArchCPU {
     int64_t nt_idle_last;
     /* The same for the IRIX idle loop */
     bool irix_idle;
+
+    /*
+     * The interrupt input (2 to 7) that the board wires the FPU to, for its
+     * exceptions; 0: they are exceptions of the CPU, as from the R4000 on
+     */
+    int fpu_irq;
+
     /*
      * The board's own system calls.  It gets those of user programs first:
      * true if it has done the call, with the results in the registers.
