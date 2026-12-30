@@ -1,5 +1,5 @@
 /*
- * QTest: the display card of the Sony NEWS NWS-5000X
+ * QTest: the power switch and the display card of the Sony NEWS NWS-5000X
  *
  * What the DSC-32's engine draws, and what the card does with the CPU's writes
  * to its memory. Nothing runs on the CPU: the test drives the registers itself
@@ -10,6 +10,9 @@
 
 #include "qemu/osdep.h"
 #include "libqtest.h"
+#include "qobject/qdict.h"
+
+#define POWER           0x1f4c0000ULL
 
 #define VRAM            0x10000000ULL
 #define STRIDE          2048
@@ -248,9 +251,23 @@ static void test_line(void)
     qtest_quit(qts);
 }
 
+static void test_power_off(void)
+{
+    QTestState *qts = qtest_init("-machine nws5000x -no-shutdown");
+    QDict *event;
+
+    qtest_writel(qts, POWER, 1);
+    qtest_writel(qts, POWER, 0);
+    event = qtest_qmp_eventwait_ref(qts, "SHUTDOWN");
+    g_assert_true(qdict_get_bool(qdict_get_qdict(event, "data"), "guest"));
+    qobject_unref(event);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
+    qtest_add_func("/news-r4k/power-off", test_power_off);
     qtest_add_func("/news-r4k/dsc32/fill", test_fill);
     qtest_add_func("/news-r4k/dsc32/cpu", test_cpu);
     qtest_add_func("/news-r4k/dsc32/copy", test_copy);
