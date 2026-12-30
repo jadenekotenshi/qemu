@@ -1,5 +1,6 @@
 /*
- * QTest: held interrupts and BREAK on the Ultra 5's SAB 82532 (se ports)
+ * QTest: held interrupts, BREAK and the receiver's pace on the Ultra 5's
+ * SAB 82532 (se ports)
  *
  * The SAB 82532 holds an interrupt whose bit is masked in IMR0/IMR1: unless
  * VIS is set in IPC, a read of ISR0/ISR1 shows only the unmasked bits and
@@ -16,6 +17,10 @@
  * A BREAK on the chardev (telnet's BRK here) gives BRK and BRKT, which
  * NetBSD takes as its console's magic (into ddb) and Solaris as Stop-A.
  *
+ * The receiver takes one character per character time at the programmed
+ * rate. NetBSD's polled console takes one character and frees all that the
+ * FIFO holds, so a line that arrived at once lost the rest.
+ *
  * A PROM file that starts with OpenBoot's magic gives the machine the
  * Ultra 5 layout with the chip on the ebus; the CPU never runs it. The
  * ebus's BAR1 is also where OpenBoot finds it before it sets up PCI, at
@@ -29,20 +34,34 @@
 #include "libqtest.h"
 #include "qapi/error.h"
 #include "qemu/sockets.h"
+#include "qemu/timer.h"
 #include "qobject/qdict.h"
 
 #define SAB             (0x1ff00000000ULL + 0xf1000000 + 0x400000)
 #define XFIFO           (SAB + 0x00)
 #define CMDR            (SAB + 0x20)
+#define STAR            (SAB + 0x20)
+#define DAFO            (SAB + 0x27)
+#define RFC             (SAB + 0x28)
+#define RBCL            (SAB + 0x2a)
+#define CCR0            (SAB + 0x2c)
+#define CCR1            (SAB + 0x2d)
+#define CCR2            (SAB + 0x2e)
+#define BGR             (SAB + 0x34)
+#define CCR4            (SAB + 0x3f)
 #define IPC             (SAB + 0x39)
 #define ISR0            (SAB + 0x3a)    /* write: IMR0 */
 #define ISR1            (SAB + 0x3b)    /* write: IMR1 */
 #define GIS             (SAB + 0x38)
 
+#define STAR_RFNE       0x20
+#define CMDR_RMC        0x80
+#define CMDR_RFRD       0x20
 #define CMDR_XF         0x08
 #define CMDR_XRES       0x01
 #define IPC_VIS         0x80
 #define IPC_ICPL        0x01
+#define ISR0_TCD        0x80
 #define ISR1_BRK        0x80
 #define ISR1_BRKT       0x40
 #define ISR1_ALLS       0x20
@@ -223,6 +242,161 @@ static void test_break(void)
     teardown(qts);
 }
 
+/* Let the main loop see the socket, with the virtual clock standing still */
+static bool rx_ready(QTestState *qts, bool want)
+{
+    int i;
+
+    for (i = 0; i < (want ? 500 : 20); i++) {
+        if (qtest_readb(qts, STAR) & STAR_RFNE) {
+            return true;
+        }
+        g_usleep(10000);
+    }
+    return false;
+}
+
+/* NetBSD's sabtty_cnpollc(): masked bits visible, a threshold of 32 bytes */
+static void cnpollc(QTestState *qts)
+{
+    qtest_writeb(qts, IPC, IPC_VIS | IPC_ICPL);
+    qtest_writeb(qts, RFC, 0x4c);
+}
+
+/* NetBSD's sabtty_cngetc(): one character, then the whole FIFO freed */
+static char cngetc(QTestState *qts, int *count)
+{
+    char ch;
+
+    qtest_writeb(qts, CMDR, CMDR_RFRD);
+    g_assert_cmphex(qtest_readb(qts, ISR0) & ISR0_TCD, ==, ISR0_TCD);
+    *count = qtest_readb(qts, RBCL);
+    ch = qtest_readb(qts, XFIFO);
+    qtest_writeb(qts, CMDR, CMDR_RMC);
+    return ch;
+}
+
+/*
+ * A line written to the chardev at once arrives a character at a time, at
+ * the rate that the guest programmed: @char_ns, less 1% is too early
+ */
+static void check_pace(QTestState *qts, int fd, const char *line,
+                       int64_t char_ns)
+{
+    const char *p;
+    int count;
+
+    g_assert_cmpint(write(fd, line, strlen(line)), ==, strlen(line));
+    for (p = line; *p; p++) {
+        g_assert_true(rx_ready(qts, true));
+        g_assert_cmpint(cngetc(qts, &count), ==, *p);
+        g_assert_cmpint(count, ==, 1);
+        qtest_clock_step(qts, char_ns * 99 / 100);
+        g_assert_false(rx_ready(qts, false));
+        qtest_clock_step(qts, char_ns * 2 / 100);
+    }
+    g_assert_false(rx_ready(qts, false));
+}
+
+static void test_rx_pace(void)
+{
+    QTestState *qts = setup();
+    int fd = unix_connect(sock_path, &error_abort);
+
+    g_assert_cmpint(fd, >=, 0);
+    cnpollc(qts);
+
+    /* The chip not set up: 9600 baud, 8 data bits, no parity, 1 stop bit */
+    check_pace(qts, fd, "c\r", 10 * NANOSECONDS_PER_SECOND / 9600);
+
+    /* 9600 as sabtty_reset() and sabttyparam() program it: 47, 2 */
+    qtest_writeb(qts, CCR0, 0xc3);
+    qtest_writeb(qts, CCR1, 0x1f);
+    qtest_writeb(qts, CCR2, 0x38);
+    qtest_writeb(qts, CCR4, 0xd0);
+    qtest_writeb(qts, BGR, 47 | 2 << 6);
+    check_pace(qts, fd, "bt\r", 10 * NANOSECONDS_PER_SECOND / 9600);
+
+    /* 7 data bits, parity, 2 stop bits */
+    qtest_writeb(qts, DAFO, 0x20 | 0x04 | 0x01);
+    check_pace(qts, fd, "x\r", 11 * NANOSECONDS_PER_SECOND / 9600);
+    qtest_writeb(qts, DAFO, 0);
+
+    /* 300 baud: 47, 7, with BR8 in CCR2 */
+    qtest_writeb(qts, BGR, (47 | 7 << 6) & 0xff);
+    qtest_writeb(qts, CCR2, 0x38 | 0x40);
+    check_pace(qts, fd, "x\r", 10 * NANOSECONDS_PER_SECOND / 300);
+
+    /* 9600 without the enhanced mode: 29491200 / 16 / 2 / (95 + 1) */
+    qtest_writeb(qts, CCR4, 0x90);
+    qtest_writeb(qts, CCR2, 0x38);
+    qtest_writeb(qts, BGR, 95);
+    check_pace(qts, fd, "x\r", 10 * NANOSECONDS_PER_SECOND / 9600);
+
+    close(fd);
+    teardown(qts);
+}
+
+/* The time left of a character on the line goes with a snapshot's state */
+static void test_rx_pace_migrate(void)
+{
+    const int64_t char_ns = 10 * NANOSECONDS_PER_SECOND / 9600;
+    QTestState *qts = setup();
+    g_autofree char *state = g_strdup_printf("%s/state", sock_dir);
+    g_autofree char *uri = g_strdup_printf("file:%s", state);
+    g_autofree char *sock2 = g_strdup_printf("%s/ttya2.sock", sock_dir);
+    QTestState *to;
+    int fd = unix_connect(sock_path, &error_abort), count;
+
+    g_assert_cmpint(fd, >=, 0);
+    cnpollc(qts);
+    g_assert_cmpint(write(fd, "a", 1), ==, 1);
+    g_assert_true(rx_ready(qts, true));
+    g_assert_cmpint(cngetc(qts, &count), ==, 'a');
+    qtest_clock_step(qts, char_ns / 2);
+
+    qtest_qmp_assert_success(qts, "{ 'execute': 'migrate',"
+                             " 'arguments': { 'uri': %s } }", uri);
+    qtest_qmp_eventwait(qts, "STOP");
+    while (true) {
+        QDict *rsp = qtest_qmp_assert_success_ref(qts,
+                                         "{ 'execute': 'query-migrate' }");
+        const char *status = qdict_get_try_str(rsp, "status");
+        bool done = status && !strcmp(status, "completed");
+
+        g_assert_false(status && !strcmp(status, "failed"));
+        qobject_unref(rsp);
+        if (done) {
+            break;
+        }
+        g_usleep(10000);
+    }
+
+    to = qtest_initf("-machine sun4u -nodefaults -bios %s "
+                     "-chardev socket,id=ttya,path=%s,server=on,wait=off "
+                     "-serial chardev:ttya -incoming defer", obp_file, sock2);
+    /* qtest's virtual clock does not migrate */
+    qtest_clock_step(to, char_ns / 2);
+    qtest_qmp_assert_success(to, "{ 'execute': 'migrate-incoming',"
+                             " 'arguments': { 'uri': %s } }", uri);
+    qtest_qmp_eventwait(to, "RESUME");
+    close(fd);
+    fd = unix_connect(sock2, &error_abort);
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(write(fd, "b", 1), ==, 1);
+    g_assert_false(rx_ready(to, false));
+    qtest_clock_step(to, char_ns * 49 / 100);
+    g_assert_false(rx_ready(to, false));
+    qtest_clock_step(to, char_ns * 2 / 100);
+    g_assert_true(rx_ready(to, true));
+    g_assert_cmpint(cngetc(to, &count), ==, 'b');
+    close(fd);
+    qtest_quit(to);
+    unlink(sock2);
+    unlink(state);
+    teardown(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -230,6 +404,8 @@ int main(int argc, char **argv)
     qtest_add_func("sun4u-sab82532/held-xpr", test_held_xpr);
     qtest_add_func("sun4u-sab82532/vis", test_vis);
     qtest_add_func("sun4u-sab82532/break", test_break);
+    qtest_add_func("sun4u-sab82532/rx-pace", test_rx_pace);
+    qtest_add_func("sun4u-sab82532/rx-pace-migrate", test_rx_pace_migrate);
 
     return g_test_run();
 }
