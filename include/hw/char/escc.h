@@ -65,6 +65,8 @@ typedef struct ESCCChannelState {
     int sunmouse_dx;
     int sunmouse_dy;
     int sunmouse_buttons;
+    int sunmouse_dz;
+    bool sunmouse_wheel;    /* tell the guest about it (sunmouse-wheel) */
     /* a break on the line, and the latched external/status interrupt */
     bool brk;
     bool brk_wait;
