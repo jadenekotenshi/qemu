@@ -2,7 +2,7 @@
 /*
  * Sun386i ("Roadrunner"), models 150 and 250, for SunOS 4.0.x.
  *
- * Sun's only workstation with an Intel processor, from 1988: a 386, an
+ * Sun's first workstation with an Intel processor, from 1988: a 386, an
  * Intel 82380, and the devices of a Sun, with an AT bus for cards.
  *
  *   0x00000000  RAM

@@ -1,7 +1,7 @@
 SunOS 4.0.2 on QEMU's Sun386i "Roadrunner" (Intel 386, 16 MB, 1152x900 with 256 colours, SCSI disk, 82586 Ethernet)
 
 Run ./run.sh (macOS 26+ arm64 or 13+ x86_64, Linux x86_64/aarch64 with glibc 2.34+ and X11/XWayland) or run.cmd (Windows 10+ x64 or arm64).
-The Sun386i (1988) is Sun's only workstation with an Intel processor. It starts from Sun's own boot PROM, revision 4.4 (sun386i_v4.4_bootprom.bin): the Sun logo and a green Start-up bar, then SunOS, and in about 30 s the Login screen.
+The Sun386i (1988) is Sun's first workstation with an Intel processor. It starts from Sun's own boot PROM, revision 4.4 (sun386i_v4.4_bootprom.bin): the Sun logo and a green Start-up bar, then SunOS, and in about 30 s the Login screen.
 Log in as sun, password sun386i, for the SunView desktop with the Organizer (the blue file cabinet), Mail and the Help Viewer. root has no password and gets a text screen. telnet localhost 38623 works for sun; type su there for root. The port listens on this computer only.
 SunView: the right mouse button on the blue background opens the Desktop menu: Help Viewer, Organizer, Command Windows, Text Editor, Mail, Services, and Exits to log out. The right button on a title bar opens the menu of that window. The Help key is Help on a Sun keyboard; in the QEMU monitor, sendkey help presses it (also again, props, stop, front, open, find).
 MS-DOS 3.30: type dos & in a command window for a PC in a window of its own, or dos -w for DOS in the same window. It runs in the virtual 8086 mode of the 386, and sees the Unix files on its drives. Move the pointer into the DOS window, wait a second, then type: SunOS repeats a key without end if it is down while DOS takes the keyboard. To stop that, move the pointer to a command window and press a key.

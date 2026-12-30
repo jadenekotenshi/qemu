@@ -1,6 +1,6 @@
 # Sun386i (sun386i)
 
-`-M sun386i` is the Sun386i ("Roadrunner", 1988), Sun's only workstation with
+`-M sun386i` is the Sun386i ("Roadrunner", 1988), Sun's first workstation with
 an Intel processor: a 386, an Intel 82380, AT slots, and the SCSI, Ethernet,
 serial ports, keyboard, mouse and frame buffer of a Sun. It runs SunOS 4.0.1
 and 4.0.2 with SunView, and MS-DOS in a window (virtual 8086 mode).
