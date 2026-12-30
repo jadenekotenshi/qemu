@@ -392,14 +392,26 @@ static void dp8393x_do_receiver_disable(dp8393xState *s)
 
 /*
  * A packet needs some time on the cable, and some drivers count on it.
- * NEWS-OS answers an ARP request before it looks for the packets that are
- * done, and counts the answer twice when it is one of them. And it links a
- * packet to the last one just before it clears its status.
+ * NEWS-OS links a packet to the last one just before it clears its status.
+ * And it answers an ARP request before it looks for the packets that are done:
+ * if the answer is one of them, it looks for one more after the next
+ * interrupt. That does harm in the first round through its six descriptors,
+ * which begin as done. Then it never sends again. The first packets are also
+ * when the driver is slow, as TCG has not seen its code before: they get more
+ * time.
  */
+#define TX_FIRST_PACKETS    8
+#define TX_FIRST_FACTOR     100
+
 static void dp8393x_start_tx_timer(dp8393xState *s)
 {
-    timer_mod(s->tx_timer,
-              qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + s->tx_delay);
+    int64_t delay = s->tx_delay;
+
+    if (s->tx_first) {
+        s->tx_first--;
+        delay *= TX_FIRST_FACTOR;
+    }
+    timer_mod(s->tx_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + delay);
 }
 
 static void dp8393x_do_transmit_packets(dp8393xState *s)
@@ -673,6 +685,11 @@ static void dp8393x_write(void *opaque, hwaddr addr, uint64_t val,
     case SONIC_FAET:
     case SONIC_MPT:
         s->regs[reg] = val ^ 0xffff;
+        break;
+    /* The driver starts with a new list of packets */
+    case SONIC_CTDA:
+        s->regs[reg] = val;
+        s->tx_first = TX_FIRST_PACKETS;
         break;
     /* All other registers have no special contrainst */
     default:
