@@ -381,7 +381,7 @@ void m48t59_write(M48t59State *NVRAM, uint32_t addr, uint32_t val)
     case 0x07FF:
         /* year */
         tmp = from_bcd(val);
-        if (tmp >= 0 && tmp <= 99) {
+        if (tmp >= 0 && (tmp <= 99 || NVRAM->year_overflow)) {
             get_time(NVRAM, &tm);
             tm.tm_year = from_bcd(val) + NVRAM->base_year - 1900;
             set_time(NVRAM, &tm);
@@ -486,6 +486,13 @@ uint32_t m48t59_read(M48t59State *NVRAM, uint32_t addr)
     case 0x07FF:
         /* year */
         get_time(NVRAM, &tm);
+        if (NVRAM->year_overflow) {
+            /* 2026 is 0xc6, as a guest that counts from 1900 writes it */
+            int year = tm.tm_year + 1900 - NVRAM->base_year;
+
+            retval = ((year / 10) << 4) | (year % 10);
+            break;
+        }
         retval = to_bcd((tm.tm_year + 1900 - NVRAM->base_year) % 100);
         break;
     default:
@@ -759,6 +766,9 @@ static void m48txx_sysbus_toggle_lock(Nvram *obj, int lock)
 
 static const Property m48t59_sysbus_properties[] = {
     DEFINE_PROP_INT32("base-year", M48txxSysBusState, state.base_year, 0),
+    /* the tens of the year go past 9 after 99 years, not back to 0 */
+    DEFINE_PROP_BOOL("year-overflow", M48txxSysBusState, state.year_overflow,
+                     false),
     DEFINE_PROP_DRIVE("drive", M48txxSysBusState, state.blk),
 };
 

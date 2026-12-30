@@ -44,6 +44,7 @@ typedef struct M48t59State {
     MemoryRegion iomem;
     uint32_t size;
     int32_t base_year;
+    bool year_overflow;
     /* RTC management */
     time_t   time_offset;
     time_t   stop_time;
