@@ -107,7 +107,7 @@ static void cxd_update_irq(CXD1185State *s)
         s->status &= ~ST_MIRQ;
     }
     trace_cxd1185_irq(s->int_req[0], req2, on);
-    qemu_set_irq(s->irq, on != !!(s->environ & ENV_SIRM));
+    qemu_set_irq(s->irq, on != !!(s->environ_reg & ENV_SIRM));
 }
 
 /* ---- the target, a phase at a time ------------------------------------- */
@@ -759,7 +759,7 @@ static void cxd_write(void *opaque, hwaddr addr, uint64_t data, unsigned size)
         }
         break;
     case 0x3:
-        s->environ = val;
+        s->environ_reg = val;
         cxd_update_irq(s);
         break;
     case 0x4:
@@ -841,7 +841,7 @@ static void cxd_reset(DeviceState *dev)
 {
     CXD1185State *s = CXD1185(dev);
 
-    s->environ = 0;
+    s->environ_reg = 0;
     cxd_chip_reset(s);
     cxd_update_irq(s);
 }

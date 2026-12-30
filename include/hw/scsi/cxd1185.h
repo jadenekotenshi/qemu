@@ -44,7 +44,7 @@ struct CXD1185State {
     uint8_t cmd;
     uint8_t int_req[2];
     uint8_t int_auth[2];
-    uint8_t environ;
+    uint8_t environ_reg;
     uint8_t timer;
     uint8_t idr;
     uint8_t mode;

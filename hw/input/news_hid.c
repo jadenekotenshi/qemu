@@ -188,8 +188,8 @@ static void mouse_send(NewsHIDState *s)
     hid_update(s, HID_MOUSE);
 }
 
-static void mouse_event(DeviceState *dev, QemuConsole *src,
-                        QemuInputEvent *evt)
+static void news_mouse_event(DeviceState *dev, QemuConsole *src,
+                             QemuInputEvent *evt)
 {
     static const uint8_t bits[INPUT_BUTTON__MAX] = {
         [INPUT_BUTTON_LEFT] = 0x01,
@@ -247,7 +247,7 @@ static int mouse_backlog(DeviceState *dev)
 static const QemuInputHandler mouse_handler = {
     .name = "Sony NEWS mouse",
     .mask = INPUT_EVENT_MASK_BTN | INPUT_EVENT_MASK_REL,
-    .event = mouse_event,
+    .event = news_mouse_event,
     .sync = mouse_sync,
     .backlog = mouse_backlog,
 };
