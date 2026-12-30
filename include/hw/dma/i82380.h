@@ -35,8 +35,10 @@ typedef struct I82380Timer {
     uint8_t lsb;                /* the first byte of a two-byte count */
     bool wr_msb, rd_msb;
     bool loaded;                /* a count was written since the mode */
-    bool latched;
+    bool latched, status_latched;
     uint16_t latch;
+    uint8_t status;
+    int64_t polled;             /* ns: the last latch command */
     uint32_t count;             /* 1 to 0x10000 */
     int64_t start;              /* ns: when the count was loaded */
     int64_t next;               /* ns: the next interrupt */
@@ -55,6 +57,7 @@ typedef struct I82380Channel {
     bool active;                /* the current registers hold a buffer */
     bool tc;
     bool dreq;                  /* ISA devices only */
+    bool soft;                  /* a software request */
     /* the buffers of a transfer of an ISA device: see i82380_isa_run() */
     uint32_t seg_addr[I82380_SEGS], seg_len[I82380_SEGS];
     uint32_t segs;
@@ -67,15 +70,19 @@ typedef struct I82380Channel {
 struct I82380State {
     SysBusDevice parent_obj;
 
-    MemoryRegion mmio;
+    MemoryRegion window;        /* the 256 registers */
+    MemoryRegion in_io, in_mem; /* where the processor sees them */
+    bool cpu_reset;             /* the reset is one of the processor only */
     qemu_irq cpu_irq;
     I82380Bank bank[3];         /* A: IRQ0-7, B: IRQ8-15, C: IRQ16-23 */
     I82380Timer tmr[I82380_TIMERS];
     I82380Channel ch[I82380_CHANNELS];
     bool flipflop;
     uint8_t regs[256];          /* what only reads back */
+    uint32_t poll_ns;           /* property: see timer_polled() */
     uint32_t dma_irq;           /* channels that want their next buffer */
     QEMUBH *bh;
+    QEMUTimer *soft_timer;
 };
 
 /*

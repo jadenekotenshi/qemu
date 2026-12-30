@@ -14,7 +14,8 @@
  *     registers while the channel works on the current one; IRQ 1 asks for
  *     it.  The write of address bits 31-24 is what loads it.
  *
- * All registers are bytes, in one 256-byte window.
+ * All registers are bytes, in one 256-byte window.  A reset puts it at the
+ * start of I/O space; the boot PROM then moves it where the machine wants it.
  *
  * Reference: Intel 82380 data sheet (290128); Sun's sun386/{pic,pit,dma}.h
  * and i386/380.h, which come with the SunOS 4.0.1 Developer's Toolkit.
@@ -25,8 +26,10 @@
 #include "qemu/main-loop.h"
 #include "qapi/error.h"
 #include "hw/core/irq.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/dma/i82380.h"
 #include "migration/vmstate.h"
+#include "system/address-spaces.h"
 #include "system/dma.h"
 #include "system/runstate.h"
 #include "trace.h"
@@ -36,10 +39,24 @@
 #define IRQ_TIMER3      0
 #define IRQ_CHAIN       1
 #define IRQ_TIMER2      3
+#define IRQ_SOFT_TC     4
 #define IRQ_TIMER0      8
 #define CASCADE         2       /* of banks A and B: the next bank */
 
 #define ICW4_AEOI       0x02
+
+#define CMD_DISABLE     0x04    /* DMA command register 1 */
+#define MODE1_VERIFY    0
+#define MODE1_WRITE     1       /* to the channel's address */
+#define MODE1_READ      2
+#define MODE2_MEMORY    0x80    /* the requester is in memory */
+
+/* registers */
+#define REFRESH         0x1c
+#define WAIT_STATES     0x72    /* 0x72-0x75 */
+#define RELOCATION      0x7f
+#define DIAG_1          0x80    /* two bytes for the boot PROM's own use */
+#define DIAG_2          0x88
 
 /* ---- interrupt controller ---- */
 
@@ -283,21 +300,62 @@ static void timer_load(I82380State *s, int n, uint32_t count)
     timer_arm(s, n, true);
 }
 
-static void timer_control(I82380State *s, int first, uint8_t val)
+/*
+ * A boot PROM polls a timer that runs once, and counts its own polls: for a
+ * time limit, and to find the speed of the processor.  poll-ns is how long
+ * a poll takes at least on the real machine.
+ */
+static void timer_polled(I82380State *s, int n)
+{
+    I82380Timer *t = &s->tmr[n];
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    int64_t missing = s->poll_ns - (now - t->polled);
+
+    t->polled = now;
+    if (missing > 0 && t->mode == 0 && t->loaded && t->gate &&
+        !timer_out(t)) {
+        t->start -= MIN(missing, s->poll_ns);
+        timer_arm(s, n, true);
+    }
+}
+
+static void timer_latch(I82380State *s, int n, bool count, bool status)
+{
+    I82380Timer *t = &s->tmr[n];
+
+    timer_polled(s, n);
+    if (status && !t->status_latched) {
+        t->status = timer_out(t) << 7 | !t->loaded << 6 | t->rw << 4 |
+                    t->mode << 1 | t->bcd;
+        t->status_latched = true;
+    }
+    if (count && !t->latched) {
+        t->latch = timer_count(t);
+        t->latched = true;
+        t->rd_msb = false;
+    }
+}
+
+/* first: the timer of select bits 0; count: how many this register has */
+static void timer_control(I82380State *s, int first, int count, uint8_t val)
 {
     int n = first + (val >> 6);
     I82380Timer *t;
 
-    if (n >= I82380_TIMERS || (val >> 6) == 3) {
-        return;                         /* read back: not used */
+    if ((val >> 6) == 3) {
+        for (int i = 0; i < count; i++) {
+            if (val & (2 << i)) {
+                timer_latch(s, first + i, !(val & 0x20), !(val & 0x10));
+            }
+        }
+        return;
+    }
+    if ((val >> 6) >= count) {
+        return;
     }
     t = &s->tmr[n];
     if (!(val & 0x30)) {
-        if (!t->latched) {
-            t->latch = timer_count(t);
-            t->latched = true;
-            t->rd_msb = false;
-        }
+        timer_latch(s, n, true, false);
         return;
     }
     t->rw = (val >> 4) & 3;
@@ -307,6 +365,7 @@ static void timer_control(I82380State *s, int first, uint8_t val)
     }
     t->bcd = val & 1;
     t->wr_msb = t->rd_msb = t->latched = t->loaded = false;
+    t->status_latched = false;
     t->count = 0x10000;
     t->start = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     timer_del(t->timer);
@@ -340,6 +399,10 @@ static uint8_t timer_read(I82380State *s, int n)
     I82380Timer *t = &s->tmr[n];
     uint16_t v;
 
+    if (t->status_latched) {
+        t->status_latched = false;
+        return t->status;
+    }
     if (!t->latched) {
         /* both bytes come from one moment, so that they fit together */
         if (t->rw == 3 && t->rd_msb) {
@@ -591,12 +654,81 @@ static void dma_ready(I82380State *s, int n)
     }
 }
 
+/*
+ * A software request moves a buffer from memory to memory, between the
+ * channel's address and the address of its requester.
+ */
+static bool dma_soft_ready(I82380State *s, int n)
+{
+    I82380Channel *c = &s->ch[n];
+
+    return c->soft && c->active && !c->masked &&
+           !(s->regs[n < 4 ? 0x08 : 0xc8] & CMD_DISABLE);
+}
+
+static void dma_soft_start(I82380State *s)
+{
+    for (int n = 0; n < I82380_CHANNELS; n++) {
+        if (dma_soft_ready(s, n) && !timer_pending(s->soft_timer)) {
+            /* about 10 MB/s; the guest first looks if the request is there */
+            timer_mod(s->soft_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                      50000 + (int64_t)s->ch[n].count * 100);
+        }
+    }
+}
+
+static void dma_soft_run(void *opaque)
+{
+    I82380State *s = opaque;
+    AddressSpace *as = &address_space_memory;
+
+    for (int n = 0; n < I82380_CHANNELS; n++) {
+        I82380Channel *c = &s->ch[n];
+        int type = (c->mode1 >> 2) & 3;
+        uint32_t left = c->count + 1;
+
+        if (!dma_soft_ready(s, n)) {
+            continue;
+        }
+        if (type != MODE1_VERIFY && !(c->mode2 & MODE2_MEMORY)) {
+            qemu_log_mask(LOG_UNIMP, "i82380: software request on channel %d "
+                          "with a requester in I/O space\n", n);
+            type = MODE1_VERIFY;
+        }
+        while (left) {
+            uint8_t buf[1024];
+            uint32_t l = MIN(left, sizeof(buf));
+
+            if (type == MODE1_READ) {
+                dma_memory_read(as, c->addr, buf, l, MEMTXATTRS_UNSPECIFIED);
+                dma_memory_write(as, c->requester, buf, l,
+                                 MEMTXATTRS_UNSPECIFIED);
+            } else if (type == MODE1_WRITE) {
+                dma_memory_read(as, c->requester, buf, l,
+                                MEMTXATTRS_UNSPECIFIED);
+                dma_memory_write(as, c->addr, buf, l, MEMTXATTRS_UNSPECIFIED);
+            }
+            c->addr += l;
+            c->requester += l;
+            left -= l;
+        }
+        c->count = 0xffffff;
+        dma_buffer_end(s, n);
+        if (c->tc) {
+            c->soft = false;
+            pulse_irq(s, IRQ_SOFT_TC);
+        }
+    }
+    dma_soft_start(s);
+}
+
 static void dma_set_mask(I82380State *s, int n, bool on)
 {
     s->ch[n].masked = on;
     if (!on) {
         s->ch[n].tc = false;
         dma_ready(s, n);
+        dma_soft_start(s);
     }
 }
 
@@ -654,10 +786,19 @@ static void dma_clear(I82380State *s, int g)
         s->ch[n].base_full = false;
         s->ch[n].chain = false;
         s->ch[n].segs = 0;
+        s->ch[n].soft = false;
     }
     s->dma_irq &= ~(0xf << g);
     s->flipflop = false;
     dma_update_irq(s);
+}
+
+/* The count can also come after the address, when there is no chaining */
+static void dma_count_written(I82380Channel *c)
+{
+    if (!c->chain && !c->segs) {
+        c->count = c->base_count;
+    }
 }
 
 static uint32_t set_byte(uint32_t v, int shift, uint8_t val)
@@ -680,6 +821,7 @@ static void dma_write(I82380State *s, int g, int r, uint8_t val)
     case 0x01: case 0x03: case 0x05: case 0x07:
         c->base_count = set_byte(c->base_count, s->flipflop ? 8 : 0, val);
         s->flipflop = !s->flipflop;
+        dma_count_written(c);
         break;
     case 0x10: case 0x12: case 0x14: case 0x16:
         c->base_addr = set_byte(c->base_addr, 24, val);
@@ -687,6 +829,14 @@ static void dma_write(I82380State *s, int g, int r, uint8_t val)
         break;
     case 0x11: case 0x13: case 0x15: case 0x17:
         c->base_count = set_byte(c->base_count, 16, val);
+        dma_count_written(c);
+        break;
+    case 0x08:
+        dma_soft_start(s);              /* it may be enabled now */
+        break;
+    case 0x09:
+        s->ch[g + (val & 3)].soft = val & 4;
+        dma_soft_start(s);
         break;
     case 0x0a:
         dma_set_mask(s, g + (val & 3), val & 4);
@@ -716,7 +866,7 @@ static void dma_write(I82380State *s, int g, int r, uint8_t val)
     case 0x1b:
         s->ch[g + (val & 3)].mode2 = val;
         break;
-    default:    /* commands, software request, bus size */
+    default:    /* bus size, priorities */
         break;
     }
 }
@@ -749,6 +899,17 @@ static uint8_t dma_read(I82380State *s, int g, int r)
             s->ch[g + i].tc = false;
         }
         break;
+    case 0x09:
+        for (i = 0; i < 4; i++) {
+            v |= s->ch[g + i].soft << i;
+        }
+        break;
+    case 0x0f:
+        v = 0xf0;
+        for (i = 0; i < 4; i++) {
+            v |= s->ch[g + i].masked << i;
+        }
+        break;
     case 0x19:
         v = (s->dma_irq >> g) & 0xf;
         break;
@@ -759,6 +920,25 @@ static uint8_t dma_read(I82380State *s, int g, int r)
 }
 
 /* ---- the register window ---- */
+
+/*
+ * The relocation register: bits 7-1 are the upper address bits of the
+ * window, bit 0 puts it in memory (A31-A25) or in I/O space (A15-A9).
+ */
+static void i82380_map(I82380State *s)
+{
+    uint8_t v = s->regs[RELOCATION];
+
+    memory_region_transaction_begin();
+    memory_region_set_enabled(&s->in_io, !(v & 1));
+    memory_region_set_enabled(&s->in_mem, v & 1);
+    if (v & 1) {
+        memory_region_set_address(&s->in_mem, (hwaddr)(v & 0xfe) << 24);
+    } else {
+        memory_region_set_address(&s->in_io, (hwaddr)(v & 0xfe) << 8);
+    }
+    memory_region_transaction_commit();
+}
 
 static uint64_t i82380_read(void *opaque, hwaddr addr, unsigned size)
 {
@@ -771,7 +951,11 @@ static uint64_t i82380_read(void *opaque, hwaddr addr, unsigned size)
 
     addr &= 0xff;
     switch (addr) {
-    case 0x00 ... 0x1f:
+    case REFRESH:
+        v = s->regs[addr];
+        break;
+    case 0x00 ... REFRESH - 1:
+    case REFRESH + 1 ... 0x1f:
         v = dma_read(s, 0, addr);
         break;
     case 0xc0 ... 0xdf:
@@ -883,13 +1067,13 @@ static void i82380_write(void *opaque, hwaddr addr, uint64_t val,
         timer_write(s, addr & 3, val);
         break;
     case 0x43:
-        timer_control(s, 0, val);
+        timer_control(s, 0, 3, val);
         break;
     case 0x44:
         timer_write(s, 3, val);
         break;
     case 0x47:
-        timer_control(s, 3, val & 0x3f);
+        timer_control(s, 3, 1, val);
         break;
     case 0x61:
         timer_gate(s, 2, val & 0x01);
@@ -897,14 +1081,24 @@ static void i82380_write(void *opaque, hwaddr addr, uint64_t val,
         break;
     case 0x64:
         if ((val & 0xf0) == 0xf0) {
+            s->cpu_reset = true;
             qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
         }
+        break;
+    case RELOCATION:
+        i82380_map(s);
         break;
     case 0x80 ... 0x8f:
         n = page[addr & 15];
         if (n >= 0) {
             s->ch[n].base_addr = set_byte(s->ch[n].base_addr, 16, val);
         }
+        break;
+    case 0x90 ... 0x9f:
+        n = (addr >> 1) & 7;
+        s->ch[n].requester = set_byte(s->ch[n].requester,
+                                      (addr & 1) * 16 + s->flipflop * 8, val);
+        s->flipflop = !s->flipflop;
         break;
     default:
         break;
@@ -924,9 +1118,20 @@ static const MemoryRegionOps i82380_ops = {
 static void i82380_reset(DeviceState *dev)
 {
     I82380State *s = I82380(dev);
+    uint8_t relocation = s->regs[RELOCATION];
+    uint8_t diag[2] = { s->regs[DIAG_1], s->regs[DIAG_2] };
     int i;
 
     memset(s->regs, 0, sizeof(s->regs));
+    memset(&s->regs[WAIT_STATES], 0xff, 4);
+    if (s->cpu_reset) {
+        /* a boot PROM finds here why the processor starts again */
+        s->regs[RELOCATION] = relocation;
+        s->regs[DIAG_1] = diag[0];
+        s->regs[DIAG_2] = diag[1];
+        s->cpu_reset = false;
+    }
+    i82380_map(s);
     for (i = 0; i < 3; i++) {
         uint8_t line = s->bank[i].line;
 
@@ -944,6 +1149,8 @@ static void i82380_reset(DeviceState *dev)
         t->mode = t->bcd = 0;
         t->rw = 3;
         t->wr_msb = t->rd_msb = t->loaded = t->latched = false;
+        t->status_latched = false;
+        t->polled = 0;
         t->count = 0x10000;
         t->start = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
         t->gate = i < 2;
@@ -956,6 +1163,7 @@ static void i82380_reset(DeviceState *dev)
         c->mode1 = c->mode2 = 0;
         c->dreq = false;
     }
+    timer_del(s->soft_timer);
     dma_clear(s, 0);
     dma_clear(s, 4);
     pic_update(s);
@@ -965,8 +1173,11 @@ static void i82380_init(Object *obj)
 {
     I82380State *s = I82380(obj);
 
-    memory_region_init_io(&s->mmio, obj, &i82380_ops, s, "i82380", 0x1000);
-    sysbus_init_mmio(SYS_BUS_DEVICE(s), &s->mmio);
+    memory_region_init_io(&s->window, obj, &i82380_ops, s, "i82380", 0x100);
+    memory_region_init_alias(&s->in_io, obj, "i82380.io", &s->window, 0,
+                             0x100);
+    memory_region_init_alias(&s->in_mem, obj, "i82380.mem", &s->window, 0,
+                             0x100);
     sysbus_init_irq(SYS_BUS_DEVICE(s), &s->cpu_irq);
     qdev_init_gpio_in(DEVICE(s), i82380_set_irq, I82380_IRQS);
 }
@@ -975,12 +1186,21 @@ static void i82380_realize(DeviceState *dev, Error **errp)
 {
     I82380State *s = I82380(dev);
 
+    memory_region_set_enabled(&s->in_mem, false);
+    memory_region_add_subregion_overlap(get_system_io(), 0, &s->in_io, 1);
+    memory_region_add_subregion_overlap(get_system_memory(), 0, &s->in_mem, 1);
+
     s->bh = qemu_bh_new_guarded(i82380_bh, s, &dev->mem_reentrancy_guard);
+    s->soft_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, dma_soft_run, s);
     s->tmr[0].timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, timer0_cb, s);
     s->tmr[1].timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, timer0_cb, s);
     s->tmr[2].timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, timer2_cb, s);
     s->tmr[3].timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, timer3_cb, s);
 }
+
+static const Property i82380_properties[] = {
+    DEFINE_PROP_UINT32("poll-ns", I82380State, poll_ns, 0),
+};
 
 static const VMStateDescription vmstate_i82380_bank = {
     .name = "i82380/bank",
@@ -1014,6 +1234,9 @@ static const VMStateDescription vmstate_i82380_timer = {
         VMSTATE_BOOL(rd_msb, I82380Timer),
         VMSTATE_BOOL(loaded, I82380Timer),
         VMSTATE_BOOL(latched, I82380Timer),
+        VMSTATE_BOOL(status_latched, I82380Timer),
+        VMSTATE_UINT8(status, I82380Timer),
+        VMSTATE_INT64(polled, I82380Timer),
         VMSTATE_UINT16(latch, I82380Timer),
         VMSTATE_UINT32(count, I82380Timer),
         VMSTATE_INT64(start, I82380Timer),
@@ -1042,6 +1265,7 @@ static const VMStateDescription vmstate_i82380_channel = {
         VMSTATE_BOOL(active, I82380Channel),
         VMSTATE_BOOL(tc, I82380Channel),
         VMSTATE_BOOL(dreq, I82380Channel),
+        VMSTATE_BOOL(soft, I82380Channel),
         VMSTATE_UINT32_ARRAY(seg_addr, I82380Channel, I82380_SEGS),
         VMSTATE_UINT32_ARRAY(seg_len, I82380Channel, I82380_SEGS),
         VMSTATE_UINT32(segs, I82380Channel),
@@ -1065,13 +1289,14 @@ static bool i82380_post_load(void *opaque, int version_id, Error **errp)
             return false;
         }
     }
+    i82380_map(s);
     return true;
 }
 
 static const VMStateDescription vmstate_i82380 = {
     .name = TYPE_I82380,
-    .version_id = 1,
-    .minimum_version_id = 1,
+    .version_id = 2,
+    .minimum_version_id = 2,
     .post_load_errp = i82380_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_STRUCT_ARRAY(bank, I82380State, 3, 1, vmstate_i82380_bank,
@@ -1083,6 +1308,7 @@ static const VMStateDescription vmstate_i82380 = {
         VMSTATE_BOOL(flipflop, I82380State),
         VMSTATE_UINT8_ARRAY(regs, I82380State, 256),
         VMSTATE_UINT32(dma_irq, I82380State),
+        VMSTATE_TIMER_PTR(soft_timer, I82380State),
         VMSTATE_END_OF_LIST()
     }
 };
@@ -1095,6 +1321,7 @@ static void i82380_class_init(ObjectClass *oc, const void *data)
     dc->realize = i82380_realize;
     device_class_set_legacy_reset(dc, i82380_reset);
     dc->vmsd = &vmstate_i82380;
+    device_class_set_props(dc, i82380_properties);
     dc->user_creatable = false;
 
     idc->has_autoinitialization = i82380_isa_autoinit;
