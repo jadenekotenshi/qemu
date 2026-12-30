@@ -33,3 +33,6 @@ config XLNX_CSU_DMA
 
 config K230_GSDMA
     bool
+config NEWS_DMAC
+    bool
+    select ISA_BUS
