@@ -8,7 +8,7 @@ release 5 on.
 |---|---|---|
 | `nws3260` | NWS-3260, a laptop from 1991: R3000A at 20 MHz, LCD of 1120x780 in black and white | NEWS-OS 4.1R, 5.0.1U and 5.0.2U install and run: console, X11, Motif, network, floppy |
 | `nws1250` | NWS-1250, a laptop from 1990: 68030 and 68882 at 25 MHz, the same LCD | NEWS-OS 4.1C installs and runs: console, X11, Motif, network, floppy, tape |
-| `nws1580` | NWS-1580, a workstation from 1989: 68030 and 68882 at 25 MHz, POP-COLOR screen of 1024x768 in 256 colours | NEWS-OS 3.3 installs and runs: console, X11, network, floppy, tape |
+| `nws1580` | NWS-1580, a workstation from 1989: 68030 and 68882 at 25 MHz, POP-COLOR screen of 1024x768 in 256 colours | NEWS-OS 3.2 and 3.3 install and run: console, X11, network, floppy, tape |
 
 ## The board of the NWS-3260
 
@@ -45,6 +45,9 @@ addresses: the map is in `hw/m68k/news_68k.c` too. What is different:
 - The screen is a POP-COLOR card, DSC-008 (`hw/display/news_popc.c`). Its
   chips do the drawing: the CPU can't see the video memory.
 - RAM is 4, 8, 12 or 16 MB (default 16).
+- One monitor ROM serves the whole 1500 series, and the ID PROM says which
+  model it is. `-M nws1580,model=pws1560` makes it a PWS-1560: NEWS-OS 3.2 is
+  from 1988 and stops on an NWS-1580 of 1989.
 
 ## Running it
 
@@ -69,6 +72,37 @@ with `-L`:
 - **Power off:** in releases 3 and 4 `shutdown -x now` ends LEMU and
   `shutdown -h now` goes to `NEWS>`. In release 5 `shutdown -y -i0 -g0` ends
   LEMU.
+
+## Installing NEWS-OS 3.2
+
+The tape is `newsos32.01` to `newsos32.22`, one file each, in 512-byte
+records. Unpack only the gzip layer: what is inside is compressed too, and
+the installer wants it so. The biggest disk that 3.2 knows is `hd286`, 586764
+blocks. The disk must be empty, else the copy fails without a word.
+
+    truncate -s 300423168 newsos32.img
+    qemu-system-m68k -M nws1580,model=pws1560 -L nws1580 \
+        -device scsi-hd,drive=hd,scsi-id=0,vendor=CDC,product=94171-9,ver=5950 \
+        -drive file=newsos32.img,format=raw,if=none,id=hd \
+        -device scsi-tape,scsi-id=5,drive=t0 \
+        -drive file=news32.tap,format=raw,if=none,id=t0,readonly=on
+
+1. `NEWS> bo tu()`, machine type `nws1750`: this copies a small system from
+   the tape into the swap partition. Then quit LEMU.
+2. The kernel of this small system swaps on the whole disk from block 16384
+   on. With a disk of this size that is over its own programs, and they
+   crash. Let it begin at block 32768, behind them:
+
+       printf '\000\001\000\000' | dd of=newsos32.img bs=1 seek=8746134 conv=notrunc
+       printf '\062' | dd of=newsos32.img bs=1 seek=8746143 conv=notrunc
+
+3. Start LEMU again, `NEWS> bo hd(0,0,1)`. Terminal type `news` is the
+   screen; the machine type is NWS-1750 again.
+4. All packages together do not fit into `/public`. The rest can go to the
+   big partition `h`, which the installer mounts on `/mnt`: they are tar
+   files on the tape, in the order of `/etc/rc` of the small system.
+
+`xinit` starts X11. After the command `X10` it starts X10.
 
 ## Installing NEWS-OS 3.3
 
