@@ -30,6 +30,7 @@
 
 #include "qemu/osdep.h"
 #include "qemu/log.h"
+#include "qemu/timer.h"
 #include "qapi/error.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
@@ -350,6 +351,13 @@ static void spifi_select(SPIFI3State *s, uint8_t target)
     }
 }
 
+static void spifi_selected(void *opaque)
+{
+    SPIFI3State *s = opaque;
+
+    spifi_select(s, SEL_TARGET(s->regs[R_SELECT]));
+}
+
 static void spifi_data(SPIFI3State *s, bool in)
 {
     if (s->phase != (in ? PH_DATA_IN : PH_DATA_OUT)) {
@@ -411,6 +419,7 @@ static void spifi_pr_cmd(SPIFI3State *s, uint8_t val)
 
 static void spifi_chip_reset(SPIFI3State *s)
 {
+    timer_del(s->select_timer);
     spifi_drop(s);
     memset(s->regs, 0, sizeof(s->regs));
     s->count = 0;
@@ -471,7 +480,9 @@ static void spifi_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
     case R_SELECT:
         s->regs[R_SELECT] = val & ~SEL_START;
         if (val & SEL_START) {
-            spifi_select(s, SEL_TARGET(val));
+            timer_mod(s->select_timer,
+                      qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) +
+                      s->select_latency_us);
         }
         break;
     case R_PR_CMD:
@@ -483,6 +494,7 @@ static void spifi_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
             spifi_chip_reset(s);
         }
         if ((val & AUX_SETRST) && !(s->regs[R_AUX_CTRL] & AUX_SETRST)) {
+            timer_del(s->select_timer);
             spifi_drop(s);
             bus_cold_reset(BUS(&s->bus));
         }
@@ -540,6 +552,12 @@ static void spifi_realize(DeviceState *dev, Error **errp)
     scsi_bus_init_named(&s->bus, sizeof(s->bus), dev, &spifi3_scsi_info,
                         name);
     s->bus.busnr = s->bus_nr;
+    s->select_timer = timer_new_us(QEMU_CLOCK_VIRTUAL, spifi_selected, s);
+}
+
+static void spifi_unrealize(DeviceState *dev)
+{
+    timer_free(SPIFI3(dev)->select_timer);
 }
 
 static const VMStateDescription vmstate_spifi3 = {
@@ -556,12 +574,20 @@ static const VMStateDescription vmstate_spifi3 = {
         VMSTATE_UINT8(xfer, SPIFI3State),
         VMSTATE_UINT8(status, SPIFI3State),
         VMSTATE_UINT32(count, SPIFI3State),
+        VMSTATE_TIMER_PTR(select_timer, SPIFI3State),
         VMSTATE_END_OF_LIST()
     }
 };
 
 static const Property spifi_properties[] = {
     DEFINE_PROP_UINT32("bus-nr", SPIFI3State, bus_nr, 0),
+    /*
+     * What a disk needs to answer. With 0 a command is done before the system
+     * looks again. The init of NEWS-OS 6.1.2 then may miss the end of its
+     * first child, which it tests for just before pause(), and wait for ever.
+     */
+    DEFINE_PROP_UINT32("select-latency-us", SPIFI3State, select_latency_us,
+                       500),
 };
 
 static void spifi_class_init(ObjectClass *oc, const void *data)
@@ -570,6 +596,7 @@ static void spifi_class_init(ObjectClass *oc, const void *data)
 
     device_class_set_props(dc, spifi_properties);
     dc->realize = spifi_realize;
+    dc->unrealize = spifi_unrealize;
     dc->vmsd = &vmstate_spifi3;
     dc->user_creatable = false;
     set_bit(DEVICE_CATEGORY_STORAGE, dc->categories);

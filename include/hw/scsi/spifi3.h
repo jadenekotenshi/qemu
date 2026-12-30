@@ -2,7 +2,8 @@
  * HP 1TV3-0302 "SPIFI3" SCSI controller, as in the Sony NEWS workstations
  *
  * MMIO region 0: the registers. Interrupt 0. Property "bus-nr": the bus gets
- * the name "scsi." with this number.
+ * the name "scsi." with this number. "select-latency-us": how long a target
+ * takes to answer.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -50,6 +51,8 @@ struct SPIFI3State {
     uint32_t buf_len;
     uint32_t buf_pos;
     bool running;
+    QEMUTimer *select_timer;
+    uint32_t select_latency_us;
 
     SPIFI3DMAFunc dma;
     void *dma_opaque;
