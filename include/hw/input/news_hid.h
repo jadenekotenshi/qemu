@@ -1,7 +1,9 @@
 /*
  * Sony NEWS keyboard and mouse interface
  *
- * MMIO region 0: eight byte registers. Interrupts: 0 keyboard, 1 mouse.
+ * MMIO region 0: eight byte registers; with the property "m68k" they are the
+ * keyboard's, and region 1 has eight for the mouse. Interrupts: 0 keyboard,
+ * 1 mouse.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */

@@ -1,10 +1,20 @@
 /*
- * Sony NEWS keyboard and mouse interface, as in the R3000 machines
+ * Sony NEWS keyboard and mouse interface
+ *
+ * In the R3000 machines:
  *
  *   0 r keyboard data      4 r mouse data
  *   1 r keyboard status    5 r mouse status    01 FIFO full, 02 data ready
  *   2 w keyboard reset     6 w mouse reset
  *   3 w keyboard int. on   7 w mouse int. on
+ *
+ * In the 68030 laptops ("m68k" on) the keyboard and the mouse have eight
+ * registers each:
+ *
+ *   0 r data               2 w interrupt on
+ *   1 r status             3 w reset; that of the keyboard resets both
+ *
+ * and the status of the keyboard tells about both, see below.
  *
  * The keyboard sends the number of a key when it goes down, with 0x80
  * when it comes up. The mouse sends three bytes: 0x80, the signs of Y
@@ -21,6 +31,7 @@
 #include "qemu/bitops.h"
 #include "qemu/fifo8.h"
 #include "hw/core/irq.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
 #include "hw/input/news_hid.h"
 #include "migration/vmstate.h"
@@ -35,12 +46,19 @@ OBJECT_DECLARE_SIMPLE_TYPE(NewsHIDState, NEWS_HID)
 #define ST_FULL         0x01
 #define ST_READY        0x02
 
+/* keyboard status in the 68k machines; the mouse has the bit after each */
+#define ST68K_READY     0x80
+#define ST68K_FULL      0x20
+#define ST68K_NOIRQ     0x08
+#define ST68K_IEN       0x02
+
 enum { HID_KBD, HID_MOUSE, HID_DEVS };
 
 struct NewsHIDState {
     SysBusDevice parent_obj;
 
-    MemoryRegion mr;
+    bool m68k;
+    MemoryRegion mr[HID_DEVS];
     qemu_irq irq[HID_DEVS];
     QemuInputHandlerState *input[HID_DEVS];
     Fifo8 fifo[HID_DEVS];
@@ -254,26 +272,48 @@ static const QemuInputHandler mouse_handler = {
 
 /* ---- registers --------------------------------------------------------- */
 
+static uint8_t hid_data(NewsHIDState *s, int n)
+{
+    uint8_t val = fifo8_is_empty(&s->fifo[n]) ? 0 : fifo8_pop(&s->fifo[n]);
+
+    if (n == HID_MOUSE) {
+        mouse_send(s);
+    } else {
+        hid_update(s, n);
+    }
+    return val;
+}
+
+static uint8_t hid_status(NewsHIDState *s, int n)
+{
+    return (fifo8_is_empty(&s->fifo[n]) ? 0 : ST_READY) |
+           (fifo8_is_full(&s->fifo[n]) ? ST_FULL : 0);
+}
+
+static void hid_clear(NewsHIDState *s, int n)
+{
+    fifo8_reset(&s->fifo[n]);
+    hid_update(s, n);
+}
+
+static void hid_enable(NewsHIDState *s, int n, bool on)
+{
+    s->ien[n] = on;
+    hid_update(s, n);
+}
+
 static uint64_t hid_read(void *opaque, hwaddr addr, unsigned size)
 {
     NewsHIDState *s = opaque;
     int n = addr >> 2;
-    uint8_t val = 0;
+    uint8_t val;
 
     switch (addr & 3) {
     case 0:
-        if (!fifo8_is_empty(&s->fifo[n])) {
-            val = fifo8_pop(&s->fifo[n]);
-        }
-        if (n == HID_MOUSE) {
-            mouse_send(s);
-        } else {
-            hid_update(s, n);
-        }
+        val = hid_data(s, n);
         break;
     case 1:
-        val = (fifo8_is_empty(&s->fifo[n]) ? 0 : ST_READY) |
-              (fifo8_is_full(&s->fifo[n]) ? ST_FULL : 0);
+        val = hid_status(s, n);
         break;
     default:
         val = 0xff;
@@ -291,19 +331,101 @@ static void hid_write(void *opaque, hwaddr addr, uint64_t data, unsigned size)
     trace_news_hid_write(addr, data);
     switch (addr & 3) {
     case 2:
-        fifo8_reset(&s->fifo[n]);
-        hid_update(s, n);
+        hid_clear(s, n);
         break;
     case 3:
-        s->ien[n] = data != 0;
-        hid_update(s, n);
+        hid_enable(s, n, data != 0);
         break;
     }
+}
+
+static uint8_t hid68k_kbd_status(NewsHIDState *s)
+{
+    uint8_t val = 0;
+    int n;
+
+    for (n = 0; n < HID_DEVS; n++) {
+        bool ready = !fifo8_is_empty(&s->fifo[n]);
+
+        val |= (ready ? ST68K_READY : 0) >> n;
+        val |= (fifo8_is_full(&s->fifo[n]) ? ST68K_FULL : 0) >> n;
+        val |= (ready ? 0 : ST68K_NOIRQ) >> n;
+        val |= (s->ien[n] ? ST68K_IEN : 0) >> n;
+    }
+    return val;
+}
+
+static uint64_t hid68k_read(NewsHIDState *s, int n, hwaddr addr)
+{
+    uint8_t val = 0;            /* speed, clock and buzzer */
+
+    if (addr == 0) {
+        val = hid_data(s, n);
+    } else if (addr == 1) {
+        val = n == HID_KBD ? hid68k_kbd_status(s) : hid_status(s, n);
+    }
+    trace_news_hid_read(n * 8 + addr, val);
+    return val;
+}
+
+static void hid68k_write(NewsHIDState *s, int n, hwaddr addr, uint64_t data)
+{
+    trace_news_hid_write(n * 8 + addr, data);
+    if (addr == 2) {
+        hid_enable(s, n, data != 0);
+    } else if (addr == 3) {
+        hid_clear(s, n);
+        if (n == HID_KBD) {
+            hid_clear(s, HID_MOUSE);
+        }
+    }
+}
+
+static uint64_t hid68k_kbd_read(void *opaque, hwaddr addr, unsigned size)
+{
+    return hid68k_read(opaque, HID_KBD, addr);
+}
+
+static void hid68k_kbd_write(void *opaque, hwaddr addr, uint64_t data,
+                             unsigned size)
+{
+    hid68k_write(opaque, HID_KBD, addr, data);
+}
+
+static uint64_t hid68k_mouse_read(void *opaque, hwaddr addr, unsigned size)
+{
+    return hid68k_read(opaque, HID_MOUSE, addr);
+}
+
+static void hid68k_mouse_write(void *opaque, hwaddr addr, uint64_t data,
+                               unsigned size)
+{
+    hid68k_write(opaque, HID_MOUSE, addr, data);
 }
 
 static const MemoryRegionOps hid_ops = {
     .read = hid_read,
     .write = hid_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid.min_access_size = 1,
+    .valid.max_access_size = 4,
+    .impl.min_access_size = 1,
+    .impl.max_access_size = 1,
+};
+
+static const MemoryRegionOps hid68k_kbd_ops = {
+    .read = hid68k_kbd_read,
+    .write = hid68k_kbd_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid.min_access_size = 1,
+    .valid.max_access_size = 4,
+    .impl.min_access_size = 1,
+    .impl.max_access_size = 1,
+};
+
+static const MemoryRegionOps hid68k_mouse_ops = {
+    .read = hid68k_mouse_read,
+    .write = hid68k_mouse_write,
     .endianness = DEVICE_BIG_ENDIAN,
     .valid.min_access_size = 1,
     .valid.max_access_size = 4,
@@ -333,8 +455,15 @@ static void hid_realize(DeviceState *dev, Error **errp)
     SysBusDevice *sbd = SYS_BUS_DEVICE(dev);
     int i;
 
-    memory_region_init_io(&s->mr, OBJECT(dev), &hid_ops, s, "news-hid", 8);
-    sysbus_init_mmio(sbd, &s->mr);
+    memory_region_init_io(&s->mr[HID_KBD], OBJECT(dev),
+                          s->m68k ? &hid68k_kbd_ops : &hid_ops, s,
+                          "news-hid", 8);
+    sysbus_init_mmio(sbd, &s->mr[HID_KBD]);
+    if (s->m68k) {
+        memory_region_init_io(&s->mr[HID_MOUSE], OBJECT(dev),
+                              &hid68k_mouse_ops, s, "news-hid.mouse", 8);
+        sysbus_init_mmio(sbd, &s->mr[HID_MOUSE]);
+    }
     for (i = 0; i < HID_DEVS; i++) {
         sysbus_init_irq(sbd, &s->irq[i]);
         fifo8_create(&s->fifo[i], HID_FIFO);
@@ -357,10 +486,15 @@ static const VMStateDescription vmstate_hid = {
     }
 };
 
+static const Property hid_properties[] = {
+    DEFINE_PROP_BOOL("m68k", NewsHIDState, m68k, false),
+};
+
 static void hid_class_init(ObjectClass *oc, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(oc);
 
+    device_class_set_props(dc, hid_properties);
     dc->realize = hid_realize;
     dc->vmsd = &vmstate_hid;
     dc->user_creatable = false;
