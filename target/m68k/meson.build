@@ -16,6 +16,7 @@ m68k_common_system_ss.add(files('gdbstub.c'))
 
 m68k_system_ss = ss.source_set()
 m68k_system_ss.add(files(
+  'delay_loop.c',
   'mmu030.c',
   'monitor.c',
   'nextstep_idle.c',

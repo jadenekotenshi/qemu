@@ -279,6 +279,14 @@ struct ArchCPU {
     bool (*exc_hook)(void *opaque, CPUM68KState *env, int excp);
     void *exc_hook_opaque;
 
+    /*
+     * Run the kernel's delay loops as fast as a CPU with this clock, set by
+     * the board (delay_loop.c); 0: as fast as they go
+     */
+    uint32_t delay_loop_hz;
+    uint32_t delay_loop_pc;
+    int64_t delay_loop_last;
+
     /* 68030: the page of address space 1 that serves a cleared-DF cycle */
     MemoryRegion *df_mr;
 };
