@@ -340,7 +340,10 @@ qtests_sparc64 = \
    'sun4u-pil-test',
    'sun4u-irq-level-test',
    'sun4u-ivec-inr-test',
-   'sun4u-powerdown-test'] + \
+   'sun4u-powerdown-test',
+   'sun4u-fp-disabled-test',
+   'sun4u-mmu-context-test',
+   'sun4u-wintrap-test'] + \
   (config_all_devices.has_key('CONFIG_ULTRA2') ? ['ultra2-test'] : []) + \
   (host_os != 'windows' ? ['sun4u-sunhme-reset-test', 'sun4u-sab82532-test'] : [])
 

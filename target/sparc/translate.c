@@ -1735,9 +1735,16 @@ static DisasASI resolve_asi(DisasContext *dc, int asi, MemOp memop)
         case ASI_PST16_SL:
         case ASI_PST32_S:
         case ASI_PST32_SL:
+            /*
+             * An explicit secondary ASI names the secondary context at
+             * any trap level; only the implicit ASI is the nucleus at
+             * TL > 0.  Linux 2.4's TLB miss handlers load the virtually
+             * mapped page table with ASI_S at TL 1.
+             */
             if (mem_idx == MMU_USER_IDX) {
                 mem_idx = MMU_USER_SECONDARY_IDX;
-            } else if (mem_idx == MMU_KERNEL_IDX) {
+            } else if (mem_idx == MMU_KERNEL_IDX ||
+                       mem_idx == MMU_NUCLEUS_IDX) {
                 mem_idx = MMU_KERNEL_SECONDARY_IDX;
             }
             break;
@@ -1753,6 +1760,16 @@ static DisasASI resolve_asi(DisasContext *dc, int asi, MemOp memop)
         case ASI_FL16_P:
         case ASI_FL16_PL:
         case ASI_MON_P:
+        case ASI_PST8_P:
+        case ASI_PST8_PL:
+        case ASI_PST16_P:
+        case ASI_PST16_PL:
+        case ASI_PST32_P:
+        case ASI_PST32_PL:
+            /* likewise, an explicit primary ASI names the primary context */
+            if (mem_idx == MMU_NUCLEUS_IDX) {
+                mem_idx = MMU_KERNEL_IDX;
+            }
             break;
         }
         switch (asi) {
@@ -3477,6 +3494,7 @@ TRANS(RDPR_ver, 64, do_rd_special, supervisor(dc), a->rd, do_rdver)
 static bool trans_FLUSHW(DisasContext *dc, arg_FLUSHW *a)
 {
     if (avail_64(dc)) {
+        save_state(dc);
         gen_helper_flushw(tcg_env);
         return advance_pc(dc);
     }
@@ -4323,8 +4341,18 @@ static void gen_op_alignaddrl(TCGv dst, TCGv s1, TCGv s2)
 #endif
 }
 
-TRANS(ALIGNADDR, VIS1, do_rrr, a, gen_op_alignaddr)
-TRANS(ALIGNADDRL, VIS1, do_rrr, a, gen_op_alignaddrl)
+/* These write %gsr, so they trap with the FPU off like the other VIS insns. */
+static bool do_rrr_gsr(DisasContext *dc, arg_r_r_r *a,
+                       void (*func)(TCGv, TCGv, TCGv))
+{
+    if (gen_trap_ifnofpu(dc)) {
+        return true;
+    }
+    return do_rrr(dc, a, func);
+}
+
+TRANS(ALIGNADDR, VIS1, do_rrr_gsr, a, gen_op_alignaddr)
+TRANS(ALIGNADDRL, VIS1, do_rrr_gsr, a, gen_op_alignaddrl)
 
 static void gen_op_bmask(TCGv dst, TCGv s1, TCGv s2)
 {
@@ -4336,7 +4364,7 @@ static void gen_op_bmask(TCGv dst, TCGv s1, TCGv s2)
 #endif
 }
 
-TRANS(BMASK, VIS2, do_rrr, a, gen_op_bmask)
+TRANS(BMASK, VIS2, do_rrr_gsr, a, gen_op_bmask)
 
 static bool do_cmask(DisasContext *dc, int rs2, void (*func)(TCGv, TCGv, TCGv))
 {
@@ -4470,6 +4498,9 @@ static bool trans_MOVfcc(DisasContext *dc, arg_MOVfcc *a)
     if (src2 == NULL) {
         return false;
     }
+    if (gen_trap_ifnofpu(dc)) {
+        return true;
+    }
     gen_fcompare(&cmp, a->cc, a->cond);
     return do_mov_cond(dc, &cmp, a->rd, src2);
 }
@@ -4554,6 +4585,7 @@ TRANS(RETT, 32, do_add_special, a, do_rett)
 static bool do_return(DisasContext *dc, int rd, TCGv src)
 {
     gen_check_align(dc, src, 3);
+    save_state(dc);
     gen_helper_restore(tcg_env);
 
     gen_mov_pc_npc(dc);
@@ -4568,6 +4600,8 @@ TRANS(RETURN, 64, do_add_special, a, do_return)
 
 static bool do_save(DisasContext *dc, int rd, TCGv src)
 {
+    /* pc and npc for a window trap: the helper raises it without unwinding */
+    save_state(dc);
     gen_helper_save(tcg_env);
     gen_store_gpr(dc, rd, src);
     return advance_pc(dc);
@@ -4577,6 +4611,8 @@ TRANS(SAVE, ALL, do_add_special, a, do_save)
 
 static bool do_restore(DisasContext *dc, int rd, TCGv src)
 {
+    /* pc and npc for a window trap: the helper raises it without unwinding */
+    save_state(dc);
     gen_helper_restore(tcg_env);
     gen_store_gpr(dc, rd, src);
     return advance_pc(dc);
