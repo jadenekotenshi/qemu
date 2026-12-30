@@ -306,8 +306,8 @@ void m48t59_write(M48t59State *NVRAM, uint32_t addr, uint32_t val)
         break;
     case 0x1FF8:
     case 0x07F8:
-        /* control */
-       NVRAM->buffer[addr] = (val & ~0xA0) | 0x90;
+        /* control: write, read, sign and calibration, all as written */
+        NVRAM->buffer[addr] = val;
         break;
     case 0x1FF9:
     case 0x07F9:

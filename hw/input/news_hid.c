@@ -16,6 +16,16 @@
  *
  * and the status of the keyboard tells about both, see below.
  *
+ * On the APbus ("apbus" on) the registers are words, five for each device,
+ * the keyboard at 00 and the mouse at 14:
+ *
+ *   00 r data              08 w interrupt on
+ *   04 r status, as above  0c w reset
+ *                          10 w speed
+ *   28 w pitch of the buzzer, 2c w how long it sounds
+ *   30 w a byte for the keyboard: LEMU's does not listen, as old ones do not
+ *   34 r 01 it can go, 38 w interrupt on, 3c w reset, 40 w speed
+ *
  * The keyboard sends the number of a key when it goes down, with 0x80
  * when it comes up. The mouse sends three bytes: 0x80, the signs of Y
  * (0x10) and X (0x08) and the buttons (0x01 left, 0x02 right, 0x04
@@ -35,6 +45,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
 #include "hw/input/news_hid.h"
+#include "hw/misc/news_apbus.h"
 #include "migration/vmstate.h"
 #include "ui/console.h"
 #include "ui/input.h"
@@ -62,7 +73,7 @@ enum { HID_KBD, HID_MOUSE, HID_DEVS };
 struct NewsHIDState {
     SysBusDevice parent_obj;
 
-    bool m68k;
+    bool m68k, apbus;
     MemoryRegion mr[HID_DEVS];
     qemu_irq irq[HID_DEVS];
     QemuInputHandlerState *input[HID_DEVS];
@@ -441,6 +452,53 @@ static void hid68k_mouse_write(void *opaque, hwaddr addr, uint64_t data,
     hid68k_write(opaque, HID_MOUSE, addr, data);
 }
 
+#define APBUS_REGS          0x48
+#define APBUS_MOUSE         0x14
+#define APBUS_TX_STATUS     0x34
+
+static uint64_t hid_apbus_read(void *opaque, hwaddr addr, unsigned size)
+{
+    NewsHIDState *s = opaque;
+    int n = addr >= APBUS_MOUSE;
+    hwaddr reg = (addr & ~3) - n * APBUS_MOUSE;
+    uint32_t val = 0;
+
+    if (reg == 0x0) {
+        val = hid_data(s, n);
+    } else if (reg == 0x4) {
+        val = hid_status(s, n);
+    } else if ((addr & ~3) == APBUS_TX_STATUS) {
+        val = 1;
+    }
+    trace_news_hid_read(addr, val);
+    return news_apbus_lane(val, addr, size);
+}
+
+static void hid_apbus_write(void *opaque, hwaddr addr, uint64_t data,
+                            unsigned size)
+{
+    NewsHIDState *s = opaque;
+    int n = addr >= APBUS_MOUSE;
+    hwaddr reg = (addr & ~3) - n * APBUS_MOUSE;
+
+    trace_news_hid_write(addr, data);
+    if (reg == 0x8) {
+        hid_enable(s, n, data & 1);
+    } else if (reg == 0xc) {
+        hid_clear(s, n);
+    }
+}
+
+static const MemoryRegionOps hid_apbus_ops = {
+    .read = hid_apbus_read,
+    .write = hid_apbus_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid.min_access_size = 1,
+    .valid.max_access_size = 8,
+    .impl.min_access_size = 1,
+    .impl.max_access_size = 4,
+};
+
 static const MemoryRegionOps hid_ops = {
     .read = hid_read,
     .write = hid_write,
@@ -496,8 +554,9 @@ static void hid_realize(DeviceState *dev, Error **errp)
     int i;
 
     memory_region_init_io(&s->mr[HID_KBD], OBJECT(dev),
+                          s->apbus ? &hid_apbus_ops :
                           s->m68k ? &hid68k_kbd_ops : &hid_ops, s,
-                          "news-hid", 8);
+                          "news-hid", s->apbus ? APBUS_REGS : 8);
     sysbus_init_mmio(sbd, &s->mr[HID_KBD]);
     if (s->m68k) {
         memory_region_init_io(&s->mr[HID_MOUSE], OBJECT(dev),
@@ -551,6 +610,7 @@ static const VMStateDescription vmstate_hid = {
 
 static const Property hid_properties[] = {
     DEFINE_PROP_BOOL("m68k", NewsHIDState, m68k, false),
+    DEFINE_PROP_BOOL("apbus", NewsHIDState, apbus, false),
 };
 
 static void hid_class_init(ObjectClass *oc, const void *data)

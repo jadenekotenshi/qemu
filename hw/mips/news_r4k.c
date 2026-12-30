@@ -40,6 +40,7 @@
 #include "qemu/timer.h"
 #include "qemu/units.h"
 #include "qapi/error.h"
+#include "hw/block/fdc.h"
 #include "hw/char/news_escc1.h"
 #include "hw/core/boards.h"
 #include "hw/core/clock.h"
@@ -50,12 +51,16 @@
 #include "hw/core/sysbus.h"
 #include "hw/core/or-irq.h"
 #include "hw/dma/news_dmac3.h"
+#include "hw/dma/news_fifo.h"
+#include "hw/input/news_hid.h"
 #include "hw/misc/news_apbus.h"
 #include "hw/misc/news_idrom.h"
 #include "hw/scsi/scsi.h"
 #include "hw/scsi/spifi3.h"
 #include "net/net.h"
 #include "system/address-spaces.h"
+#include "system/block-backend.h"
+#include "system/blockdev.h"
 #include "system/qtest.h"
 #include "system/reset.h"
 #include "system/runstate.h"
@@ -90,6 +95,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(NewsR4KState, NWS5000X_MACHINE)
 #define NIRQ_LINES      6
 #define NIRQ_DMAC       NIRQ(0, 0x01)
 #define NIRQ_FIFO1      NIRQ(0, 0x04)
+#define NIRQ_FDC        NIRQ(0, 0x10)
+#define NIRQ_HID        NIRQ(1, 0x01)
 #define NIRQ_ESCC       NIRQ(1, 0x02)
 #define NIRQ_TIMER0     NIRQ(2, 0x01)
 
@@ -109,13 +116,13 @@ struct NewsR4KState {
 
     MIPSCPU *cpu;
     qemu_irq cpu_irq[NIRQ_LINES];
-    DeviceState *apbus, *escc1, *rtc;
-    MemoryRegion *rtc_mr;
+    DeviceState *apbus, *escc1, *fdc, *floppy, *hid, *rtc;
+    MemoryRegion *fdc_mr, *rtc_mr;
 
     MemoryRegion unmapped, ram_window, ram_high, no_ram,
                  ram_bank[NEWS_BANKS], memc, no_card, mrom, idrom, macrom,
                  dip_mr, slots, leds, intclr, sysc, timer, freerun, nvram,
-                 intc, monram, monram_mr,
+                 intc, fdc_io, fdc_aux, monram, monram_mr,
                  monram_alias[2 * MiB / MONRAM_SIZE];
     uint8_t id_data[NEWS_IDROM_SIZE];
     uint8_t mac_data[NEWS_IDROM_SIZE];
@@ -418,6 +425,74 @@ static void news_nvram_write(void *opaque, hwaddr addr, uint64_t val,
     }
 }
 
+/*
+ * Floppy: the 82077's registers, a byte per word. Its DRV2 line says that
+ * there is a disk in the drive.
+ */
+#define FDC_SRA         0
+#define SRA_NO_DISK     0x40
+#define FDC_DOR         2
+#define DOR_NOT_RESET   0x04
+
+static uint64_t news_fdc_read(void *opaque, hwaddr addr, unsigned size)
+{
+    NewsR4KState *s = opaque;
+    BlockBackend *blk = blk_by_dev(s->floppy);
+    uint64_t val = 0;
+
+    memory_region_dispatch_read(s->fdc_mr, addr >> 2, &val, MO_8,
+                                MEMTXATTRS_UNSPECIFIED);
+    if (addr >> 2 == FDC_SRA) {
+        val = blk && blk_is_inserted(blk) ? val & ~SRA_NO_DISK
+                                          : val | SRA_NO_DISK;
+    }
+    trace_news_r4k_fdc_read(addr >> 2, val);
+    return news_apbus_lane(val, addr, size);
+}
+
+static void news_fdc_write(void *opaque, hwaddr addr, uint64_t val,
+                           unsigned size)
+{
+    NewsR4KState *s = opaque;
+
+    trace_news_r4k_fdc_write(addr >> 2, val);
+    if ((addr & 3) + size == 4) {
+        memory_region_dispatch_write(s->fdc_mr, addr >> 2, val & 0xff, MO_8,
+                                     MEMTXATTRS_UNSPECIFIED);
+        if (addr >> 2 == FDC_DOR && !(val & DOR_NOT_RESET)) {
+            /* its reset takes the interrupt back; LEMU's 82077 keeps it */
+            news_set_irq(s, NIRQ_FDC, 0);
+        }
+    }
+}
+
+/*
+ * 200 r the kind of disk: 0 1 MB, 1 2 MB, 2 4 MB; w 1 ejects it
+ * 204 w index pulses on
+ * 208 w the eject button may interrupt
+ * 20c r interrupts: 1 the eject button, 2 the 82077; w 1 clears the button
+ */
+static uint64_t news_fdc_aux_read(void *opaque, hwaddr addr, unsigned size)
+{
+    NewsR4KState *s = opaque;
+    BlockBackend *blk = blk_by_dev(s->floppy);
+    uint32_t val = 0;
+
+    switch (addr & ~3) {
+    case 0x0:
+        if (blk && blk_is_inserted(blk)) {
+            int64_t len = blk_getlength(blk);
+
+            val = len > 2 * MiB ? 2 : len > 1 * MiB ? 1 : 0;
+        }
+        break;
+    case 0xc:
+        val = s->level[NIRQ_FDC / 32] & (1u << NIRQ_FDC % 32) ? 2 : 0;
+        break;
+    }
+    return news_apbus_lane(val, addr, size);
+}
+
 /* Registers of words: the handlers get the smaller accesses as they are */
 #define NEWS_WORD_OPS(name, rd, wr)                 \
     static const MemoryRegionOps name = {           \
@@ -443,6 +518,8 @@ NEWS_WORD_OPS(news_dip_ops, news_dip_read, news_ignore_write);
 NEWS_WORD_OPS(news_led_ops, news_zero_read, news_led_write);
 NEWS_WORD_OPS(news_idrom_ops, news_idrom_read, news_ignore_write);
 NEWS_WORD_OPS(news_nvram_ops, news_nvram_read, news_nvram_write);
+NEWS_WORD_OPS(news_fdc_ops, news_fdc_read, news_fdc_write);
+NEWS_WORD_OPS(news_fdc_aux_ops, news_fdc_aux_read, news_ignore_write);
 
 /* ---- machine ----------------------------------------------------------- */
 
@@ -532,6 +609,42 @@ static void news_scsi(NewsR4KState *s, int n, hwaddr base, qemu_irq irq)
     spifi3_set_dma(SPIFI3(scsi), news_scsi_dma, dmac);
     news_dmac3_set_kick(NEWS_DMAC3(dmac), news_scsi_kick, scsi);
     scsi_bus_legacy_handle_cmdline(&SPIFI3(scsi)->bus);
+}
+
+#define FIFO0_FDC       2
+
+static void news_floppy(NewsR4KState *s)
+{
+    DriveInfo *fd = drive_get(IF_FLOPPY, 0, 0);
+    DeviceState *fifo = qdev_new(TYPE_NEWS_FIFO);
+    SysBusDevice *sbd = SYS_BUS_DEVICE(fifo);
+
+    sysbus_realize_and_unref(sbd, &error_fatal);
+    sysbus_mmio_map(sbd, 0, 0x1ed00000);
+    sysbus_mmio_map(sbd, 1, 0x1ed80000);
+
+    s->fdc = qdev_new("sysbus-fdc");
+    object_property_set_link(OBJECT(s->fdc), "dma-controller", OBJECT(fifo),
+                             &error_abort);
+    qdev_prop_set_int32(s->fdc, "dma-channel", FIFO0_FDC);
+    qdev_prop_set_enum(s->fdc, "fallback", FLOPPY_DRIVE_TYPE_144);
+    sbd = SYS_BUS_DEVICE(s->fdc);
+    sysbus_realize_and_unref(sbd, &error_fatal);
+    sysbus_connect_irq(sbd, 0, news_irq(s, NIRQ_FDC));
+    s->fdc_mr = sysbus_mmio_get_region(sbd, 0);
+    news_io(s, &s->fdc_io, &news_fdc_ops, s, "news.fdc", 0x1ed60000, 0x20);
+    news_io(s, &s->fdc_aux, &news_fdc_aux_ops, s, "news.fdc-aux", 0x1ed60200,
+            0x10);
+
+    s->floppy = qdev_new("floppy");
+    qdev_prop_set_uint32(s->floppy, "unit", 0);
+    qdev_prop_set_enum(s->floppy, "drive-type", FLOPPY_DRIVE_TYPE_144);
+    if (fd) {
+        qdev_prop_set_drive_err(s->floppy, "drive", blk_by_legacy_dinfo(fd),
+                                &error_fatal);
+    }
+    qdev_realize_and_unref(s->floppy, QLIST_FIRST(&s->fdc->child_bus),
+                           &error_fatal);
 }
 
 static void nws5000x_init(MachineState *machine)
@@ -657,6 +770,18 @@ static void nws5000x_init(MachineState *machine)
     sysbus_connect_irq(sbd, 0, news_irq(s, NIRQ_ESCC));
     sysbus_connect_irq(sbd, 1, news_irq(s, NIRQ_FIFO1));
 
+    news_floppy(s);
+
+    /* keyboard and mouse */
+    irq = news_shared_irq(s, NIRQ_HID, 2);
+    s->hid = qdev_new(TYPE_NEWS_HID);
+    qdev_prop_set_bit(s->hid, "apbus", true);
+    sbd = SYS_BUS_DEVICE(s->hid);
+    sysbus_realize_and_unref(sbd, &error_fatal);
+    sysbus_mmio_map(sbd, 0, 0x1f900000);
+    sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(irq, 0));
+    sysbus_connect_irq(sbd, 1, qdev_get_gpio_in(irq, 1));
+
     /* SCSI */
     irq = news_shared_irq(s, NIRQ_DMAC, 2);
     /* the last one is where -device puts a disk without a bus= */
@@ -713,10 +838,23 @@ static void nws5000x_instance_init(Object *obj)
     NWS5000X_MACHINE(obj)->news_idle = true;
 }
 
+static GlobalProperty news_disk_props[] = {
+    { "scsi-hd", "quirk_mode_select_ignore", "on" },
+    /*
+     * The ROM takes a drive for a CD drive if its name begins with CD-ROM,
+     * and for a tape otherwise. It reads a CD in blocks of 512 bytes.
+     */
+    { "scsi-cd", "vendor", "SONY" },
+    { "scsi-cd", "product", "CD-ROM CDU-541" },
+    { "scsi-cd", "quirk_mode_page_set_block_size", "on" },
+};
+
 static void nws5000x_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
 
+    compat_props_add(mc->compat_props, news_disk_props,
+                     G_N_ELEMENTS(news_disk_props));
     mc->desc = "Sony NEWS NWS-5000X workstation (R4400)";
     mc->init = nws5000x_init;
     mc->default_cpu_type = MIPS_CPU_TYPE_NAME("R4400SC");

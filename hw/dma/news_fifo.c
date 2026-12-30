@@ -32,11 +32,14 @@
 
 #include "qemu/osdep.h"
 #include "qemu/log.h"
+#include "qemu/main-loop.h"
 #include "qemu/timer.h"
 #include "qemu/units.h"
 #include "qapi/error.h"
 #include "hw/core/irq.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/dma/news_fifo.h"
+#include "hw/isa/isa.h"
 #include "hw/misc/news_apbus.h"
 #include "migration/vmstate.h"
 #include "trace.h"
@@ -80,6 +83,9 @@ typedef struct NewsFIFOChannel {
     NewsFIFORead read;
     NewsFIFOWrite write;
     void *opaque;
+
+    IsaDmaTransferHandler handler;      /* of a floppy controller */
+    void *handler_opaque;
 } NewsFIFOChannel;
 
 struct NewsFIFOState {
@@ -87,7 +93,9 @@ struct NewsFIFOState {
 
     MemoryRegion regs, window, ram, alias[NEWS_FIFO_RAM_SIZE / FIFO_RAM];
     uint8_t *buf;
+    uint32_t nr;
     qemu_irq irq;
+    QEMUBH *bh;
     NewsFIFOChannel chan[NEWS_FIFO_CHANNELS];
 };
 
@@ -184,6 +192,95 @@ static void fifo_run(NewsFIFOChannel *c)
     fifo_update_irq(c->fifo);
 }
 
+/* ---- a floppy controller ------------------------------------------------ */
+
+static bool fifo_isa_has_autoinit(IsaDma *obj, int nchan)
+{
+    return false;
+}
+
+static int fifo_isa_read_memory(IsaDma *obj, int nchan, void *buf, int pos,
+                                int len)
+{
+    NewsFIFOChannel *c = &NEWS_FIFO(obj)->chan[nchan];
+    uint8_t *p = buf;
+    int n;
+
+    for (n = 0; n < len && c->count; n++) {
+        p[n] = *fifo_byte(c, c->dma_ptr);
+        c->dma_ptr = (c->dma_ptr + 1) & c->size;
+        c->count--;
+    }
+    trace_news_fifo_dma(nchan, true, n, c->count);
+    return n;
+}
+
+static int fifo_isa_write_memory(IsaDma *obj, int nchan, void *buf, int pos,
+                                 int len)
+{
+    NewsFIFOChannel *c = &NEWS_FIFO(obj)->chan[nchan];
+    uint8_t *p = buf;
+    int n;
+
+    for (n = 0; n < len && c->count <= c->size; n++) {
+        *fifo_byte(c, c->dma_ptr) = p[n];
+        c->dma_ptr = (c->dma_ptr + 1) & c->size;
+        c->count++;
+    }
+    trace_news_fifo_dma(nchan, false, n, c->count);
+    return n;
+}
+
+/*
+ * The floppy controller moves all there is in one go and then ends its
+ * command. That is right for the drivers, which have the whole transfer in
+ * the ring before they start the command, or want it there after the end.
+ */
+static void fifo_isa_run(void *opaque)
+{
+    NewsFIFOState *s = opaque;
+    int i;
+
+    for (i = 0; i < NEWS_FIFO_CHANNELS; i++) {
+        NewsFIFOChannel *c = &s->chan[i];
+        int len = c->mode & MODE_TO_DEV ? c->count : c->size + 1 - c->count;
+
+        if (c->dreq && c->handler && (c->mode & MODE_ON) && len > 0) {
+            c->handler(c->handler_opaque, i, 0, len);
+            fifo_update_irq(s);
+        }
+    }
+}
+
+static void fifo_isa_hold_dreq(IsaDma *obj, int nchan)
+{
+    NewsFIFOState *s = NEWS_FIFO(obj);
+
+    s->chan[nchan].dreq = true;
+    qemu_bh_schedule(s->bh);
+}
+
+static void fifo_isa_release_dreq(IsaDma *obj, int nchan)
+{
+    NEWS_FIFO(obj)->chan[nchan].dreq = false;
+}
+
+static void fifo_isa_schedule(IsaDma *obj)
+{
+    qemu_bh_schedule(NEWS_FIFO(obj)->bh);
+}
+
+static void fifo_isa_register(IsaDma *obj, int nchan,
+                              IsaDmaTransferHandler handler, void *opaque)
+{
+    NewsFIFOState *s = NEWS_FIFO(obj);
+
+    s->chan[nchan].handler = handler;
+    s->chan[nchan].handler_opaque = opaque;
+}
+
+/* ---- registers ---------------------------------------------------------- */
+
 static void fifo_set_dreq(void *opaque, int n, int level)
 {
     NewsFIFOState *s = opaque;
@@ -202,12 +299,21 @@ void news_fifo_set_device(NewsFIFOState *s, int channel, NewsFIFORead read,
     s->chan[channel].opaque = opaque;
 }
 
-/* A pointer has been written: what is between them is the data */
+/*
+ * A pointer has been written: what is between them is the data. The floppy
+ * driver fills the ring first and then writes the length as the CPU pointer,
+ * which is the size of the ring when that is full.
+ */
 static void fifo_set_ptr(NewsFIFOChannel *c, uint32_t *ptr, uint32_t val)
 {
     *ptr = val & c->size;
-    c->count = (c->mode & MODE_TO_DEV ? c->cpu_ptr - c->dma_ptr
-                                      : c->dma_ptr - c->cpu_ptr) & c->size;
+    if ((c->mode & MODE_TO_DEV) && ptr == &c->cpu_ptr &&
+        val - c->dma_ptr == c->size + 1) {
+        c->count = c->size + 1;
+    } else {
+        c->count = (c->mode & MODE_TO_DEV ? c->cpu_ptr - c->dma_ptr
+                                          : c->dma_ptr - c->cpu_ptr) & c->size;
+    }
     fifo_start_delay(c);
 }
 
@@ -307,6 +413,9 @@ static void fifo_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
         break;
     case R_MODE:
         c->mode = val;
+        if (c->handler) {
+            qemu_bh_schedule(s->bh);
+        }
         fifo_run(c);
         return;
     case R_WAIT:
@@ -365,14 +474,15 @@ static void fifo_realize(DeviceState *dev, Error **errp)
 {
     NewsFIFOState *s = NEWS_FIFO(dev);
     SysBusDevice *sbd = SYS_BUS_DEVICE(dev);
+    g_autofree char *name = NULL;
     int i;
 
     memory_region_init_io(&s->regs, OBJECT(dev), &fifo_ops, s, "news-fifo",
                           NEWS_FIFO_REGS_SIZE);
     sysbus_init_mmio(sbd, &s->regs);
 
-    if (!memory_region_init_ram(&s->ram, OBJECT(dev), "news-fifo.ram",
-                                FIFO_RAM, errp)) {
+    name = g_strdup_printf("news-fifo%u.ram", s->nr);
+    if (!memory_region_init_ram(&s->ram, OBJECT(dev), name, FIFO_RAM, errp)) {
         return;
     }
     s->buf = memory_region_get_ram_ptr(&s->ram);
@@ -390,6 +500,7 @@ static void fifo_realize(DeviceState *dev, Error **errp)
         s->chan[i].timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, fifo_delay_over,
                                         &s->chan[i]);
     }
+    s->bh = qemu_bh_new_guarded(fifo_isa_run, s, &dev->mem_reentrancy_guard);
     sysbus_init_irq(sbd, &s->irq);
     qdev_init_gpio_in(dev, fifo_set_dreq, NEWS_FIFO_CHANNELS);
 }
@@ -427,14 +538,28 @@ static const VMStateDescription vmstate_fifo = {
     }
 };
 
+static const Property fifo_properties[] = {
+    DEFINE_PROP_UINT32("nr", NewsFIFOState, nr, 0),
+};
+
 static void fifo_class_init(ObjectClass *oc, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(oc);
+    IsaDmaClass *idc = ISADMA_CLASS(oc);
 
+    device_class_set_props(dc, fifo_properties);
     dc->realize = fifo_realize;
     dc->vmsd = &vmstate_fifo;
     dc->user_creatable = false;
     device_class_set_legacy_reset(dc, fifo_reset);
+
+    idc->has_autoinitialization = fifo_isa_has_autoinit;
+    idc->read_memory = fifo_isa_read_memory;
+    idc->write_memory = fifo_isa_write_memory;
+    idc->hold_DREQ = fifo_isa_hold_dreq;
+    idc->release_DREQ = fifo_isa_release_dreq;
+    idc->schedule = fifo_isa_schedule;
+    idc->register_channel = fifo_isa_register;
 }
 
 static const TypeInfo fifo_info = {
@@ -442,6 +567,10 @@ static const TypeInfo fifo_info = {
     .parent = TYPE_SYS_BUS_DEVICE,
     .instance_size = sizeof(NewsFIFOState),
     .class_init = fifo_class_init,
+    .interfaces = (const InterfaceInfo[]) {
+        { TYPE_ISADMA },
+        { }
+    },
 };
 
 static void fifo_register_types(void)

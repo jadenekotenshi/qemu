@@ -2,7 +2,11 @@
  * Sony WSC-FIFO (CXD8442Q): four FIFOs between slow devices and the APbus
  *
  * MMIO region 0: the registers, 64 KiB per channel; region 1: the RAM, which
- * repeats all over it. Interrupt 0: that of all channels.
+ * repeats all over it. Interrupt 0: that of all channels. Property "nr": the
+ * number of the chip on its board, for the name of the RAM.
+ *
+ * It is also an IsaDma, for LEMU's floppy controller: its "dma-channel" is
+ * the channel here.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */

@@ -219,6 +219,7 @@ static void escc1_realize(DeviceState *dev, Error **errp)
     DeviceState *fifo = qdev_new(TYPE_NEWS_FIFO);
     SysBusDevice *fifo_sbd = SYS_BUS_DEVICE(fifo);
 
+    qdev_prop_set_uint32(fifo, "nr", 1);
     memory_region_init(&s->mr, OBJECT(dev), "news-escc1", 1 * MiB);
     sysbus_init_mmio(sbd, &s->mr);
     memory_region_init_io(&s->io, OBJECT(dev), &escc1_ops, s, "news-escc1.io",
