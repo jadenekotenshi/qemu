@@ -1,14 +1,17 @@
 /*
- * QTest: the power switch and the display card of the Sony NEWS NWS-5000X
+ * QTest: the power switch and the display of the Sony NEWS NWS-5000X and
+ * NWS-4000, and the floppy of the NWS-4000
  *
  * What the DSC-32's engine draws, and what the card does with the CPU's writes
- * to its memory. Nothing runs on the CPU: the test drives the registers itself
+ * to its memory. And what the Power 9100 of the NWS-4000 draws for the X server
+ * of NEWS-OS 6. Nothing runs on the CPU: the test drives the registers itself
  * and needs no ROM.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
 #include "qemu/osdep.h"
+#include "qemu/units.h"
 #include "libqtest.h"
 #include "qobject/qdict.h"
 
@@ -251,9 +254,286 @@ static void test_line(void)
     qtest_quit(qts);
 }
 
-static void test_power_off(void)
+/* ---- the Power 9100 of the NWS-4000 ------------------------------------- */
+
+#define P9100_REGS      0x1a000000ULL
+#define P9100_VRAM      0x1b800000ULL
+#define P_SYSCONFIG     0x0004
+#define  SYSCONFIG_8    0x08680000      /* 1280 bytes in a line */
+#define  SYSCONFIG_24   0x5d6b0000      /* 3840 */
+#define P_VRTBR         0x0128
+#define P_VRTBF         0x012c
+#define P_QUAD          0x2008
+#define P_NEXT_PIXELS   0x2014
+#define P_PIXEL1(n)     (0x2080 + ((n) - 1) * 4)
+#define P_COLOR0        0x2200
+#define P_COLOR1        0x2204
+#define P_PMASK         0x2208
+#define P_RASTER        0x2218
+#define  RASTER_FILL    0x000f0
+#define  RASTER_LINES   0x100f0
+#define  RASTER_TEXT    0x080cc
+#define P_W_MIN         0x2220
+#define P_W_MAX         0x2224
+#define P_B_W_MIN       0x22a0
+#define P_B_W_MAX       0x22a4
+#define P_X2            0x3088
+#define P_Y2            0x3090
+#define P_Y3            0x30d0
+#define P_LINE          0x3258
+#define P_RECT          0x3318
+
+#define QUEUE           0x15000200ULL
+#define QUEUE_BASE      0x108
+
+static void p_write(QTestState *qts, unsigned reg, uint32_t val)
 {
-    QTestState *qts = qtest_init("-machine nws5000x -no-shutdown");
+    qtest_writel(qts, P9100_REGS + reg, val);
+}
+
+static void check_p9100(QTestState *qts, int x, int y, const char *want)
+{
+    g_autofree char *got = g_strdup(want);
+
+    qtest_memread(qts, P9100_VRAM + y * 1280 + x, got, strlen(want));
+    g_assert_cmpstr(got, ==, want);
+}
+
+static QTestState *p9100_start(uint32_t sysconfig)
+{
+    QTestState *qts = qtest_init("-machine nws4000");
+
+    p_write(qts, P_SYSCONFIG, sysconfig);
+    p_write(qts, P_VRTBR, 41);
+    p_write(qts, P_VRTBF, 41 + 1024);
+    p_write(qts, P_PMASK, 0xffffffff);
+    p_write(qts, P_W_MIN, 0);
+    p_write(qts, P_W_MAX, XY(0x1fff, 0x1fff));
+    p_write(qts, P_B_W_MIN, 0);
+    p_write(qts, P_B_W_MAX, XY(0x1fff, 0x1fff));
+    qtest_memset(qts, P9100_VRAM, '.', 8 * 1280);
+    return qts;
+}
+
+/* A polyline gives one more point for each line. */
+static void test_p9100_polyline(void)
+{
+    QTestState *qts = p9100_start(SYSCONFIG_8);
+
+    p_write(qts, P_COLOR0, 0x61616161);
+    p_write(qts, P_RASTER, RASTER_LINES);
+    p_write(qts, P_LINE, XY(1, 0));
+    p_write(qts, P_LINE, XY(4, 0));
+    qtest_readl(qts, P9100_REGS + P_QUAD);
+    p_write(qts, P_LINE, XY(4, 3));
+    qtest_readl(qts, P9100_REGS + P_QUAD);
+    check_p9100(qts, 0, 0, ".aaaa...");
+    check_p9100(qts, 0, 1, "....a...");
+    check_p9100(qts, 0, 2, "....a...");
+    check_p9100(qts, 0, 3, "....a...");
+    check_p9100(qts, 0, 4, "........");
+
+    /* after three points a rectangle begins at its other corner */
+    p_write(qts, P_RASTER, RASTER_FILL);
+    p_write(qts, P_RECT, XY(6, 1));
+    p_write(qts, P_RECT, XY(8, 3));
+    qtest_readl(qts, P9100_REGS + P_QUAD);
+    check_p9100(qts, 0, 0, ".aaaa......");
+    check_p9100(qts, 0, 1, "....a.aa...");
+    check_p9100(qts, 0, 2, "....a.aa...");
+    check_p9100(qts, 0, 3, "....a......");
+    qtest_quit(qts);
+}
+
+/* Letters: each goes to the right of the last one, on a line of its own. */
+static void test_p9100_text(void)
+{
+    QTestState *qts = p9100_start(SYSCONFIG_8);
+
+    p_write(qts, P_COLOR1, 0x62626262);
+    p_write(qts, P_RASTER, RASTER_TEXT);
+    p_write(qts, P_X2, 1);
+    p_write(qts, P_Y3, 1);
+    p_write(qts, P_Y2, 1);
+    p_write(qts, P_NEXT_PIXELS, 4);
+    p_write(qts, P_PIXEL1(4), 0xa0000000);
+    p_write(qts, P_PIXEL1(4), 0x50000000);
+    p_write(qts, P_Y2, 2);
+    p_write(qts, P_NEXT_PIXELS, 3);
+    p_write(qts, P_PIXEL1(3), 0xe0000000);
+    check_p9100(qts, 0, 0, "............");
+    check_p9100(qts, 0, 1, ".b.b........");
+    check_p9100(qts, 0, 2, "..b.bbbb....");
+    check_p9100(qts, 0, 3, "............");
+    qtest_quit(qts);
+}
+
+/* The board's queue reads the register that starts to draw. */
+static void test_p9100_queue(void)
+{
+    QTestState *qts = p9100_start(SYSCONFIG_8);
+
+    p_write(qts, P_COLOR0, 0x63636363);
+    p_write(qts, P_RASTER, RASTER_FILL);
+    p_write(qts, P_RECT, XY(2, 0));
+    p_write(qts, P_RECT, XY(5, 1));
+    check_p9100(qts, 0, 0, "........");
+    qtest_writel(qts, QUEUE + QUEUE_BASE, 0xba000000 + (P_QUAD & ~0xff));
+    qtest_writel(qts, QUEUE + (P_QUAD & 0xff), 0x80000000);
+    check_p9100(qts, 0, 0, "..ccc...");
+    qtest_quit(qts);
+}
+
+/* The top byte of a colour is the first byte of a pixel. */
+static void test_p9100_24bit(void)
+{
+    QTestState *qts = p9100_start(SYSCONFIG_24);
+
+    p_write(qts, P_COLOR0, 0x52474252);
+    p_write(qts, P_RASTER, RASTER_FILL);
+    p_write(qts, P_RECT, XY(1, 0));
+    p_write(qts, P_RECT, XY(3, 1));
+    qtest_readl(qts, P9100_REGS + P_QUAD);
+    check_p9100(qts, 0, 0, "...RGBRGB...");
+    qtest_quit(qts);
+}
+
+/* ---- the floppy of the NWS-4000 ----------------------------------------- */
+
+#define PASTEL          0x16000000ULL
+#define PASTEL_ENABLE   0x10
+#define PASTEL_STATUS   0x30
+#define  STATUS_LR4710  0x400
+#define PASTEL_MAP_BASE 0xa4
+
+#define LR4710          0x1ed00000ULL
+#define LR_INT_ENABLE   0xa00c
+#define LR_INT_STATUS   0xa010
+#define  INT_FLOPPY     0x00004
+#define  INT_DMA        0x40000
+#define LR_CONTROL      0x28008
+#define  CONTROL_ON     0x001
+#define  CONTROL_TO_MEM 0x010
+#define  CONTROL_END    0x200
+#define LR_ADDRESS      0x28010
+#define LR_COUNT        0x28014
+
+/* The 82077, a register per word */
+#define FDC             0x1ed20000ULL
+#define FDC_SRA         (FDC + 0 * 4)
+#define  SRA_NO_DISK    0x40
+#define FDC_DOR         (FDC + 2 * 4)
+#define FDC_MSR         (FDC + 4 * 4)
+#define FDC_DATA        (FDC + 5 * 4)
+#define FDC_KIND        (FDC + 0x200)
+
+#define DMA_MAP         0x00100000
+#define DMA_PAGE        0x2000
+#define BUFFER          0x00200000
+
+static void fdc_command(QTestState *qts, const uint8_t *cmd, int len)
+{
+    int i;
+
+    for (i = 0; i < len; i++) {
+        g_assert_cmphex(qtest_readl(qts, FDC_MSR) & 0xc0, ==, 0x80);
+        qtest_writel(qts, FDC_DATA, cmd[i]);
+    }
+}
+
+static int fdc_result(QTestState *qts, uint8_t *result)
+{
+    int n = 0;
+
+    while ((qtest_readl(qts, FDC_MSR) & 0xc0) == 0xc0) {
+        g_assert_cmpint(n, <, 7);
+        result[n++] = qtest_readl(qts, FDC_DATA);
+    }
+    return n;
+}
+
+static void test_floppy(void)
+{
+    /* cylinder 0, head 0, sector 3 of 512 bytes and no more */
+    static const uint8_t read[] = { 0xe6, 0, 0, 0, 3, 2, 3, 0x1b, 0xff };
+    static const uint8_t sense[] = { 0x08 };
+    g_autofree char *image = NULL;
+    g_autofree uint8_t *data = g_malloc(1440 * KiB);
+    uint8_t buf[512], result[7];
+    QTestState *qts;
+    int fd, i;
+
+    for (i = 0; i < 1440 * KiB; i++) {
+        data[i] = i / 512 + i;
+    }
+    fd = g_file_open_tmp("news-r4k-test.XXXXXX", &image, NULL);
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    g_assert_true(g_file_set_contents(image, (char *)data, 1440 * KiB, NULL));
+
+    qts = qtest_initf("-machine nws4000 "
+                      "-drive if=floppy,format=raw,file=%s", image);
+
+    /* a 2 MB disk is in */
+    g_assert_cmphex(qtest_readl(qts, FDC_SRA) & SRA_NO_DISK, ==, 0);
+    g_assert_cmphex(qtest_readl(qts, FDC_KIND), ==, 2);
+
+    /* page 1 of the map is the buffer */
+    qtest_writel(qts, PASTEL + PASTEL_MAP_BASE, DMA_MAP);
+    qtest_writel(qts, DMA_MAP + 4, (BUFFER >> 12) << 6 | 2);
+    qtest_writel(qts, PASTEL + PASTEL_ENABLE, STATUS_LR4710);
+
+    qtest_writel(qts, FDC_DOR, 0x08);
+    qtest_writel(qts, FDC_DOR, 0x1c);
+    for (i = 0; i < 4; i++) {
+        fdc_command(qts, sense, sizeof(sense));
+        fdc_result(qts, result);
+    }
+    qtest_writel(qts, LR4710 + LR_INT_ENABLE, INT_FLOPPY | INT_DMA);
+    g_assert_cmphex(qtest_readl(qts, LR4710 + LR_INT_STATUS), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, PASTEL + PASTEL_STATUS), ==, 0);
+
+    qtest_writel(qts, LR4710 + LR_ADDRESS, DMA_PAGE + 0x100);
+    qtest_writel(qts, LR4710 + LR_COUNT, 512);
+    qtest_writel(qts, LR4710 + LR_CONTROL, CONTROL_TO_MEM | CONTROL_ON);
+    fdc_command(qts, read, sizeof(read));
+    for (i = 0; i < 1000 &&
+         !(qtest_readl(qts, LR4710 + LR_INT_STATUS) & INT_FLOPPY); i++) {
+        qtest_clock_step(qts, 1000000);
+    }
+    g_assert_cmphex(qtest_readl(qts, LR4710 + LR_INT_STATUS), ==,
+                    INT_FLOPPY | INT_DMA);
+    g_assert_cmphex(qtest_readl(qts, PASTEL + PASTEL_STATUS), ==,
+                    STATUS_LR4710);
+    g_assert_cmpint(qtest_readl(qts, LR4710 + LR_COUNT), ==, 0);
+    qtest_memread(qts, BUFFER + 0x100, buf, sizeof(buf));
+    g_assert_cmpmem(buf, sizeof(buf), data + 2 * 512, 512);
+
+    /* reading the result and writing the end bit take the interrupts back */
+    g_assert_cmpint(fdc_result(qts, result), ==, 7);
+    g_assert_cmphex(result[0] & 0xc0, ==, 0);
+    g_assert_cmphex(qtest_readl(qts, LR4710 + LR_INT_STATUS), ==, INT_DMA);
+    qtest_writel(qts, LR4710 + LR_CONTROL, CONTROL_END);
+    g_assert_cmphex(qtest_readl(qts, LR4710 + LR_INT_STATUS), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, PASTEL + PASTEL_STATUS), ==, 0);
+
+    /* the driver's way to eject */
+    qtest_writel(qts, FDC_DOR, 0x9c);
+    qtest_writel(qts, FDC_DOR, 0x1c);
+    g_assert_cmphex(qtest_readl(qts, FDC_SRA) & SRA_NO_DISK, ==, SRA_NO_DISK);
+    g_assert_cmphex(qtest_readl(qts, FDC_KIND), ==, 0);
+
+    qtest_quit(qts);
+    unlink(image);
+}
+
+/* ---- both ---------------------------------------------------------------- */
+
+static void test_power_off(const void *machine)
+{
+    g_autofree char *args = g_strdup_printf("-machine %s -no-shutdown",
+                                            (const char *)machine);
+    QTestState *qts = qtest_init(args);
     QDict *event;
 
     qtest_writel(qts, POWER, 1);
@@ -267,11 +547,19 @@ static void test_power_off(void)
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
-    qtest_add_func("/news-r4k/power-off", test_power_off);
+    qtest_add_data_func("/news-r4k/nws5000x/power-off", "nws5000x",
+                        test_power_off);
+    qtest_add_data_func("/news-r4k/nws4000/power-off", "nws4000",
+                        test_power_off);
     qtest_add_func("/news-r4k/dsc32/fill", test_fill);
     qtest_add_func("/news-r4k/dsc32/cpu", test_cpu);
     qtest_add_func("/news-r4k/dsc32/copy", test_copy);
     qtest_add_func("/news-r4k/dsc32/expand", test_expand);
     qtest_add_func("/news-r4k/dsc32/line", test_line);
+    qtest_add_func("/news-r4k/p9100/polyline", test_p9100_polyline);
+    qtest_add_func("/news-r4k/p9100/text", test_p9100_text);
+    qtest_add_func("/news-r4k/p9100/queue", test_p9100_queue);
+    qtest_add_func("/news-r4k/p9100/24bit", test_p9100_24bit);
+    qtest_add_func("/news-r4k/nws4000/floppy", test_floppy);
     return g_test_run();
 }
