@@ -20,7 +20,7 @@ typedef struct SunPCCPUOps {
                      unsigned size);
     int (*intack)(void *opaque);        /* the vector, or -1 */
     void (*halt)(void *opaque);         /* wait for an interrupt */
-    void (*ferr)(void *opaque);         /* a floating point error */
+    void (*ferr)(void *opaque);         /* the FERR# pin goes active */
 } SunPCCPUOps;
 
 void sunpc_cpu_init(const SunPCCPUOps *ops, void *opaque);
@@ -32,6 +32,9 @@ void sunpc_cpu_stop(void);
 /* the INTR pin, from any thread */
 void sunpc_cpu_set_intr(bool level);
 bool sunpc_cpu_intr_enabled(void);
+/* the FERR# pin, and IGNNE# until FERR# is inactive again; in its thread */
+bool sunpc_cpu_ferr(void);
+void sunpc_cpu_ignne(void);
 /* the A20M# pin */
 void sunpc_cpu_mask_a20(bool mask);
 void sunpc_cpu_describe(char *buf, unsigned len);

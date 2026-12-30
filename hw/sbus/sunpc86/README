@@ -13,6 +13,7 @@ The rest is LEMU's:
   86box/include/86box/version.h, which 86Box makes when it is built
   sunpc_cpu.h   what hw/sbus/sunpc.c sees of it
   glue.c        memory, ports, interrupts and the setup of a 133 MHz Am5x86
+  fpu.c         80-bit floating point: 86Box's files, and C for what is C++ there
   stubs.c       other parts of 86Box that the core names but does not use here
   vars.h.inc    86Box's global variables that are defined in files left out
   prefix.h      renames all of its global names to sunpc86_*, for the linker

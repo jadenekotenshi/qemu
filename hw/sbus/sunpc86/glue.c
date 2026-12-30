@@ -194,6 +194,7 @@ void sunpc_cpu_init(const SunPCCPUOps *o, void *p)
     CPUID = cpu_s->cpuid_model;
     fpu_type = FPU_INTERNAL;
     fpu_irq = 13;
+    fpu_ferr_timing = FPU_FERR_486;
     cascade = 0;
     hlt_hook = on_halt;
 
@@ -258,6 +259,8 @@ void sunpc_cpu_set_intr(bool level)
     __atomic_store_n(&pic.int_pending, level, __ATOMIC_SEQ_CST);
 }
 bool sunpc_cpu_intr_enabled(void) { return cpu_state.flags & I_FLAG; }
+bool sunpc_cpu_ferr(void) { return fpu_ferr; }
+void sunpc_cpu_ignne(void) { fpu_ignne = fpu_ferr; }
 void sunpc_cpu_mask_a20(bool mask) { rammask = mask ? 0xffefffff : 0xffffffff; }
 void sunpc_cpu_describe(char *buf, unsigned len)
 {

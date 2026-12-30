@@ -16,6 +16,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/atomic.h"
 #include "qapi/error.h"
 #include "qemu/bswap.h"
 #include "qemu/log.h"
@@ -27,6 +28,7 @@
 #include "hw/sbus/sbus_card.h"
 #include "migration/blocker.h"
 #include "system/dma.h"
+#include "system/memory.h"
 #include "trace.h"
 #include "sunpc86/sunpc_cpu.h"
 
@@ -50,6 +52,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(SunPCState, SUNPC)
 #define HSK                 0x04
 #define     HSK_FAULT           0x80000000
 #define     HSK_FAULT_CLR       0x40000000
+#define     HSK_FERR            0x04000000      /* the program raises IRQ 13 */
 #define     HSK_IRQ_EN          0x02000000
 #define     HSK_IRQ_DIS         0x01000000
 #define     HSK_EVENTS          0xac810000
@@ -143,7 +146,11 @@ struct SunPCState {
     QEMUTimer *tick;
     Error *blocker;
 
-    /* the lock is for all that follows; it is taken inside of the BQL */
+    /*
+     * The lock is for all that follows; it is taken inside of the BQL. For
+     * the 5x86's memory cycles it would be too slow: they read MEM_MASK,
+     * MEM_BASE and VIDEO without it, see pc_page() and video_on().
+     */
     QemuMutex lock;
     QemuCond wake;              /* for the thread */
     QemuCond parked;            /* from it */
@@ -153,6 +160,7 @@ struct SunPCState {
     bool reset;                 /* begin at the reset vector */
     bool stopped;               /* no cycle is in progress */
     uint8_t irr, isr, imr;
+    bool ferr_seen;             /* IRQ 13 is requested, or port 0xf0 written */
     bool read_isr;
     SunPCTimer pit[3];
 
@@ -205,6 +213,27 @@ static void pic_update(SunPCState *s)
 {
     sunpc_cpu_set_intr((s->cregs[HSK / 4] & HSK_INT) || pic_pending(s) >= 0);
     qemu_cond_broadcast(&s->wake);
+}
+
+/*
+ * The FERR# pin. The program raises IRQ 13 each time it sees HSK_FERR and never
+ * clears the bit. It follows the pin until that request comes: a real 5x86 is
+ * in its handler before the program looks again, but this one's thread may not
+ * be, and one error would raise several. That a write to port 0xf0 ends it too,
+ * and lets the 5x86 go on with IGNNE#, is how a PC does it: the program has
+ * nothing at that port. Called with the lock.
+ */
+static void ferr_update(SunPCState *s)
+{
+    uint32_t hsk = s->cregs[HSK / 4];
+    bool level = sunpc_cpu_ferr() && !s->ferr_seen;
+
+    if (level == !!(hsk & HSK_FERR)) {
+        return;
+    }
+    s->cregs[HSK / 4] = hsk ^ HSK_FERR;
+    trace_sunpc_ferr(level);
+    qemu_bh_schedule(s->irq_bh);
 }
 
 static int sunpc_intack(void *opaque)
@@ -389,6 +418,7 @@ static uint32_t cycle_fault(SunPCState *s, uint32_t flag, uint32_t type,
     if (s->abandon) {
         return 0xffffffff;
     }
+    ferr_update(s);
     s->cregs[CYCLE_ADDR / 4] = addr;
     s->cregs[CYCLE / 4] = be << CYCLE_BE_SHIFT | type;
     s->cregs[WRITE_DATA / 4] = data << (lane * 8);
@@ -431,12 +461,17 @@ static uint32_t bus_cycle(SunPCState *s, uint32_t flag, uint32_t type,
 
 /*
  * A page of the Sun's memory. The program locks the PC's memory for as long as
- * it has the card open, so the pointer is good until the next reset.
+ * it has the card open, so the pointer is good until the next reset. NULL for
+ * what is not RAM: that has a bounce buffer, which goes away with the unmap.
  */
 static uint8_t *dvma_page(SunPCState *s, uint32_t dvma)
 {
     dma_addr_t len = 1 << PAGE_BITS;
+    ram_addr_t offset;
+    bool is_ram;
     uint8_t *p;
+
+    RCU_READ_LOCK_GUARD();
 
     p = dma_memory_map(&s->parent_obj.dma_as,
                        dvma & ~MAKE_64BIT_MASK(0, PAGE_BITS), &len,
@@ -444,21 +479,26 @@ static uint8_t *dvma_page(SunPCState *s, uint32_t dvma)
     if (!p) {
         return NULL;
     }
+    is_ram = memory_region_from_host(p, &offset);
     dma_memory_unmap(&s->parent_obj.dma_as, p, len, DMA_DIRECTION_FROM_DEVICE,
                      0);
-    return len == 1 << PAGE_BITS ? p : NULL;
+    return is_ram && len == 1 << PAGE_BITS ? p : NULL;
 }
 
-/* The page that is at the 5x86's address */
+/*
+ * The page that is at the 5x86's address. This is without the lock: the program
+ * sets the two registers only while it holds the 5x86 in reset, and starting it
+ * again takes the lock and empties page[].
+ */
 static uint8_t *pc_page(SunPCState *s, uint32_t addr)
 {
     unsigned n = addr >> PAGE_BITS;
 
-    if (n >= PAGES || (addr & s->sregs[MEM_MASK / 4])) {
+    if (n >= PAGES || (addr & qatomic_read(&s->sregs[MEM_MASK / 4]))) {
         return NULL;
     }
     if (!s->page[n]) {
-        s->page[n] = dvma_page(s, s->sregs[MEM_BASE / 4] + addr);
+        s->page[n] = dvma_page(s, qatomic_read(&s->sregs[MEM_BASE / 4]) + addr);
     }
     return s->page[n];
 }
@@ -598,16 +638,18 @@ static void video_write_byte(SunPCState *s, uint32_t offset, uint8_t val)
     stl_be_p(p, (ldl_be_p(p) & ~planes) | (to_pixels(data) & planes));
 }
 
+/* Without the lock, for the speed of what is not video memory */
 static bool video_on(SunPCState *s, uint32_t addr)
 {
     return addr >= VGA_START && addr < VGA_END &&
-           (s->cregs[VIDEO / 4] & VIDEO_ON);
+           (qatomic_read(&s->cregs[VIDEO / 4]) & VIDEO_ON);
 }
 
 static uint32_t video_read(SunPCState *s, uint32_t addr, unsigned size)
 {
     uint32_t val = 0;
 
+    QEMU_LOCK_GUARD(&s->lock);
     for (unsigned i = 0; i < size; i++) {
         val |= video_read_byte(s, addr + i - VGA_START) << (i * 8);
     }
@@ -618,6 +660,7 @@ static void video_write(SunPCState *s, uint32_t addr, uint32_t val,
                         unsigned size)
 {
     trace_sunpc_video_write(addr, val, size);
+    QEMU_LOCK_GUARD(&s->lock);
     for (unsigned i = 0; i < size; i++) {
         video_write_byte(s, addr + i - VGA_START, val >> (i * 8));
     }
@@ -637,6 +680,7 @@ static bool vga_port(SunPCState *s, uint16_t port, uint8_t *val, bool write)
     };
     unsigned reg = VGA0, shift, len, index;
 
+    QEMU_LOCK_GUARD(&s->lock);
     switch (port) {
     case 0x3c4:
         shift = 20;
@@ -666,7 +710,8 @@ static bool vga_port(SunPCState *s, uint16_t port, uint8_t *val, bool write)
         return false;
     }
     if (write) {
-        s->sregs[reg / 4] = deposit32(s->sregs[reg / 4], shift, len, *val);
+        qatomic_set(&s->sregs[reg / 4],
+                    deposit32(s->sregs[reg / 4], shift, len, *val));
     } else {
         *val = extract32(s->sregs[reg / 4], shift, len);
     }
@@ -757,7 +802,7 @@ static bool own_port(SunPCState *s, uint16_t port, uint8_t *val, bool write)
 
 static bool vga_ports(SunPCState *s, uint16_t port)
 {
-    return (s->cregs[VIDEO / 4] & VIDEO_ON) &&
+    return (qatomic_read(&s->cregs[VIDEO / 4]) & VIDEO_ON) &&
            (port == 0x3c4 || port == 0x3c5 || port == 0x3ce || port == 0x3cf);
 }
 
@@ -828,6 +873,13 @@ static void sunpc_io_write(void *opaque, uint16_t port, uint32_t val,
         }
         return;
     }
+    if (port == 0xf0) {
+        WITH_QEMU_LOCK_GUARD(&s->lock) {
+            s->ferr_seen = true;
+            sunpc_cpu_ignne();
+            ferr_update(s);
+        }
+    }
     bus_cycle(s, flag, CYCLE_DATA | CYCLE_WRITE, port, val, size);
 }
 
@@ -836,6 +888,7 @@ static void sunpc_halt(void *opaque)
     SunPCState *s = opaque;
 
     QEMU_LOCK_GUARD(&s->lock);
+    ferr_update(s);
     s->stopped = true;
     qemu_cond_broadcast(&s->parked);
     while (!s->quit && !s->reset && (s->cregs[CTL / 4] & CTL_RUN)) {
@@ -848,9 +901,14 @@ static void sunpc_halt(void *opaque)
     s->stopped = false;
 }
 
+/* The pin goes active; that it is inactive again the next slice or cycle sees */
 static void sunpc_ferr(void *opaque)
 {
-    qemu_log_mask(LOG_UNIMP, "sunpc: a floating point error interrupt\n");
+    SunPCState *s = opaque;
+
+    QEMU_LOCK_GUARD(&s->lock);
+    s->ferr_seen = false;
+    ferr_update(s);
 }
 
 static void *sunpc_thread(void *opaque)
@@ -870,6 +928,7 @@ static void *sunpc_thread(void *opaque)
     sunpc_cpu_init(&ops, s);
     qemu_mutex_lock(&s->lock);
     while (!s->quit) {
+        ferr_update(s);
         if (!cpu_wanted(s)) {
             s->stopped = true;
             qemu_cond_broadcast(&s->parked);
@@ -881,9 +940,11 @@ static void *sunpc_thread(void *opaque)
         if (s->reset) {
             s->reset = false;
             s->booted = false;
+            s->ferr_seen = false;
             memset(s->page, 0, sizeof(s->page));
             memset(s->video, 0, sizeof(s->video));
             sunpc_cpu_reset();
+            ferr_update(s);
             pic_update(s);
         }
         sunpc_cpu_mask_a20(s->cregs[CTL / 4] & CTL_A20_MASK);
@@ -1025,7 +1086,7 @@ static void sunpc_cregs_write(void *opaque, hwaddr addr, uint64_t val,
         case REVISION:
             break;
         default:
-            s->cregs[addr / 4] = val;
+            qatomic_set(&s->cregs[addr / 4], val);
             break;
         }
     }
@@ -1061,7 +1122,7 @@ static void sunpc_sregs_write(void *opaque, hwaddr addr, uint64_t val,
 
     trace_sunpc_sregs_write(addr, val);
     QEMU_LOCK_GUARD(&s->lock);
-    s->sregs[addr / 4] = val;
+    qatomic_set(&s->sregs[addr / 4], val);
     switch (addr) {
     case PIC_MASK:
         s->imr = val >> 24;
@@ -1074,6 +1135,10 @@ static void sunpc_sregs_write(void *opaque, hwaddr addr, uint64_t val,
         break;
     case PIC_REQ:
         s->irr |= val >> 24;
+        if ((val & 0x04000000) && extract32(val, 8, 3) == 5) {
+            s->ferr_seen = true;                /* IRQ 13 */
+            ferr_update(s);
+        }
         pic_update(s);
         break;
     }

@@ -3,6 +3,7 @@
 sunpc86 = static_library('sunpc86',
   files(
     'glue.c',
+    'fpu.c',
     'stubs.c',
     '86box/cpu/386.c',
     '86box/cpu/386_common.c',
