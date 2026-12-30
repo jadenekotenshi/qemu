@@ -301,6 +301,23 @@ static void sunkbd_class_init(ObjectClass *oc, const void *data)
 
 /* Mouse: Mouse Systems protocol, 5 bytes a packet */
 
+/*
+ * Linux expects the second pair to go on like the first: if it is empty,
+ * the pointer goes half as far again up or down and then back, and where
+ * the screen ends only the way back is seen. Two thirds and one third avoid
+ * that, and leave little for Linux to correct with the next packet. The sum
+ * of both stays within 127: SunOS adds them in one signed byte.
+ *
+ * NetBSD takes 0x80 to 0x8f and 0xc0 to 0xcf for the first byte of a packet
+ * wherever they come, and is then out of step: neither part is one of them.
+ */
+static int sun_mouse_first(int d)
+{
+    int first = d - d / 3;
+
+    return first <= -49 && first >= -64 ? -48 : first;
+}
+
 #define SUNMOUSE_PACKET     5
 #define SUNMOUSE_LINE       64      /* a packet as a UART receives it */
 
@@ -415,7 +432,7 @@ static void sunmouse_feed(SunMouseChardev *ms)
 static void sunmouse_send(SunMouseChardev *ms)
 {
     uint8_t pkt[SUNMOUSE_PACKET] = { 0 };
-    int d;
+    int dx, dy;
 
     if (ms->line_pos < ms->line_len) {
         return;
@@ -445,18 +462,17 @@ static void sunmouse_send(SunMouseChardev *ms)
     /* Start byte: 0x80, and bits 2-0 clear for left, middle, right down */
     pkt[0] = 0x87 ^ ms->buttons;
 
-    d = MAX(-127, MIN(127, ms->dx));
-    pkt[1] = d;
-    ms->dx -= d;
+    /* SunOS adds both pairs in one signed byte: 127 is the most it takes */
+    dx = MAX(-127, MIN(127, ms->dx));
+    dy = MAX(-127, MIN(127, ms->dy));
+    ms->dx -= dx;
+    ms->dy -= dy;
 
-    d = MAX(-127, MIN(127, ms->dy));
-    pkt[2] = d;
-    ms->dy -= d;
+    pkt[1] = sun_mouse_first(dx);
+    pkt[2] = sun_mouse_first(dy);
+    pkt[3] = dx - sun_mouse_first(dx);
+    pkt[4] = dy - sun_mouse_first(dy);
 
-    /*
-     * The second pair stays empty: SunOS adds both pairs of a packet in
-     * one signed byte and stops at 127, so it would lose what is more.
-     */
     ms->line_len = sun_serial_rx(pkt, sizeof(pkt), ms->baud, ms->data_bits,
                                  ms->parity, ms->line, SUNMOUSE_LINE);
     ms->line_pos = 0;
