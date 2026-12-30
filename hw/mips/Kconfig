@@ -149,9 +149,9 @@ config NEWS_R3K
     select M48T59
     select NEWS_DMAC
     select NEWS_HID
+    select NEWS_LANCE
     select NEWS_LCD
     select OR_IRQ
-    select PCNET_COMMON
 
 config SGI_INDY
     bool

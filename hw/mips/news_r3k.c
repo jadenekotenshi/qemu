@@ -52,6 +52,8 @@
 #include "hw/display/news_lcd.h"
 #include "hw/dma/news_dmac.h"
 #include "hw/input/news_hid.h"
+#include "hw/misc/news_idrom.h"
+#include "hw/net/news_lance.h"
 #include "hw/scsi/cxd1185.h"
 #include "migration/vmstate.h"
 #include "net/net.h"
@@ -64,140 +66,6 @@
 #include "system/system.h"
 #include "target/mips/cpu.h"
 #include "trace.h"
-#include "../net/pcnet.h"
-
-/* ---- the LANCE and its RAM --------------------------------------------- */
-
-#define TYPE_NEWS_LANCE "news-lance"
-OBJECT_DECLARE_SIMPLE_TYPE(NewsLanceState, NEWS_LANCE)
-
-#define LANCE_RAM_SIZE  (16 * KiB)
-
-struct NewsLanceState {
-    SysBusDevice parent_obj;
-
-    PCNetState lance;
-    MemoryRegion regs;
-    MemoryRegion ram_mr;
-    uint8_t *ram;
-};
-
-/*
- * With do_bswap the data is in memory order. Without it the words go
- * low byte first, and this RAM holds them high byte first.
- */
-static bool news_lance_dma_read(void *opaque, hwaddr addr, uint8_t *buf,
-                                int len, int do_bswap)
-{
-    NewsLanceState *s = opaque;
-    int flip = do_bswap ? 0 : 1;
-    int i;
-
-    for (i = 0; i < len; i++) {
-        buf[i] = s->ram[((addr + i) ^ flip) & (LANCE_RAM_SIZE - 1)];
-    }
-    return true;
-}
-
-static bool news_lance_dma_write(void *opaque, hwaddr addr, uint8_t *buf,
-                                 int len, int do_bswap)
-{
-    NewsLanceState *s = opaque;
-    int flip = do_bswap ? 0 : 1;
-    int i;
-
-    for (i = 0; i < len; i++) {
-        s->ram[((addr + i) ^ flip) & (LANCE_RAM_SIZE - 1)] = buf[i];
-    }
-    return true;
-}
-
-static uint64_t news_lance_read(void *opaque, hwaddr addr, unsigned size)
-{
-    NewsLanceState *s = opaque;
-
-    return pcnet_ioport_readw(&s->lance, addr & 2);
-}
-
-static void news_lance_write(void *opaque, hwaddr addr, uint64_t val,
-                             unsigned size)
-{
-    NewsLanceState *s = opaque;
-
-    pcnet_ioport_writew(&s->lance, addr & 2, val);
-}
-
-static const MemoryRegionOps news_lance_ops = {
-    .read = news_lance_read,
-    .write = news_lance_write,
-    .endianness = DEVICE_BIG_ENDIAN,
-    .valid.min_access_size = 1,
-    .valid.max_access_size = 4,
-    .impl.min_access_size = 2,
-    .impl.max_access_size = 2,
-};
-
-static NetClientInfo news_lance_net_info = {
-    .type = NET_CLIENT_DRIVER_NIC,
-    .size = sizeof(NICState),
-    .receive = pcnet_receive,
-    .link_status_changed = pcnet_set_link_status,
-};
-
-static void news_lance_reset(DeviceState *dev)
-{
-    pcnet_h_reset(&NEWS_LANCE(dev)->lance);
-}
-
-static void news_lance_realize(DeviceState *dev, Error **errp)
-{
-    NewsLanceState *s = NEWS_LANCE(dev);
-    SysBusDevice *sbd = SYS_BUS_DEVICE(dev);
-
-    memory_region_init_io(&s->regs, OBJECT(dev), &news_lance_ops, s,
-                          "news-lance", 4);
-    sysbus_init_mmio(sbd, &s->regs);
-    if (!memory_region_init_ram(&s->ram_mr, OBJECT(dev), "news-lance.ram",
-                                LANCE_RAM_SIZE, errp)) {
-        return;
-    }
-    s->ram = memory_region_get_ram_ptr(&s->ram_mr);
-    sysbus_init_mmio(sbd, &s->ram_mr);
-    sysbus_init_irq(sbd, &s->lance.irq);
-    s->lance.phys_mem_read = news_lance_dma_read;
-    s->lance.phys_mem_write = news_lance_dma_write;
-    s->lance.dma_opaque = dev;
-    s->lance.lance_compat = true;
-    s->lance.lance_loop = true;
-    s->lance.stop_clears_txon = true;
-    pcnet_common_init(dev, &s->lance, &news_lance_net_info);
-}
-
-static const VMStateDescription vmstate_news_lance = {
-    .name = TYPE_NEWS_LANCE,
-    .version_id = 1,
-    .minimum_version_id = 1,
-    .fields = (const VMStateField[]) {
-        VMSTATE_STRUCT(lance, NewsLanceState, 0, vmstate_pcnet, PCNetState),
-        VMSTATE_END_OF_LIST()
-    }
-};
-
-static const Property news_lance_properties[] = {
-    DEFINE_NIC_PROPERTIES(NewsLanceState, lance.conf),
-};
-
-static void news_lance_class_init(ObjectClass *oc, const void *data)
-{
-    DeviceClass *dc = DEVICE_CLASS(oc);
-
-    dc->realize = news_lance_realize;
-    dc->vmsd = &vmstate_news_lance;
-    dc->user_creatable = false;
-    set_bit(DEVICE_CATEGORY_NETWORK, dc->categories);
-    device_class_set_legacy_reset(dc, news_lance_reset);
-    device_class_set_props(dc, news_lance_properties);
-}
 
 /* ---- machine ----------------------------------------------------------- */
 
@@ -602,34 +470,6 @@ static void news_machine_reset(void *opaque)
     cxd1185_port_in(CXD1185(s->scsi), 0x02);
 }
 
-/* 128 bytes, each in the low halves of two, high half first */
-static void news_make_idrom(NewsR3KState *s, NewsR3KClass *nc)
-{
-    const MACAddr *mac = &NEWS_LANCE(s->lance)->lance.conf.macaddr;
-    uint8_t rom[128] = { 0xff };
-    uint32_t sum = 0;
-    int i;
-
-    memcpy(rom + 0x08, mac->a, 6);
-    stw_be_p(rom + 0x10, nc->board_id);
-    stw_be_p(rom + 0x12, 1);
-    stl_be_p(rom + 0x14, 12345);        /* serial number */
-    stw_be_p(rom + 0x18, 1990);
-    stw_be_p(rom + 0x1a, 11);
-    pstrcpy((char *)rom + 0x20, 16, nc->board);
-    pstrcpy((char *)rom + 0x30, 16, nc->model);
-    pstrcpy((char *)rom + 0x40, 16, nc->family);
-    pstrcpy((char *)rom + 0x50, 16, "r3000");
-    for (i = 0; i < 0x7c; i += 4) {
-        sum += ldl_be_p(rom + i);
-    }
-    stl_be_p(rom + 0x7c, -sum);
-    for (i = 0; i < sizeof(rom); i++) {
-        s->idrom_data[2 * i] = 0xf0 | (rom[i] >> 4);
-        s->idrom_data[2 * i + 1] = 0xf0 | (rom[i] & 0x0f);
-    }
-}
-
 static bool news_load_rom(const char *name, uint8_t *buf, size_t size)
 {
     g_autofree char *path = qemu_find_file(QEMU_FILE_TYPE_BIOS, name);
@@ -811,14 +651,14 @@ static void news_r3k_init(MachineState *machine)
 
     s->lance = qdev_new(TYPE_NEWS_LANCE);
     qemu_configure_nic_device(s->lance, true, "lance");
-    qemu_macaddr_default_if_unset(&NEWS_LANCE(s->lance)->lance.conf.macaddr);
     sbd = SYS_BUS_DEVICE(s->lance);
     sysbus_realize_and_unref(sbd, &error_fatal);
     sysbus_mmio_map(sbd, 0, 0x1ff80000);
     sysbus_mmio_map(sbd, 1, 0x1ffc0000);
     sysbus_connect_irq(sbd, 0, irq[NIRQ_LANCE]);
 
-    news_make_idrom(s, nc);
+    news_idrom_make(s->idrom_data, news_lance_mac(NEWS_LANCE(s->lance)),
+                    nc->board_id, nc->board, nc->model, nc->family, "r3000");
     news_io(s, &s->idrom, &news_idrom_ops, "news.idrom", 0x1fe80000,
             256 * KiB);
 
@@ -955,11 +795,6 @@ static void nws3260_class_init(ObjectClass *oc, const void *data)
 
 static const TypeInfo news_r3k_types[] = {
     {
-        .name = TYPE_NEWS_LANCE,
-        .parent = TYPE_SYS_BUS_DEVICE,
-        .instance_size = sizeof(NewsLanceState),
-        .class_init = news_lance_class_init,
-    }, {
         .name = TYPE_NEWS_R3K_MACHINE,
         .parent = TYPE_MACHINE,
         .abstract = true,
