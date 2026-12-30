@@ -319,6 +319,18 @@ static void tgt_ack_release(CXD1185State *s)
 
 static void cxd_run(CXD1185State *s);
 
+/*
+ * The target has a new phase.  A transfer that was waiting for it goes on, or
+ * ends, before the CPU can look: a driver that saw the phase change without
+ * the end of the transfer would give its next command too early and lose it.
+ */
+static void cxd_target_ready(CXD1185State *s)
+{
+    if (!s->running) {          /* else cxd_run() is the caller and goes on */
+        cxd_run(s);
+    }
+}
+
 static void cxd_transfer_data(SCSIRequest *req, uint32_t len)
 {
     CXD1185State *s = req->hba_private;
@@ -331,8 +343,7 @@ static void cxd_transfer_data(SCSIRequest *req, uint32_t len)
     s->buf_pos = 0;
     tgt_enter(s, req->cmd.mode == SCSI_XFER_TO_DEV ? PH_DATA_OUT
                                                    : PH_DATA_IN);
-    cxd_update_irq(s);
-    qemu_bh_schedule(s->bh);
+    cxd_target_ready(s);
 }
 
 static void cxd_command_complete(SCSIRequest *req, size_t resid)
@@ -348,8 +359,7 @@ static void cxd_command_complete(SCSIRequest *req, size_t resid)
     s->buf = NULL;
     scsi_req_unref(req);
     tgt_enter(s, PH_STATUS);
-    cxd_update_irq(s);
-    qemu_bh_schedule(s->bh);
+    cxd_target_ready(s);
 }
 
 static void cxd_request_cancelled(SCSIRequest *req)
@@ -538,6 +548,7 @@ static bool cxd_xfer_step(CXD1185State *s)
 
 static void cxd_run(CXD1185State *s)
 {
+    s->running = true;
     cxd_drain_fifo(s);
     if ((s->status & ST_CIP) && (s->cmd & CMD_CAT) == CMD_CAT) {
         while (cxd_xfer_step(s)) {
@@ -551,6 +562,7 @@ static void cxd_run(CXD1185State *s)
                                     SEL_TIMEOUT_NS);
         }
     }
+    s->running = false;
     cxd_update_irq(s);
 }
 

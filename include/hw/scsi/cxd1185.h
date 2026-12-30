@@ -57,6 +57,7 @@ struct CXD1185State {
     bool pio_data, pio_ctrl;
     bool dma_in;                /* the last transfer was DMA to memory */
     int32_t xfer_phase;         /* phase of the transfer, -1: none seen */
+    bool running;               /* inside cxd_run() */
 
     /* the selected target, as the chip sees the bus */
     bool connected;
