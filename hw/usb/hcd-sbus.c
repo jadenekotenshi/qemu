@@ -283,7 +283,7 @@ static const VMStateDescription vmstate_usb_sbus_ehci = {
     .needed = usb_sbus_ehci_needed,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT8_ARRAY(ehci_config.data, USBSBusState, CONFIG_SIZE),
-        VMSTATE_STRUCT(ehci, USBSBusState, 2, vmstate_ehci, EHCIState),
+        VMSTATE_STRUCT(ehci, USBSBusState, 1, vmstate_ehci, EHCIState),
         VMSTATE_END_OF_LIST()
     }
 };
