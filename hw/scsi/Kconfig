@@ -113,6 +113,10 @@ config CXD1185
     bool
     select SCSI
 
+config SPIFI3
+    bool
+    select SCSI
+
 config NCR5380
     bool
     select SCSI

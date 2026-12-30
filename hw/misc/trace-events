@@ -498,3 +498,6 @@ sequent_vme_access(const char *what, uint32_t addr, uint8_t am, unsigned size, b
 sequent_vme_window(uint32_t addr) "at 0x%08x"
 sequent_vme_map(uint8_t level, uint8_t vector, uint8_t dest, uint8_t bin, uint8_t vec) "level %u vector 0x%02x -> node 0x%02x bin %u vector 0x%02x"
 sequent_vme_interrupt(unsigned level, uint8_t vector, bool ok) "level %u vector 0x%02x, mapped %d"
+
+# news_apbus.c
+news_apbus_write(uint64_t addr, uint64_t val) "0x%02"PRIx64" <- 0x%08"PRIx64

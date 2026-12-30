@@ -16,7 +16,7 @@
  *   1f3c0000  ID ROM, 1f3d0000 DIP switches, 1f3f0000 LEDs
  *   1f4e0000  interrupt clear, 1fa00000 enable, 1fa00020 status: six words
  *             each, for the CPU's INT0 to INT5
- *   1f520000  write buffer flush
+ *   1f520000  system controller: write buffer, clock write key
  *   1f800000  100 Hz timer, 1f840000 1 MHz counter
  *   1f880000  M48T02 clock and NVRAM, a byte per word
  *   1f900000  keyboard and mouse
@@ -48,8 +48,12 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-properties-system.h"
 #include "hw/core/sysbus.h"
+#include "hw/core/or-irq.h"
+#include "hw/dma/news_dmac3.h"
 #include "hw/misc/news_apbus.h"
 #include "hw/misc/news_idrom.h"
+#include "hw/scsi/scsi.h"
+#include "hw/scsi/spifi3.h"
 #include "net/net.h"
 #include "system/address-spaces.h"
 #include "system/qtest.h"
@@ -84,6 +88,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(NewsR4KState, NWS5000X_MACHINE)
 /* interrupts: the CPU's line and the bit in that line's registers */
 #define NIRQ(line, bit) ((line) * 32 + ctz32(bit))
 #define NIRQ_LINES      6
+#define NIRQ_DMAC       NIRQ(0, 0x01)
 #define NIRQ_FIFO1      NIRQ(0, 0x04)
 #define NIRQ_ESCC       NIRQ(1, 0x02)
 #define NIRQ_TIMER0     NIRQ(2, 0x01)
@@ -104,14 +109,14 @@ struct NewsR4KState {
 
     MIPSCPU *cpu;
     qemu_irq cpu_irq[NIRQ_LINES];
-    DeviceState *escc1, *rtc;
+    DeviceState *apbus, *escc1, *rtc;
     MemoryRegion *rtc_mr;
 
     MemoryRegion unmapped, ram_window, ram_high, no_ram,
-                 ram_bank[NEWS_BANKS], memc, no_card, apbus,
-                 dma_map, mrom, idrom, macrom, dip_mr, slots, leds,
-                 intclr, wbflush, timer, freerun, nvram, intc, monram,
-                 monram_mr, monram_alias[2 * MiB / MONRAM_SIZE];
+                 ram_bank[NEWS_BANKS], memc, no_card, mrom, idrom, macrom,
+                 dip_mr, slots, leds, intclr, sysc, timer, freerun, nvram,
+                 intc, monram, monram_mr,
+                 monram_alias[2 * MiB / MONRAM_SIZE];
     uint8_t id_data[NEWS_IDROM_SIZE];
     uint8_t mac_data[NEWS_IDROM_SIZE];
 
@@ -345,19 +350,17 @@ static void news_memc_write(void *opaque, hwaddr addr, uint64_t val,
     }
 }
 
-/* What the ROM wants to see here: the APbus is ready and has no errors */
-static uint64_t news_apbus_read(void *opaque, hwaddr addr, unsigned size)
+/*
+ * +4 w  "BOMB" lets one write to the clock and NVRAM through; a read makes
+ *       sure that the writes before it have arrived
+ * +8 r  01 the board is ready
+ * +c r  from this the monitor ROM computes its delays
+ */
+static uint64_t news_sysc_read(void *opaque, hwaddr addr, unsigned size)
 {
-    static const uint32_t ready[] = { 0, 1, 1, 0xc8, 0x32 };
-    uint32_t val = addr / 4 < ARRAY_SIZE(ready) ? ready[addr / 4] : 0;
+    static const uint32_t regs[] = { 0, 1, 1, 200, 50, 0 };
 
-    return news_apbus_lane(val, addr, size);
-}
-
-static void news_apbus_write(void *opaque, hwaddr addr, uint64_t val,
-                             unsigned size)
-{
-    trace_news_r4k_apbus(addr, val);
+    return news_apbus_lane(regs[addr >> 2], addr, size);
 }
 
 static uint64_t news_slots_read(void *opaque, hwaddr addr, unsigned size)
@@ -434,8 +437,7 @@ NEWS_WORD_OPS(news_intclr_ops, news_zero_read, news_intclr_write);
 NEWS_WORD_OPS(news_timer_ops, news_zero_read, news_timer_write);
 NEWS_WORD_OPS(news_freerun_ops, news_freerun_read, news_freerun_write);
 NEWS_WORD_OPS(news_memc_ops, news_memc_read, news_memc_write);
-NEWS_WORD_OPS(news_apbus_ops, news_apbus_read, news_apbus_write);
-NEWS_WORD_OPS(news_wbflush_ops, news_apbus_read, news_ignore_write);
+NEWS_WORD_OPS(news_sysc_ops, news_sysc_read, news_ignore_write);
 NEWS_WORD_OPS(news_slots_ops, news_slots_read, news_ignore_write);
 NEWS_WORD_OPS(news_dip_ops, news_dip_read, news_ignore_write);
 NEWS_WORD_OPS(news_led_ops, news_zero_read, news_led_write);
@@ -489,12 +491,56 @@ static void news_load_mrom(NewsR4KState *s, const char *name)
     }
 }
 
+/* An interrupt that several devices have together: its inputs */
+static DeviceState *news_shared_irq(NewsR4KState *s, int n, int inputs)
+{
+    DeviceState *orgate = qdev_new(TYPE_OR_IRQ);
+
+    qdev_prop_set_uint16(orgate, "num-lines", inputs);
+    qdev_realize_and_unref(orgate, NULL, &error_fatal);
+    qdev_connect_gpio_out(orgate, 0, news_irq(s, n));
+    return orgate;
+}
+
+static int news_scsi_dma(void *opaque, uint8_t *buf, int len, bool to_mem)
+{
+    return news_dmac3_transfer(opaque, buf, len, to_mem);
+}
+
+static void news_scsi_kick(void *opaque)
+{
+    spifi3_dma_kick(opaque);
+}
+
+static void news_scsi(NewsR4KState *s, int n, hwaddr base, qemu_irq irq)
+{
+    DeviceState *dmac = qdev_new(TYPE_NEWS_DMAC3);
+    DeviceState *scsi = qdev_new(TYPE_SPIFI3);
+
+    object_property_set_link(OBJECT(dmac), "dma-mr",
+                             OBJECT(news_apbus_dma_mr(NEWS_APBUS(s->apbus))),
+                             &error_abort);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(dmac), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(dmac), 0, base);
+    sysbus_connect_irq(SYS_BUS_DEVICE(dmac), 0, irq);
+
+    qdev_prop_set_uint32(scsi, "bus-nr", n);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(scsi), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(scsi), 0, base + 0x80000);
+    sysbus_connect_irq(SYS_BUS_DEVICE(scsi), 0, qdev_get_gpio_in(dmac, 0));
+
+    spifi3_set_dma(SPIFI3(scsi), news_scsi_dma, dmac);
+    news_dmac3_set_kick(NEWS_DMAC3(dmac), news_scsi_kick, scsi);
+    scsi_bus_legacy_handle_cmdline(&SPIFI3(scsi)->bus);
+}
+
 static void nws5000x_init(MachineState *machine)
 {
     NewsR4KState *s = NWS5000X_MACHINE(machine);
     MemoryRegion *sysmem = get_system_memory();
     static const uint8_t mac[6] = { 0x08, 0x00, 0x46, 0x12, 0x34, 0x56 };
     CPUMIPSState *env;
+    DeviceState *irq;
     SysBusDevice *sbd;
     Clock *cpuclk;
     int i;
@@ -574,12 +620,13 @@ static void nws5000x_init(MachineState *machine)
             sizeof(s->memc_reg));
     news_io(s, &s->no_card, &news_ff_ops, s, "news.no-card", 0x14900000,
             1 * MiB);
-    news_io(s, &s->apbus, &news_apbus_ops, s, "news.apbus", 0x14c00000, 0x90);
-    memory_region_init_ram(&s->dma_map, NULL, "news.dma-map", 128 * KiB,
-                           &error_fatal);
-    memory_region_add_subregion(sysmem, 0x14c20000, &s->dma_map);
-    news_io(s, &s->wbflush, &news_wbflush_ops, s, "news.wbflush", 0x1f520000,
+    news_io(s, &s->sysc, &news_sysc_ops, s, "news.sysc", 0x1f520000,
             0x18);
+    s->apbus = qdev_new(TYPE_NEWS_APBUS);
+    sbd = SYS_BUS_DEVICE(s->apbus);
+    sysbus_realize_and_unref(sbd, &error_fatal);
+    sysbus_mmio_map(sbd, 0, 0x14c00000);
+    sysbus_mmio_map(sbd, 1, 0x14c20000);
     news_io(s, &s->slots, &news_slots_ops, s, "news.slots", 0x1f3e0000,
             64 * KiB);
 
@@ -609,6 +656,12 @@ static void nws5000x_init(MachineState *machine)
     sysbus_mmio_map(sbd, 0, 0x1e900000);
     sysbus_connect_irq(sbd, 0, news_irq(s, NIRQ_ESCC));
     sysbus_connect_irq(sbd, 1, news_irq(s, NIRQ_FIFO1));
+
+    /* SCSI */
+    irq = news_shared_irq(s, NIRQ_DMAC, 2);
+    /* the last one is where -device puts a disk without a bus= */
+    news_scsi(s, 1, 0x1e300000, qdev_get_gpio_in(irq, 1));
+    news_scsi(s, 0, 0x1e200000, qdev_get_gpio_in(irq, 0));
 
     /* the board has one ID ROM and the Ethernet port another */
     news_idrom_make_apbus(s->id_data, s->mac_data, mac, 33, 7, "MPU-33",

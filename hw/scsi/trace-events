@@ -502,3 +502,11 @@ ncr5380_write(uint64_t addr, uint64_t val) "reg %"PRIu64" <- 0x%02"PRIx64
 ncr5380_irq(bool on) "%d"
 ncr5380_phase(unsigned phase) "phase %u"
 ncr5380_command(int target, int lun, unsigned op, unsigned len) "target %d lun %d command 0x%02x, %u bytes"
+
+# spifi3.c
+spifi3_read(uint64_t addr, unsigned val) "0x%03"PRIx64" -> 0x%02x"
+spifi3_write(uint64_t addr, uint64_t val) "0x%03"PRIx64" <- 0x%02"PRIx64
+spifi3_intr(unsigned intr, unsigned state, unsigned cond) "interrupt 0x%02x state 0x%02x condition 0x%02x"
+spifi3_select(int target) "target %d"
+spifi3_command(int target, int lun, unsigned op, int len) "target %d lun %d command 0x%02x, %d bytes"
+spifi3_complete(int target, unsigned status, unsigned left) "target %d status 0x%02x, %u bytes left"

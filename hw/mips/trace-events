@@ -89,5 +89,4 @@ news_r3k_fdc_write(uint64_t addr, uint64_t val) "reg %"PRIu64" <- 0x%02"PRIx64
 news_r4k_irq(int line, int bit, int level, unsigned enable) "INT%d bit %d level %d enable 0x%04x"
 news_r4k_inten(int line, uint64_t val) "INT%d enable 0x%04"PRIx64
 news_r4k_memc(uint64_t addr, uint64_t val) "0x%02"PRIx64" <- 0x%08"PRIx64
-news_r4k_apbus(uint64_t addr, uint64_t val) "0x%02"PRIx64" <- 0x%08"PRIx64
 news_r4k_led(int n, uint64_t val) "LED %d <- %"PRIu64

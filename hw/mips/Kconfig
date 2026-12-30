@@ -158,7 +158,11 @@ config NEWS_R4K
     default y
     depends on MIPS64 && TARGET_BIG_ENDIAN
     select M48T59
+    select NEWS_APBUS
+    select NEWS_DMAC3
     select NEWS_ESCC1
+    select OR_IRQ
+    select SPIFI3
 
 config SGI_INDY
     bool
