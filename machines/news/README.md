@@ -8,6 +8,7 @@ release 5 on.
 |---|---|---|
 | `nws3260` | NWS-3260, a laptop from 1991: R3000A at 20 MHz, LCD of 1120x780 in black and white | NEWS-OS 4.1R, 5.0.1U and 5.0.2U install and run: console, X11, Motif, network, floppy |
 | `nws1250` | NWS-1250, a laptop from 1990: 68030 and 68882 at 25 MHz, the same LCD | NEWS-OS 4.1C installs and runs: console, X11, Motif, network, floppy, tape |
+| `nws1580` | NWS-1580, a workstation from 1989: 68030 and 68882 at 25 MHz, POP-COLOR screen of 1024x768 in 256 colours | NEWS-OS 3.3 installs and runs: console, X11, network, floppy, tape |
 
 ## The board of the NWS-3260
 
@@ -35,10 +36,21 @@ The same chips at other addresses: the map is at the top of
   interrupt.
 - RAM is 4, 8 or 12 MB (default 12).
 
+## The board of the NWS-1580
+
+The 68030 sees much the same board as in the NWS-1250, again at other
+addresses: the map is in `hw/m68k/news_68k.c` too. What is different:
+
+- SCSI is a CXD1180, a 5380 (`hw/scsi/ncr5380.c`).
+- The screen is a POP-COLOR card, DSC-008 (`hw/display/news_popc.c`). Its
+  chips do the drawing: the CPU can't see the video memory.
+- RAM is 4, 8, 12 or 16 MB (default 16).
+
 ## Running it
 
 The monitor ROM and the fonts of the console are not in LEMU. Unpack
-MAME's `nws3260.zip` or `nws1250.zip` and give its folder with `-L`:
+MAME's `nws3260.zip`, `nws1250.zip` or `nws1580.zip` and give its folder
+with `-L`:
 
     qemu-system-mips64 -M nws3260,autoboot=on -L nws3260 \
         -rtc base="$(date -u -v-28y +%Y-%m-%dT%H:%M:%S)" \
@@ -52,11 +64,38 @@ MAME's `nws3260.zip` or `nws1250.zip` and give its folder with `-L`:
 | `diag=on` | DIP switch 6: the ROM runs its long tests |
 | `news-idle=off` | `nws3260` only: let the CPU spin in the idle loop of NEWS-OS 4 and 5 |
 
-- **The year:** NEWS-OS 4 and 5 do not know the years from 2000 on. Give it the
+- **The year:** NEWS-OS 3 to 5 do not know the years from 2000 on. Give it the
   time of 28 years ago: the days of the week are the same.
-- **Power off:** in release 4 `shutdown -x now` ends LEMU and
+- **Power off:** in releases 3 and 4 `shutdown -x now` ends LEMU and
   `shutdown -h now` goes to `NEWS>`. In release 5 `shutdown -y -i0 -g0` ends
   LEMU.
+
+## Installing NEWS-OS 3.3
+
+You need the installation floppy and the four tapes of the kit NWU-653. The
+biggest disk that 3.3 knows is `hd639`, 1309896 blocks:
+
+    truncate -s 670666752 newsos33.img
+    qemu-system-m68k -M nws1580 -L nws1580 \
+        -device scsi-hd,drive=hd,scsi-id=0,vendor=HITACHI,product=DK515C,ver=CS01 \
+        -drive file=newsos33.img,format=raw,if=none,id=hd \
+        -device scsi-tape,scsi-id=5,drive=t0 \
+        -drive file=news33t1.tap,format=raw,if=none,id=t0,readonly=on \
+        -drive file=install.img,format=raw,if=floppy
+
+1. `NEWS> bo fh()copy` copies a small system from the tape to the disk and
+   boots it. If it stops, `NEWS> bo hd(0,0,1)` boots it again.
+2. Install on the screen, not on a serial console: only then the installer
+   sets up X11.
+3. All packages need 129 MB, more than the default `/public` has. In the
+   partition menu press `n`, `f`, `h`, `5`, then `k` until `/public` is big
+   enough, and `r`. Now `%` selects all.
+4. For each next tape give the monitor `change t0 news33t2.tap raw read-only`,
+   then type `next`.
+
+`/etc/envtab` holds the time zone, but telnet logins do not read it. Give
+them the same one with `/etc/chzone -l PST8PDT`. There is no DNS: the
+programs of 3.3 read only `/etc/hosts`.
 
 ## Installing NEWS-OS 4.1R
 
