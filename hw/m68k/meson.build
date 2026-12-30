@@ -1,7 +1,8 @@
 m68k_ss = ss.source_set()
 m68k_ss.add(when: 'CONFIG_AN5206', if_true: files('an5206.c', 'mcf5206.c'))
 m68k_ss.add(when: 'CONFIG_MCF5208', if_true: files('mcf5208.c', 'mcf_intc.c'))
-m68k_ss.add(when: 'CONFIG_NEXTCUBE', if_true: files('next-cube.c', 'next-scsi.c', 'next-tmc.c', 'next-ncc.c'))
+m68k_ss.add(when: 'CONFIG_NEXTCUBE', if_true: files('next-cube.c', 'next-scsi.c', 'next-tmc.c', 'next-ncc.c',
+                                                    'next-nbic.c'))
 m68k_ss.add(when: 'CONFIG_LISA', if_true: files('lisa.c'))
 m68k_ss.add(when: 'CONFIG_STRIDE', if_true: files('stride.c'))
 m68k_ss.add(when: 'CONFIG_NCR_TOWER', if_true: files('ncr_tower.c'))

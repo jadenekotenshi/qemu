@@ -85,6 +85,7 @@ enum {
 #define NEXT_IO_BMAP_BASE    0x02100000
 #define NEXT_IO_SIZE         0x00020000
 #define NEXT_BMAP_BASE       0x020C0000
+#define NEXT_NBIC_BASE       0x02020000
 #define NEXT_BMAP_BASE2      0x820C0000
 #define NEXT_TMC_BASE        0x02200000
 #define NEXT_NCC_BASE        0x02210000
@@ -94,6 +95,11 @@ enum {
 #define NEXT_VRAM_TURBO_BASE 0x0C000000
 #define NEXT_RAM_MWF_BASE    0x10000000
 #define NEXT_VRAM_COLOR_BASE 0x2C000000
+
+/* NeXTbus: each slot has 256 MB at its number, and 16 MB up here */
+#define NEXT_BOARD_SIZE      0x10000000
+#define NEXT_SLOT_BASE       0xF0000000
+#define NEXT_SLOT_SIZE       0x01000000
 
 /* Offsets of the devices inside the device space */
 #define NEXT_IO_DMA_CSR      0x00000

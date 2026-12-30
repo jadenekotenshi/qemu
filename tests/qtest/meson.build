@@ -244,7 +244,7 @@ qtests_loongarch64 = qtests_filter + \
    'migration-test']
 
 qtests_m68k = ['boot-serial-test', 'm68k-disas-test'] + \
-  (config_all_devices.has_key('CONFIG_NEXTCUBE') ? ['next-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_NEXTCUBE') ? ['next-test', 'next-dimension-test'] : []) + \
   (config_all_devices.has_key('CONFIG_Q800') ? ['q800-swim-test', 'q800-lemufb-test',
                                                 'q800-reset-test',
                                                 'q800-absmouse-test'] : []) + \

@@ -25,6 +25,7 @@
 #include "qemu/error-report.h"
 #include "qemu/timer.h"
 #include "exec/cpu-interrupt.h"
+#include "exec/translation-block.h"
 #include "system/address-spaces.h"
 #include "system/block-backend.h"
 #include "system/blockdev.h"
@@ -38,6 +39,7 @@
 #include "hw/core/irq.h"
 #include "hw/core/boards.h"
 #include "hw/core/loader.h"
+#include "monitor/qdev.h"
 #include "hw/core/sysbus.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/char/escc.h"
@@ -53,6 +55,8 @@
 #include "hw/display/bt463.h"
 #include "hw/m68k/next-tmc.h"
 #include "hw/m68k/next-ncc.h"
+#include "hw/m68k/next-nbic.h"
+#include "hw/display/next-dimension.h"
 #include "hw/core/or-irq.h"
 #include "hw/char/next-printer.h"
 #include "hw/rtc/next-rtc.h"
@@ -1120,6 +1124,7 @@ struct NeXTState {
     NeXTPrinterState printer;
     ESCCState escc;
     NeXTPC pc;
+    NeXTNBICState nbic;
 
     uint32_t bank_size[4];
     bool new_rtc;
@@ -1128,6 +1133,7 @@ struct NeXTState {
     bool nitro;
     bool dsp_ram_expansion;
     bool nextstep_idle;
+    bool nextdimension;
 };
 
 /*
@@ -1345,6 +1351,46 @@ static void next_cpu_reset(void *opaque)
     cpu->env.pc = ldl_phys(cs->as, 4);
     cpu->env.vbr = 0;
     cpu->env.sr = 0x2700;
+}
+
+/* A NeXTdimension on the NeXTbus, and the bus interface it needs */
+static void next_add_dimension(NeXTState *m, NeXTMachineClass *nc,
+                               M68kCPU *cpu, MemoryRegion *sysmem)
+{
+    DeviceState *dev = qdev_new(TYPE_NEXT_DIMENSION);
+    SysBusDevice *sbd = SYS_BUS_DEVICE(dev);
+    hwaddr slot;
+
+    /* the name of its screen, for the monitor and the displays */
+    qdev_set_id(dev, g_strdup("nextdimension"), &error_fatal);
+    sysbus_realize_and_unref(sbd, &error_fatal);
+    slot = object_property_get_uint(OBJECT(dev), "slot", &error_abort);
+    memory_region_add_subregion(sysmem, slot * NEXT_BOARD_SIZE,
+                                sysbus_mmio_get_region(sbd, 0));
+    memory_region_add_subregion(sysmem, NEXT_SLOT_BASE + slot * NEXT_SLOT_SIZE,
+                                sysbus_mmio_get_region(sbd, 1));
+    sysbus_connect_irq(sbd, 0,
+                       qdev_get_gpio_in(DEVICE(&m->pc), NEXT_INT_REMOTE));
+
+    /*
+     * The i860 is another thread that sees the same memory: the 68040's
+     * loads and stores must stay in their order, and TAS be atomic.
+     */
+    tcg_cflags_set(CPU(cpu), CF_PARALLEL);
+
+    /*
+     * NeXTSTEP looks for the CPU board's own ID in slot 0 before it looks
+     * for other boards; the chip's registers are not there on the Turbo.
+     */
+    object_initialize_child(OBJECT(m), "nbic", &m->nbic, TYPE_NEXT_NBIC);
+    sbd = SYS_BUS_DEVICE(&m->nbic);
+    sysbus_realize(sbd, &error_fatal);
+    if (!nc->turbo) {
+        memory_region_add_subregion(sysmem, NEXT_NBIC_BASE,
+                                    sysbus_mmio_get_region(sbd, 0));
+    }
+    memory_region_add_subregion(sysmem, NEXT_SLOT_BASE + NEXT_NBIC_SLOT_OFFSET,
+                                sysbus_mmio_get_region(sbd, 1));
 }
 
 static void next_machine_init(MachineState *machine)
@@ -1725,6 +1771,10 @@ static void next_machine_init(MachineState *machine)
         }
     }
 
+    if (m->nextdimension) {
+        next_add_dimension(m, nc, cpu, sysmem);
+    }
+
     /* ROM: 128 kB, repeating through 16 MB at 0, and at 16 MB but on 030 */
     memory_region_init_rom(&m->rom, NULL, "next.rom", 128 * KiB,
                            &error_fatal);
@@ -1828,6 +1878,22 @@ static void next_set_nextstep_idle(Object *obj, bool value, Error **errp)
     NEXT_MACHINE(obj)->nextstep_idle = value;
 }
 
+static bool next_get_nextdimension(Object *obj, Error **errp)
+{
+    return NEXT_MACHINE(obj)->nextdimension;
+}
+
+static void next_set_nextdimension(Object *obj, bool value, Error **errp)
+{
+    NeXTMachineClass *nc = NEXT_MACHINE_GET_CLASS(obj);
+
+    if (value && (!nc->cube || nc->model == NEXT_MODEL_COMPUTER)) {
+        error_setg(errp, "only the 68040 cubes can have a NeXTdimension");
+        return;
+    }
+    NEXT_MACHINE(obj)->nextdimension = value;
+}
+
 static void next_machine_instance_init(Object *obj)
 {
     NeXTMachineClass *nc = NEXT_MACHINE_GET_CLASS(obj);
@@ -1873,6 +1939,12 @@ static void next_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "nextstep-idle",
         "Halt the CPU in Mach's idle loop, which spins on a real NeXT "
         "(default: on)");
+    object_class_property_add_bool(oc, "nextdimension",
+                                   next_get_nextdimension,
+                                   next_set_nextdimension);
+    object_class_property_set_description(oc, "nextdimension",
+        "On the 68040 cubes, a NeXTdimension colour graphics board "
+        "(default: off)");
     object_class_property_set_description(oc, "nfs-share",
         "A host folder to share by NFS on the user network; NeXTSTEP "
         "mounts it on /Net");
