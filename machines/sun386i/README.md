@@ -57,6 +57,10 @@ table. Build it with `prom/build.sh`.
 NVRAM byte 492 is 7 for a normal start, 6 for the long self-tests, with their
 names on `ttya`.
 
+The self-tests count loops for their time limits, so LEMU runs the code of this
+PROM at 1 us for each instruction, about as fast as the 8-bit EPROM
+(`target/i386/tcg/system/slow_code.c`). SunOS runs at full speed.
+
 In our PROM, Esc stops the boot. At its `>` prompt:
 
 | Command | Use |

@@ -237,6 +237,7 @@ typedef struct DisasContext {
     uint8_t cpl;   /* code priv level */
     uint8_t iopl;  /* i/o priv level */
     bool sunos_idle;
+    bool slow_code;
 #endif
     uint8_t vex_l;  /* vex vector length */
     uint8_t vex_v;  /* vex vvvv register, without 1's complement.  */
@@ -4048,6 +4049,8 @@ static void i386_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cpu)
     dc->iopl = iopl;
     dc->sunos_idle = env->sunos_idle && cpl == 0 && CODE32(dc) &&
                      !(cflags & CF_SINGLE_STEP);
+    dc->slow_code = tb_page_addr0(dc->base.tb) - env->slow_code_addr <
+                    env->slow_code_size;
 #endif
 
     /* We make some simplifying assumptions; validate they're correct. */
@@ -4165,6 +4168,12 @@ static void i386_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu)
         gen_exception(dc, EXCP_VSYSCALL);
         dc->base.pc_next = dc->pc + 1;
         return;
+    }
+#endif
+
+#if defined(CONFIG_SYSTEM_ONLY) && !defined(TARGET_IA64)
+    if (dc->slow_code) {
+        gen_helper_slow_code(tcg_env);
     }
 #endif
 

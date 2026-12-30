@@ -95,6 +95,7 @@ DEF_HELPER_1(clgi, void, env)
 DEF_HELPER_FLAGS_2(flush_page, TCG_CALL_NO_RWG, void, env, tl)
 DEF_HELPER_FLAGS_1(hlt, TCG_CALL_NO_WG, noreturn, env)
 #ifndef TARGET_IA64
+DEF_HELPER_FLAGS_1(slow_code, TCG_CALL_NO_RWG, void, env)
 DEF_HELPER_FLAGS_1(sunos_idle, TCG_CALL_NO_WG, void, env)
 #endif
 DEF_HELPER_FLAGS_2(monitor, TCG_CALL_NO_WG, void, env, tl)

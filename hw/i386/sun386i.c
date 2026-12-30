@@ -79,6 +79,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(Sun386iEtherState, SUN386I_ETHER)
 
 #define PROM_FILE       "sun386i-prom.bin"
 #define PROM_SIZE       (128 * KiB)
+#define PROM_INSN_NS    1000            /* its self-tests pass at 300 to 4000 */
 
 #define FB_REGS_BASE    0xa0000000
 #define KBD_SCC_BASE    0xa0000020
@@ -152,7 +153,7 @@ struct Sun386iMachineState {
     X86MachineState parent;
 
     MemoryRegion bus, atmem, atopen, slot[SLOTS], fbid, sysctrl, diag, scsi;
-    MemoryRegion idprom, prom, eprom, nvram2;
+    MemoryRegion idprom, prom, nvram2;
     I82380State *chip;
     WD33C93State *wd;
     Nvram *nvram;
@@ -333,24 +334,6 @@ static const MemoryRegionOps fbid_ops = {
     .endianness = DEVICE_LITTLE_ENDIAN,
     .impl.min_access_size = 1,
     .impl.max_access_size = 1,
-};
-
-/*
- * Sun's PROM runs from an 8-bit EPROM, and its self-tests count loops for
- * their time limits.  TCG runs code from an I/O region one instruction at a
- * time and does not keep it: 1 to 3 us each, about as slow as the real one.
- */
-static uint64_t eprom_read(void *opaque, hwaddr addr, unsigned size)
-{
-    return ldn_le_p((uint8_t *)opaque + addr, size);
-}
-
-static const MemoryRegionOps eprom_ops = {
-    .read = eprom_read,
-    .write = open_write,
-    .endianness = DEVICE_LITTLE_ENDIAN,
-    .valid.unaligned = true,
-    .impl.unaligned = true,
 };
 
 /* ---- SCSI ---- */
@@ -851,11 +834,15 @@ static void sun386i_init(MachineState *machine)
         exit(1);
     }
     if (machine->firmware) {
-        memory_region_init_io(&m->eprom, OBJECT(m), &eprom_ops,
-                              memory_region_get_ram_ptr(&m->prom),
-                              "sun386i.eprom", PROM_SIZE);
-        memory_region_enable_lockless_io(&m->eprom);
-        memory_region_add_subregion_overlap(sysmem, PROM_BASE, &m->eprom, 1);
+        /*
+         * Sun's PROM runs from an 8-bit EPROM, and its self-tests count
+         * loops for their time limits: run it about as slowly as that one.
+         */
+        CPUX86State *env = &X86_CPU(first_cpu)->env;
+
+        env->slow_code_addr = memory_region_get_ram_addr(&m->prom);
+        env->slow_code_size = PROM_SIZE;
+        env->slow_code_ns = PROM_INSN_NS;
     }
 
     vmstate_register(NULL, 0, &vmstate_sun386i, m);
