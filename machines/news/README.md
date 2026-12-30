@@ -9,6 +9,7 @@ release 5 on.
 | `nws3260` | NWS-3260, a laptop from 1991: R3000A at 20 MHz, LCD of 1120x780 in black and white | NEWS-OS 4.1R, 5.0.1U and 5.0.2U install and run: console, X11, Motif, network, floppy |
 | `nws1250` | NWS-1250, a laptop from 1990: 68030 and 68882 at 25 MHz, the same LCD | NEWS-OS 4.1C installs and runs: console, X11, Motif, network, floppy, tape |
 | `nws1580` | NWS-1580, a workstation from 1989: 68030 and 68882 at 25 MHz, POP-COLOR screen of 1024x768 in 256 colours | NEWS-OS 3.2 and 3.3 install and run: console, X11, network, floppy, tape |
+| `nws5000x` | NWS-5000X, a workstation from 1994: R4400SC at 150 MHz, DSC-32 screen of 1280x1024 in 256 colours | NEWS-OS 4.2.1R installs and runs: console, X11, NEWS Desk, network, floppy, CD-ROM |
 
 ## The board of the NWS-3260
 
@@ -49,11 +50,34 @@ addresses: the map is in `hw/m68k/news_68k.c` too. What is different:
   model it is. `-M nws1580,model=pws1560` makes it a PWS-1560: NEWS-OS 3.2 is
   from 1988 and stops on an NWS-1580 of 1989.
 
+## The board of the NWS-5000X
+
+Nothing here is like the older boards. The map is at the top of
+`hw/mips/news_r4k.c`.
+
+| Chip | In LEMU |
+|---|---|
+| CXD8403 DMAC3 with two SPIFI3 SCSI controllers | `hw/dma/news_dmac3.c`, `hw/scsi/spifi3.c` |
+| CXD8452 SONIC3: a DP83932 Ethernet chip with 32 KB of its own memory | `hw/net/news_sonic3.c`, `hw/net/dp8393x.c` |
+| CXD8442 FIFO for the DMA of the floppy | `hw/dma/news_fifo.c` |
+| CXD8421 ESCC1: two serial ports | `hw/char/news_escc1.c` |
+| APbus controller with its DMA map | `hw/misc/news_apbus.c` |
+| DSC-32 display card (NWB-253) with a drawing engine | `hw/display/news_dsc32.c` |
+
+There is no sound and no printer port. RAM is 32, 64, 128 or 256 MB
+(default 64). The monitor wants a MAC address of Sony, `08:00:46:...`.
+The card has a ROM of its own in LEMU: no dump of Sony's is known.
+
+Two things in X11 of 4.2.1R look wrong and are not LEMU's. Drawing with a
+plane mask gives a wrong colour: the X server chooses the wrong function for
+it. Dashed lines with an offset start in the wrong place: it turns the
+pattern the wrong way, as far as we can tell without a real card.
+
 ## Running it
 
 The monitor ROM and the fonts of the console are not in LEMU. Unpack
-MAME's `nws3260.zip`, `nws1250.zip` or `nws1580.zip` and give its folder
-with `-L`:
+MAME's `nws3260.zip`, `nws1250.zip`, `nws1580.zip` or `nws5000x.zip` and give
+its folder with `-L`:
 
     qemu-system-mips64 -M nws3260,autoboot=on -L nws3260 \
         -rtc base="$(date -u -v-28y +%Y-%m-%dT%H:%M:%S)" \
@@ -63,7 +87,7 @@ with `-L`:
 | Machine option | What it does |
 |---|---|
 | `autoboot=on` | DIP switch 5: the ROM boots the disk by itself. Without it, type `bo` at `NEWS>` |
-| `serial-console=on` | The console is the first serial port, not the LCD |
+| `serial-console=on` | The console is the first serial port, not the screen |
 | `diag=on` | DIP switch 6: the ROM runs its long tests |
 | `news-idle=off` | `nws3260` only: let the CPU spin in the idle loop of NEWS-OS 4 and 5 |
 
@@ -71,7 +95,7 @@ with `-L`:
   time of 28 years ago: the days of the week are the same.
 - **Power off:** in releases 3 and 4 `shutdown -x now` ends LEMU and
   `shutdown -h now` goes to `NEWS>`. In release 5 `shutdown -y -i0 -g0` ends
-  LEMU.
+  LEMU. On the NWS-5000X use `halt -x`, or `off` at the monitor's prompt.
 
 ## Installing NEWS-OS 3.2
 
@@ -174,6 +198,30 @@ NWF-671C. The tape drive has SCSI ID 5 and records of 512 bytes:
 3. All packages (187 MB) fit in the default partitions. When it asks for
    volume 2, give the monitor `change t0 tape2.tap raw read-only`, then type
    `next`.
+
+## Installing NEWS-OS 4.2.1R
+
+This one is for the NWS-5000X and comes on a CD-ROM. The drive has SCSI ID 6.
+
+    truncate -s 1900M newsos421.img
+    qemu-system-mips64 -M nws5000x -L nws5000x \
+        -rtc base="$(date -u -v-28y +%Y-%m-%dT%H:%M:%S)" \
+        -device scsi-hd,drive=hd,scsi-id=0 \
+        -drive file=newsos421.img,format=raw,if=none,id=hd \
+        -device scsi-cd,drive=cd,scsi-id=6 \
+        -drive file=newsos421.iso,format=raw,if=none,id=cd,readonly=on
+
+1. `> install` copies a small system to the disk. For the size of the root
+   partition type `63M`.
+2. The installer takes a letter, then `y`. Do not take the default
+   partitions: put `/usr` on `f`, which has the rest of the disk. All
+   packages need 484 MB.
+3. It ends with "Halt" at the monitor's prompt: `bo` boots the disk.
+4. `/usr/sony/etc/dmset` turns the NEWS Desk login on.
+
+**DNS:** `/etc/resolv.conf` needs `resolver local` before `resolver bind`,
+else the system does not read `/etc/hosts` any more, not even for its own
+name.
 
 ## Installing NEWS-OS 5.0.1U and 5.0.2U
 
