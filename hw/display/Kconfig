@@ -233,3 +233,6 @@ config SGI_NEWPORT
 
 config NEWS_LCD
     bool
+
+config NEWS_POPC
+    bool

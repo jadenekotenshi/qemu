@@ -364,3 +364,7 @@ next_dimension_iic(bool start, uint32_t val) "start %d 0x%08x"
 
 # sun386i_fb.c
 sun386i_fb_write(unsigned int addr, uint32_t val) "0x%02x <- 0x%08x"
+
+# news_popc.c
+news_popc_read(uint64_t addr, unsigned val) "0x%05"PRIx64" -> 0x%04x"
+news_popc_write(uint64_t addr, uint64_t val) "0x%05"PRIx64" <- 0x%04"PRIx64
