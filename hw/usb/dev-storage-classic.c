@@ -64,6 +64,10 @@ static void usb_msd_storage_realize(USBDevice *dev, Error **errp)
     if (!scsi_dev) {
         return;
     }
+    if (s->scsi_version >= 0) {
+        scsi_dev->default_scsi_version = s->scsi_version;
+        scsi_dev->scsi_version = s->scsi_version;
+    }
     usb_msd_handle_reset(dev);
     s->scsi_dev = scsi_dev;
 }
@@ -73,6 +77,7 @@ static const Property msd_properties[] = {
     DEFINE_BLOCK_ERROR_PROPERTIES(MSDState, conf),
     DEFINE_PROP_BOOL("removable", MSDState, removable, false),
     DEFINE_PROP_BOOL("commandlog", MSDState, commandlog, false),
+    DEFINE_PROP_INT32("scsi_version", MSDState, scsi_version, -1),
 };
 
 static void usb_msd_class_storage_initfn(ObjectClass *klass, const void *data)

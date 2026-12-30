@@ -30,6 +30,7 @@ struct SBusCard {
     AddressSpace dma_as;
     uint32_t slot;
     bool obp2_intr;             /* "intr" properties, for sun4m */
+    const char *bus_path;       /* the bus in OpenBoot's device tree */
 
     qemu_irq irq[SBUS_LEVELS];
     uint32_t lines[SBUS_LEVELS + 1];    /* by level, a bit for each source */
@@ -67,5 +68,19 @@ void sbus_fcode_reg(SBusCard *card, const uint32_t (*regs)[2], unsigned n);
 /* the children's "reg" are addresses in the slot too */
 void sbus_fcode_ranges(SBusCard *card);
 void sbus_fcode_interrupts(SBusCard *card, unsigned level);
+/*
+ * Make BYTES the smallest burst for 64 bit transfers in "burst-sizes" of the
+ * bus itself, its upper half. Solaris on sun4m aligns DMA memory to that, and
+ * looks at the lower half only if the upper one is 0. The lower half stays:
+ * Solaris refuses drivers whose sizes are not in there.
+ * Comes before the card's own "burst-sizes".
+ */
+void sbus_fcode_bus_min_burst(SBusCard *card, unsigned bytes);
+/*
+ * Have OpenBoot run a line of Forth when it probes the card. Returns where the
+ * text is, for sbus_prom_patch() with one of the same length later on.
+ */
+unsigned sbus_fcode_evaluate(SBusCard *card, const char *text);
+void sbus_prom_patch(SBusCard *card, unsigned pos, const char *text);
 
 #endif

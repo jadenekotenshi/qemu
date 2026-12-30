@@ -842,6 +842,7 @@ static void ultra2_pre_plug(const HotplugHandler *hotplug_dev,
         return;
     }
     if (object_dynamic_cast(OBJECT(dev), TYPE_SBUS_CARD)) {
+        SBUS_CARD(dev)->bus_path = "/sbus@1f,0";
         object_property_set_link(OBJECT(dev), "dma-mr", OBJECT(m->dma_mr),
                                  errp);
     }
@@ -917,7 +918,12 @@ static void ultra2_class_init(ObjectClass *oc, const void *data)
     };
     MachineClass *mc = MACHINE_CLASS(oc);
     HotplugHandlerClass *hc = HOTPLUG_HANDLER_CLASS(oc);
+    static GlobalProperty compat[] = {
+        /* see sun4m_compat_props */
+        { "usb-storage", "scsi_version", "2" },
+    };
 
+    compat_props_add(mc->compat_props, compat, G_N_ELEMENTS(compat));
     mc->desc = "Sun Ultra 2 (sun4u, SBus)";
     mc->init = ultra2_init;
     mc->block_default_type = IF_SCSI;

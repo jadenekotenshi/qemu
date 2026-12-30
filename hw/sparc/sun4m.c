@@ -2093,6 +2093,10 @@ static void sun4m_machine_pre_plug(const HotplugHandler *hotplug_dev,
                                    DeviceState *dev, Error **errp)
 {
     SBusCard *card = SBUS_CARD(dev);
+    uint64_t base = SUN4M_MACHINE_GET_CLASS(hotplug_dev)->hwdef->iommu_base;
+    g_autofree char *path = g_strdup_printf("/iommu@%x,%x/sbus@%x,%x",
+        (uint32_t)(base >> 32), (uint32_t)base,
+        (uint32_t)(base >> 32), (uint32_t)base + 0x1000);
 
     if (card->slot == SBUS_SLOT_AUTO) {
         card->slot = 1;
@@ -2102,6 +2106,7 @@ static void sun4m_machine_pre_plug(const HotplugHandler *hotplug_dev,
         return;
     }
     card->obp2_intr = true;
+    card->bus_path = g_intern_string(path);
     object_property_set_link(OBJECT(dev), "dma-mr",
                              OBJECT(&sun4m_iommu_dev->iommu), errp);
 }
@@ -2144,6 +2149,11 @@ static GlobalProperty sun4m_compat_props[] = {
     { TYPE_ESCC, "txint-follows-ie", "on" },
     /* a faulting DVMA read is the bus master's business, not the CPU's */
     { TYPE_SUN4M_IOMMU, "read-fault-irq", "off" },
+    /*
+     * Solaris' scsi_watch sends a write of no blocks to disks of SCSI-3 on,
+     * without a buffer, and that panics its USB disk driver.
+     */
+    { "usb-storage", "scsi_version", "2" },
 };
 
 static void sun4m_add_compat_props(MachineClass *mc)
