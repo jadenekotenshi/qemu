@@ -67,6 +67,7 @@ static int query_error_class(const char *cmd)
         { "vm-window", ERROR_CLASS_GENERIC_ERROR },
         /* -machine none has no serial ports */
         { "serial-read", ERROR_CLASS_GENERIC_ERROR },
+        { "serial-expect", ERROR_CLASS_GENERIC_ERROR },
         /* need TCG and a CPU, and the test runs with -accel qtest */
         { "debug-run", ERROR_CLASS_GENERIC_ERROR },
         { "debug-step", ERROR_CLASS_GENERIC_ERROR },
