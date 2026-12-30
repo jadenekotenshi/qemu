@@ -1077,7 +1077,13 @@ ssize_t pcnet_receive(NetClientState *nc, const uint8_t *buf, size_t size_)
 
         pcnet_rdte_poll(s);
 
-        if (!(CSR_CRST(s) & 0x8000) && s->rdra) {
+        /*
+         * Not for a packet that can wait: while the guest gives buffers back,
+         * this may see the next one before the current one and jump over it.
+         * The guest then waits at that buffer until the ring has come round,
+         * and doesn't see what arrives in the others meanwhile.
+         */
+        if (!(CSR_CRST(s) & 0x8000) && s->rdra && s->looptest) {
             struct pcnet_RMD rmd;
             int rcvrc = CSR_RCVRC(s)-1,i;
             hwaddr nrda;
@@ -1200,8 +1206,6 @@ ssize_t pcnet_receive(NetClientState *nc, const uint8_t *buf, size_t size_)
     hwaddr rbadr = PHYSADDR(s, rmd.rbadr);          \
     pcnet_dma_write(s, rbadr, src, count, CSR_BSWP(s)); \
     src += count; remaining -= count;                           \
-    SET_FIELD(&rmd.status, RMDS, OWN, 0);                       \
-    RMDSTORE(&rmd, PHYSADDR(s,crda));                           \
     pktcount++;                                                 \
 } while (0)
 
@@ -1214,21 +1218,31 @@ ssize_t pcnet_receive(NetClientState *nc, const uint8_t *buf, size_t size_)
              */
             while (remaining > 0 && pktcount < CSR_RCVRL(s)) {
                 hwaddr nrda = pcnet_rdra_addr(s, CSR_RCVRC(s) - pktcount);
+                struct pcnet_RMD next;
 
 #ifdef PCNET_DEBUG_RMD
                 PRINT_RMD(&rmd);
 #endif
-                RMDLOAD(&rmd, PHYSADDR(s,nrda));
-                if (!GET_FIELD(rmd.status, RMDS, OWN)) {
+                RMDLOAD(&next, PHYSADDR(s, nrda));
+                if (!GET_FIELD(next.status, RMDS, OWN)) {
                     break;
                 }
+                /* give the full buffer back and go on in the next one */
+                SET_FIELD(&rmd.status, RMDS, OWN, 0);
+                RMDSTORE(&rmd, PHYSADDR(s, crda));
+                rmd = next;
                 crda = nrda;
                 PCNET_RECV_STORE();
             }
 
 #undef PCNET_RECV_STORE
 
-            RMDLOAD(&rmd, PHYSADDR(s,crda));
+            /*
+             * Give the last buffer back with one write, when everything else
+             * is in the descriptor: the guest's CPUs run meanwhile, and a
+             * driver takes the buffer as soon as OWN is clear.
+             */
+            SET_FIELD(&rmd.status, RMDS, OWN, 0);
             if (remaining == 0) {
                 SET_FIELD(&rmd.msg_length, RMDM, MCNT, size);
                 if (s->am7990) {
