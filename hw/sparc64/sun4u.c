@@ -64,6 +64,7 @@
 #include "elf.h"
 #include "trace.h"
 #include "qom/object.h"
+#include "qom/compat-properties.h"
 
 #define KERNEL_LOAD_ADDR     0x00404000
 #define CMDLINE_ADDR         0x003ff000
@@ -75,6 +76,7 @@
 #define PROM_FILENAME        "openbios-sparc64"
 /* Sun's OpenBoot for the Ultra 5/10: the sun4u machine's default */
 #define OBP_FILENAME         "ultra5-obp-3.31.bin"
+#define HME_ROM_FILENAME     "QEMU,hme.bin"
 #define NVRAM_SIZE           0x2000
 #define BIOS_CFG_IOPORT      0x510
 #define FW_CFG_SPARC64_WIDTH (FW_CFG_ARCH_LOCAL + 0x00)
@@ -1234,6 +1236,12 @@ static void sun4u_obp_pci_dev(PCIBus *bus, PCIDevice *d, void *opaque)
 {
     uint8_t *c = d->config;
 
+    if (object_dynamic_cast(OBJECT(d), "sunhme") && !d->romfile) {
+        /* romfile= and the board's hme have an empty one */
+        warn_report("no %s, OpenBoot does not know the sunhme in slot %d",
+                    HME_ROM_FILENAME, PCI_SLOT(d->devfn));
+    }
+
     if ((c[PCI_HEADER_TYPE] & ~PCI_HEADER_TYPE_MULTI_FUNCTION) !=
         PCI_HEADER_TYPE_NORMAL ||
         pci_get_word(c + PCI_SUBSYSTEM_VENDOR_ID) !=
@@ -1459,10 +1467,32 @@ static void sun4uv_init(MemoryRegion *address_space_mem,
     onboard_nic = false;
     spare_nic = NULL;
 
+    if (obp) {
+        /*
+         * OpenBoot has a driver for the board's hme only: a sunhme in a PCI
+         * slot (-device, -nic) brings its own FCode, in its expansion ROM,
+         * as Sun's cards do. OpenBIOS doesn't need it, and there the cards
+         * stay as they were, without the ROM. It is 64 KiB, as on the cards,
+         * whatever the size of the file: a migration needs the same size.
+         */
+        g_autofree char *rom = qemu_find_file(QEMU_FILE_TYPE_BIOS,
+                                              HME_ROM_FILENAME);
+
+        /* without the file, see sun4u_obp_pci_dev() */
+        if (rom) {
+            object_register_sugar_prop(mc->default_nic, "romfile",
+                                       HME_ROM_FILENAME, false);
+            object_register_sugar_prop(mc->default_nic, "romsize", "65536",
+                                       false);
+        }
+    }
+
     nd = qemu_find_nic_info(mc->default_nic, true, NULL);
     if (nd) {
         pci_dev = pci_new_multifunction(PCI_DEVFN(1, 1), mc->default_nic);
         dev = &pci_dev->qdev;
+        /* the board's hme has no ROM of its own */
+        qdev_prop_set_string(dev, "romfile", "");
         qdev_set_nic_properties(dev, nd);
         pci_realize_and_unref(pci_dev, pci_busA, &error_fatal);
 
@@ -1482,6 +1512,7 @@ static void sun4uv_init(MemoryRegion *address_space_mem,
         qemu_macaddr_default_if_unset(&macaddr);
         pci_dev = pci_new_multifunction(PCI_DEVFN(1, 1), mc->default_nic);
         dev = &pci_dev->qdev;
+        qdev_prop_set_string(dev, "romfile", "");
         qdev_prop_set_macaddr(dev, "mac", macaddr.a);
         pci_realize_and_unref(pci_dev, pci_busA, &error_fatal);
         qemu_foreach_nic(sun4u_last_nic, &spare_nic);
