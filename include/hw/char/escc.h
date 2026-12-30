@@ -37,6 +37,7 @@ typedef struct {
 } ESCCSERIOQueue;
 
 #define ESCC_SERIAL_REGS 16
+#define ESCC_SUNMOUSE_LINE 64
 #define ESCC_SUNKBD_KEYS 0x300
 typedef struct ESCCChannelState {
     qemu_irq irq;
@@ -68,6 +69,9 @@ typedef struct ESCCChannelState {
     int sunmouse_buttons;
     int sunmouse_dz;
     bool sunmouse_wheel;    /* tell the guest about it (sunmouse-wheel) */
+    /* a mouse packet as the receiver takes it, at its rate: bytes, breaks */
+    uint16_t sunmouse_line[ESCC_SUNMOUSE_LINE];
+    int sunmouse_line_len, sunmouse_line_pos;
     /* a break on the line, and the latched external/status interrupt */
     bool brk;
     bool brk_wait;
