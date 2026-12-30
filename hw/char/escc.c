@@ -1006,7 +1006,11 @@ static void escc_mem_write(void *opaque, hwaddr addr,
         s->tx = val;
         if (s->wregs[W_TXCTRL2] & TXCTRL2_TXEN) { /* tx enabled */
             if (s->wregs[W_MISC2] & MISC2_LCL_LOOP) {
-                serial_receive_byte(s, s->tx);
+                if (s->type == escc_kbd || s->type == escc_mouse) {
+                    put_queue(s, s->tx);    /* where its reads look */
+                } else {
+                    serial_receive_byte(s, s->tx);
+                }
             } else if (qemu_chr_fe_backend_connected(&s->chr)) {
                 /*
                  * XXX this blocks entire thread. Rewrite to use
