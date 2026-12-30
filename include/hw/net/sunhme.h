@@ -81,6 +81,7 @@ void sunhme_core_realize(SunHMEState *s, Object *owner, DeviceState *dev,
                          void (*set_irq)(void *opaque, int level),
                          void *irq_opaque);
 void sunhme_core_reset(SunHMEState *s);
+void sunhme_core_load_macaddr(SunHMEState *s);
 
 /* An HME on a card: maps it, wires it and adds its FCode node */
 typedef struct SBusCard SBusCard;

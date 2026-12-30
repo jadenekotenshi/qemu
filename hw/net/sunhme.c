@@ -1065,6 +1065,19 @@ void sunhme_core_realize(SunHMEState *s, Object *owner, DeviceState *dev,
     qemu_format_nic_info_str(qemu_get_queue(s->nic), s->conf.macaddr.a);
 }
 
+/*
+ * The card's own address in the MAC address registers, where firmware
+ * without another source for it reads it, as from the sungem's.
+ */
+void sunhme_core_load_macaddr(SunHMEState *s)
+{
+    const uint8_t *ma = s->conf.macaddr.a;
+
+    s->macregs[HME_MACI_MACADDR0 >> 2] = (ma[0] << 8) | ma[1];
+    s->macregs[HME_MACI_MACADDR1 >> 2] = (ma[2] << 8) | ma[3];
+    s->macregs[HME_MACI_MACADDR2 >> 2] = (ma[4] << 8) | ma[5];
+}
+
 void sunhme_core_reset(SunHMEState *s)
 {
     /* Configure internal transceiver */

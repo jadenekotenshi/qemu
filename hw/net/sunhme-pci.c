@@ -120,6 +120,8 @@ static void sunhme_pci_reset(DeviceState *ds)
     SunHMEPCIState *s = SUNHME(ds);
 
     sunhme_core_reset(&s->hme);
+    /* for OpenBIOS: without a ROM the card has its address nowhere else */
+    sunhme_core_load_macaddr(&s->hme);
     /* the ROM's file is loaded after realize */
     sunhme_pci_write_vpd(s);
 }
