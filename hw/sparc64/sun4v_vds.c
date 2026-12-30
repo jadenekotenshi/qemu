@@ -210,6 +210,8 @@ typedef struct VdsLabel {
     uint64_t efi_resv_start;    /* ... starting at this block */
 } VdsLabel;
 
+typedef struct VdsJob VdsJob;
+
 struct Sun4vVds {
     Sun4vHv *hv;
     Sun4vVdisk *disk;
@@ -218,6 +220,7 @@ struct Sun4vVds {
     GQueue *work;               /* DRING_DATA messages waiting for the bottom half */
     GQueue *jobs;               /* the ring elements taken, in arrival order */
     unsigned inflight;          /* of them, the transfers in the block layer */
+    VdsJob *running;            /* the one vds_pump() is at */
 
     uint32_t bs;                /* block size of the vdisk */
     bool cdrom;
@@ -1088,6 +1091,15 @@ static int vds_ring_rw(Sun4vVds *v, uint64_t off, void *buf, size_t len,
  * accepts the acknowledgements in sequence number order
  * (vdc_verify_seq_num); the real vds does the same with its single
  * completion thread.
+ *
+ * Running a job on the spot takes time too: the label is read and written
+ * with blk_pread() and blk_pwrite(), and a block request may have to read it
+ * first.  These poll the main AioContext, or, below vds_job_io_done(), which
+ * the block layer calls in a coroutine, yield to the main loop.  Until they
+ * return, new messages and finished transfers come in as at any other time,
+ * and the guest or a NACK can reset the connection.  v->running is the job
+ * this happens to: vds_pump() starts nothing while there is one, and a reset
+ * leaves it to the vds_pump() that runs it.
  */
 #define VDS_MAX_INFLIGHT    8
 
@@ -1104,19 +1116,20 @@ typedef enum VdsJobState {
     JOB_DONE,                   /* result known, waiting to be drained */
 } VdsJobState;
 
-typedef struct VdsJob {
+struct VdsJob {
     Sun4vVds *v;
     VdsMsg *m;
     uint32_t idx;               /* ring index */
     VdsJobState state;
     bool nack;                  /* the element could not be taken: NACK */
-    bool orphan;                /* the link was reset while it was in I/O */
+    /* the link was reset while it was in I/O or running */
+    bool orphan;
     bool write;
     VdsReq r;
     uint8_t *e;                 /* the ring element (r.cookies points into it) */
     uint8_t *buf;               /* bounce buffer of the transfer */
     uint64_t off, len;
-} VdsJob;
+};
 
 static void vds_reply(Sun4vVds *v, uint8_t *msg, size_t len, uint8_t subtype);
 static void vds_reset_state(Sun4vVds *v);
@@ -1137,8 +1150,9 @@ static void vds_jobs_drop(Sun4vVds *v)
     VdsJob *j;
 
     while ((j = g_queue_pop_head(v->jobs))) {
-        if (j->state == JOB_IO) {
-            j->orphan = true;           /* its completion frees it */
+        if (j->state == JOB_IO || j == v->running) {
+            /* its completion or vds_pump() frees it */
+            j->orphan = true;
         } else {
             vds_job_free(j);
         }
@@ -1208,6 +1222,7 @@ static void vds_job_io_done(void *opaque, int ret)
     if (j->orphan) {
         vds_job_free(j);
         vds_pump(v);
+        vds_drain(v);
         return;
     }
     if (ret < 0) {
@@ -1234,7 +1249,7 @@ static void vds_job_start_bio(VdsJob *j)
 
     VDS_TRACE(v, "%s slice %u block %" PRIu64 " %" PRIu64 " bytes",
               j->write ? "BWRITE" : "BREAD", r->slice, r->addr, r->nbytes);
-    if (!vds_bio_prepare(v, r, j->write, &j->off, &j->len)) {
+    if (!vds_bio_prepare(v, r, j->write, &j->off, &j->len) || j->orphan) {
         j->state = JOB_DONE;
         return;
     }
@@ -1270,27 +1285,44 @@ static void vds_job_run(VdsJob *j)
     j->state = JOB_DONE;
 }
 
-/* start the jobs that can run, in order */
+/*
+ * Start the jobs that can run, in order.  When a job is running already, the
+ * vds_pump() that runs it goes on with the others: every caller calls
+ * vds_drain() next, as it may have finished jobs that are not its own.
+ */
 static void vds_pump(Sun4vVds *v)
 {
-    GList *l;
+    GList *l, *next;
 
-    for (l = v->jobs->head; l; l = l->next) {
+    if (v->running) {
+        return;
+    }
+    for (l = v->jobs->head; l; l = next) {
         VdsJob *j = l->data;
 
         if (j->state != JOB_NEW) {
+            next = l->next;
             continue;
         }
         if (vds_op_is_bio(j->r.op)) {
             if (v->inflight >= VDS_MAX_INFLIGHT) {
                 break;
             }
+            v->running = j;
             vds_job_start_bio(j);
         } else {
             if (v->inflight) {
                 break;                  /* wait for the I/O before it */
             }
+            v->running = j;
             vds_job_run(j);
+        }
+        v->running = NULL;
+        if (j->orphan) {
+            vds_job_free(j);            /* and @l went with the old list */
+            next = v->jobs->head;
+        } else {
+            next = l->next;             /* jobs may have come in meanwhile */
         }
     }
 }
