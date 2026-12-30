@@ -4865,7 +4865,8 @@ static bool pointer_way_look(QemuPointer *p, double leg, int run, bool held)
  * of the menu and the row that lights up does not move with it: else a
  * look could take that row for the pointer.  A look that finds
  * the pointer far off is made sure of first, with another few px
- * sideways.  Then it goes to the target, as a hand does, and looks
+ * sideways, and one that does not find it is done again so, once.
+ * Then it goes to the target, as a hand does, and looks
  * again if that was far.  The move aims as far as the guest took such
  * moves, which it learns from the first look.  *@ex, *@ey: where the
  * pointer should be at the end; *@bp: the batch so far, then what is
@@ -4884,6 +4885,7 @@ static bool coroutine_fn pointer_co_held_look(QemuPointer *p,
     int ax = fx, ay = fy, px = 0, py = 0, i;
     QemuInputBatch *b = *bp;
     bool counted = false, unsure = false, again = true, learn = false;
+    bool blind = false;
 
     *bp = NULL;
     pointer_co_ref_take(p, res, fx, fy, x, y);
@@ -4937,7 +4939,19 @@ static bool coroutine_fn pointer_co_held_look(QemuPointer *p,
         ax += cx - bx;
         ay += cy - by;
         if (!seen) {
-            again = false;      /* it goes on as if it got there */
+            /*
+             * The guest lost a little of the move, so the pointer may be
+             * where two rows meet, and the row that lit up hid it: look
+             * once more, a few px sideways.  Then go on as if it got
+             * there.
+             */
+            again = false;
+            if (!counted && !unsure && !blind) {
+                blind = true;
+                unsure = true;
+            } else if (blind) {
+                unsure = false;
+            }
             continue;
         }
         if (hypot(lx - cx, ly - cy) > POINTER_LOOK_TRUST_PX) {
