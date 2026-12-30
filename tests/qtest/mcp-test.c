@@ -2906,6 +2906,9 @@ static void uart_puts(QTestState *qts, const char *s)
     }
 }
 
+/* The guest's tty does not echo, as after stty -echo */
+static bool uart_noecho;
+
 /* Read a line typed into COM1, echoing it as a terminal does */
 static char *uart_gets(QTestState *qts)
 {
@@ -2921,10 +2924,14 @@ static char *uart_gets(QTestState *qts)
         }
         c = qtest_inb(qts, COM1);
         if (c == '\r') {
-            uart_puts(qts, "\r\n");
+            if (!uart_noecho) {
+                uart_puts(qts, "\r\n");
+            }
             return g_string_free(line, false);
         }
-        qtest_outb(qts, COM1, c);
+        if (!uart_noecho) {
+            qtest_outb(qts, COM1, c);
+        }
         g_string_append_c(line, c);
     }
 }
@@ -3367,6 +3374,18 @@ static void test_serial_run_tty(void)
     ret = qdict_get_qdict(rsp, "return");
     g_assert_cmpint(qdict_get_int(ret, "exit-status"), ==, 0);
     g_assert(!strstr(qdict_get_str(ret, "summary"), "the tty takes"));
+    g_assert(g_str_has_suffix(qdict_get_str(ret, "summary"), ":\n3\nu@h"));
+    qobject_unref(rsp);
+
+    /* the same after stty -echo: the first line is output, not the echo */
+    uart_noecho = true;
+    rsp = run_tty(qts, "{'command': \"grep -c '^#' f; echo u@h\"}",
+                  "__lemuk_@echo __lemue_\\#\\@ echo __lemuf_x#y__\r\n"
+                  "%0__\r\n$ ", "3\r\nu@h\r\n%0__\r\n$ ", &line);
+    uart_noecho = false;
+    g_assert(g_str_has_prefix(line, "grep -c '^#' f; echo u@h; echo __lemu"));
+    g_free(line);
+    ret = qdict_get_qdict(rsp, "return");
     g_assert(g_str_has_suffix(qdict_get_str(ret, "summary"), ":\n3\nu@h"));
     qobject_unref(rsp);
 

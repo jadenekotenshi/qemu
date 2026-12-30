@@ -1143,7 +1143,8 @@ static bool coroutine_fn mcp_serial_run_probe(McpSerialPort *port,
     r.shell = shell;
     r.end = end;
     r.echo = echo;
-    r.head = "echo __l";
+    /* only in the echo: the output of the line has "echo __lemue_" in it */
+    r.head = "echo __lemuk_";
     r.port = port;
     r.turn = port->run_id;
     qemu_chr_tap_range(port->tap, &first, &from);
