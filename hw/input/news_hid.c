@@ -30,6 +30,7 @@
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
 #include "qemu/fifo8.h"
+#include "qemu/timer.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
@@ -42,6 +43,10 @@
 OBJECT_DECLARE_SIMPLE_TYPE(NewsHIDState, NEWS_HID)
 
 #define HID_FIFO        8
+
+/* the keyboard sends ten bits for a key, at 1200 baud */
+#define KBD_LINE        32
+#define KBD_KEY_NS      (NANOSECONDS_PER_SECOND * 10 / 1200)
 
 #define ST_FULL         0x01
 #define ST_READY        0x02
@@ -63,6 +68,9 @@ struct NewsHIDState {
     QemuInputHandlerState *input[HID_DEVS];
     Fifo8 fifo[HID_DEVS];
     bool ien[HID_DEVS];
+
+    Fifo8 kbd_line;             /* 68k: keys the keyboard has yet to send */
+    QEMUTimer *kbd_timer;
 
     unsigned long down[BITS_TO_LONGS(Q_KEY_CODE__MAX)];
 
@@ -145,6 +153,25 @@ static void hid_update(NewsHIDState *s, int n)
 
 /* ---- keyboard ---------------------------------------------------------- */
 
+/*
+ * The 68k monitor ROM resets the interface after each key it reads. The keys
+ * must come no faster than from the real keyboard, or it loses some.
+ */
+static void kbd_line_send(void *opaque)
+{
+    NewsHIDState *s = opaque;
+
+    if (fifo8_is_empty(&s->kbd_line)) {
+        return;
+    }
+    if (!fifo8_is_full(&s->fifo[HID_KBD])) {
+        fifo8_push(&s->fifo[HID_KBD], fifo8_pop(&s->kbd_line));
+        hid_update(s, HID_KBD);
+    }
+    timer_mod(s->kbd_timer,
+              qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + KBD_KEY_NS);
+}
+
 static void kbd_event(DeviceState *dev, QemuConsole *src, QemuInputEvent *evt)
 {
     NewsHIDState *s = NEWS_HID(dev);
@@ -161,6 +188,15 @@ static void kbd_event(DeviceState *dev, QemuConsole *src, QemuInputEvent *evt)
     }
     key = (news_keys[qcode] - 1) | (evt->key.down ? 0 : 0x80);
     trace_news_hid_key(key);
+    if (s->m68k) {
+        if (!fifo8_is_full(&s->kbd_line)) {
+            fifo8_push(&s->kbd_line, key);
+        }
+        if (!timer_pending(s->kbd_timer)) {
+            kbd_line_send(s);
+        }
+        return;
+    }
     if (!fifo8_is_full(&s->fifo[HID_KBD])) {
         fifo8_push(&s->fifo[HID_KBD], key);
     }
@@ -169,7 +205,9 @@ static void kbd_event(DeviceState *dev, QemuConsole *src, QemuInputEvent *evt)
 
 static int kbd_backlog(DeviceState *dev)
 {
-    return fifo8_num_used(&NEWS_HID(dev)->fifo[HID_KBD]);
+    NewsHIDState *s = NEWS_HID(dev);
+
+    return fifo8_num_used(&s->fifo[HID_KBD]) + fifo8_num_used(&s->kbd_line);
 }
 
 static const QemuInputHandler kbd_handler = {
@@ -443,6 +481,8 @@ static void hid_reset(DeviceState *dev)
         s->ien[i] = false;
         hid_update(s, i);
     }
+    fifo8_reset(&s->kbd_line);
+    timer_del(s->kbd_timer);
     s->dx = s->dy = 0;
     s->btnq_len = 0;
     s->buttons = s->sent_buttons = 0;
@@ -468,9 +508,28 @@ static void hid_realize(DeviceState *dev, Error **errp)
         sysbus_init_irq(sbd, &s->irq[i]);
         fifo8_create(&s->fifo[i], HID_FIFO);
     }
+    fifo8_create(&s->kbd_line, KBD_LINE);
+    s->kbd_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, kbd_line_send, s);
     s->input[HID_KBD] = qemu_input_handler_register(dev, &kbd_handler);
     s->input[HID_MOUSE] = qemu_input_handler_register(dev, &mouse_handler);
 }
+
+static bool vmstate_hid_line_needed(void *opaque)
+{
+    return NEWS_HID(opaque)->m68k;
+}
+
+static const VMStateDescription vmstate_hid_line = {
+    .name = TYPE_NEWS_HID "/kbd-line",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = vmstate_hid_line_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_FIFO8(kbd_line, NewsHIDState),
+        VMSTATE_TIMER_PTR(kbd_timer, NewsHIDState),
+        VMSTATE_END_OF_LIST()
+    }
+};
 
 static const VMStateDescription vmstate_hid = {
     .name = TYPE_NEWS_HID,
@@ -483,6 +542,10 @@ static const VMStateDescription vmstate_hid = {
         VMSTATE_UINT8(buttons, NewsHIDState),
         VMSTATE_UINT8(sent_buttons, NewsHIDState),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_hid_line,
+        NULL
     }
 };
 
