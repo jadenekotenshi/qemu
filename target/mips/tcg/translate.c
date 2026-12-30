@@ -15325,6 +15325,12 @@ static void mips_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
     ctx->hostcall = env_archcpu(env)->hostcall;
     ctx->irix_idle = env_archcpu(env)->irix_idle &&
                      !(tb_cflags(ctx->base.tb) & CF_SINGLE_STEP);
+    ctx->news_idle = env_archcpu(env)->news_idle &&
+                     !(tb_cflags(ctx->base.tb) & CF_SINGLE_STEP);
+    ctx->delay_loop = env_archcpu(env)->delay_loop_hz &&
+                      (ctx->hflags & MIPS_HFLAG_KSU) == MIPS_HFLAG_KM &&
+                      !(tb_cflags(ctx->base.tb) &
+                        (CF_SINGLE_STEP | CF_USE_ICOUNT));
     restore_cpu_state(env, ctx);
 #ifdef CONFIG_USER_ONLY
         ctx->mem_idx = MIPS_HFLAG_UM;
@@ -15564,6 +15570,92 @@ static void gen_irix_idle(DisasContext *ctx, CPUMIPSState *env)
         ctx->base.is_jmp = DISAS_TOO_MANY;
     }
 }
+
+/*
+ * The idle loop of NEWS-OS 4 for the R3000: while no process is in a run
+ * queue, it reads a word of the ID ROM and looks again.
+ */
+static const uint32_t news_idle_loop[][2] = {
+    { 0x3c030000, 0xffff0000 },     /* lui   v1,hi(whichqs) */
+    { 0x8c630000, 0xffff0000 },     /* lw    v1,lo(whichqs)(v1) */
+    { 0x3c09bfe8, 0xffffffff },     /* lui   t1,0xbfe8      */
+    { 0x8d290000, 0xffffffff },     /* lw    t1,0(t1)       */
+    { 0x1060fffb, 0xffffffff },     /* beqz  v1,...         */
+    { 0x00000000, 0xffffffff },     /* nop                  */
+};
+
+/* After the lui at its top, let helper_news_idle halt */
+static void gen_news_idle(DisasContext *ctx, CPUMIPSState *env)
+{
+    uint32_t insn;
+
+    if (nt_idle_match(ctx, env, news_idle_loop, ARRAY_SIZE(news_idle_loop),
+                      &insn)) {
+        insn = translator_ldl_end(env, &ctx->base, ctx->base.pc_next + 4,
+                                  mo_endian(ctx));
+        translator_io_start(&ctx->base);
+        save_cpu_state(ctx, 1);
+        gen_helper_news_idle(tcg_env, tcg_constant_tl(ctx->base.pc_next),
+                             tcg_constant_tl((target_long)(int32_t)
+                                             ((ctx->opcode << 16) +
+                                              (int16_t)insn)));
+        ctx->base.is_jmp = DISAS_TOO_MANY;
+    }
+}
+
+/* Is insn a branch back by offset instructions while reg is above zero? */
+static bool delay_loop_branch(uint32_t insn, int reg, int offset)
+{
+    return insn == (0x1c000000 | reg << 21 | (offset & 0xffff)) || /* bgtz */
+           insn == (0x14000000 | reg << 21 | (offset & 0xffff)) || /* bnez */
+           insn == (0x14000000 | reg << 16 | (offset & 0xffff));
+}
+
+/* Is insn an addi or an addiu that takes one off a register? Which one? */
+static int delay_loop_count(uint32_t insn)
+{
+    int reg = extract32(insn, 21, 5);
+
+    return (insn & 0xf800ffff) == 0x2000ffff &&
+           reg == extract32(insn, 16, 5) ? reg : 0;
+}
+
+/*
+ * Before the first instruction of a loop that only counts a register down
+ *     1: addi  a0,a0,-1; bgtz a0,1b; nop
+ * or  1: bgtz  a0,1b; addi a0,a0,-1
+ * let helper_delay_loop() set the pace.
+ */
+static void gen_delay_loop(DisasContext *ctx, CPUMIPSState *env)
+{
+    vaddr pc = ctx->base.pc_next;
+    MemOp mo = mo_endian(ctx);
+    uint32_t insn = translator_ldl_end(env, &ctx->base, pc, mo);
+    int reg = delay_loop_count(insn), cycles;
+
+    if (reg) {
+        if (!translator_is_same_page(&ctx->base, pc + 8) ||
+            !delay_loop_branch(translator_ldl_end(env, &ctx->base, pc + 4,
+                                                  mo), reg, -2) ||
+            translator_ldl_end(env, &ctx->base, pc + 8, mo) != 0) {
+            return;
+        }
+        cycles = 3;
+    } else {
+        if ((insn & 0xffff) != 0xffff ||
+            !translator_is_same_page(&ctx->base, pc + 4)) {
+            return;
+        }
+        reg = delay_loop_count(translator_ldl_end(env, &ctx->base, pc + 4,
+                                                  mo));
+        if (!reg || !delay_loop_branch(insn, reg, -1)) {
+            return;
+        }
+        cycles = 2;
+    }
+    gen_helper_delay_loop(cpu_gpr[reg], tcg_env, cpu_gpr[reg],
+                          tcg_constant_tl(pc), tcg_constant_i32(cycles));
+}
 #endif
 
 static void mips_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
@@ -15585,6 +15677,9 @@ static void mips_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
                                mo_endian(ctx)) == nt351_idle_loop[0][0]) {
             gen_nt351_idle(ctx, env);
         }
+        if (ctx->delay_loop && !is_slot) {
+            gen_delay_loop(ctx, env);
+        }
 #endif
         decode_opc(env, ctx);
 #if !defined(CONFIG_USER_ONLY)
@@ -15600,6 +15695,10 @@ static void mips_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
             (ctx->opcode == irix53_idle_wait[0][0] ||
              ctx->opcode == irix65_idle_wait[0][0])) {
             gen_irix_idle(ctx, env);
+        }
+        if (ctx->news_idle && !is_slot && ctx->base.is_jmp == DISAS_NEXT &&
+            (ctx->opcode & news_idle_loop[0][1]) == news_idle_loop[0][0]) {
+            gen_news_idle(ctx, env);
         }
 #endif
     } else if (ctx->insn_flags & ASE_MICROMIPS) {
