@@ -112,3 +112,7 @@ config WD33C93
 config CXD1185
     bool
     select SCSI
+
+config NCR5380
+    bool
+    select SCSI
