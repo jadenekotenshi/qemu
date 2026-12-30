@@ -367,6 +367,8 @@ static void i82596_s_reset(I82596State *s)
     s->last_good_rfa = 0;
     s->rbd_p = I596_NULL;
     s->rx_take_el = false;
+    s->rx_el_stays = false;
+    s->rx_last_rfd = 0;
     s->rfd_p = I596_NULL;
     s->rx_hold_start = 0;
     if (s->rx_retry_timer) {
@@ -802,6 +804,28 @@ static uint32_t i82596_next_rbd(I82596State *s)
     return rbd;
 }
 
+/*
+ * The next RFD is the last one of the driver, which has not handed back the
+ * ones before it yet.  The chip would fill it and stop, but at 10 Mbit/s a
+ * driver has time to move EL on; NeXTSTEP takes the stop for a failure and
+ * resets the chip.  An RFD the driver started the RU on is meant to be filled.
+ *
+ * HP-UX 9 leaves EL where it is until the RU has stopped, and a hold only
+ * costs it time.  Once a hold was in vain, fill the last RFD at once, until
+ * the driver is seen to move EL on from the RFD that the RU waits on.
+ */
+static bool i82596_rfd_is_last(I82596State *s)
+{
+    if (!(get_uint16(s, s->rfd_p + 2) & CMD_EOL)) {
+        if (s->rx_last_rfd == s->rfd_p) {
+            s->rx_el_stays = false;
+        }
+        return false;
+    }
+    return !s->rx_take_el && !s->rx_el_stays &&
+           s->rfd_p != s->current_rx_desc;
+}
+
 /* The next RFD (and, unless the RFD holds a whole frame, an RBD) is free. */
 static bool i82596_rx_ring_free(I82596State *s)
 {
@@ -815,6 +839,9 @@ static bool i82596_rx_ring_free(I82596State *s)
      * i82596_hold_rfd(): the RU holds this RFD for the next frame.
      */
     if (get_uint16(s, s->rfd_p) & STAT_C) {
+        return false;
+    }
+    if (!I596_LOOPBACK && i82596_rfd_is_last(s)) {
         return false;
     }
     if (!(get_uint16(s, s->rfd_p + 2) & CMD_FLEX) ||
@@ -853,8 +880,8 @@ static void i82596_rx_retry(void *opaque)
 
     /*
      * The driver has not handed a buffer back within 20 ms: behave like the
-     * chip.  Fill the last (EL) RBD if that is all that is left, otherwise
-     * report RU out of resources so the driver can rebuild its ring.
+     * chip.  Fill the last (EL) RFD or RBD if that is all that is left,
+     * otherwise report RU out of resources so the driver can rebuild its ring.
      */
     if (s->rx_hold_start && s->rx_status == RX_READY &&
         !i82596_rx_buffers_free(s) &&
@@ -866,6 +893,8 @@ static void i82596_rx_retry(void *opaque)
             s->rx_take_el = false;
             i82596_update_rx_state(s, RX_NO_RESOURCES);
             i82596_update_scb_irq(s, true);
+        } else if (get_uint16(s, s->rfd_p + 2) & CMD_EOL) {
+            s->rx_el_stays = true;
         }
     }
     qemu_flush_queued_packets(qemu_get_queue(s->nic));
@@ -1358,13 +1387,18 @@ rx_complete:
     if (packet_completed) {
         s->rfd_p = i82596_translate_address(s, rfd.link, false);
         s->scb_status |= SCB_STATUS_FR;
+        s->rx_last_rfd = 0;
         if (!(rfd.command & (CMD_SUSP | CMD_EOL)) &&
             s->rx_status == RX_READY &&
             s->rfd_p != 0 && s->rfd_p != I596_NULL) {
             i82596_hold_rfd(s, s->rfd_p);
+            if (get_uint16(s, s->rfd_p + 2) & CMD_EOL) {
+                s->rx_last_rfd = s->rfd_p;
+            }
         }
     }
     if (rfd.command & (CMD_SUSP | CMD_EOL)) {
+        s->rx_take_el = false;
         i82596_update_rx_state(s, RX_SUSPENDED);
     } else if (rbds_exhausted) {
         i82596_update_rx_state(s, RX_NO_RESOURCES);
@@ -1422,6 +1456,7 @@ ssize_t i82596_receive_iov(NetClientState *nc, const struct iovec *iov,
                             int iovcnt)
 {
     size_t sz = 0;
+    ssize_t ret;
     uint8_t *buf;
     int i;
     for (i = 0; i < iovcnt; i++) {
@@ -1444,9 +1479,10 @@ ssize_t i82596_receive_iov(NetClientState *nc, const struct iovec *iov,
         memcpy(buf + offset, iov[i].iov_base, iov[i].iov_len);
         offset += iov[i].iov_len;
     }
-    i82596_receive(nc, buf, sz);
+    /* 0 keeps the frame in the net queue, which does not ask first there */
+    ret = i82596_receive(nc, buf, sz);
     g_free(buf);
-    return sz;
+    return ret;
 }
 
 static void set_individual_address(I82596State *s, uint32_t addr)
@@ -1624,14 +1660,6 @@ static void i82596_init_dump_area(I82596State *s, uint8_t *buffer)
 {
     memset(buffer, 0, DUMP_BUF_SZ);
 
-    printf("This is the dump area function for i82596 QEMU side\n"
-            "If you are seeing this message, please contact:\n"
-            "Soumyajyotii Sarkar <soumyajyotisarkar23@gmail.com>\n"
-            "With the process in which you encountered this issue:\n"
-            "This still needs developement so,\n"
-            "I will be more than delighted to help you out!\n"
-        );
-
     write_uint16(buffer, 0x00, (s->config[5] << 8) | s->config[4]);
     write_uint16(buffer, 0x02, (s->config[3] << 8) | s->config[2]);
     write_uint16(buffer, 0x04, (s->config[9] << 8) | s->config[8]);
@@ -1719,6 +1747,7 @@ static void i82596_command_dump(I82596State *s, uint32_t cmd_addr)
     uint16_t status;
 
     dump_addr = get_addr(s, cmd_addr + 8);
+    trace_i82596_dump(dump_addr);
 
     i82596_init_dump_area(s, dump_buffer);
     address_space_write(s->dma_as, dump_addr,
@@ -2018,6 +2047,7 @@ static void examine_scb(I82596State *s)
             s->last_good_rfa = first_usable_rfd_log;
             s->rbd_p = i82596_translate_address(s, test_rfd.rbd_addr, false);
             s->rx_take_el = false;
+            s->rx_last_rfd = 0;
             s->rfd_p = first_usable_rfd;
             i82596_update_rx_state(s, RX_READY);
             i82596_hold_rfd(s, first_usable_rfd);
@@ -2257,6 +2287,8 @@ static int i82596_post_load(void *opaque, int version_id)
      */
     s->rx_hold_start = 0;
     s->rx_take_el = false;
+    s->rx_el_stays = false;
+    s->rx_last_rfd = 0;
 
     if (s->nic) {
         qemu_flush_queued_packets(qemu_get_queue(s->nic));
