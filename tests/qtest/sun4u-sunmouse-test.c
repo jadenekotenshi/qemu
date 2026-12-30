@@ -132,20 +132,54 @@ static void check(QTestState *qts, int baud, int dx, const int *want, int len)
 static void test_rates(void)
 {
     QTestState *qts = start();
-    static const int at_1200[] = { MS_START, 3, 0, 0, 0 };
-    static const int left_1200[] = { MS_START, 0xfb, 0, 0, 0 };
-    /* 0x87 0x03 0x00 0x00 0x00 sampled at 9600 and 4800 baud */
+    static const int at_1200[] = { MS_START, 1, 0, 0, 0 };
+    static const int left_1200[] = { MS_START, 0xfc, 0, 0xff, 0 };
+    /* 0x87 0x01 0x00 0x00 0x00 sampled at 9600 and 4800 baud */
     static const int at_9600[] = { 0x80, BREAK, 0x80, BREAK, BREAK, BREAK,
                                    BREAK };
-    static const int at_4800[] = { 0xf8, BREAK, 0xf8, BREAK, BREAK, BREAK,
+    static const int at_4800[] = { 0xf8, BREAK, 0x78, BREAK, BREAK, BREAK,
                                    BREAK };
 
-    check(qts, 1200, 3, at_1200, ARRAY_SIZE(at_1200));
-    check(qts, 9600, 3, at_9600, ARRAY_SIZE(at_9600));
-    check(qts, 4800, 3, at_4800, ARRAY_SIZE(at_4800));
+    check(qts, 1200, 1, at_1200, ARRAY_SIZE(at_1200));
+    check(qts, 9600, 1, at_9600, ARRAY_SIZE(at_9600));
+    check(qts, 4800, 1, at_4800, ARRAY_SIZE(at_4800));
     /* back at the mouse's rate: nothing left over, the motion arrives */
     check(qts, 1200, -5, left_1200, ARRAY_SIZE(left_1200));
 
+    qtest_quit(qts);
+}
+
+/*
+ * A movement is split over the two pairs of a packet, none of it is lost,
+ * and neither part looks like the start of a packet to NetBSD (0x80 to 0x8f,
+ * 0xc0 to 0xcf). See the same case of sun4m-escc-test.
+ */
+static void test_pairs(void)
+{
+    QTestState *qts = start();
+    int dx, got[32], n, i;
+
+    uart_baud(qts, 1200);
+    for (dx = -130; dx <= 130; dx++) {
+        int sum = 0;
+
+        move(qts, dx);
+        n = receive(qts, got, ARRAY_SIZE(got));
+        g_assert_cmpint(n % 5, ==, 0);
+        for (i = 0; i < n; i += 5) {
+            int x1 = (int8_t)got[i + 1], x2 = (int8_t)got[i + 3];
+
+            g_assert_cmphex(got[i], ==, MS_START);
+            g_assert_cmphex(got[i + 2] | got[i + 4], ==, 0);
+            g_assert_cmphex(x1 & 0xb0, !=, 0x80);
+            g_assert_cmphex(x2 & 0xb0, !=, 0x80);
+            g_assert_cmpint(x1 * x2, >=, 0);
+            g_assert_cmpint(abs(x2), >=, abs(x1) / 2 - 1);
+            g_assert_cmpint(abs(x2), <=, abs(x1));
+            sum += x1 + x2;
+        }
+        g_assert_cmpint(sum, ==, dx);
+    }
     qtest_quit(qts);
 }
 
@@ -333,8 +367,9 @@ static void test_break_then_packet(void)
     n = receive(qts, got, ARRAY_SIZE(got));
     g_assert_cmpint(n, ==, 5);
     g_assert_cmphex(got[0], ==, MS_START);
-    g_assert_cmphex(got[1], ==, 5);
+    g_assert_cmphex(got[1], ==, 4);
     g_assert_cmphex(got[2], ==, 0);
+    g_assert_cmphex(got[3], ==, 1);
 
     qtest_quit(qts);
 }
@@ -384,6 +419,7 @@ int main(int argc, char **argv)
     g_test_init(&argc, &argv, NULL);
 
     qtest_add_func("/sun4u/sunmouse/rates", test_rates);
+    qtest_add_func("/sun4u/sunmouse/pairs", test_pairs);
     qtest_add_func("/sun4u/sunmouse/linux", test_linux);
     qtest_add_func("/sun4u/sunmouse/break-then-packet",
                    test_break_then_packet);
