@@ -238,6 +238,7 @@ static void test_delay_loop(void)
 
 #define D_IDROM         0xe1c00000ULL
 #define D_MODEL         0x4d
+#define D_MODEL_PWS1560 0x4b
 #define D_SWITCHES      0xe1c00100ULL
 #define D_RAM_ON        0xe1200000ULL
 
@@ -308,6 +309,10 @@ static void test_1580_board(void)
     g_assert_cmphex(qtest_readl(qts, ROM_LOW + 0x1000), ==, 0);
     qtest_writeb(qts, D_RAM_ON, 0);
     g_assert_cmphex(qtest_readl(qts, 0x1000), ==, 0x12345678);
+    qtest_quit(qts);
+
+    qts = qtest_init(NEWS1580_ARGS "-machine model=pws1560");
+    g_assert_cmphex(idrom_byte(qts, D_IDROM, 0), ==, D_MODEL_PWS1560);
     qtest_quit(qts);
 }
 

@@ -100,7 +100,6 @@ OBJECT_DECLARE_TYPE(News68kState, News68kClass, NEWS_68K_MACHINE)
 
 #define KROM_SIZE       (1 * MiB)
 #define RAM_MIRROR      0x40000000
-#define IDROM_NWS1580   0x4d
 
 /* Where the parts that both boards have are */
 typedef struct News68kBoard {
@@ -154,6 +153,24 @@ enum {
 #define MSR_RQM         0x80
 #define MSR_NONDMA      0x20
 
+/*
+ * The 1500 series has one monitor ROM for all its models. The ID PROM says
+ * which one it is; the numbers are from the table in the ROM.
+ */
+typedef struct News68kModel {
+    const char *name;
+    uint8_t id;
+} News68kModel;
+
+static const News68kModel nws1500_models[] = {
+    { "nws1580", 0x4d },        /* the default */
+    { "nws1510", 0x4e },
+    { "nws1530", 0x4c },
+    { "pws1520", 0x4a },
+    { "pws1550", 0x49 },
+    { "pws1560", 0x4b },
+};
+
 struct News68kState {
     MachineState parent_obj;
 
@@ -185,6 +202,7 @@ struct News68kState {
     QEMUTimer *fdc_timer;
 
     bool autoboot, diag, serial_console;
+    const News68kModel *model;  /* NWS-1580 */
 };
 
 /* ---- interrupts -------------------------------------------------------- */
@@ -1028,7 +1046,7 @@ static void nws1580_board_init(News68kState *s, qemu_irq *irq)
     scsi_bus_legacy_handle_cmdline(ncr5380_bus(NCR5380(s->scsi)));
 
     news_idrom_make_old(s->idrom_data, news_lance_mac(NEWS_LANCE(s->lance)),
-                        IDROM_NWS1580);
+                        s->model->id);
 }
 
 static void news_68k_init(MachineState *machine)
@@ -1131,6 +1149,35 @@ static void news_set_serial_console(Object *obj, bool on, Error **errp)
     NEWS_68K_MACHINE(obj)->serial_console = on;
 }
 
+static char *nws1580_get_model(Object *obj, Error **errp)
+{
+    return g_strdup(NEWS_68K_MACHINE(obj)->model->name);
+}
+
+static void nws1580_set_model(Object *obj, const char *value, Error **errp)
+{
+    ERRP_GUARD();
+    int i;
+
+    for (i = 0; i < ARRAY_SIZE(nws1500_models); i++) {
+        if (!strcmp(value, nws1500_models[i].name)) {
+            NEWS_68K_MACHINE(obj)->model = &nws1500_models[i];
+            return;
+        }
+    }
+    error_setg(errp, "unknown model '%s'", value);
+    error_append_hint(errp, "The models are");
+    for (i = 0; i < ARRAY_SIZE(nws1500_models); i++) {
+        error_append_hint(errp, " %s", nws1500_models[i].name);
+    }
+    error_append_hint(errp, ".\n");
+}
+
+static void nws1580_instance_init(Object *obj)
+{
+    NEWS_68K_MACHINE(obj)->model = &nws1500_models[0];
+}
+
 /* NEWS-OS does not use a disk that refuses its error recovery page */
 static GlobalProperty news_disk_props[] = {
     { "scsi-hd", "quirk_mode_select_ignore", "on" },
@@ -1225,6 +1272,12 @@ static void nws1580_class_init(ObjectClass *oc, const void *data)
     };
 
     news_board_class_init(oc, "Sony NEWS NWS-1580 desktop (68030)", &board);
+
+    object_class_property_add_str(oc, "model", nws1580_get_model,
+                                  nws1580_set_model);
+    object_class_property_set_description(oc, "model",
+        "What the ID PROM says: nws1580, nws1510, nws1530, pws1520, pws1550 "
+        "or pws1560. NEWS-OS 3.2 knows only the PWS models");
 }
 
 static const TypeInfo news_68k_types[] = {
@@ -1242,6 +1295,7 @@ static const TypeInfo news_68k_types[] = {
     }, {
         .name = MACHINE_TYPE_NAME("nws1580"),
         .parent = TYPE_NEWS_68K_MACHINE,
+        .instance_init = nws1580_instance_init,
         .class_init = nws1580_class_init,
     },
 };
