@@ -2244,6 +2244,11 @@ typedef struct CPUArchState {
 
     /* Fields after this point are preserved across CPU reset. */
 
+    /* Halt in the idle loop of SunOS 4.0, see tcg/system/sunos_idle.c */
+    bool sunos_idle;
+    int64_t sunos_idle_since;   /* when the loop first found no work */
+    int64_t sunos_idle_last;    /* when the loop last found no work */
+
     /* processor features (e.g. for CPUID insn) */
     /* Minimum cpuid leaf 7 value */
     uint32_t cpuid_level_func7;
