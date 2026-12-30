@@ -110,10 +110,14 @@ OBJECT_DECLARE_SIMPLE_TYPE(FFBState, SUN_FFB)
 #define FBC_WM_SEPARATE 0x000c0000
 #define FBC_RB_MASK     0x0000c000
 #define FBC_RB_B        0x00008000
-#define FBC_XE_ON       0x00000080
-#define FBC_BE_ON       0x00000020
-#define FBC_GE_ON       0x00000008
-#define FBC_RE_ON       0x00000002
+/* The enables of the plane groups: 1 is off, 2 all planes, 3 those in a mask */
+#define FBC_XE_SHIFT    6
+#define FBC_BE_SHIFT    4
+#define FBC_GE_SHIFT    2
+#define FBC_RE_SHIFT    0
+#define FBC_ENABLE_ON   2
+#define FBC_ENABLE_MASK 3
+#define FBC_RGB_ON      0x0000002a
 
 #define PPC_ACE_MASK    0x000c0000
 #define PPC_ACE_DISABLE 0x00040000
@@ -369,30 +373,42 @@ static FFBClip ffb_clip(FFBState *s, unsigned reg)
                        MIN(max >> 16, FFB_LINES - 1) };
 }
 
+/*
+ * The planes of a group that can change. Without the mask it does not matter
+ * what that is: Java's blits on Solaris leave it at 0.
+ */
+static uint32_t ffb_planes(uint32_t fbc, unsigned shift, uint32_t mask)
+{
+    switch (extract32(fbc, shift, 2)) {
+    case FBC_ENABLE_ON:
+        return UINT32_MAX;
+    case FBC_ENABLE_MASK:
+        return mask;
+    default:
+        return 0;
+    }
+}
+
 /* The planes that the plane groups' enables and the masks let change */
 static void ffb_draw_start(FFBState *s, FFBDraw *d)
 {
     uint32_t fbc = fbc_reg(s, FBC_FBC);
     uint32_t ppc = fbc_reg(s, FBC_PPC);
     uint32_t rop = fbc_reg(s, FBC_ROP);
-    uint32_t rgb = 0;
-    uint32_t x;
+    uint32_t pmask = fbc_reg(s, FBC_PMASK);
+    uint32_t xpmask = fbc_reg(s, FBC_XPMASK);
+    uint32_t rgb, x;
 
-    rgb |= fbc & FBC_RE_ON ? 0x0000ff : 0;
-    rgb |= fbc & FBC_GE_ON ? 0x00ff00 : 0;
-    rgb |= fbc & FBC_BE_ON ? 0xff0000 : 0;
-    rgb &= fbc_reg(s, FBC_PMASK);
-    d->mask[0] = fbc & FBC_WB_A ? rgb : 0;
-    d->mask[1] = fbc & FBC_WB_B ? rgb : 0;
-    if (fbc & FBC_XE_ON) {
-        x = fbc_reg(s, FBC_XPMASK) << 24;
-        d->mask[0] |= fbc & FBC_WB_A ? x : 0;
-        if ((fbc & FBC_WM_MASK) == FBC_WM_SEPARATE) {
-            /* B's are the window ID, which has a mask of its own */
-            x = fbc_reg(s, FBC_WIDPMASK) << 24;
-        }
-        d->mask[1] |= fbc & FBC_WB_B ? x : 0;
+    rgb = ffb_planes(fbc, FBC_RE_SHIFT, pmask) & 0x0000ff;
+    rgb |= ffb_planes(fbc, FBC_GE_SHIFT, pmask) & 0x00ff00;
+    rgb |= ffb_planes(fbc, FBC_BE_SHIFT, pmask) & 0xff0000;
+    x = ffb_planes(fbc, FBC_XE_SHIFT, xpmask) << 24;
+    d->mask[0] = fbc & FBC_WB_A ? rgb | x : 0;
+    if ((fbc & FBC_WM_MASK) == FBC_WM_SEPARATE) {
+        /* B's are the window ID, which has a mask of its own */
+        x = ffb_planes(fbc, FBC_XE_SHIFT, fbc_reg(s, FBC_WIDPMASK)) << 24;
     }
+    d->mask[1] = fbc & FBC_WB_B ? rgb | x : 0;
 
     d->fg = fbc_reg(s, FBC_FG);
     d->bg = fbc_reg(s, FBC_BG);
@@ -1342,8 +1358,7 @@ static void ffb_reset(DeviceState *dev)
     s->cur[0] = CUR_CTRL_OFF;
     s->dac[DAC_WAMASK] = 0x3f;
     s->dac[DAC_UCTRL] = 0x300;      /* the manufacturing revision */
-    s->fbc[FBC_FBC / 4] = FBC_WB_A | 0x00004000 | FBC_RE_ON | FBC_GE_ON |
-                          FBC_BE_ON;
+    s->fbc[FBC_FBC / 4] = FBC_WB_A | 0x00004000 | FBC_RGB_ON;
     s->fbc[FBC_PPC / 4] = 0x00800000 | PPC_VCE_DISABLE | PPC_CS_CONST;
     s->fbc[FBC_ROP / 4] = 0x838383;
     s->fbc[FBC_PMASK / 4] = 0xffffffff;

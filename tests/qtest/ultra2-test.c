@@ -598,6 +598,27 @@ static void test_creator_polyline(void)
     qtest_quit(qts);
 }
 
+/* The planes of a group are off, all on, or as the plane mask has them */
+static void test_creator_plane_enables(void)
+{
+    QTestState *qts = qtest_init("-M ultra2,creator=on");
+
+    ffb_fbc(qts, 0x200, 0x0080180f);
+    ffb_fbc(qts, 0x258, 0x00000083);
+    ffb_fbc(qts, 0x290, 0xffffff0f);
+    ffb_fbc(qts, 0x254, 0x201c706a);
+    ffb_fill(qts, 0, 0, 8, 8, 0x11);
+    g_assert_cmphex(ffb_red(qts, 4, 4), ==, 0x11);
+    ffb_fbc(qts, 0x254, 0x201c707f);
+    ffb_fill(qts, 0, 0, 8, 8, 0x22);
+    g_assert_cmphex(ffb_red(qts, 4, 4), ==, 0x12);
+    ffb_fbc(qts, 0x254, 0x201c7055);
+    ffb_fill(qts, 0, 0, 8, 8, 0x33);
+    g_assert_cmphex(ffb_red(qts, 4, 4), ==, 0x12);
+
+    qtest_quit(qts);
+}
+
 static void cg6_fbc(QTestState *qts, unsigned reg, uint32_t val)
 {
     qtest_writel(qts, CG6_FBC(reg), val);
@@ -1347,6 +1368,7 @@ int main(int argc, char **argv)
     qtest_add_func("/ultra2/creator", test_creator);
     qtest_add_func("/ultra2/creator-new-context", test_creator_new_context);
     qtest_add_func("/ultra2/creator-polyline", test_creator_polyline);
+    qtest_add_func("/ultra2/creator-plane-enables", test_creator_plane_enables);
     qtest_add_func("/ultra2/creator-retrace", test_creator_retrace);
     qtest_add_func("/ultra2/creator-cursor", test_creator_cursor);
     qtest_add_func("/ultra2/creator-wid-first", test_creator_wid_first);
