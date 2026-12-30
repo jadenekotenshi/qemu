@@ -172,8 +172,8 @@ static inline uint32_t compress_dither(uint32_t v, unsigned depth, int x, int y)
 }
 
 /* 24-bit BGR to the depth of the planes. A colour index stays as it is. */
-static QEMU_ALWAYS_INLINE uint32_t compress(const Rex3Mode *m, uint32_t v,
-                                            int x, int y)
+static inline QEMU_ALWAYS_INLINE
+uint32_t compress(const Rex3Mode *m, uint32_t v, int x, int y)
 {
     if (!m->rgb) {
         return v;
@@ -193,7 +193,7 @@ static QEMU_ALWAYS_INLINE uint32_t compress(const Rex3Mode *m, uint32_t v,
     }
 }
 
-static QEMU_ALWAYS_INLINE uint32_t expand(const Rex3Mode *m, uint32_t v)
+static inline QEMU_ALWAYS_INLINE uint32_t expand(const Rex3Mode *m, uint32_t v)
 {
     if (!m->rgb) {
         return v;
@@ -211,7 +211,7 @@ static QEMU_ALWAYS_INLINE uint32_t expand(const Rex3Mode *m, uint32_t v)
 }
 
 /* Copy a pixel to all the places in the word that WRMASK may choose from */
-static QEMU_ALWAYS_INLINE uint32_t amplify(const Rex3Mode *m, uint32_t v)
+static inline QEMU_ALWAYS_INLINE uint32_t amplify(const Rex3Mode *m, uint32_t v)
 {
     switch (m->planes) {
     case PLANES_RGB:
@@ -237,7 +237,8 @@ static QEMU_ALWAYS_INLINE uint32_t amplify(const Rex3Mode *m, uint32_t v)
     }
 }
 
-static QEMU_ALWAYS_INLINE uint32_t logic_op(unsigned op, uint32_t s, uint32_t d)
+static inline QEMU_ALWAYS_INLINE
+uint32_t logic_op(unsigned op, uint32_t s, uint32_t d)
 {
     switch (op) {
     case 0x0:
@@ -505,8 +506,8 @@ static inline bool rect_contains(const Rex3Rect *r, int x, int y)
 }
 
 /* Returns the word of the frame buffer, or -1 if there is no such pixel */
-static QEMU_ALWAYS_INLINE int fb_address(const Rex3Mode *m, int x, int y,
-                                         int limit)
+static inline QEMU_ALWAYS_INLINE
+int fb_address(const Rex3Mode *m, int x, int y, int limit)
 {
     x -= COORD_BIAS;
     y = m->yflip ? YFLIP_ORIGIN - y : y - COORD_BIAS;
@@ -516,8 +517,8 @@ static QEMU_ALWAYS_INLINE int fb_address(const Rex3Mode *m, int x, int y,
     return y * NEWPORT_FB_STRIDE + x;
 }
 
-static QEMU_ALWAYS_INLINE int dst_address(const Rex3Mode *m, const Rex3Prim *p,
-                                          int x, int y)
+static inline QEMU_ALWAYS_INLINE
+int dst_address(const Rex3Mode *m, const Rex3Prim *p, int x, int y)
 {
     x += p->xmove;
     y += p->ymove;
@@ -547,18 +548,19 @@ static QEMU_ALWAYS_INLINE int dst_address(const Rex3Mode *m, const Rex3Prim *p,
  * To be called when the line has its new pixels: the display may look at the
  * frame buffer at any time, from another thread.
  */
-static QEMU_ALWAYS_INLINE void mark_dirty(NewportRex3 *s, int line)
+static inline QEMU_ALWAYS_INLINE void mark_dirty(NewportRex3 *s, int line)
 {
     qatomic_store_release(&s->dirty[line], 1);
 }
 
-static QEMU_ALWAYS_INLINE uint32_t read_plane(const Rex3Prim *p, int addr)
+static inline QEMU_ALWAYS_INLINE
+uint32_t read_plane(const Rex3Prim *p, int addr)
 {
     return p->plane ? (p->plane[addr] >> p->shift) & p->mask : 0;
 }
 
-static QEMU_ALWAYS_INLINE void write_plane(NewportRex3 *s, const Rex3Prim *p,
-                                           int addr, uint32_t val)
+static inline QEMU_ALWAYS_INLINE
+void write_plane(NewportRex3 *s, const Rex3Prim *p, int addr, uint32_t val)
 {
     if (p->plane) {
         p->plane[addr] = (p->plane[addr] & ~p->wmask) | (val & p->wmask);
@@ -566,14 +568,14 @@ static QEMU_ALWAYS_INLINE void write_plane(NewportRex3 *s, const Rex3Prim *p,
     }
 }
 
-static QEMU_ALWAYS_INLINE bool cid_allows(const NewportRex3 *s,
-                                          const Rex3Mode *m, int addr)
+static inline QEMU_ALWAYS_INLINE
+bool cid_allows(const NewportRex3 *s, const Rex3Mode *m, int addr)
 {
     return !m->cidtest || (m->cid_mask & BIT(s->aux[addr] & 3));
 }
 
 /* pixels in a host word */
-static QEMU_ALWAYS_INLINE unsigned host_count(const Rex3Mode *m)
+static inline QEMU_ALWAYS_INLINE unsigned host_count(const Rex3Mode *m)
 {
     static const uint8_t count[4] = { 4, 4, 2, 1 };
 
@@ -581,7 +583,7 @@ static QEMU_ALWAYS_INLINE unsigned host_count(const Rex3Mode *m)
 }
 
 /* bits between two pixels in a host word */
-static QEMU_ALWAYS_INLINE unsigned host_shift(const Rex3Mode *m)
+static inline QEMU_ALWAYS_INLINE unsigned host_shift(const Rex3Mode *m)
 {
     static const uint8_t shift[4] = { 8, 8, 16, 32 };
 
@@ -589,8 +591,8 @@ static QEMU_ALWAYS_INLINE unsigned host_shift(const Rex3Mode *m)
 }
 
 /* HOSTRW with the first pixel at the top */
-static QEMU_ALWAYS_INLINE uint64_t host_word(const NewportRex3 *s,
-                                             const Rex3Mode *m)
+static inline QEMU_ALWAYS_INLINE
+uint64_t host_word(const NewportRex3 *s, const Rex3Mode *m)
 {
     uint64_t v = s->hostrw;
 
@@ -601,7 +603,8 @@ static QEMU_ALWAYS_INLINE uint64_t host_word(const NewportRex3 *s,
 }
 
 /* The pixel at the top of a host word */
-static QEMU_ALWAYS_INLINE uint32_t host_pixel(const Rex3Mode *m, uint64_t v)
+static inline QEMU_ALWAYS_INLINE
+uint32_t host_pixel(const Rex3Mode *m, uint64_t v)
 {
     uint32_t pixel;
 
@@ -620,8 +623,8 @@ static QEMU_ALWAYS_INLINE uint32_t host_pixel(const Rex3Mode *m, uint64_t v)
     }
 }
 
-static QEMU_ALWAYS_INLINE uint32_t fetch_host_pixel(NewportRex3 *s,
-                                                    const Rex3Mode *m)
+static inline QEMU_ALWAYS_INLINE
+uint32_t fetch_host_pixel(NewportRex3 *s, const Rex3Mode *m)
 {
     uint64_t v;
     uint32_t pixel;
@@ -656,8 +659,8 @@ static void send_host_word(NewportRex3 *s, const Rex3Mode *m)
     s->host_used = 1;
 }
 
-static QEMU_ALWAYS_INLINE void store_host_pixel(NewportRex3 *s,
-                                                const Rex3Mode *m, uint32_t v)
+static inline QEMU_ALWAYS_INLINE
+void store_host_pixel(NewportRex3 *s, const Rex3Mode *m, uint32_t v)
 {
     uint64_t acc;
 
@@ -697,9 +700,8 @@ static void flush_host(NewportRex3 *s, const Rex3Mode *m)
     }
 }
 
-static QEMU_ALWAYS_INLINE uint32_t source_color(const NewportRex3 *s,
-                                                const Rex3Mode *m,
-                                                uint32_t host)
+static inline QEMU_ALWAYS_INLINE
+uint32_t source_color(const NewportRex3 *s, const Rex3Mode *m, uint32_t host)
 {
     uint32_t color = m->colorhost ? host : get_colori(s, m->rgb);
     uint32_t alpha;
@@ -715,8 +717,9 @@ static QEMU_ALWAYS_INLINE uint32_t source_color(const NewportRex3 *s,
     return (color & 0xffffff) | alpha << 24;
 }
 
-static QEMU_ALWAYS_INLINE void pixel_draw(NewportRex3 *s, const Rex3Mode *m,
-                                          const Rex3Prim *p, int x, int y)
+static inline QEMU_ALWAYS_INLINE
+void pixel_draw(NewportRex3 *s, const Rex3Mode *m, const Rex3Prim *p, int x,
+                int y)
 {
     bool background = false;
     uint32_t host = 0;
@@ -766,8 +769,9 @@ static QEMU_ALWAYS_INLINE void pixel_draw(NewportRex3 *s, const Rex3Mode *m,
     write_plane(s, p, addr, res);
 }
 
-static QEMU_ALWAYS_INLINE void pixel_read(NewportRex3 *s, const Rex3Mode *m,
-                                          const Rex3Prim *p, int x, int y)
+static inline QEMU_ALWAYS_INLINE
+void pixel_read(NewportRex3 *s, const Rex3Mode *m, const Rex3Prim *p, int x,
+                int y)
 {
     int addr = fb_address(m, x + p->xmove + p->xwin, y + p->ymove + p->ywin,
                           NEWPORT_FB_STRIDE);
@@ -775,8 +779,9 @@ static QEMU_ALWAYS_INLINE void pixel_read(NewportRex3 *s, const Rex3Mode *m,
     store_host_pixel(s, m, addr < 0 ? 0 : expand(m, read_plane(p, addr)));
 }
 
-static QEMU_ALWAYS_INLINE void pixel_copy(NewportRex3 *s, const Rex3Mode *m,
-                                          const Rex3Prim *p, int x, int y)
+static inline QEMU_ALWAYS_INLINE
+void pixel_copy(NewportRex3 *s, const Rex3Mode *m, const Rex3Prim *p, int x,
+                int y)
 {
     int from = fb_address(m, x + p->xwin, y + p->ywin, NEWPORT_FB_WIDTH);
     int to = dst_address(m, p, x, y);
@@ -799,8 +804,8 @@ static QEMU_ALWAYS_INLINE void pixel_copy(NewportRex3 *s, const Rex3Mode *m,
     write_plane(s, p, to, res);
 }
 
-static QEMU_ALWAYS_INLINE void pixel(NewportRex3 *s, const Rex3Mode *m,
-                                     const Rex3Prim *p, int x, int y)
+static inline QEMU_ALWAYS_INLINE
+void pixel(NewportRex3 *s, const Rex3Mode *m, const Rex3Prim *p, int x, int y)
 {
     switch (m->opcode) {
     case OP_READ:
@@ -815,7 +820,8 @@ static QEMU_ALWAYS_INLINE void pixel(NewportRex3 *s, const Rex3Mode *m,
     }
 }
 
-static QEMU_ALWAYS_INLINE void step_shade(NewportRex3 *s, const Rex3Mode *m)
+static inline QEMU_ALWAYS_INLINE
+void step_shade(NewportRex3 *s, const Rex3Mode *m)
 {
     if (!m->shade) {
         return;
@@ -838,7 +844,8 @@ static QEMU_ALWAYS_INLINE void step_shade(NewportRex3 *s, const Rex3Mode *m)
     }
 }
 
-static QEMU_ALWAYS_INLINE void step_pattern(NewportRex3 *s, const Rex3Mode *m)
+static inline QEMU_ALWAYS_INLINE
+void step_pattern(NewportRex3 *s, const Rex3Mode *m)
 {
     if (m->enzpattern) {
         s->zpat_bit = (s->zpat_bit - 1) & 31;
@@ -867,8 +874,8 @@ static inline unsigned octant(const NewportRex3 *s)
     return extract32(s->bresoctinc1, 24, 3);
 }
 
-static QEMU_ALWAYS_INLINE void draw_block(NewportRex3 *s, const Rex3Mode *m,
-                                          const Rex3Prim *p)
+static inline QEMU_ALWAYS_INLINE
+void draw_block(NewportRex3 *s, const Rex3Mode *m, const Rex3Prim *p)
 {
     /*
      * With host data, a GO is good for one host word; the next one goes on
@@ -937,8 +944,8 @@ static QEMU_ALWAYS_INLINE void draw_block(NewportRex3 *s, const Rex3Mode *m,
 }
 
 /* A span always goes from left to right and leaves YSTART alone. */
-static QEMU_ALWAYS_INLINE void draw_span(NewportRex3 *s, const Rex3Mode *m,
-                                         const Rex3Prim *p)
+static inline QEMU_ALWAYS_INLINE
+void draw_span(NewportRex3 *s, const Rex3Mode *m, const Rex3Prim *p)
 {
     bool word_stops = m->opcode == OP_READ || m->colorhost;
     bool stoponx = m->stoponx || word_stops;
@@ -1010,8 +1017,8 @@ static bool endpoint_filtered(int32_t x, int32_t y, uint32_t weights)
     return f && (f >= 8 || !extract32(weights, f * 4, 4));
 }
 
-static QEMU_ALWAYS_INLINE void draw_line(NewportRex3 *s, const Rex3Mode *m,
-                                         const Rex3Prim *p)
+static inline QEMU_ALWAYS_INLINE
+void draw_line(NewportRex3 *s, const Rex3Mode *m, const Rex3Prim *p)
 {
     unsigned oct = octant(s);
     int x = s->xstart >> FIX;
@@ -1272,7 +1279,7 @@ typedef struct Rex3Rop {
 } Rex3Rop;
 
 /* One for each place in the dither pattern, or only the first one */
-static void make_rops(const Rex3Mode *m, uint32_t color, Rex3Rop rop[16])
+static void make_rops(const Rex3Mode *m, uint32_t color, Rex3Rop *rop)
 {
     int count = m->dither ? 16 : 1;
     int i;
@@ -1285,13 +1292,15 @@ static void make_rops(const Rex3Mode *m, uint32_t color, Rex3Rop rop[16])
     }
 }
 
-static QEMU_ALWAYS_INLINE unsigned rop_index(const Rex3Mode *m, int x, int y)
+static inline QEMU_ALWAYS_INLINE
+unsigned rop_index(const Rex3Mode *m, int x, int y)
 {
     return m->dither ? (y & 3) << 2 | (x & 3) : 0;
 }
 
-static QEMU_ALWAYS_INLINE void rop_row(uint32_t *d, int n, const Rex3Mode *m,
-                                       const Rex3Prim *p, Rex3Rop rop)
+static inline QEMU_ALWAYS_INLINE
+void rop_row(uint32_t *d, int n, const Rex3Mode *m, const Rex3Prim *p,
+             Rex3Rop rop)
 {
     uint32_t shift = p->shift, mask = p->mask, wmask = p->wmask;
     int i;
@@ -1345,11 +1354,10 @@ static void solid_row(uint32_t *d, int n, const Rex3Mode *mode,
  * The leftmost pixel has the top bit of @bits. There is no branch for each
  * pixel, since the bits of a glyph are hard to predict.
  */
-static QEMU_ALWAYS_INLINE void stipple_pixels(const NewportRex3 *s,
-                                              uint32_t *d, int len,
-                                              uint32_t bits, uint32_t color,
-                                              const Rex3Prim *p, bool cidtest,
-                                              uint8_t cid_mask)
+static inline QEMU_ALWAYS_INLINE
+void stipple_pixels(const NewportRex3 *s, uint32_t *d, int len, uint32_t bits,
+                    uint32_t color, const Rex3Prim *p, bool cidtest,
+                    uint8_t cid_mask)
 {
     const uint32_t *cid = s->aux + (d - p->plane);
     int i;
@@ -1613,13 +1621,11 @@ drawn:
  * A shaded row without a colour that runs into its limits: @color and @slope
  * are red, green and blue at the first pixel to draw, and from there on.
  */
-static QEMU_ALWAYS_INLINE void shade_pixels(const NewportRex3 *s, uint32_t *d,
-                                            const Rex3Row *row, int y,
-                                            const uint32_t color[3],
-                                            const uint32_t slope[3],
-                                            unsigned bit, int bit_step,
-                                            const Rex3Mode *m,
-                                            const Rex3Prim *p)
+static inline QEMU_ALWAYS_INLINE
+void shade_pixels(const NewportRex3 *s, uint32_t *d, const Rex3Row *row, int y,
+                  const uint32_t color[3], const uint32_t slope[3],
+                  unsigned bit, int bit_step, const Rex3Mode *m,
+                  const Rex3Prim *p)
 {
     uint32_t r = color[0], g = color[1], b = color[2];
     uint32_t wmask = p->wmask;
@@ -1756,10 +1762,9 @@ static bool draw_shaded(NewportRex3 *s, const Rex3Mode *m, const Rex3Prim *p)
 }
 
 /* The pixels @lo to @hi of a host word, which belongs at column @d */
-static QEMU_ALWAYS_INLINE void host_pixels(const NewportRex3 *s, uint32_t *d,
-                                           uint64_t v, int lo, int hi, int x,
-                                           int y, const Rex3Mode *m,
-                                           const Rex3Prim *p)
+static inline QEMU_ALWAYS_INLINE
+void host_pixels(const NewportRex3 *s, uint32_t *d, uint64_t v, int lo, int hi,
+                 int x, int y, const Rex3Mode *m, const Rex3Prim *p)
 {
     int i;
 
@@ -1837,9 +1842,9 @@ static bool draw_host(NewportRex3 *s, const Rex3Mode *mode, const Rex3Prim *p)
     return true;
 }
 
-static QEMU_ALWAYS_INLINE void copy_pixels(uint32_t *d, const uint32_t *src,
-                                           int n, int step, const Rex3Mode *m,
-                                           const Rex3Prim *p)
+static inline QEMU_ALWAYS_INLINE
+void copy_pixels(uint32_t *d, const uint32_t *src, int n, int step,
+                 const Rex3Mode *m, const Rex3Prim *p)
 {
     uint32_t shift = p->shift, mask = p->mask, wmask = p->wmask;
     int i;

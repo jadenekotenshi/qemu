@@ -14579,8 +14579,7 @@ static bool decode_opc_legacy(CPUMIPSState *env, DisasContext *ctx)
              * BC0F/BC0T: CpCond0 tells that the write buffer is empty.
              * There is no write buffer here, so it is always true.
              */
-            int32_t offset = (int16_t)ctx->opcode * 4;
-
+            offset = (int16_t)ctx->opcode * 4;
             if (rt == 0) {
                 gen_compute_branch(ctx, OPC_BNE, 4, 0, 0, offset, 4);
             } else if (rt == 1) {

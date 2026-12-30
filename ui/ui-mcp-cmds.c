@@ -818,7 +818,7 @@ static McpWaitInfo *coroutine_fn mcp_co_text_wait(QemuConsole *con,
     int64_t start = mcp_now_ms(), left;
     McpTextMatch *m = NULL;
     McpWaitInfo *w;
-    bool seen_text = false, gave_up = false;
+    bool seen_text = false, gave_up = false, slept;
 
     for (;;) {
         bool is_text;
@@ -838,8 +838,11 @@ static McpWaitInfo *coroutine_fn mcp_co_text_wait(QemuConsole *con,
             gave_up = true;
             break;
         }
-        if (!mcp_co_sleep(ctx, MIN(left, is_text ? MCP_TEXT_POLL_MS
-                                                 : MCP_TEXT_POLL_GFX_MS))) {
+        mcp_call_waits(true);
+        slept = mcp_co_sleep(ctx, MIN(left, is_text ? MCP_TEXT_POLL_MS
+                                                    : MCP_TEXT_POLL_GFX_MS));
+        mcp_call_waits(false);
+        if (!slept) {
             error_setg(errp, "cancelled");
             return NULL;
         }
@@ -1018,7 +1021,9 @@ McpWaitResult *coroutine_fn qmp_wait_screen(McpWaitUntil until,
         c.pixel_tolerance = pixel->has_tolerance ? pixel->tolerance : 16;
     }
 
+    mcp_call_waits(true);
     qemu_frames_co_wait(qemu_console_frames(con), &c, &r);
+    mcp_call_waits(false);
     if (r.cancelled) {
         error_setg(errp, "cancelled");
         return NULL;
@@ -1168,7 +1173,9 @@ static bool coroutine_fn mcp_co_input_finish(McpInput *in,
     if (in->wt) {
         QemuFramesResult r;
 
+        mcp_call_waits(true);
         qemu_frames_co_wait_finish(in->frames, in->wt, &r);
+        mcp_call_waits(false);
         in->wt = NULL;
         if (r.cancelled) {
             error_setg(errp, "cancelled");

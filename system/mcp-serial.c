@@ -562,6 +562,8 @@ typedef struct McpSerialScan {
     GArray *map;
     uint64_t start;             /* offset of the first byte read */
     size_t len;                 /* bytes read */
+    int64_t quiet_ms;           /* stop when no output came for so long, or 0 */
+    bool quiet;                 /* ... and this is why the wait ended */
 } McpSerialScan;
 
 static void mcp_serial_scan_init(McpSerialScan *s)
@@ -571,6 +573,8 @@ static void mcp_serial_scan_init(McpSerialScan *s)
     s->map = g_array_new(false, false, sizeof(uint32_t));
     s->start = 0;
     s->len = 0;
+    s->quiet_ms = 0;
+    s->quiet = false;
 }
 
 static void mcp_serial_scan_free(McpSerialScan *s)
@@ -602,7 +606,8 @@ typedef bool McpSerialFound(McpSerialScan *s, void *opaque);
 /*
  * Scan @port's output from @from on until @found sees what it waits for,
  * the deadline passes, the call is cancelled or the telnet session
- * closes.  True if @found saw it.
+ * closes.  True if @found saw it.  With @s->quiet_ms, also until there is
+ * output and no more came for that long; @s->quiet says so.
  */
 static bool coroutine_fn mcp_serial_wait(McpSerialPort *port,
                                          QemuInputCtx *ctx, uint64_t from,
@@ -610,11 +615,14 @@ static bool coroutine_fn mcp_serial_wait(McpSerialPort *port,
                                          McpSerialFound *found, void *opaque)
 {
     McpSerialWaiter w = { .notifier.notify = mcp_serial_wake, .ctx = ctx };
+    int64_t last_ms = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
+    uint64_t end = from;
     bool ret = false;
 
+    mcp_call_waits(true);
     qemu_chr_tap_add_notifier(port->tap, &w.notifier);
     for (;;) {
-        int64_t now;
+        int64_t now, until = deadline;
 
         mcp_serial_scan_read(port, from, s);
         if (found(s, opaque)) {
@@ -622,11 +630,22 @@ static bool coroutine_fn mcp_serial_wait(McpSerialPort *port,
             break;
         }
         now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
+        if (s->quiet_ms && s->len) {
+            if (s->start + s->len != end) {
+                end = s->start + s->len;
+                last_ms = now;
+            }
+            if (now - last_ms >= s->quiet_ms) {
+                s->quiet = true;
+                break;
+            }
+            until = MIN(deadline, last_ms + s->quiet_ms);
+        }
         /* a closed session sends nothing more */
         if (ctx->cancelled || now >= deadline || mcp_serial_closed(port)) {
             break;
         }
-        mcp_serial_sleep(ctx, deadline - now);
+        mcp_serial_sleep(ctx, until - now);
         /* more output: let it gather before scanning it all again */
         now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
         if (!ctx->cancelled && now < deadline) {
@@ -635,11 +654,12 @@ static bool coroutine_fn mcp_serial_wait(McpSerialPort *port,
         }
     }
     qemu_chr_tap_remove_notifier(&w.notifier);
+    mcp_call_waits(false);
     return ret;
 }
 
 typedef struct McpSerialExpect {
-    GRegex *re;
+    GRegex *re;                 /* NULL: only wait for quiet */
     int me;                     /* where the match ends */
     char *match;
 } McpSerialExpect;
@@ -649,7 +669,7 @@ static bool mcp_serial_expect_found(McpSerialScan *s, void *opaque)
     McpSerialExpect *e = opaque;
     g_autoptr(GMatchInfo) mi = NULL;
 
-    if (!g_regex_match(e->re, s->text->str, 0, &mi)) {
+    if (!e->re || !g_regex_match(e->re, s->text->str, 0, &mi)) {
         return false;
     }
     g_match_info_fetch_pos(mi, 0, NULL, &e->me);
@@ -659,6 +679,8 @@ static bool mcp_serial_expect_found(McpSerialScan *s, void *opaque)
 
 McpSerialResult *coroutine_fn qmp_serial_expect(const char *port_name,
                                                 const char *pattern,
+                                                bool has_quiet_ms,
+                                                int64_t quiet_ms,
                                                 bool has_cursor,
                                                 int64_t cursor,
                                                 bool has_timeout_ms,
@@ -668,6 +690,7 @@ McpSerialResult *coroutine_fn qmp_serial_expect(const char *port_name,
     McpSerialPort *port = mcp_serial_find(port_name, errp);
     g_auto(QemuInputCtx) local = { 0 };
     QemuInputCtx *ctx = mcp_serial_ctx(&local);
+    g_autofree char *nothing = NULL;
     g_autoptr(GRegex) re = NULL;
     g_autoptr(GError) gerr = NULL;
     McpSerialExpect e = { 0 };
@@ -680,10 +703,20 @@ McpSerialResult *coroutine_fn qmp_serial_expect(const char *port_name,
     if (!port) {
         return NULL;
     }
-    re = g_regex_new(pattern, G_REGEX_MULTILINE, 0, &gerr);
-    if (!re) {
-        error_setg(errp, "bad pattern: %s", gerr->message);
+    if (!pattern && !has_quiet_ms) {
+        error_setg(errp, "say what to wait for: a pattern, quiet-ms or both");
         return NULL;
+    }
+    if (has_quiet_ms && quiet_ms < 1) {
+        error_setg(errp, "quiet-ms must be at least 1");
+        return NULL;
+    }
+    if (pattern) {
+        re = g_regex_new(pattern, G_REGEX_MULTILINE, 0, &gerr);
+        if (!re) {
+            error_setg(errp, "bad pattern: %s", gerr->message);
+            return NULL;
+        }
     }
     e.re = re;
     timeout_ms = MIN(has_timeout_ms ? MAX(timeout_ms, 0) : 30000,
@@ -691,6 +724,7 @@ McpSerialResult *coroutine_fn qmp_serial_expect(const char *port_name,
     from = has_cursor ? MAX(cursor, 0) : port->mark;
 
     mcp_serial_scan_init(&s);
+    s.quiet_ms = has_quiet_ms ? quiet_ms : 0;
     matched = mcp_serial_wait(port, ctx, from, start_ms + timeout_ms, &s,
                               mcp_serial_expect_found, &e);
     if (ctx->cancelled) {
@@ -707,7 +741,11 @@ McpSerialResult *coroutine_fn qmp_serial_expect(const char *port_name,
         res->lost = s.start - from;
     }
     res->has_matched = true;
-    res->matched = matched;
+    res->matched = matched || s.quiet;
+    /* what did not come, for the summary */
+    nothing = !has_quiet_ms ? g_strdup("no match")
+        : g_strdup_printf("%sno %" PRId64 " ms of quiet",
+                          pattern ? "no match and " : "", quiet_ms);
     if (matched) {
         uint64_t end_off = mcp_serial_scan_offset(&s, e.me);
 
@@ -721,23 +759,36 @@ McpSerialResult *coroutine_fn qmp_serial_expect(const char *port_name,
                                        qemu_clock_get_ms(QEMU_CLOCK_REALTIME)
                                        - start_ms, end_off,
                                        mcp_serial_tail(s.text, 4096));
+    } else if (s.quiet) {
+        port->mark = s.start + s.len;
+        res->cursor = port->mark;
+        res->has_quiet = true;
+        res->quiet = true;
+        res->summary = g_strdup_printf("%s: %squiet for %" PRId64 " ms after %"
+                                       PRId64 " ms, cursor %" PRIu64 ":\n%s",
+                                       res->port,
+                                       pattern ? "no match, but " : "",
+                                       quiet_ms,
+                                       qemu_clock_get_ms(QEMU_CLOCK_REALTIME)
+                                       - start_ms, port->mark,
+                                       mcp_serial_tail(s.text, 4096));
     } else if (mcp_serial_closed(port)) {
         g_autofree char *state = mcp_serial_telnet_state(port);
 
         res->cursor = from;
-        res->summary = g_strdup_printf("%s: no match, and the telnet session "
+        res->summary = g_strdup_printf("%s: %s, and the telnet session "
                                        "is %s; serial-connect opens a new "
                                        "one. %zu bytes since the cursor, "
                                        "ending with:\n%s",
-                                       res->port, state, s.len,
+                                       res->port, nothing, state, s.len,
                                        mcp_serial_tail(s.text, 2048));
     } else {
         /* the cursor stays, so the next call sees the same text */
         res->cursor = from;
-        res->summary = g_strdup_printf("%s: no match within %" PRId64
+        res->summary = g_strdup_printf("%s: %s within %" PRId64
                                        " ms; %zu bytes since the cursor, "
                                        "ending with:\n%s",
-                                       res->port, timeout_ms, s.len,
+                                       res->port, nothing, timeout_ms, s.len,
                                        mcp_serial_tail(s.text, 2048));
     }
     mcp_serial_scan_free(&s);

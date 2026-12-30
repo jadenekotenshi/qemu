@@ -480,9 +480,11 @@ static McpSound *coroutine_fn mcp_sound_wait(int64_t timeout_ms,
         if (waited >= timeout_ms || ctx->cancelled) {
             break;
         }
+        mcp_call_waits(true);
         qemu_co_sleep_ns_wakeable(&ctx->sleep, QEMU_CLOCK_REALTIME,
                                   MIN(timeout_ms - waited, SOUND_POLL_MS) *
                                   SCALE_MS);
+        mcp_call_waits(false);
         if (!mcp_sound.on || mcp_sound.generation != generation) {
             error_setg(errp, "another call started or stopped listening"
                        " while this one waited");
