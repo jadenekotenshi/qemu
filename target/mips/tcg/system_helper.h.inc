@@ -188,6 +188,7 @@ DEF_HELPER_3(nt351_idle, void, env, tl, s32)
 DEF_HELPER_3(nt31_idle, void, env, tl, s32)
 DEF_HELPER_3(irix_idle, void, env, tl, i32)
 DEF_HELPER_3(news_idle, void, env, tl, tl)
+DEF_HELPER_3(news5_idle, void, env, tl, i32)
 DEF_HELPER_1(hostcall, void, env)
 
 #ifdef TARGET_MIPS64

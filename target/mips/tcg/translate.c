@@ -15584,6 +15584,14 @@ static const uint32_t news_idle_loop[][2] = {
     { 0x00000000, 0xffffffff },     /* nop                  */
 };
 
+/* The idle loop of NEWS-OS 5 for the R3000, in idle() */
+static const uint32_t news5_idle_loop[][2] = {
+    { 0x8f980000, 0xffff0000 },     /* lw    t8,flag(gp)    */
+    { 0x00000000, 0xffffffff },     /* nop                  */
+    { 0x1700fffd, 0xffffffff },     /* bnez  t8,...         */
+    { 0x00000000, 0xffffffff },     /* nop                  */
+};
+
 /* After the lui at its top, let helper_news_idle halt */
 static void gen_news_idle(DisasContext *ctx, CPUMIPSState *env)
 {
@@ -15599,6 +15607,21 @@ static void gen_news_idle(DisasContext *ctx, CPUMIPSState *env)
                              tcg_constant_tl((target_long)(int32_t)
                                              ((ctx->opcode << 16) +
                                               (int16_t)insn)));
+        ctx->base.is_jmp = DISAS_TOO_MANY;
+    }
+}
+
+/* The same after the lw at the top of the NEWS-OS 5 loop */
+static void gen_news5_idle(DisasContext *ctx, CPUMIPSState *env)
+{
+    uint32_t insn;
+
+    if (nt_idle_match(ctx, env, news5_idle_loop, ARRAY_SIZE(news5_idle_loop),
+                      &insn)) {
+        translator_io_start(&ctx->base);
+        save_cpu_state(ctx, 1);
+        gen_helper_news5_idle(tcg_env, tcg_constant_tl(ctx->base.pc_next),
+                              tcg_constant_i32((int16_t)ctx->opcode));
         ctx->base.is_jmp = DISAS_TOO_MANY;
     }
 }
@@ -15699,6 +15722,10 @@ static void mips_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
         if (ctx->news_idle && !is_slot && ctx->base.is_jmp == DISAS_NEXT &&
             (ctx->opcode & news_idle_loop[0][1]) == news_idle_loop[0][0]) {
             gen_news_idle(ctx, env);
+        }
+        if (ctx->news_idle && !is_slot && ctx->base.is_jmp == DISAS_NEXT &&
+            (ctx->opcode & news5_idle_loop[0][1]) == news5_idle_loop[0][0]) {
+            gen_news5_idle(ctx, env);
         }
 #endif
     } else if (ctx->insn_flags & ASE_MICROMIPS) {
