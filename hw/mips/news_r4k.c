@@ -55,9 +55,11 @@
 #include "hw/input/news_hid.h"
 #include "hw/misc/news_apbus.h"
 #include "hw/misc/news_idrom.h"
+#include "hw/net/news_sonic3.h"
 #include "hw/scsi/scsi.h"
 #include "hw/scsi/spifi3.h"
 #include "net/net.h"
+#include "net/util.h"
 #include "system/address-spaces.h"
 #include "system/block-backend.h"
 #include "system/blockdev.h"
@@ -94,6 +96,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(NewsR4KState, NWS5000X_MACHINE)
 #define NIRQ(line, bit) ((line) * 32 + ctz32(bit))
 #define NIRQ_LINES      6
 #define NIRQ_DMAC       NIRQ(0, 0x01)
+#define NIRQ_SONIC      NIRQ(0, 0x02)
 #define NIRQ_FIFO1      NIRQ(0, 0x04)
 #define NIRQ_FDC        NIRQ(0, 0x10)
 #define NIRQ_HID        NIRQ(1, 0x01)
@@ -611,6 +614,39 @@ static void news_scsi(NewsR4KState *s, int n, hwaddr base, qemu_irq irq)
     scsi_bus_legacy_handle_cmdline(&SPIFI3(scsi)->bus);
 }
 
+/* The Ethernet chip has its registers in the low halves of 64-bit words */
+#define SONIC_SHIFT     3
+
+static void news_ethernet(NewsR4KState *s, MACAddr *mac)
+{
+    DeviceState *dma = qdev_new(TYPE_NEWS_SONIC3);
+    DeviceState *chip = qdev_new("dp8393x");
+    SysBusDevice *sbd = SYS_BUS_DEVICE(dma);
+    g_autofree char *addr = NULL;
+
+    object_property_set_link(OBJECT(dma), "dma-mr",
+                             OBJECT(news_apbus_dma_mr(NEWS_APBUS(s->apbus))),
+                             &error_abort);
+    sysbus_realize_and_unref(sbd, &error_fatal);
+    sysbus_mmio_map(sbd, 0, 0x1e500000);
+    sysbus_mmio_map(sbd, 1, 0x1e620000);
+    sysbus_connect_irq(sbd, 0, news_irq(s, NIRQ_SONIC));
+
+    qemu_configure_nic_device(chip, true, "dp83932");
+    qdev_prop_set_uint8(chip, "it_shift", SONIC_SHIFT);
+    qdev_prop_set_bit(chip, "big_endian", true);
+    object_property_set_link(OBJECT(chip), "dma_mr",
+                             OBJECT(news_sonic3_chip_mr(NEWS_SONIC3(dma))),
+                             &error_abort);
+    sbd = SYS_BUS_DEVICE(chip);
+    sysbus_realize_and_unref(sbd, &error_fatal);
+    sysbus_mmio_map(sbd, 0, 0x1e610000);
+    sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(dma, 0));
+
+    addr = object_property_get_str(OBJECT(chip), "mac", &error_abort);
+    net_parse_macaddr(mac->a, addr);
+}
+
 #define FIFO0_FDC       2
 
 static void news_floppy(NewsR4KState *s)
@@ -651,7 +687,7 @@ static void nws5000x_init(MachineState *machine)
 {
     NewsR4KState *s = NWS5000X_MACHINE(machine);
     MemoryRegion *sysmem = get_system_memory();
-    static const uint8_t mac[6] = { 0x08, 0x00, 0x46, 0x12, 0x34, 0x56 };
+    MACAddr mac;
     CPUMIPSState *env;
     DeviceState *irq;
     SysBusDevice *sbd;
@@ -788,8 +824,10 @@ static void nws5000x_init(MachineState *machine)
     news_scsi(s, 1, 0x1e300000, qdev_get_gpio_in(irq, 1));
     news_scsi(s, 0, 0x1e200000, qdev_get_gpio_in(irq, 0));
 
+    news_ethernet(s, &mac);
+
     /* the board has one ID ROM and the Ethernet port another */
-    news_idrom_make_apbus(s->id_data, s->mac_data, mac, 33, 7, "MPU-33",
+    news_idrom_make_apbus(s->id_data, s->mac_data, mac.a, 33, 7, "MPU-33",
                           "NWS-5000", "news5000", "r4000");
     news_io(s, &s->idrom, &news_idrom_ops, s->id_data, "news.idrom",
             0x1f3c0000, 0x400);

@@ -38,6 +38,9 @@ config NEWS_LANCE
     bool
     select PCNET_COMMON
 
+config NEWS_SONIC3
+    bool
+
 config PCNET_COMMON
     bool
     select NMC93XX_EEPROM

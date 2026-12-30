@@ -626,3 +626,8 @@ eagle_answer(uint16_t crsw, uint8_t cmd, uint8_t workq, uint8_t level, uint8_t v
 eagle_list(uint32_t at, uint32_t entries, uint32_t addr, uint16_t option, uint16_t count) "list at 0x%05x, %u entries, the first: address 0x%08x, options 0x%04x, %u bytes"
 eagle_transmit(uint32_t len, bool ok) "%u bytes, ok %d"
 eagle_receive(uint32_t len, bool ok) "%u bytes, ok %d"
+
+# news_sonic3.c
+news_sonic3_read(uint64_t addr, uint32_t val) "0x%"PRIx64" = 0x%x"
+news_sonic3_write(uint64_t addr, uint32_t val) "0x%"PRIx64" = 0x%x"
+news_sonic3_copy(const char *what, uint32_t ram, uint32_t main, uint32_t len) "%s: RAM 0x%x, memory 0x%x, %u bytes"

@@ -157,6 +157,7 @@ config NEWS_R4K
     bool
     default y
     depends on MIPS64 && TARGET_BIG_ENDIAN
+    select DP8393X
     select FDC_SYSBUS
     select M48T59
     select NEWS_APBUS
@@ -164,6 +165,7 @@ config NEWS_R4K
     select NEWS_ESCC1
     select NEWS_FIFO
     select NEWS_HID
+    select NEWS_SONIC3
     select OR_IRQ
     select SPIFI3
 
