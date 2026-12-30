@@ -131,3 +131,8 @@
   They are built form the SeaBIOS-hppa sources, which is a fork of SeaBIOS
   adapted for hppa.
   SeaBIOS-hppa is available at https://github.com/hdeller/seabios-hppa
+
+- nws4000-monitor.bin is the monitor ROM of the Sony NEWS NWS-4000 in LEMU,
+  written for it: no dump of Sony's is known. It loads and serves NEWS-OS 6.
+  Its source is in machines/news/monitor, licensed GPL-2.0-or-later. It
+  contains the font of ui/vgafont.c.

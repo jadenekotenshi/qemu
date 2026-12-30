@@ -51,3 +51,7 @@ config NEWS_DMAC3
 config NEWS_FIFO
     bool
     select ISA_BUS
+
+config NEWS_LR4710
+    bool
+    select ISA_BUS

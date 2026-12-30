@@ -25,6 +25,7 @@
  *   28 w pitch of the buzzer, 2c w how long it sounds
  *   30 w a byte for the keyboard: LEMU's does not listen, as old ones do not
  *   34 r 01 it can go, 38 w interrupt on, 3c w reset, 40 w speed
+ * The NWS-4000 has these last ones at 28 to 38, and the buzzer at 40 and 44.
  *
  * The keyboard sends the number of a key when it goes down, with 0x80
  * when it comes up. The mouse sends three bytes: 0x80, the signs of Y
@@ -455,6 +456,7 @@ static void hid68k_mouse_write(void *opaque, hwaddr addr, uint64_t data,
 #define APBUS_REGS          0x48
 #define APBUS_MOUSE         0x14
 #define APBUS_TX_STATUS     0x34
+#define NWS4000_TX_STATUS   0x2c
 
 static uint64_t hid_apbus_read(void *opaque, hwaddr addr, unsigned size)
 {
@@ -467,7 +469,8 @@ static uint64_t hid_apbus_read(void *opaque, hwaddr addr, unsigned size)
         val = hid_data(s, n);
     } else if (reg == 0x4) {
         val = hid_status(s, n);
-    } else if ((addr & ~3) == APBUS_TX_STATUS) {
+    } else if ((addr & ~3) == APBUS_TX_STATUS ||
+               (addr & ~3) == NWS4000_TX_STATUS) {
         val = 1;
     }
     trace_news_hid_read(addr, val);

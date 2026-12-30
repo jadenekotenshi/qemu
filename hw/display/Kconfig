@@ -243,3 +243,7 @@ config NEWS_POPC
 
 config NEWS_DSC32
     bool
+
+config NEWS_P9100
+    bool
+    select P9100

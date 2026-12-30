@@ -77,6 +77,13 @@ news_fifo_read(int channel, unsigned reg, unsigned val) "channel %d reg 0x%02x -
 news_fifo_write(int channel, unsigned reg, uint64_t val) "channel %d reg 0x%02x <- 0x%08"PRIx64
 news_fifo_dma(int channel, bool to_dev, int n, unsigned count) "channel %d to device %d: %d bytes, %u in the ring"
 
+# news_lr4710.c
+news_lr4710_read(uint64_t reg, unsigned val) "reg 0x%04"PRIx64" -> 0x%08x"
+news_lr4710_write(uint64_t reg, uint64_t val) "reg 0x%04"PRIx64" <- 0x%08"PRIx64
+news_lr4710_channel_read(int channel, uint64_t reg, unsigned val) "channel %d reg 0x%02"PRIx64" -> 0x%08x"
+news_lr4710_channel_write(int channel, uint64_t reg, uint64_t val) "channel %d reg 0x%02"PRIx64" <- 0x%08"PRIx64
+news_lr4710_dma(int channel, bool to_mem, unsigned addr, int len) "channel %d to memory %d at 0x%08x, %d bytes"
+
 # news_dmac3.c
 news_dmac3_read(int reg, unsigned val) "reg %d -> 0x%08x"
 news_dmac3_write(int reg, uint64_t val) "reg %d <- 0x%08"PRIx64

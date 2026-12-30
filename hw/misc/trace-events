@@ -501,3 +501,7 @@ sequent_vme_interrupt(unsigned level, uint8_t vector, bool ok) "level %u vector 
 
 # news_apbus.c
 news_apbus_write(uint64_t addr, uint64_t val) "0x%02"PRIx64" <- 0x%08"PRIx64
+
+# news_pastel.c
+news_pastel_irq(int level, int bit, int on) "INT%d bit %d <- %d"
+news_pastel_write(uint64_t addr, uint64_t val) "0x%02"PRIx64" <- 0x%08"PRIx64

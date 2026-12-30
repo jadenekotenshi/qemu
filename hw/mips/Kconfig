@@ -166,6 +166,9 @@ config NEWS_R4K
     select NEWS_ESCC1
     select NEWS_FIFO
     select NEWS_HID
+    select NEWS_LR4710
+    select NEWS_P9100
+    select NEWS_PASTEL
     select NEWS_SONIC3
     select OR_IRQ
     select SPIFI3

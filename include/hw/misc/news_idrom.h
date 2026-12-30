@@ -94,7 +94,7 @@ static inline void news_idrom_make(uint8_t *out, const uint8_t *mac,
 static inline void news_idrom_make_apbus(uint8_t *out, uint8_t *mac_out,
                                          const uint8_t *mac,
                                          uint16_t board_id,
-                                         uint16_t model_id,
+                                         uint16_t model_id, uint32_t serial,
                                          const char *board, const char *model,
                                          const char *family, const char *cpu)
 {
@@ -104,7 +104,7 @@ static inline void news_idrom_make_apbus(uint8_t *out, uint8_t *mac_out,
     memcpy(rom + 0x08, sony, 6);
     stw_be_p(rom + 0x10, board_id);
     stw_be_p(rom + 0x12, model_id);
-    stl_be_p(rom + 0x14, 12345);        /* serial number */
+    stl_be_p(rom + 0x14, serial);
     stw_be_p(rom + 0x18, 1994);
     stw_be_p(rom + 0x1a, 6);
     pstrcpy((char *)rom + 0x20, 16, board);

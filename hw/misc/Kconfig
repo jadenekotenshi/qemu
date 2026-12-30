@@ -322,6 +322,9 @@ config QCOM_QDSP6SS_CLK
 config NEWS_APBUS
     bool
 
+config NEWS_PASTEL
+    bool
+
 config SEQUENT_SLIC
     bool
 
