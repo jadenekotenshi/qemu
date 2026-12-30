@@ -1,0 +1,702 @@
+/*
+ * Sony NEWS workstations with an R4000 and an APbus: the NWS-5000X
+ *
+ * An R4400SC at 75 (150) MHz with a 1 MiB secondary cache, 64 MiB of RAM,
+ * two SCSI buses, Ethernet, a 3.5 inch floppy drive and two serial ports.
+ *
+ *   00000000  RAM, 256 MiB at most, and again at 100000000
+ *   14400000  memory controller
+ *   14900000  the display card (none: reads ff)
+ *   14c00000  APbus controller, 14c20000 its 128 KiB of DMA map
+ *   1e200000  SCSI bus 0: DMAC3, 1e280000 SPIFI3. Bus 1 is at 1e300000
+ *   1e500000  SONIC3 Ethernet DMA, 1e600000 ID ROM with the MAC address,
+ *             1e610000 SONIC, 1e620000 its 32 KiB of RAM
+ *   1e900000  serial ports, WSC-ESCC1
+ *   1ed00000  WSC-FIFO for the floppy, sound and printer; 1ed60000 floppy
+ *   1f3c0000  ID ROM, 1f3d0000 DIP switches, 1f3f0000 LEDs
+ *   1f4e0000  interrupt clear, 1fa00000 enable, 1fa00020 status: six words
+ *             each, for the CPU's INT0 to INT5
+ *   1f520000  write buffer flush
+ *   1f800000  100 Hz timer, 1f840000 1 MHz counter
+ *   1f880000  M48T02 clock and NVRAM, a byte per word
+ *   1f900000  keyboard and mouse
+ *   1fc00000  monitor ROM, 256 KiB
+ *   1fe00000  16 KiB of RAM for the monitor, again and again
+ *
+ * The monitor ROM is that of MAME's nws5000x set, found in the -L
+ * directories under the name it has there; -bios gives another one. The ID
+ * ROMs are made up here, with the MAC address of the -nic option.
+ *
+ * Written from MAME's news_r4k.cpp, which is Copyright (c) Brice Onken,
+ * BSD-3-Clause, NetBSD's newsmips and what the drivers of NEWS-OS 4.2.1 do.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+#include "qemu/osdep.h"
+#include "qemu/datadir.h"
+#include "qemu/error-report.h"
+#include "qemu/log.h"
+#include "qemu/timer.h"
+#include "qemu/units.h"
+#include "qapi/error.h"
+#include "hw/char/news_escc1.h"
+#include "hw/core/boards.h"
+#include "hw/core/clock.h"
+#include "hw/core/irq.h"
+#include "hw/core/loader.h"
+#include "hw/core/qdev-properties.h"
+#include "hw/core/qdev-properties-system.h"
+#include "hw/core/sysbus.h"
+#include "hw/misc/news_apbus.h"
+#include "hw/misc/news_idrom.h"
+#include "net/net.h"
+#include "system/address-spaces.h"
+#include "system/qtest.h"
+#include "system/reset.h"
+#include "system/runstate.h"
+#include "system/system.h"
+#include "target/mips/cpu.h"
+#include "trace.h"
+
+#define TYPE_NWS5000X_MACHINE MACHINE_TYPE_NAME("nws5000x")
+OBJECT_DECLARE_SIMPLE_TYPE(NewsR4KState, NWS5000X_MACHINE)
+
+#define NEWS_RAM        (64 * MiB)
+#define NEWS_BANK       (32 * MiB)
+#define NEWS_BANKS      8
+
+#define MROM_SIZE       (256 * KiB)
+#define MONRAM_SIZE     (16 * KiB)
+
+#define CPU_HZ          150000000
+#define TIMER0_HZ       100
+#define FREERUN_HZ      1000000
+
+/*
+ * Config of the R4400SC here: 64-byte lines in the secondary cache, which
+ * has ECC; the system interface at half the speed of the CPU
+ */
+#define NEWS_CONFIG     0x1081e4b2
+#define SCACHE_SIZE     (1 * MiB)
+#define SCACHE_LINE     64
+
+/* interrupts: the CPU's line and the bit in that line's registers */
+#define NIRQ(line, bit) ((line) * 32 + ctz32(bit))
+#define NIRQ_LINES      6
+#define NIRQ_FIFO1      NIRQ(0, 0x04)
+#define NIRQ_ESCC       NIRQ(1, 0x02)
+#define NIRQ_TIMER0     NIRQ(2, 0x01)
+
+/* DIP switches */
+#define SW_CONSOLE_BM   0x01
+#define SW_NO_BITMAP    0x02
+#define SW_AUTOBOOT     0x10
+#define SW_DIAG         0x20
+#define SW_NO_PROBE     0x40    /* do not look for cards in the slots */
+
+enum {
+    LED_POWER, LED_DISK, LED_FLOPPY, LED_SECURITY, LED_NET, LED_CD, LED_COUNT
+};
+
+struct NewsR4KState {
+    MachineState parent_obj;
+
+    MIPSCPU *cpu;
+    qemu_irq cpu_irq[NIRQ_LINES];
+    DeviceState *escc1, *rtc;
+    MemoryRegion *rtc_mr;
+
+    MemoryRegion unmapped, ram_window, ram_high, no_ram,
+                 ram_bank[NEWS_BANKS], memc, no_card, apbus,
+                 dma_map, mrom, idrom, macrom, dip_mr, slots, leds,
+                 intclr, wbflush, timer, freerun, nvram, intc, monram,
+                 monram_mr, monram_alias[2 * MiB / MONRAM_SIZE];
+    uint8_t id_data[NEWS_IDROM_SIZE];
+    uint8_t mac_data[NEWS_IDROM_SIZE];
+
+    uint64_t ram_module;            /* size of what is in a slot */
+    uint32_t memc_reg[16];
+    uint32_t level[NIRQ_LINES];     /* what the devices say */
+    uint32_t latch[NIRQ_LINES];     /* until software clears it */
+    uint32_t inten[NIRQ_LINES];
+    QEMUTimer *timer0;
+    int64_t timer0_next;
+    int64_t freerun_zero;
+    uint32_t led[LED_COUNT];
+    uint32_t dip;
+
+    bool autoboot, diag, serial_console, news_idle;
+};
+
+/* ---- interrupts and timers --------------------------------------------- */
+
+static uint32_t news_intst(NewsR4KState *s, int line)
+{
+    return s->level[line] | s->latch[line];
+}
+
+static void news_int_check(NewsR4KState *s, int line)
+{
+    qemu_set_irq(s->cpu_irq[line], !!(news_intst(s, line) & s->inten[line]));
+}
+
+static void news_set_irq(void *opaque, int n, int level)
+{
+    NewsR4KState *s = opaque;
+    int line = n / 32;
+
+    s->level[line] = deposit32(s->level[line], n % 32, 1, !!level);
+    trace_news_r4k_irq(line, n % 32, level, s->inten[line]);
+    news_int_check(s, line);
+}
+
+static qemu_irq news_irq(NewsR4KState *s, int n)
+{
+    return qemu_allocate_irq(news_set_irq, s, n);
+}
+
+static uint64_t news_intc_read(void *opaque, hwaddr addr, unsigned size)
+{
+    NewsR4KState *s = opaque;
+    int line = extract32(addr, 2, 3);
+    uint32_t val = 0;
+
+    if (line < NIRQ_LINES) {
+        val = addr & 0x20 ? news_intst(s, line) : s->inten[line];
+    }
+    return news_apbus_lane(val, addr, size);
+}
+
+static void news_intc_write(void *opaque, hwaddr addr, uint64_t val,
+                            unsigned size)
+{
+    NewsR4KState *s = opaque;
+    int line = extract32(addr, 2, 3);
+
+    if (line < NIRQ_LINES && !(addr & 0x20)) {
+        trace_news_r4k_inten(line, val);
+        s->inten[line] = val;
+        news_int_check(s, line);
+    }
+}
+
+static void news_intclr_write(void *opaque, hwaddr addr, uint64_t val,
+                              unsigned size)
+{
+    NewsR4KState *s = opaque;
+    int line = addr >> 2;
+
+    if (line < NIRQ_LINES) {
+        s->latch[line] &= ~val;
+        news_int_check(s, line);
+    }
+}
+
+static void news_timer0(void *opaque)
+{
+    NewsR4KState *s = opaque;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    const int64_t period = NANOSECONDS_PER_SECOND / TIMER0_HZ;
+    int line = NIRQ_TIMER0 / 32;
+
+    s->latch[line] |= BIT(NIRQ_TIMER0 % 32);
+    news_int_check(s, line);
+    s->timer0_next += period;
+    if (s->timer0_next < now) {
+        /* the host was away: ticks are lost, not sent in a burst */
+        s->timer0_next = now + period;
+    }
+    timer_mod(s->timer0, s->timer0_next);
+}
+
+static void news_timer_write(void *opaque, hwaddr addr, uint64_t val,
+                             unsigned size)
+{
+    NewsR4KState *s = opaque;
+    int line = NIRQ_TIMER0 / 32;
+
+    if (addr < 4) {
+        s->latch[line] &= ~BIT(NIRQ_TIMER0 % 32);
+        news_int_check(s, line);
+    }
+}
+
+static int64_t news_freerun_now(void)
+{
+    return qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) /
+           (NANOSECONDS_PER_SECOND / FREERUN_HZ);
+}
+
+static uint64_t news_freerun_read(void *opaque, hwaddr addr, unsigned size)
+{
+    NewsR4KState *s = opaque;
+
+    return news_apbus_lane(news_freerun_now() - s->freerun_zero, addr, size);
+}
+
+static void news_freerun_write(void *opaque, hwaddr addr, uint64_t val,
+                               unsigned size)
+{
+    NewsR4KState *s = opaque;
+
+    s->freerun_zero = news_freerun_now() - (uint32_t)val;
+}
+
+/* ---- small registers --------------------------------------------------- */
+
+static uint64_t news_zero_read(void *opaque, hwaddr addr, unsigned size)
+{
+    return 0;
+}
+
+static uint64_t news_ff_read(void *opaque, hwaddr addr, unsigned size)
+{
+    return UINT32_MAX;
+}
+
+static void news_ignore_write(void *opaque, hwaddr addr, uint64_t val,
+                              unsigned size)
+{
+}
+
+/* nothing there: reads are zero */
+static uint64_t news_unmapped_read(void *opaque, hwaddr addr, unsigned size)
+{
+    qemu_log_mask(LOG_UNIMP, "news: read of 0x%08" HWADDR_PRIx "\n", addr);
+    return 0;
+}
+
+static void news_unmapped_write(void *opaque, hwaddr addr, uint64_t val,
+                                unsigned size)
+{
+    qemu_log_mask(LOG_UNIMP, "news: write of 0x%08" HWADDR_PRIx " = 0x%"
+                  PRIx64 "\n", addr, val);
+}
+
+/*
+ * The memory controller. Eight half words, from MC_MAP on, say what is in
+ * each 32 MiB from address 0 on: 0x10 the slot, 0x0e the 32 MiB of its
+ * module, 0x01 nothing. The monitor ROM maps the whole of a slot to find the
+ * size of the module in it. A module of 64 MiB has its second half at 8.
+ */
+#define MC_VERSION      0x04
+#define MC_MODE         0x24
+#define MC_MAP          0x30
+
+#define MC_MAP_OFF      0x01
+#define MC_MAP_PART(v)  extract32(v, 1, 3)
+#define MC_MAP_SLOT(v)  extract32(v, 4, 1)
+
+static int64_t news_ram_offset(NewsR4KState *s, uint16_t map)
+{
+    uint64_t module = s->ram_module;
+    int slot = MC_MAP_SLOT(map), part = MC_MAP_PART(map);
+
+    if ((map & MC_MAP_OFF) ||
+        slot * module >= MACHINE(s)->ram_size) {
+        return -1;
+    }
+    if (module == 2 * NEWS_BANK) {
+        /* parts 0 and 4 */
+        if (part & 3) {
+            return -1;
+        }
+        part >>= 2;
+    }
+    return part * NEWS_BANK < module ? slot * module + part * NEWS_BANK : -1;
+}
+
+static void news_ram_map(NewsR4KState *s)
+{
+    int i;
+
+    memory_region_transaction_begin();
+    for (i = 0; i < NEWS_BANKS; i++) {
+        uint32_t map = s->memc_reg[MC_MAP / 4 + i / 2] >> (i & 1 ? 0 : 16);
+        int64_t offset = news_ram_offset(s, map);
+
+        memory_region_set_enabled(&s->ram_bank[i], offset >= 0);
+        if (offset >= 0) {
+            memory_region_set_alias_offset(&s->ram_bank[i], offset);
+        }
+    }
+    memory_region_transaction_commit();
+}
+
+static uint64_t news_memc_read(void *opaque, hwaddr addr, unsigned size)
+{
+    NewsR4KState *s = opaque;
+
+    return news_apbus_lane(s->memc_reg[addr >> 2], addr, size);
+}
+
+static void news_memc_write(void *opaque, hwaddr addr, uint64_t val,
+                            unsigned size)
+{
+    NewsR4KState *s = opaque;
+
+    trace_news_r4k_memc(addr, val);
+    if (addr != MC_VERSION && size == 4) {
+        s->memc_reg[addr >> 2] = val;
+        if (addr >= MC_MAP) {
+            news_ram_map(s);
+        }
+    }
+}
+
+/* What the ROM wants to see here: the APbus is ready and has no errors */
+static uint64_t news_apbus_read(void *opaque, hwaddr addr, unsigned size)
+{
+    static const uint32_t ready[] = { 0, 1, 1, 0xc8, 0x32 };
+    uint32_t val = addr / 4 < ARRAY_SIZE(ready) ? ready[addr / 4] : 0;
+
+    return news_apbus_lane(val, addr, size);
+}
+
+static void news_apbus_write(void *opaque, hwaddr addr, uint64_t val,
+                             unsigned size)
+{
+    trace_news_r4k_apbus(addr, val);
+}
+
+static uint64_t news_slots_read(void *opaque, hwaddr addr, unsigned size)
+{
+    return news_apbus_lane(0x6fe0, addr, size);
+}
+
+static uint64_t news_dip_read(void *opaque, hwaddr addr, unsigned size)
+{
+    NewsR4KState *s = opaque;
+
+    return news_apbus_lane(s->dip | 0xff00, addr, size);
+}
+
+static void news_led_write(void *opaque, hwaddr addr, uint64_t val,
+                           unsigned size)
+{
+    NewsR4KState *s = opaque;
+    int n = addr >> 2;
+
+    if (n < LED_COUNT && s->led[n] != val) {
+        trace_news_r4k_led(n, val);
+        s->led[n] = val;
+    }
+}
+
+/* four bits of the ROM in the lowest lane of each word */
+static uint64_t news_idrom_read(void *opaque, hwaddr addr, unsigned size)
+{
+    const uint8_t *data = opaque;
+
+    return news_apbus_lane(0xffffff00 | data[(addr >> 2) &
+                                             (NEWS_IDROM_SIZE - 1)],
+                           addr, size);
+}
+
+static uint64_t news_nvram_read(void *opaque, hwaddr addr, unsigned size)
+{
+    NewsR4KState *s = opaque;
+    uint64_t val = 0;
+
+    memory_region_dispatch_read(s->rtc_mr, addr >> 2, &val, MO_8,
+                                MEMTXATTRS_UNSPECIFIED);
+    return news_apbus_lane(val, addr, size);
+}
+
+static void news_nvram_write(void *opaque, hwaddr addr, uint64_t val,
+                             unsigned size)
+{
+    NewsR4KState *s = opaque;
+
+    if ((addr & 3) + size == 4) {
+        memory_region_dispatch_write(s->rtc_mr, addr >> 2, val & 0xff, MO_8,
+                                     MEMTXATTRS_UNSPECIFIED);
+    }
+}
+
+/* Registers of words: the handlers get the smaller accesses as they are */
+#define NEWS_WORD_OPS(name, rd, wr)                 \
+    static const MemoryRegionOps name = {           \
+        .read = rd,                                 \
+        .write = wr,                                \
+        .endianness = DEVICE_BIG_ENDIAN,            \
+        .valid.min_access_size = 1,                 \
+        .valid.max_access_size = 8,                 \
+        .impl.min_access_size = 1,                  \
+        .impl.max_access_size = 4,                  \
+    }
+
+NEWS_WORD_OPS(news_unmapped_ops, news_unmapped_read, news_unmapped_write);
+NEWS_WORD_OPS(news_ff_ops, news_ff_read, news_ignore_write);
+NEWS_WORD_OPS(news_intc_ops, news_intc_read, news_intc_write);
+NEWS_WORD_OPS(news_intclr_ops, news_zero_read, news_intclr_write);
+NEWS_WORD_OPS(news_timer_ops, news_zero_read, news_timer_write);
+NEWS_WORD_OPS(news_freerun_ops, news_freerun_read, news_freerun_write);
+NEWS_WORD_OPS(news_memc_ops, news_memc_read, news_memc_write);
+NEWS_WORD_OPS(news_apbus_ops, news_apbus_read, news_apbus_write);
+NEWS_WORD_OPS(news_wbflush_ops, news_apbus_read, news_ignore_write);
+NEWS_WORD_OPS(news_slots_ops, news_slots_read, news_ignore_write);
+NEWS_WORD_OPS(news_dip_ops, news_dip_read, news_ignore_write);
+NEWS_WORD_OPS(news_led_ops, news_zero_read, news_led_write);
+NEWS_WORD_OPS(news_idrom_ops, news_idrom_read, news_ignore_write);
+NEWS_WORD_OPS(news_nvram_ops, news_nvram_read, news_nvram_write);
+
+/* ---- machine ----------------------------------------------------------- */
+
+static void news_machine_reset(void *opaque)
+{
+    NewsR4KState *s = opaque;
+    CPUMIPSState *env = &s->cpu->env;
+    int i;
+
+    cpu_reset(CPU(s->cpu));
+    env->CP0_Config0 = NEWS_CONFIG;
+
+    for (i = 0; i < NIRQ_LINES; i++) {
+        s->latch[i] = s->inten[i] = 0;
+        news_int_check(s, i);
+    }
+    memset(s->led, 0, sizeof(s->led));
+    memset(s->memc_reg, 0, sizeof(s->memc_reg));
+    s->memc_reg[MC_VERSION / 4] = 0x3ff17;
+    s->memc_reg[MC_MODE / 4] = 0x600a4;
+    news_ram_map(s);
+    s->freerun_zero = news_freerun_now();
+    s->timer0_next = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                     NANOSECONDS_PER_SECOND / TIMER0_HZ;
+    timer_mod(s->timer0, s->timer0_next);
+}
+
+static void news_io(NewsR4KState *s, MemoryRegion *mr,
+                    const MemoryRegionOps *ops, void *opaque,
+                    const char *name, hwaddr base, uint64_t size)
+{
+    memory_region_init_io(mr, OBJECT(s), ops, opaque, name, size);
+    memory_region_add_subregion(get_system_memory(), base, mr);
+}
+
+static void news_load_mrom(NewsR4KState *s, const char *name)
+{
+    g_autofree char *path = qemu_find_file(QEMU_FILE_TYPE_BIOS, name);
+
+    if ((!path || load_image_size(path, memory_region_get_ram_ptr(&s->mrom),
+                                  MROM_SIZE) != MROM_SIZE) &&
+        !qtest_enabled()) {
+        error_report("could not load the monitor ROM '%s': give its folder "
+                     "with -L, or the file with -bios", name);
+        exit(1);
+    }
+}
+
+static void nws5000x_init(MachineState *machine)
+{
+    NewsR4KState *s = NWS5000X_MACHINE(machine);
+    MemoryRegion *sysmem = get_system_memory();
+    static const uint8_t mac[6] = { 0x08, 0x00, 0x46, 0x12, 0x34, 0x56 };
+    CPUMIPSState *env;
+    SysBusDevice *sbd;
+    Clock *cpuclk;
+    int i;
+
+    switch (machine->ram_size) {
+    case 32 * MiB:
+        s->ram_module = machine->ram_size;
+        break;
+    case 64 * MiB:
+    case 128 * MiB:
+    case 256 * MiB:
+        s->ram_module = machine->ram_size / 2;
+        break;
+    default:
+        error_report("nws5000x: RAM must be 32, 64, 128 or 256 MiB");
+        exit(1);
+    }
+
+    cpuclk = clock_new(OBJECT(machine), "cpu-refclk");
+    clock_set_hz(cpuclk, CPU_HZ);
+    s->cpu = mips_cpu_create_with_clock(machine->cpu_type, cpuclk, true);
+    /* NEWS-OS times its delay loop at boot: too fast is a division by zero */
+    s->cpu->delay_loop_hz = CPU_HZ / 2;
+    s->cpu->news_idle = s->news_idle;
+    mips_cpu_set_scache(s->cpu, SCACHE_SIZE, SCACHE_LINE);
+    env = &s->cpu->env;
+    cpu_mips_irq_init_cpu(s->cpu);
+    cpu_mips_clock_init(s->cpu);
+    for (i = 0; i < NIRQ_LINES; i++) {
+        s->cpu_irq[i] = env->irq[2 + i];
+    }
+    /* the CPU's own timer has no interrupt here: INT5 is for bus errors */
+    env->irq[7] = NULL;
+    s->timer0 = timer_new_ns(QEMU_CLOCK_VIRTUAL, news_timer0, s);
+
+    /* memory */
+    memory_region_init_io(&s->unmapped, OBJECT(s), &news_unmapped_ops, s,
+                          "news.unmapped", 4 * GiB);
+    memory_region_add_subregion_overlap(sysmem, 0, &s->unmapped, -1000);
+    memory_region_init_io(&s->no_ram, OBJECT(s), &news_ff_ops, s,
+                          "news.no-ram", NEWS_BANKS * NEWS_BANK);
+    memory_region_init(&s->ram_window, OBJECT(s), "news.ram-window",
+                       NEWS_BANKS * NEWS_BANK);
+    memory_region_add_subregion_overlap(&s->ram_window, 0, &s->no_ram, -1);
+    for (i = 0; i < NEWS_BANKS; i++) {
+        memory_region_init_alias(&s->ram_bank[i], OBJECT(s), "news.bank",
+                                 machine->ram, 0, NEWS_BANK);
+        memory_region_add_subregion(&s->ram_window, i * NEWS_BANK,
+                                    &s->ram_bank[i]);
+    }
+    memory_region_add_subregion(sysmem, 0, &s->ram_window);
+    /* the monitor ROM uses its last MiB through here */
+    memory_region_init_alias(&s->ram_high, OBJECT(s), "news.ram-high",
+                             &s->ram_window, 0, NEWS_BANKS * NEWS_BANK);
+    memory_region_add_subregion(sysmem, 4 * GiB, &s->ram_high);
+
+    memory_region_init_rom(&s->mrom, NULL, "news.mrom", MROM_SIZE,
+                           &error_fatal);
+    memory_region_add_subregion(sysmem, 0x1fc00000, &s->mrom);
+    news_load_mrom(s, machine->firmware ?: "mpu-33__ver3.201__1994_sony.rom");
+
+    memory_region_init_ram(&s->monram, NULL, "news.monitor-ram", MONRAM_SIZE,
+                           &error_fatal);
+    memory_region_init(&s->monram_mr, OBJECT(s), "news.monitor-ram-window",
+                       2 * MiB);
+    for (i = 0; i < ARRAY_SIZE(s->monram_alias); i++) {
+        memory_region_init_alias(&s->monram_alias[i], OBJECT(s),
+                                 "news.monitor-ram-mirror", &s->monram, 0,
+                                 MONRAM_SIZE);
+        memory_region_add_subregion(&s->monram_mr, i * MONRAM_SIZE,
+                                    &s->monram_alias[i]);
+    }
+    memory_region_add_subregion(sysmem, 0x1fe00000, &s->monram_mr);
+
+    /* controllers of the memory and the APbus */
+    news_io(s, &s->memc, &news_memc_ops, s, "news.memc", 0x14400000,
+            sizeof(s->memc_reg));
+    news_io(s, &s->no_card, &news_ff_ops, s, "news.no-card", 0x14900000,
+            1 * MiB);
+    news_io(s, &s->apbus, &news_apbus_ops, s, "news.apbus", 0x14c00000, 0x90);
+    memory_region_init_ram(&s->dma_map, NULL, "news.dma-map", 128 * KiB,
+                           &error_fatal);
+    memory_region_add_subregion(sysmem, 0x14c20000, &s->dma_map);
+    news_io(s, &s->wbflush, &news_wbflush_ops, s, "news.wbflush", 0x1f520000,
+            0x18);
+    news_io(s, &s->slots, &news_slots_ops, s, "news.slots", 0x1f3e0000,
+            64 * KiB);
+
+    /* interrupts, timers, ports */
+    news_io(s, &s->intc, &news_intc_ops, s, "news.intc", 0x1fa00000, 0x40);
+    news_io(s, &s->intclr, &news_intclr_ops, s, "news.intclr", 0x1f4e0000,
+            0x18);
+    news_io(s, &s->timer, &news_timer_ops, s, "news.timer", 0x1f800000, 8);
+    news_io(s, &s->freerun, &news_freerun_ops, s, "news.freerun", 0x1f840000,
+            4);
+    news_io(s, &s->leds, &news_led_ops, s, "news.leds", 0x1f3f0000, 0x18);
+
+    s->rtc = qdev_new("sysbus-m48t02");
+    qdev_prop_set_int32(s->rtc, "base-year", 1900);
+    sbd = SYS_BUS_DEVICE(s->rtc);
+    sysbus_realize_and_unref(sbd, &error_fatal);
+    s->rtc_mr = sysbus_mmio_get_region(sbd, 0);
+    news_io(s, &s->nvram, &news_nvram_ops, s, "news.nvram", 0x1f880000,
+            8 * KiB);
+
+    /* serial ports */
+    s->escc1 = qdev_new(TYPE_NEWS_ESCC1);
+    qdev_prop_set_chr(s->escc1, "chrA", serial_hd(0));
+    qdev_prop_set_chr(s->escc1, "chrB", serial_hd(1));
+    sbd = SYS_BUS_DEVICE(s->escc1);
+    sysbus_realize_and_unref(sbd, &error_fatal);
+    sysbus_mmio_map(sbd, 0, 0x1e900000);
+    sysbus_connect_irq(sbd, 0, news_irq(s, NIRQ_ESCC));
+    sysbus_connect_irq(sbd, 1, news_irq(s, NIRQ_FIFO1));
+
+    /* the board has one ID ROM and the Ethernet port another */
+    news_idrom_make_apbus(s->id_data, s->mac_data, mac, 33, 7, "MPU-33",
+                          "NWS-5000", "news5000", "r4000");
+    news_io(s, &s->idrom, &news_idrom_ops, s->id_data, "news.idrom",
+            0x1f3c0000, 0x400);
+    news_io(s, &s->macrom, &news_idrom_ops, s->mac_data, "news.macrom",
+            0x1e600000, 0x400);
+
+    s->dip = SW_NO_PROBE | SW_NO_BITMAP | (s->autoboot ? SW_AUTOBOOT : 0) |
+             (s->diag ? SW_DIAG : 0);
+    news_io(s, &s->dip_mr, &news_dip_ops, s, "news.dip", 0x1f3d0000, 8);
+
+    qemu_register_reset(news_machine_reset, s);
+}
+
+static bool news_get_autoboot(Object *obj, Error **errp)
+{
+    return NWS5000X_MACHINE(obj)->autoboot;
+}
+
+static void news_set_autoboot(Object *obj, bool on, Error **errp)
+{
+    NWS5000X_MACHINE(obj)->autoboot = on;
+}
+
+static bool news_get_diag(Object *obj, Error **errp)
+{
+    return NWS5000X_MACHINE(obj)->diag;
+}
+
+static void news_set_diag(Object *obj, bool on, Error **errp)
+{
+    NWS5000X_MACHINE(obj)->diag = on;
+}
+
+static bool news_get_idle(Object *obj, Error **errp)
+{
+    return NWS5000X_MACHINE(obj)->news_idle;
+}
+
+static void news_set_idle(Object *obj, bool on, Error **errp)
+{
+    NWS5000X_MACHINE(obj)->news_idle = on;
+}
+
+static void nws5000x_instance_init(Object *obj)
+{
+    NWS5000X_MACHINE(obj)->news_idle = true;
+}
+
+static void nws5000x_class_init(ObjectClass *oc, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    mc->desc = "Sony NEWS NWS-5000X workstation (R4400)";
+    mc->init = nws5000x_init;
+    mc->default_cpu_type = MIPS_CPU_TYPE_NAME("R4400SC");
+    mc->default_ram_size = NEWS_RAM;
+    mc->default_ram_id = "news.ram";
+    mc->block_default_type = IF_SCSI;
+    mc->no_parallel = 1;
+
+    object_class_property_add_bool(oc, "autoboot", news_get_autoboot,
+                                   news_set_autoboot);
+    object_class_property_set_description(oc, "autoboot",
+        "DIP switch 5: the monitor ROM boots the disk by itself");
+    object_class_property_add_bool(oc, "diag", news_get_diag, news_set_diag);
+    object_class_property_set_description(oc, "diag",
+        "DIP switch 6: the monitor ROM runs its long tests");
+    object_class_property_add_bool(oc, "news-idle", news_get_idle,
+                                   news_set_idle);
+    object_class_property_set_description(oc, "news-idle",
+        "Halt the CPU in the idle loop of NEWS-OS, so that it does not use "
+        "the host's CPU");
+}
+
+static const TypeInfo nws5000x_info = {
+    .name = TYPE_NWS5000X_MACHINE,
+    .parent = TYPE_MACHINE,
+    .instance_size = sizeof(NewsR4KState),
+    .instance_init = nws5000x_instance_init,
+    .class_init = nws5000x_class_init,
+};
+
+static void news_r4k_register_types(void)
+{
+    type_register_static(&nws5000x_info);
+}
+
+type_init(news_r4k_register_types)

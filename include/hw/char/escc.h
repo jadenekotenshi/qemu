@@ -40,6 +40,7 @@ typedef struct {
 #define ESCC_SUNKBD_KEYS 0x300
 typedef struct ESCCChannelState {
     qemu_irq irq;
+    qemu_irq rx_dreq, tx_dreq;
     uint32_t rxint, txint, rxint_under_svc, txint_under_svc;
     bool txint_seen;            /* the guest read RR3 or the vector with it */
     bool txint_unseen;          /* and another character has gone out since */
@@ -114,5 +115,17 @@ struct ESCCState {
  * for a board whose pseudo IACK port reads WR2 without status bits.
  */
 uint8_t escc_iack(ESCCState *s);
+
+/*
+ * DMA. The chip asks for it on two outputs per channel, when software has
+ * set them up for that: W/REQ, a character has come in, and DTR/REQ, the Tx
+ * buffer is empty. They are the named GPIO outputs below, active high,
+ * numbered by ESCCChnID. The DMA controller then calls these functions.
+ */
+#define ESCC_RX_DREQ "rx-dreq"
+#define ESCC_TX_DREQ "tx-dreq"
+
+uint8_t escc_dma_read(ESCCState *s, ESCCChnID chn);
+void escc_dma_write(ESCCState *s, ESCCChnID chn, uint8_t val);
 
 #endif

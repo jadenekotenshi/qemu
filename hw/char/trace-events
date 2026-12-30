@@ -163,3 +163,7 @@ upd7201_write(int reg, uint8_t val) "reg %d <- 0x%02x"
 # scn2681.c
 scn2681_read(int reg, uint8_t val) "reg %d -> 0x%02x"
 scn2681_write(int reg, uint8_t val) "reg %d <- 0x%02x"
+
+# news_escc1.c
+news_escc1_read(uint64_t addr, uint64_t val) "0x%05"PRIx64" -> 0x%02"PRIx64
+news_escc1_write(uint64_t addr, uint64_t val) "0x%05"PRIx64" <- 0x%02"PRIx64

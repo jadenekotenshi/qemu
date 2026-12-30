@@ -1,6 +1,7 @@
 system_ss.add(when: 'CONFIG_CADENCE', if_true: files('cadence_uart.c'))
 system_ss.add(when: 'CONFIG_CMSDK_APB_UART', if_true: files('cmsdk-apb-uart.c'))
 system_ss.add(when: 'CONFIG_ESCC', if_true: files('escc.c'))
+system_ss.add(when: 'CONFIG_NEWS_ESCC1', if_true: files('news_escc1.c'))
 system_ss.add(when: 'CONFIG_MOS6551', if_true: files('mos6551.c'))
 system_ss.add(when: 'CONFIG_SAB82532', if_true: files('sab82532.c'))
 system_ss.add(when: 'CONFIG_SCN2681', if_true: files('scn2681.c'))

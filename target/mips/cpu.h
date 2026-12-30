@@ -1305,6 +1305,14 @@ struct ArchCPU {
     int64_t delay_loop_last;
 
     /*
+     * Tags of the secondary cache, for CACHE's Index Load and Store Tag, by
+     * which firmware measures it: mips_cpu_set_scache(). NULL: no-ops
+     */
+    uint32_t *scache_tag;
+    uint32_t scache_size;
+    uint32_t scache_line;
+
+    /*
      * The interrupt input (2 to 7) that the board wires the FPU to, for its
      * exceptions; 0: they are exceptions of the CPU, as from the R4000 on
      */
@@ -1562,6 +1570,7 @@ void cpu_mips_restore_fp_status(CPUMIPSState *env);
  *
  * Returns: A #CPUState or %NULL if an error occurred.
  */
+void mips_cpu_set_scache(MIPSCPU *cpu, uint32_t size, uint32_t line);
 MIPSCPU *mips_cpu_create_with_clock(const char *cpu_type, Clock *cpu_refclk,
                                     bool is_big_endian);
 

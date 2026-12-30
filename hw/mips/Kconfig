@@ -153,6 +153,13 @@ config NEWS_R3K
     select NEWS_LCD
     select OR_IRQ
 
+config NEWS_R4K
+    bool
+    default y
+    depends on MIPS64 && TARGET_BIG_ENDIAN
+    select M48T59
+    select NEWS_ESCC1
+
 config SGI_INDY
     bool
     default y

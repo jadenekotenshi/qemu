@@ -96,6 +96,8 @@
 #define INTR_RXINT1ST  0x08
 #define INTR_RXINTALL  0x10
 #define INTR_WTRQ_TXRX 0x20
+#define INTR_WTRQ_REQ  0x40
+#define INTR_WTRQ_EN   0x80
 #define W_IVEC    2
 #define W_RXCTRL  3
 #define RXCTRL_RXEN    0x01
@@ -142,6 +144,7 @@
 #define W_MISC2  14
 #define MISC2_BRG_EN   0x01
 #define MISC2_BRG_SRC  0x02
+#define MISC2_DTR_REQ  0x04
 #define MISC2_LCL_LOOP 0x10
 #define MISC2_PLLCMD0  0x20
 #define MISC2_PLLCMD1  0x40
@@ -439,6 +442,17 @@ static void escc_update_irq(ESCCChannelState *s)
     qemu_set_irq(s->irq, irq);
 }
 
+/* The DMA requests of a channel */
+static void escc_update_dreq(ESCCChannelState *s)
+{
+    const uint8_t rx_req = INTR_WTRQ_EN | INTR_WTRQ_REQ | INTR_WTRQ_TXRX;
+
+    qemu_set_irq(s->rx_dreq, (s->wregs[W_INTR] & rx_req) == rx_req &&
+                             (s->rregs[R_STATUS] & STATUS_RXAV));
+    qemu_set_irq(s->tx_dreq, (s->wregs[W_MISC2] & MISC2_DTR_REQ) &&
+                             (s->rregs[R_STATUS] & STATUS_TXEMPTY));
+}
+
 /*
  * The external/status interrupt, for RR0's Break/Abort bit, the only
  * external/status source here. RR0 follows the line until a change
@@ -499,6 +513,7 @@ static void escc_reset_ext(ESCCChannelState *s)
     s->rregs[R_STATUS] &= ~STATUS_ZERO;
     escc_break_end(s);
     escc_update_ext(s);
+    escc_update_dreq(s);
 }
 
 /*
@@ -631,6 +646,7 @@ static void escc_hard_reset_chn(ESCCChannelState *s)
     s->wregs[W_CLOCK] = CLOCK_TRXC;
     s->wregs[W_MISC2] &= MISC2_PLLCMD1 | MISC2_PLLCMD2;
     s->wregs[W_MISC2] |= MISC2_LCL_LOOP | MISC2_PLLCMD0;
+    escc_update_dreq(s);
 }
 
 static void escc_reset(DeviceState *d)
@@ -686,6 +702,7 @@ static void escc_reset(DeviceState *d)
         }
 
         escc_reset_chn(cs);
+        escc_update_dreq(cs);
     }
 }
 
@@ -838,6 +855,7 @@ static void escc_tx_done(ESCCChannelState *s)
     s->rregs[R_STATUS] |= STATUS_TXEMPTY;
     s->rregs[R_SPEC] |= SPEC_ALLSENT;
     set_txint(s);
+    escc_update_dreq(s);
 }
 
 static void escc_tx_timer(void *opaque)
@@ -916,6 +934,7 @@ static void escc_mem_write(void *opaque, hwaddr addr,
                 clr_txint(s);
             }
             escc_update_brg(s);
+            escc_update_dreq(s);
             break;
         case W_SYNC1 ... W_TXBUF:
         case W_MISC1 ... W_CLOCK:
@@ -924,6 +943,7 @@ static void escc_mem_write(void *opaque, hwaddr addr,
         case W_MISC2 ... W_EXTINT:
             s->wregs[s->reg] = val;
             escc_update_brg(s);
+            escc_update_dreq(s);
             break;
         case W_TXCTRL1:
             s->wregs[s->reg] = val;
@@ -1037,6 +1057,7 @@ static void escc_mem_write(void *opaque, hwaddr addr,
              */
             s->rregs[R_STATUS] &= ~STATUS_TXEMPTY;
             s->rregs[R_SPEC] &= ~SPEC_ALLSENT;
+            escc_update_dreq(s);
             timer_mod(s->tx_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
                                    serial->tx_pace_ns);
             break;
@@ -1079,6 +1100,7 @@ static uint64_t escc_mem_read(void *opaque, hwaddr addr,
     case SERIAL_DATA:
         s->rregs[R_STATUS] &= ~STATUS_RXAV;
         clr_rxint(s);
+        escc_update_dreq(s);
         if (s->type == escc_kbd || s->type == escc_mouse) {
             ret = get_queue(s);
         } else {
@@ -1091,6 +1113,21 @@ static uint64_t escc_mem_read(void *opaque, hwaddr addr,
         break;
     }
     return 0;
+}
+
+static hwaddr escc_data_addr(ESCCState *s, ESCCChnID chn)
+{
+    return (1 << reg_shift(s)) | ((chn == escc_chn_a) << chn_shift(s));
+}
+
+uint8_t escc_dma_read(ESCCState *s, ESCCChnID chn)
+{
+    return escc_mem_read(s, escc_data_addr(s, chn), 1);
+}
+
+void escc_dma_write(ESCCState *s, ESCCChnID chn, uint8_t val)
+{
+    escc_mem_write(s, escc_data_addr(s, chn), val, 1);
 }
 
 static const MemoryRegionOps escc_mem_ops = {
@@ -1125,6 +1162,7 @@ static void serial_receive_byte(ESCCChannelState *s, int ch)
     s->rregs[R_STATUS] |= STATUS_RXAV;
     s->rx = ch;
     set_rxint(s);
+    escc_update_dreq(s);
 }
 
 /*
@@ -1610,6 +1648,12 @@ static void escc_init1(Object *obj)
     }
     s->chn[0].otherchn = &s->chn[1];
     s->chn[1].otherchn = &s->chn[0];
+    for (i = 0; i < 2; i++) {
+        ESCCChannelState *cs = &s->chn[i == escc_chn_a];
+
+        qdev_init_gpio_out_named(DEVICE(obj), &cs->rx_dreq, ESCC_RX_DREQ, 1);
+        qdev_init_gpio_out_named(DEVICE(obj), &cs->tx_dreq, ESCC_TX_DREQ, 1);
+    }
 
     sysbus_init_mmio(dev, &s->mmio);
 }

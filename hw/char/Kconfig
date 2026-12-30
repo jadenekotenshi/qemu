@@ -1,6 +1,11 @@
 config ESCC
     bool
 
+config NEWS_ESCC1
+    bool
+    select ESCC
+    select NEWS_FIFO
+
 config SAB82532
     bool
 

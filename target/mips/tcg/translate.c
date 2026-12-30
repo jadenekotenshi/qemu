@@ -14859,7 +14859,9 @@ static bool decode_opc_legacy(CPUMIPSState *env, DisasContext *ctx)
     case OPC_CACHE:
         check_cp0_enabled(ctx);
         check_insn(ctx, ISA_MIPS3 | ISA_MIPS_R1);
-        if (ctx->hflags & MIPS_HFLAG_ITC_CACHE) {
+        if ((ctx->hflags & MIPS_HFLAG_ITC_CACHE) ||
+            (ctx->scache_tag && (rt == 0x07 || rt == 0x0b))) {
+            /* or Index Load Tag and Store Tag of the secondary cache */
             gen_cache_operation(ctx, rt, rs, imm);
         }
         /* Treat as NOP. */
@@ -15331,6 +15333,7 @@ static void mips_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
                       (ctx->hflags & MIPS_HFLAG_KSU) == MIPS_HFLAG_KM &&
                       !(tb_cflags(ctx->base.tb) &
                         (CF_SINGLE_STEP | CF_USE_ICOUNT));
+    ctx->scache_tag = env_archcpu(env)->scache_tag;
     restore_cpu_state(env, ctx);
 #ifdef CONFIG_USER_ONLY
         ctx->mem_idx = MIPS_HFLAG_UM;
@@ -15584,6 +15587,14 @@ static const uint32_t news_idle_loop[][2] = {
     { 0x00000000, 0xffffffff },     /* nop                  */
 };
 
+/* The same for the R4000 has no ID ROM to read */
+static const uint32_t news_r4k_idle_loop[][2] = {
+    { 0x3c030000, 0xffff0000 },     /* lui   v1,hi(whichqs) */
+    { 0x8c630000, 0xffff0000 },     /* lw    v1,lo(whichqs)(v1) */
+    { 0x1060fffd, 0xffffffff },     /* beqz  v1,...         */
+    { 0x00000000, 0xffffffff },     /* nop                  */
+};
+
 /* The idle loop of NEWS-OS 5 for the R3000, in idle() */
 static const uint32_t news5_idle_loop[][2] = {
     { 0x8f980000, 0xffff0000 },     /* lw    t8,flag(gp)    */
@@ -15598,7 +15609,9 @@ static void gen_news_idle(DisasContext *ctx, CPUMIPSState *env)
     uint32_t insn;
 
     if (nt_idle_match(ctx, env, news_idle_loop, ARRAY_SIZE(news_idle_loop),
-                      &insn)) {
+                      &insn) ||
+        nt_idle_match(ctx, env, news_r4k_idle_loop,
+                      ARRAY_SIZE(news_r4k_idle_loop), &insn)) {
         insn = translator_ldl_end(env, &ctx->base, ctx->base.pc_next + 4,
                                   mo_endian(ctx));
         translator_io_start(&ctx->base);
@@ -15629,6 +15642,7 @@ static void gen_news5_idle(DisasContext *ctx, CPUMIPSState *env)
 /* Is insn a branch back by offset instructions while reg is above zero? */
 static bool delay_loop_branch(uint32_t insn, int reg, int offset)
 {
+    insn &= ~0x40000000;    /* the "likely" ones too */
     return insn == (0x1c000000 | reg << 21 | (offset & 0xffff)) || /* bgtz */
            insn == (0x14000000 | reg << 21 | (offset & 0xffff)) || /* bnez */
            insn == (0x14000000 | reg << 16 | (offset & 0xffff));

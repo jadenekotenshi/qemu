@@ -71,3 +71,8 @@ i82380_timer(int n, int mode, unsigned int count) "timer %d: mode %d, count %u"
 i82380_dma_load(int n, uint32_t addr, uint32_t count, bool chain) "channel %d: address 0x%08x, count 0x%06x, chain %d"
 i82380_dma_end(int n, bool active, bool chain, bool tc) "channel %d: next buffer %d, chain %d, terminal count %d"
 i82380_isa_dma(int n, uint32_t total, int moved) "channel %d: %u bytes, device moved %d"
+
+# news_fifo.c
+news_fifo_read(int channel, unsigned reg, unsigned val) "channel %d reg 0x%02x -> 0x%08x"
+news_fifo_write(int channel, unsigned reg, uint64_t val) "channel %d reg 0x%02x <- 0x%08"PRIx64
+news_fifo_dma(int channel, bool to_dev, int n, unsigned count) "channel %d to device %d: %d bytes, %u in the ring"
