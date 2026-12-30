@@ -15,7 +15,7 @@
  *   0xd0000000  Ethernet control (82586)
  *   0xe0000000  AT bus memory
  *   0xf0000000  memory slots: registers, one slot every 32 MB
- *   0xf7000000  frame buffer type
+ *   0xf6000000  frame buffer type (slot 4)
  *   0xf8000000  system control
  *   0xf9000000  diagnostic register A (LEDs)
  *   0xfa000000  diagnostic register B
@@ -29,8 +29,9 @@
  * answers gives a bus timeout: a bit in the system control register and,
  * if the guest wants it, an NMI.  SunOS looks for its devices that way.
  *
- * No dump of Sun's boot PROM is known.  pc-bios/sun386i-prom.bin is our
- * own (machines/sun386i/prom); it loads Sun's boot blocks.
+ * pc-bios/sun386i-prom.bin is our own boot PROM (machines/sun386i/prom); it
+ * loads Sun's boot blocks.  -bios runs a dump of Sun's: revision 4.4 passes
+ * its self-tests, also the long ones of the diagnostic mode.
  *
  * References: Sun's headers in the SunOS 4.0.1 Developer's Toolkit
  * (sun386/cpu.h, i386/380.h, mon/sunromvec.h, mon/eeprom.h, sundev/),
@@ -83,11 +84,10 @@ OBJECT_DECLARE_SIMPLE_TYPE(Sun386iEtherState, SUN386I_ETHER)
 #define KBD_SCC_BASE    0xa0000020
 #define MONO_BASE       0xa0200000
 #define COLOR_BASE      0xa0400000
-#define I82380_BASE     0xb0000000
 #define ETHER_BASE      0xd0000000
 #define ATMEM_BASE      0xe0000000
-#define SLOT_BASE(n)    (0xf0000000 + (n) * 0x02000000)
-#define FBID_BASE       0xf7000000
+#define SLOT_SIZE       0x02000000
+#define SLOT_BASE(n)    (0xf0000000 + (n) * SLOT_SIZE)
 #define SYSCTRL_BASE    0xf8000000
 #define DIAGA_BASE      0xf9000000
 #define DIAGB_BASE      0xfa000000
@@ -110,8 +110,12 @@ OBJECT_DECLARE_SIMPLE_TYPE(Sun386iEtherState, SUN386I_ETHER)
 #define SCR_SCSI_RUN    0x0010          /* 0 resets the SCSI bus */
 #define SCR_TIMEOUT_EN  0x0040
 #define SCR_NMI_EN      0x0080
+#define SCR_SOFT        0x3f00          /* flags of the boot PROM */
 #define SCR_IO_ERROR    0x4000
 #define SCR_TIMEOUT     0x8000
+
+/* diagnostic register A */
+#define DIAGA_JUMPERS   0x0700          /* none is set: the NVRAM decides */
 
 /* Ethernet control */
 #define ETH_HIGH_ADDR   0x000000ff      /* address bits 31-24 of its DMA */
@@ -119,14 +123,23 @@ OBJECT_DECLARE_SIMPLE_TYPE(Sun386iEtherState, SUN386I_ETHER)
 #define ETH_NORESET     0x00000800
 
 /* what the PROM keeps in the NVRAM: mon/eeprom.h */
+#define EE_CHECKSUM     0x00c           /* three times */
+#define EE_CHECKED      0x010
 #define EE_MEMSIZE      0x014
 #define EE_MEMTEST      0x015
 #define EE_SCRSIZE      0x016
 #define EE_WATCHDOG     0x017
 #define EE_DEFBOOT      0x018
+#define EE_BOOTDEV      0x019
 #define EE_CONSOLE      0x01f
+#define EE_DIAGDEV      0x022
+#define EE_TEST         0x0b8
+#define EE_CONFIG       0x100
+#define EE_BOARD        0x110
 #define EE_ARTWORK      0x111
+#define EE_PROMMODE     0x492
 #define EE_MSGLEVEL     0x494
+#define EE_CHECKED_END  0x500
 #define CONSOLE_MONO    0x00
 #define CONSOLE_TTYA    0x10
 #define CONSOLE_TTYB    0x11
@@ -139,7 +152,7 @@ struct Sun386iMachineState {
     X86MachineState parent;
 
     MemoryRegion bus, atmem, atopen, slot[SLOTS], fbid, sysctrl, diag, scsi;
-    MemoryRegion idprom, prom;
+    MemoryRegion idprom, prom, eprom, nvram2;
     I82380State *chip;
     WD33C93State *wd;
     Nvram *nvram;
@@ -148,6 +161,7 @@ struct Sun386iMachineState {
     uint8_t slotreg[SLOTS][SLOT_REGS / 4];
     uint32_t scc_irq;
     bool mono;
+    bool sunos_idle;
     char *console;
 };
 
@@ -227,8 +241,12 @@ static void sysctrl_write(void *opaque, hwaddr addr, uint64_t val,
         if (!(val & SCR_TIMEOUT_EN)) {
             m->scr &= ~SCR_TIMEOUT;
         }
-    } else if (addr == 1 && !(val & (SCR_IO_ERROR >> 8))) {
-        m->scr &= ~SCR_IO_ERROR;
+    } else if (addr == 1) {
+        /* the software's own bits, and two that it can only clear */
+        m->scr = (m->scr & ~SCR_SOFT) | ((val << 8) & SCR_SOFT);
+        if (!(val & (SCR_IO_ERROR >> 8))) {
+            m->scr &= ~SCR_IO_ERROR;
+        }
     }
     if ((old ^ m->scr) & SCR_SCSI_RUN) {
         wd33c93_set_reset(m->wd, !(m->scr & SCR_SCSI_RUN));
@@ -251,7 +269,12 @@ static uint64_t diag_read(void *opaque, hwaddr addr, unsigned size)
 {
     Sun386iMachineState *m = opaque;
 
-    return m->diagreg[(addr >> 24) & 1] >> ((addr & 1) * 8);
+    uint16_t v = m->diagreg[(addr >> 24) & 1];
+
+    if (!(addr >> 24)) {
+        v |= DIAGA_JUMPERS;
+    }
+    return v >> ((addr & 1) * 8);
 }
 
 static void diag_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
@@ -292,9 +315,16 @@ static const MemoryRegionOps slot_ops = {
     .impl.max_access_size = 1,
 };
 
+/*
+ * The frame buffer is the board in slot 4, and tells only its type.  The
+ * PROM reads it at 0xf6000000, like any board's; SunOS at 0xf7000000.
+ */
 static uint64_t fbid_read(void *opaque, hwaddr addr, unsigned size)
 {
-    return 0x80;                        /* 1152 x 900 */
+    Sun386iMachineState *m = opaque;
+
+    /* 1152 x 900 */
+    return addr & 3 ? 0 : m->mono ? 0x82 : 0x80;
 }
 
 static const MemoryRegionOps fbid_ops = {
@@ -303,6 +333,24 @@ static const MemoryRegionOps fbid_ops = {
     .endianness = DEVICE_LITTLE_ENDIAN,
     .impl.min_access_size = 1,
     .impl.max_access_size = 1,
+};
+
+/*
+ * Sun's PROM runs from an 8-bit EPROM, and its self-tests count loops for
+ * their time limits.  TCG runs code from an I/O region one instruction at a
+ * time and does not keep it: 1 to 3 us each, about as slow as the real one.
+ */
+static uint64_t eprom_read(void *opaque, hwaddr addr, unsigned size)
+{
+    return ldn_le_p((uint8_t *)opaque + addr, size);
+}
+
+static const MemoryRegionOps eprom_ops = {
+    .read = eprom_read,
+    .write = open_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid.unaligned = true,
+    .impl.unaligned = true,
 };
 
 /* ---- SCSI ---- */
@@ -402,7 +450,8 @@ static void ether_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
     if ((old ^ s->ctrl) & ETH_NORESET) {
         i82586_set_reset(s->chip, !(s->ctrl & ETH_NORESET));
     }
-    if (~old & s->ctrl & ETH_CA && s->ctrl & ETH_NORESET) {
+    /* the chip sees CA when it goes down; Sun's PROM leaves it up */
+    if (old & ~s->ctrl & ETH_CA && s->ctrl & ETH_NORESET) {
         i82586_ca(s->chip);
         /*
          * The interrupt controller wants an edge.  The chip takes its
@@ -500,12 +549,46 @@ static void ether_class_init(ObjectClass *oc, const void *data)
 
 /* ---- the machine ---- */
 
-/* The NVRAM as the factory left it, when it has no contents yet */
-static void sun386i_nvram_defaults(Sun386iMachineState *m)
+static const uint8_t no_nic_mac[6] = { 0x08, 0x00, 0x20, 0x38, 0x60, 0x01 };
+
+static void nvram_checksum(Sun386iMachineState *m)
 {
     NvramClass *k = NVRAM_GET_CLASS(m->nvram);
+    uint8_t sum = 1;
+
+    for (int i = EE_CHECKED; i < EE_CHECKED_END; i++) {
+        sum += k->read(m->nvram, i);
+    }
+    for (int i = 0; i < 3; i++) {
+        k->write(m->nvram, EE_CHECKSUM + i, sum);
+    }
+}
+
+/* What the NVRAM of a 386i/150 holds, when it has no contents yet */
+static void sun386i_nvram_defaults(Sun386iMachineState *m)
+{
+    static const struct {
+        uint16_t addr;
+        uint8_t val;
+    } defaults[] = {
+        { EE_SCRSIZE, 0x00 },                   /* 1152 x 900 */
+        { EE_WATCHDOG, 0x12 },                  /* like power-on */
+        { EE_DEFBOOT, 0x00 },                   /* look for a disk */
+        { EE_BOOTDEV, ' ' }, { EE_BOOTDEV + 1, ' ' },
+        { EE_DIAGDEV, 's' }, { EE_DIAGDEV + 1, 'd' }, { EE_DIAGDEV + 3, 2 },
+        { EE_TEST, 0x55 }, { EE_TEST + 1, 0xaa },
+        { EE_CONFIG, 1 },                       /* a processor */
+        { EE_CONFIG + 3, 1 },                   /* a diskette drive */
+        { EE_CONFIG + 4, 0x80 },                /* the display's type */
+        { EE_BOARD, 0x10 },
+        { EE_ARTWORK, ARTWORK_FDCHG },
+        { EE_PROMMODE, 7 },                     /* normal, not diagnostic */
+        { EE_MSGLEVEL, 2 },                     /* tell all */
+    };
+    NvramClass *k = NVRAM_GET_CLASS(m->nvram);
     uint8_t console = m->mono ? CONSOLE_MONO : CONSOLE_COLOR;
-    MachineState *ms = MACHINE(m);
+    int mb = MACHINE(m)->ram_size / MiB;
+    uint8_t sum = 1;
 
     if (m->console) {
         if (!strcmp(m->console, "ttya")) {
@@ -515,17 +598,21 @@ static void sun386i_nvram_defaults(Sun386iMachineState *m)
         }
     }
     if (!m48t59_nvram_restored(m->nvram)) {
-        k->write(m->nvram, EE_MEMSIZE, ms->ram_size / MiB);
-        k->write(m->nvram, EE_MEMTEST, ms->ram_size / MiB);
-        k->write(m->nvram, EE_SCRSIZE, 0x00);           /* 1152 x 900 */
-        k->write(m->nvram, EE_WATCHDOG, 0x00);
-        k->write(m->nvram, EE_DEFBOOT, 0x00);
-        k->write(m->nvram, EE_ARTWORK, ARTWORK_FDCHG);
-        k->write(m->nvram, EE_MSGLEVEL, 2);             /* tell all */
-        k->write(m->nvram, EE_CONSOLE, console);
-    } else if (m->console) {
-        k->write(m->nvram, EE_CONSOLE, console);
+        for (int i = 0; i < ARRAY_SIZE(defaults); i++) {
+            k->write(m->nvram, defaults[i].addr, defaults[i].val);
+        }
+        k->write(m->nvram, EE_MEMSIZE, mb);
+        k->write(m->nvram, EE_MEMTEST, mb);
+        k->write(m->nvram, EE_CONFIG + 1, mb);
+        for (int i = 0; i < 7; i++) {
+            sum += k->read(m->nvram, EE_CONFIG + i);
+        }
+        k->write(m->nvram, EE_CONFIG + 7, sum);
+    } else if (!m->console) {
+        return;
     }
+    k->write(m->nvram, EE_CONSOLE, console);
+    nvram_checksum(m);
 }
 
 static void sun386i_make_idprom(Sun386iMachineState *m, const uint8_t *mac)
@@ -643,10 +730,9 @@ static void sun386i_init(MachineState *machine)
     Sun386iMachineState *m = SUN386I_MACHINE(machine);
     X86MachineState *x86ms = X86_MACHINE(machine);
     MemoryRegion *sysmem = get_system_memory();
-    MACAddr mac = { .a = { 0x08, 0x00, 0x20, 0x38, 0x60, 0x01 } };
     g_autofree char *prom = NULL;
     SysBusDevice *sbd;
-    DeviceState *dev;
+    DeviceState *dev, *ether;
     DriveInfo *dinfo;
 
     if (machine->ram_size < 4 * MiB || machine->ram_size > 64 * MiB ||
@@ -662,6 +748,7 @@ static void sun386i_init(MachineState *machine)
     x86ms->above_4g_mem_size = 0;
     x86ms->below_4g_mem_size = machine->ram_size;
     x86_cpus_init(x86ms, CPU_VERSION_LATEST);
+    X86_CPU(first_cpu)->env.sunos_idle = m->sunos_idle;
     x86_cpu_set_intack(sun386i_intack);
 
     memory_region_init_io(&m->bus, OBJECT(m), &bus_ops, m, "sun386i.timeout",
@@ -671,9 +758,10 @@ static void sun386i_init(MachineState *machine)
 
     dev = qdev_new(TYPE_I82380);
     m->chip = I82380(dev);
+    /* 20 MHz and an 8-bit EPROM: Sun's PROM calls that a 386i/150 */
+    qdev_prop_set_uint32(dev, "poll-ns", 15000);
     sbd = SYS_BUS_DEVICE(dev);
     sysbus_realize_and_unref(sbd, &error_fatal);
-    sysbus_mmio_map(sbd, 0, I82380_BASE);
     sysbus_connect_irq(sbd, 0, x86_allocate_cpu_irq());
 
     dev = qdev_new("sun386i-fb");
@@ -683,8 +771,8 @@ static void sun386i_init(MachineState *machine)
     sysbus_mmio_map(sbd, 0, FB_REGS_BASE);
     sysbus_mmio_map(sbd, 1, m->mono ? MONO_BASE : COLOR_BASE);
     memory_region_init_io(&m->fbid, OBJECT(m), &fbid_ops, m, "sun386i.fbid",
-                          4);
-    memory_region_add_subregion(sysmem, FBID_BASE, &m->fbid);
+                          SLOT_SIZE);
+    memory_region_add_subregion(sysmem, SLOT_BASE(3), &m->fbid);
 
     sun386i_scc(m, SCC_BASE, false);
     sun386i_scc(m, KBD_SCC_BASE, true);
@@ -706,15 +794,16 @@ static void sun386i_init(MachineState *machine)
     memory_region_add_subregion(sysmem, SCSI_BASE, &m->scsi);
     scsi_bus_legacy_handle_cmdline(&m->wd->bus);
 
-    dev = qemu_create_nic_device(TYPE_SUN386I_ETHER, true, "ie");
-    if (dev) {
-        sbd = SYS_BUS_DEVICE(dev);
-        sysbus_realize_and_unref(sbd, &error_fatal);
-        sysbus_mmio_map(sbd, 0, ETHER_BASE);
-        sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(DEVICE(m->chip),
-                                                    IRQ_ETHER));
-        mac = SUN386I_ETHER(dev)->chip->conf.macaddr;
+    /* it is on the main board, also with no network */
+    ether = qemu_create_nic_device(TYPE_SUN386I_ETHER, true, "ie");
+    if (!ether) {
+        ether = qdev_new(TYPE_SUN386I_ETHER);
+        qdev_prop_set_macaddr(ether, "mac", no_nic_mac);
     }
+    sbd = SYS_BUS_DEVICE(ether);
+    sysbus_realize_and_unref(sbd, &error_fatal);
+    sysbus_mmio_map(sbd, 0, ETHER_BASE);
+    sysbus_connect_irq(sbd, 0, qdev_get_gpio_in(DEVICE(m->chip), IRQ_ETHER));
 
     sun386i_atbus(m);
 
@@ -740,13 +829,17 @@ static void sun386i_init(MachineState *machine)
     sbd = SYS_BUS_DEVICE(dev);
     sysbus_realize_and_unref(sbd, &error_fatal);
     sysbus_mmio_map(sbd, 0, NVRAM_BASE);
+    /* the PROM also reads it 2 KB higher, where the chip answers again */
+    memory_region_init_alias(&m->nvram2, OBJECT(m), "sun386i.nvram2",
+                             sysbus_mmio_get_region(sbd, 0), 0, 2 * KiB);
+    memory_region_add_subregion(sysmem, NVRAM_BASE + 2 * KiB, &m->nvram2);
     m->nvram = NVRAM(dev);
     sun386i_nvram_defaults(m);
 
     memory_region_init_rom(&m->idprom, NULL, "sun386i.idprom", 4 * KiB,
                            &error_fatal);
     memory_region_add_subregion(sysmem, IDPROM_BASE, &m->idprom);
-    sun386i_make_idprom(m, mac.a);
+    sun386i_make_idprom(m, SUN386I_ETHER(ether)->chip->conf.macaddr.a);
 
     memory_region_init_rom(&m->prom, NULL, "sun386i.prom", PROM_SIZE,
                            &error_fatal);
@@ -756,6 +849,13 @@ static void sun386i_init(MachineState *machine)
         error_report("sun386i: cannot load the boot PROM '%s' (128 KB)",
                      machine->firmware ?: PROM_FILE);
         exit(1);
+    }
+    if (machine->firmware) {
+        memory_region_init_io(&m->eprom, OBJECT(m), &eprom_ops,
+                              memory_region_get_ram_ptr(&m->prom),
+                              "sun386i.eprom", PROM_SIZE);
+        memory_region_enable_lockless_io(&m->eprom);
+        memory_region_add_subregion_overlap(sysmem, PROM_BASE, &m->eprom, 1);
     }
 
     vmstate_register(NULL, 0, &vmstate_sun386i, m);
@@ -795,6 +895,16 @@ static void sun386i_set_mono(Object *obj, bool value, Error **errp)
     SUN386I_MACHINE(obj)->mono = value;
 }
 
+static bool sun386i_get_sunos_idle(Object *obj, Error **errp)
+{
+    return SUN386I_MACHINE(obj)->sunos_idle;
+}
+
+static void sun386i_set_sunos_idle(Object *obj, bool value, Error **errp)
+{
+    SUN386I_MACHINE(obj)->sunos_idle = value;
+}
+
 static char *sun386i_get_console(Object *obj, Error **errp)
 {
     return g_strdup(SUN386I_MACHINE(obj)->console);
@@ -806,6 +916,11 @@ static void sun386i_set_console(Object *obj, const char *value, Error **errp)
 
     g_free(m->console);
     m->console = g_strdup(value);
+}
+
+static void sun386i_instance_init(Object *obj)
+{
+    SUN386I_MACHINE(obj)->sunos_idle = true;
 }
 
 static void sun386i_finalize(Object *obj)
@@ -841,6 +956,10 @@ static void sun386i_class_init(ObjectClass *oc, const void *data)
                                    sun386i_set_mono);
     object_class_property_set_description(oc, "mono",
         "The monochrome frame buffer in place of the colour one");
+    object_class_property_add_bool(oc, "sunos-idle", sun386i_get_sunos_idle,
+                                   sun386i_set_sunos_idle);
+    object_class_property_set_description(oc, "sunos-idle",
+        "Halt the CPU in the idle loop of SunOS 4.0 (default on)");
     object_class_property_add_str(oc, "console", sun386i_get_console,
                                   sun386i_set_console);
     object_class_property_set_description(oc, "console",
@@ -858,6 +977,7 @@ static const TypeInfo sun386i_types[] = {
         .name = TYPE_SUN386I_MACHINE,
         .parent = TYPE_X86_MACHINE,
         .instance_size = sizeof(Sun386iMachineState),
+        .instance_init = sun386i_instance_init,
         .instance_finalize = sun386i_finalize,
         .class_init = sun386i_class_init,
         .interfaces = (const InterfaceInfo[]) {

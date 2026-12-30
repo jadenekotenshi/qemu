@@ -872,14 +872,6 @@ static void set_leds(int v)
     R16(V_DIAGA) = v;
 }
 
-/* 25 to 40 in /boot, up to 65 in the kernel, 61 when the root is mounted */
-static void progress_meter(int n)
-{
-    if (n >= 61) {
-        idle_install();
-    }
-}
-
 static void nothing(void)
 {
 }
@@ -954,7 +946,7 @@ static const struct romvec romvec = {
     V(0xd0) = &vector_cmd,
     V(0xe4) = tickhand,
     V(0xe8) = start_timer,
-    V(0xec) = progress_meter,
+    V(0xec) = nothing,                  /* pmeter */
     V(0xf0) = nothing,                  /* init_pmeter */
     V(0xf4) = &v_interrupt_word,
     V(0xf8) = NULL,

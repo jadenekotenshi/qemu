@@ -28,6 +28,7 @@ and 327 MB (1546, 9, 46).
 | `-m` | 16 | 4 MB to 64 MB |
 | `mono=` | `off` | `on`: the monochrome frame buffer (`bwtwo0`), not the colour one (`cgthree0`) |
 | `console=` | none | write the console to the NVRAM: `screen`, `ttya` or `ttyb` |
+| `sunos-idle=` | `on` | halt the processor in SunOS's idle loop |
 | `-bios FILE` | `sun386i-prom.bin` | another boot PROM, 128 KB |
 
 ## Devices
@@ -47,11 +48,16 @@ There is no Weitek 1167 and no sound but the beeper's registers.
 
 ## Boot PROM
 
-No dump of Sun's PROM is known. `pc-bios/sun386i-prom.bin` is our own
-([prom/](prom)): it loads Sun's boot blocks and gives them, `/boot` and the
-kernel the services of Sun's vector table. Build it with `prom/build.sh`.
+`pc-bios/sun386i-prom.bin` is our own ([prom/](prom)): it loads Sun's boot
+blocks and gives them, `/boot` and the kernel the services of Sun's vector
+table. Build it with `prom/build.sh`.
 
-Esc stops the boot. At the `>` prompt:
+`-bios FILE` runs a dump of Sun's PROM, which LEMU does not include. Revision
+4.4 works: self-tests, disk, diskette, `>` prompt (`h` lists its commands).
+NVRAM byte 492 is 7 for a normal start, 6 for the long self-tests, with their
+names on `ttya`.
+
+In our PROM, Esc stops the boot. At its `>` prompt:
 
 | Command | Use |
 |---|---|
@@ -61,9 +67,9 @@ Esc stops the boot. At the `>` prompt:
 | `q 1f 10` | an NVRAM byte: 1f is the console, 12 screen, 10 `ttya` |
 | `e 1000 10` | show memory |
 
-SunOS never halts the processor when it is idle. The PROM changes the idle loop
-in memory when the kernel says that its root is mounted, so an idle guest
-uses little of the host.
+SunOS never halts the processor when it is idle. LEMU knows its idle loop
+(`target/i386/tcg/system/sunos_idle.c`), so an idle guest uses little of the
+host. At the `>` prompt of Sun's PROM it uses a full host processor.
 
 ## Notes
 

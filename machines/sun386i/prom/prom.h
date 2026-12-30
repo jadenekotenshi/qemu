@@ -91,12 +91,9 @@ void dma_read(int ch, u32 phys, int len);
 int scsi_boot_read(int target, int lun, u32 phys, int len);
 int floppy_boot_read(int unit, u32 phys, int len);
 
-/* idle.c */
-void idle_install(void);
-
 /* start.S */
 extern void (*const trap_table[17])(void);
-void isr_none(void), isr_clock(void), isr_floppy(void), idle_hook(void);
+void isr_none(void), isr_clock(void), isr_floppy(void);
 void go_boot(u32 entry) __attribute__((noreturn));
 
 #endif

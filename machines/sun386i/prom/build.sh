@@ -15,7 +15,7 @@ cflags="-target i386-elf -march=i386 -mno-sse -mno-mmx -msoft-float -Os \
     -fno-asynchronous-unwind-tables -Wall -Wextra -Wno-unused-parameter \
     -Werror -I$src"
 
-for f in start.S prom.c screen.c keyboard.c disk.c idle.c; do
+for f in start.S prom.c screen.c keyboard.c disk.c; do
     ${LLVM}clang $cflags -c "$src/$f" -o "$tmp/$f.o"
 done
 ${LLVM}ld.lld -m elf_i386 -T "$src/prom.ld" -Map "$tmp/prom.map" \

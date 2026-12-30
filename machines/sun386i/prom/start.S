@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * Sun386i boot PROM: reset, paging, interrupt entries, the idle hook.
+ * Sun386i boot PROM: reset, paging, interrupt entries.
  */
 
 #define CS_SEL          0x08
@@ -64,6 +64,8 @@ start32:
     movw    %ax, %ss
     movw    %ax, %fs
     movw    %ax, %gs
+    movb    $0xb1, %al                  /* the 82380 goes to 0xb0000000 */
+    outb    %al, $0x7f
     movl    $EARLY_STACK, %esp
     call    early                       /* RAM size, page tables */
     movl    %eax, %esi
@@ -151,22 +153,3 @@ trap_common:
 trap_table:
     .long   trap0, trap1, trap2, trap3, trap4, trap5, trap6, trap7, trap8
     .long   trap9, trap10, trap11, trap12, trap13, trap14, trap15, trap16
-
-    /* ---- the idle hook, see idle.c ---- */
-
-    .text
-    .globl  idle_hook
-idle_hook:
-    call    *idle_spl0
-    cli
-    movl    idle_whichqs, %eax
-    cmpl    $0, (%eax)
-    jne     4f
-    movl    idle_qrunflag, %eax
-    testb   $1, (%eax)
-    jne     4f
-    sti                                 /* takes effect after the hlt */
-    hlt
-    ret
-4:  sti
-    ret
