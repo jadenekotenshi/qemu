@@ -61,8 +61,9 @@ static void esp_assert_irq(ESPState *s)
  * end of a command while the thread that started it still holds its locks.
  * The interrupt register and the bus phase are set at once, so a driver
  * that polls the interrupt register sees no change. Off (0) by default:
- * NeXTSTEP 3.3 and OPENSTEP 4.2 on sun4m need 500 us, and every interrupt
- * coming later slows the disk for everything else.
+ * only NeXTSTEP 3.3 and OPENSTEP 4.2 on sun4m need it, and it slows the disk.
+ * 250 us is a good value for them; with 125 us they can still hang when the
+ * host is busy.
  */
 static void esp_raise_irq(ESPState *s)
 {
@@ -1488,7 +1489,7 @@ void esp_reg_write(ESPState *s, uint32_t saddr, uint64_t val)
             break;
         }
         if (!esp_cmd_is_valid(s, s->rregs[saddr])) {
-            s->rregs[ESP_RSTAT] |= INTR_IL;
+            s->rregs[ESP_RINTR] |= INTR_IL;
             esp_raise_irq(s);
             break;
         }

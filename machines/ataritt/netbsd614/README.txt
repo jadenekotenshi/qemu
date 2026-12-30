@@ -12,7 +12,8 @@ in LEMU, a QEMU with an Atari TT machine (-M ataritt), not in Hatari.
 
 Run ./run.sh (macOS 26+ arm64 or 13+ x86_64, Linux x86_64/aarch64 with
 glibc 2.34+ and X11/XWayland) or run.cmd (Windows 10+ x64 or arm64).
-You need nothing else.
+You need nothing else. ./run-crazydots.sh (run-crazydots.cmd) adds a
+Crazy Dots II colour card: see "Crazy Dots II" below.
 
 
 Start
@@ -74,6 +75,22 @@ The disk has the XFree86 3.3.6 X server for the Atari from NetBSD 1.6.2
 console and type   startx   to get twm, an xclock and 3 xterms. Move the
 mouse into a window to type in it. To stop X, type exit in the "login"
 xterm, then   clear.
+
+
+Crazy Dots II
+-------------
+
+./run-crazydots.sh (Windows: run-crazydots.cmd) adds a Crazy Dots II,
+a Tseng ET4000 colour card on the VME bus, with 2 MB (the real card has
+1 MB). Its screen is a second window. ./run.sh is the TT without it. Log in as root and type
+startcd2   for X on it: 1600x1200 in 256 colours (XF68_SVGA with
+/usr/X11R6/lib/X11/XF86Config.cd2). Ctrl-Alt-Keypad+ and - change the
+mode: 1280x1024, 1024x768, 800x600, 640x480.
+
+The NetBSD 6.1.4 kernel finds the card (et4k0), but it has no
+/dev/etvme (its device table keeps the driver's old name, et), and it
+lets X map only 1 MB. /netbsd has a 14-byte patch for both. /netbsd.orig
+is the kernel without it.
 
 
 Web browser

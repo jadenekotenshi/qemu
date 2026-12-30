@@ -236,6 +236,8 @@ typedef struct DisasContext {
 #ifndef CONFIG_USER_ONLY
     uint8_t cpl;   /* code priv level */
     uint8_t iopl;  /* i/o priv level */
+    bool sunos_idle;
+    bool slow_code;
 #endif
     uint8_t vex_l;  /* vex vector length */
     uint8_t vex_v;  /* vex vvvv register, without 1's complement.  */
@@ -2141,6 +2143,8 @@ static void gen_far_call(DisasContext *s)
     TCGv_i32 new_cs = tcg_temp_new_i32();
     tcg_gen_trunc_tl_i32(new_cs, s->T1);
     if (PE(s) && !VM86(s)) {
+        /* A task switch saves and replaces the flags. */
+        gen_update_cc_op(s);
         gen_helper_lcall_protected(tcg_env, new_cs, s->T0,
                                    tcg_constant_i32(s->dflag - 1),
                                    eip_next_tl(s));
@@ -2160,6 +2164,8 @@ static void gen_far_jmp(DisasContext *s)
     if (PE(s) && !VM86(s)) {
         TCGv_i32 new_cs = tcg_temp_new_i32();
         tcg_gen_trunc_tl_i32(new_cs, s->T1);
+        /* A task switch saves and replaces the flags. */
+        gen_update_cc_op(s);
         gen_helper_ljmp_protected(tcg_env, new_cs, s->T0,
                                   eip_next_tl(s));
     } else {
@@ -4041,6 +4047,10 @@ static void i386_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cpu)
 #ifndef CONFIG_USER_ONLY
     dc->cpl = cpl;
     dc->iopl = iopl;
+    dc->sunos_idle = env->sunos_idle && cpl == 0 && CODE32(dc) &&
+                     !(cflags & CF_SINGLE_STEP);
+    dc->slow_code = tb_page_addr0(dc->base.tb) - env->slow_code_addr <
+                    env->slow_code_size;
 #endif
 
     /* We make some simplifying assumptions; validate they're correct. */
@@ -4101,6 +4111,28 @@ static void i386_tr_insn_start(DisasContextBase *dcbase, CPUState *cpu)
     tcg_gen_insn_start(pc_arg, dc->cc_op, 0);
 }
 
+#if defined(CONFIG_SYSTEM_ONLY) && !defined(TARGET_IA64)
+/* A nop with a "movb $x, mem" behind it may be the end of SunOS's idle loop */
+static void gen_sunos_idle(DisasContext *s, CPUX86State *env)
+{
+    target_ulong nop = s->base.pc_next;
+
+    if (s->pc != nop + 1 || tb_page_addr0(s->base.tb) == -1 ||
+        !translator_is_same_page(&s->base, nop) ||
+        translator_ldub(env, &s->base, nop) != 0x90) {
+        return;
+    }
+    if (translator_is_same_page(&s->base, nop + 2) &&
+        translator_lduw(env, &s->base, nop + 1) != 0x05c6) {
+        return;
+    }
+    gen_update_cc_op(s);
+    gen_update_eip_next(s);
+    translator_io_start(&s->base);
+    gen_helper_sunos_idle(tcg_env);
+}
+#endif
+
 static void i386_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu)
 {
     DisasContext *dc = container_of(dcbase, DisasContext, base);
@@ -4139,9 +4171,20 @@ static void i386_tr_translate_insn(DisasContextBase *dcbase, CPUState *cpu)
     }
 #endif
 
+#if defined(CONFIG_SYSTEM_ONLY) && !defined(TARGET_IA64)
+    if (dc->slow_code) {
+        gen_helper_slow_code(tcg_env);
+    }
+#endif
+
     switch (sigsetjmp(dc->jmpbuf, 0)) {
     case 0:
         disas_insn(dc, cpu);
+#if defined(CONFIG_SYSTEM_ONLY) && !defined(TARGET_IA64)
+        if (dc->sunos_idle && dc->base.is_jmp == DISAS_NEXT) {
+            gen_sunos_idle(dc, cpu_env(cpu));
+        }
+#endif
         break;
     case 1:
         gen_exception_gpf(dc);

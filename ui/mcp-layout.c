@@ -438,7 +438,7 @@ McpLayout *coroutine_fn qmp_screen_layout(QObject *console, Error **errp)
     free_cell = g_memdup2(l.desk, l.cw * l.ch);
     ftail = &res->free;
     for (i = 0; i < LAYOUT_FREE; i++) {
-        int rx, ry, rw, rh, y;
+        int rx = 0, ry = 0, rw = 0, rh = 0, y;
         ScreenRegion *r;
 
         if (!layout_free_rect(&l, free_cell, &rx, &ry, &rw, &rh) ||

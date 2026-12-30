@@ -319,7 +319,7 @@ The current way is to define each guest audio device separately with
 Map from -soundhw sound card name to -device:
 
     ac97        -device AC97
-    cs4231a     -device cs4231a,iobase=IOADDR,irq=IRQ,dma=DMA
+    cs4231a     -device cs4231a,iobase=IOADDR,irq=IRQ,dma=DMA,dma-capture=DMA
     es1370      -device ES1370
     gus         -device gus,iobase=IOADDR,irq=IRQ,dma=DMA,freq=F
     hda         -device intel-hda,msi=MSI -device hda-duplex

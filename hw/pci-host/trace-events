@@ -39,7 +39,7 @@ raven_mmcfg_read(uint64_t addr, uint32_t devfn_addr, unsigned size, uint64_t val
 raven_mmcfg_write(uint64_t addr, uint32_t devfn_addr, unsigned size, uint64_t val) "addr 0x%" PRIx64 " -> devfn addr 0x%x size %u val 0x%" PRIx64
 
 # sabre.c
-sabre_set_request(int irq_num) "request irq %d"
+sabre_set_request(int irq_num, unsigned int inr) "request irq %d inr 0x%x"
 sabre_clear_request(int irq_num) "clear request irq %d"
 sabre_ivec_taken(int irq_num) "irq %d taken, pending until cleared"
 sabre_config_write(uint64_t addr, uint64_t val) "addr 0x%"PRIx64" val 0x%"PRIx64

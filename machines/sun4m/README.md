@@ -133,6 +133,26 @@ What changes for a guest:
 `tests/functional/sparc/test_openbios.py` checks the device tree at the
 firmware's prompt.
 
+## NeXTSTEP 3.3 and OPENSTEP 4.2
+
+NeXTSTEP and OPENSTEP for SPARC need one more option, or they hang, often
+while they install:
+
+```
+-global sysbus-esp.irq-latency-us=250
+```
+
+Their SCSI driver starts a command while it holds a lock that its interrupt
+handler takes too. A real disk takes a while to answer; LEMU's answers at once.
+The option makes each interrupt of the SCSI chip come that many microseconds
+later.
+
+- **It is off (0) by default.** Solaris, SunOS, Linux and the BSDs don't need
+  it, and it slows the disk: these systems take four interrupts for a read.
+- **250 is the recommended value.** OPENSTEP 4.2 on an SS-20 makes about 750
+  reads of 8 KB a second with it. With 125 or less it can still hang when the
+  host is busy. If it hangs with 250, try 500 (about 415 reads a second).
+
 ## Sun boot ROMs: the SS-10/SS-20 and what runs on them
 
 `-bios ss20-obp-2.25.bin` starts Sun's own boot ROM of the SS-10 and SS-20,
@@ -149,6 +169,7 @@ run X11 on the SS-20. LEMU added what they need:
 | `-vga cg6` | A cgsix (TGX+) with its own FCode, so OpenBIOS draws on it too: 8 bit colour, hardware cursor, the FBC blitter (`hw/display/cg6.c`). Sizes 1024x768, 1152x900 (default), 1280x1024, 1600x1200. NetBSD uses it with Xorg's `suncg6` driver; SunOS 4's and Solaris' X servers have what they draw with |
 | `-nic model=sun-hme-sbus` | An SBus Happy Meal Ethernet in slot 1 (`hme` is short for it), with the bit-banged MII that Solaris' `hme` driver uses. NetBSD and Solaris 2.6 bring it up. `-device sun-hme-sbus,slot=N` adds more |
 | Other SBus cards | `-device sun-qfe-sbus`, `sun-le-sbus`, `sun-qe-sbus`, `sun-gem-sbus`, `sun-isp-sbus`, `sun-swift-sbus` or `sun-sunpc-sbus`, each with `slot=N` (1 without it): see "SBus cards" in `machines/ultra2/README.md`. Tried on the SS-20 with Sun's PROM and the Solaris 7 CD: `qfe`, `hme` and `le`, a ping through each port |
+| USB | `-device sun-ehci-sbus,id=usb` (USB 2.0) or `sun-ohci-sbus` (1.1): a mouse with a wheel and disks in Solaris 8 and 9, see "USB" in `machines/ultra2/README.md` |
 | SS-20 audio | The DBRI and its CS4215 codec (`hw/audio/sun-dbri.c`). NetBSD and OPENSTEP play through it |
 | SS-5 parallel port | A register-only SBus `bpp`, so the ROM finds it (`hw/char/sun-bpp.c`) |
 | `-vga tcx -g 1152x900x24` | The TCX at 1152x900, and 24 bit colour that works under the Sun ROM |
@@ -226,6 +247,13 @@ What SunOS does by itself, which a script that moves the mouse must know:
 - **The pointer speeds up.** OpenWindows doubles some moves (`xset q`:
   acceleration 2/1, threshold 15), so moves out and back may not end where
   they began. `xset m 1 1` turns it off, and then they do.
+
+**A wheel.** No Sun mouse has one, and the mouse's protocol has no place for
+it. `-global escc.sunmouse-wheel=on` sends it in a way made up for LEMU: one
+byte between two packets, `0x90` plus the steps as a signed number of four
+bits, down positive. The guest needs a driver for it; there is
+[one](https://github.com/jadenekotenshi/WheelMouse) for NeXTSTEP 3.3 and
+OPENSTEP 4.2. It is off by default.
 
 The emulated keyboard is a Type 5 with the US layout. Stop (L1) and the
 other keys on its left side have no key on a PC or Mac keyboard.

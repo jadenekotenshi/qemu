@@ -79,7 +79,7 @@ static uint64_t enec_read(void *opaque, hwaddr addr, unsigned size)
     if (size == 1 && (addr & 1)) {
         return 0xff;
     }
-    if (addr >= ENEC_READ && addr < ENEC_READ + ENEC_SPAN) {
+    if (addr - ENEC_READ < ENEC_SPAN) {
         v = enec_chip_read(s, (addr - ENEC_READ) >> 9);
     } else if (addr >= ENEC_WRITE && addr < ENEC_WRITE + ENEC_SPAN) {
         hwaddr off = addr - ENEC_WRITE;

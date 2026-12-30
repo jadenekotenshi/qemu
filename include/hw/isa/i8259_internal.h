@@ -60,6 +60,7 @@ struct I8259CommonState {
     uint8_t init4; /* true if 4 byte init */
     uint8_t single_mode; /* true if slave pic is not initialized */
     uint8_t elcr; /* PIIX edge/trigger selection*/
+    uint8_t elcr_init; /* elcr value restored by reset */
     uint8_t elcr_mask;
     uint8_t ltim; /* Edge/Level Bank Select (pre-PIIX, chip-wide) */
     /* Software-model configuration; not guest registers or migrated state. */

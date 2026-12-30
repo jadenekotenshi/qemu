@@ -66,6 +66,7 @@ struct I8259PICState {
     IRQState i8259_primary_out_irq;
     I8259State i8259[2];
     uint16_t edge_irqs;
+    uint16_t level_irqs;
 
     int irq_level[ISA_NUM_IRQS];
     uint64_t irq_count[ISA_NUM_IRQS];
@@ -259,6 +260,31 @@ int pic_read_irq(I8259PICState *s)
     return intno;
 }
 
+void i8259_end_of_interrupt(I8259PICState *s, int intno)
+{
+    I8259CommonState *pcs = I8259_COMMON(&s->i8259[0]);
+    I8259CommonState *scs = I8259_COMMON(&s->i8259[1]);
+    int irq;
+
+    if (intno >= scs->irq_base && intno < scs->irq_base + 8) {
+        irq = intno - scs->irq_base;
+        scs->isr &= ~(1 << irq);
+        i8259_update_irq(scs);
+        irq = 2;
+    } else {
+        irq = intno - pcs->irq_base;
+    }
+    pcs->isr &= ~(1 << irq);
+    i8259_update_irq(pcs);
+}
+
+void i8259_set_cascade_drop(I8259PICState *s, bool enabled)
+{
+    I8259CommonState *pcs = I8259_COMMON(&s->i8259[0]);
+
+    pcs->cascade_drop = enabled;
+}
+
 static void i8259_init_reset(I8259CommonState *cs)
 {
     i8259_common_reset(cs);
@@ -269,7 +295,7 @@ static void i8259_reset(DeviceState *dev)
 {
     I8259CommonState *cs = I8259_COMMON(dev);
 
-    cs->elcr = 0;
+    cs->elcr = cs->elcr_init;
     cs->ltim = 0;
     i8259_init_reset(cs);
 }
@@ -572,6 +598,8 @@ static void i8259_pic_realize(DeviceState *dev, Error **errp)
      * writes to the ELCR, for ISA cards on IRQs that SeaBIOS gives to PCI.
      */
     qdev_prop_set_uint8(pri_dev, "elcr_mask", 0xf8 & ~(s->edge_irqs & 0xff));
+    I8259_COMMON(&s->i8259[0])->elcr_init =
+        (s->level_irqs & 0xff) & (0xf8 & ~(s->edge_irqs & 0xff));
     qdev_prop_set_bit(pri_dev, "master", 1);
     if (!isa_realize(ISA_DEVICE(pri_dev), s->isabus, errp)) {
         return;
@@ -593,6 +621,8 @@ static void i8259_pic_realize(DeviceState *dev, Error **errp)
     qdev_prop_set_uint32(sec_dev, "iobase", 0xa0);
     qdev_prop_set_uint32(sec_dev, "elcr_addr", 0x4d1);
     qdev_prop_set_uint8(sec_dev, "elcr_mask", 0xde & ~(s->edge_irqs >> 8));
+    I8259_COMMON(&s->i8259[1])->elcr_init =
+        (s->level_irqs >> 8) & (0xde & ~(s->edge_irqs >> 8));
     if (!isa_realize(ISA_DEVICE(sec_dev), s->isabus, errp)) {
         return;
     }
@@ -610,6 +640,7 @@ static const Property i8259_pic_properties[] = {
     DEFINE_PROP_LINK("bus", I8259PICState, isabus, TYPE_ISA_BUS,
                      ISABus *),
     DEFINE_PROP_UINT16("edge-irqs", I8259PICState, edge_irqs, 0),
+    DEFINE_PROP_UINT16("level-irqs", I8259PICState, level_irqs, 0),
 };
 
 static void i8259_pic_class_init(ObjectClass *klass, const void *data)

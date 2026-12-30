@@ -24,7 +24,7 @@ of [../release](../release/README.md):
 
 | Option | Why |
 |---|---|
-| `-M mac99,via=cuda` | ADB keyboard and mouse on CUDA. Mac OS 9 shuts the machine down through it: `halt` in MachTen ends QEMU. With the PMU's ADB (`via=pmu-adb`) Mac OS 9.2.2 says "Apple Monitor Plugins did not load completely" (-29286), and the mouse neither moves nor opens menus. |
+| `-M mac99,via=cuda` | ADB keyboard and mouse on CUDA. Mac OS 9 shuts the machine down through it: `halt` in MachTen ends QEMU. The PMU's ADB (`via=pmu-adb`) works too since LEMU's PMU answers ADB commands as a real one does ([../openbios](../openbios/README.md), patch 0053); before, Mac OS 9.2.2 had no mouse and said "Apple Monitor Plugins did not load completely". |
 | `abs-mouse=on` | Seamless mouse: LEMU puts the host pointer's position in Mac OS's low memory, as on the q800 (`hw/input/adb-mouse.c`), read through the page table as the supervisor. `abs-mouse=off`: the relative ADB mouse. |
 | `-m 512` | Mac OS 9 and MachTen use less, but more does no harm. |
 | `-g 1024x768x32` | The start mode: OpenBIOS sets it, the qemu_vga.ndrv driver gives it to Mac OS. |
@@ -32,7 +32,9 @@ of [../release](../release/README.md):
 | `-nic ...,model=sungem` | Open Transport has a driver for the Sun GEM. |
 | `if=ide,index=0` | The disk on the first IDE channel. `index=2` is the CD. |
 
-- Mac OS "Restart" hangs in OpenBIOS: shut down and start QEMU again.
+- Mac OS "Restart" works since LEMU clears the BATs and segment registers
+  in the CPU reset (`target/ppc/cpu_init.c`). Before, OpenBIOS ran through
+  the BATs Mac OS left, wrote its data to the ROM and hung.
 - Drive Setup 2.x of Mac OS 9.1 and up sends ATA SET FEATURES 0x88 (and
   other ATA-1 and ATA-2 subcommands) before it initializes a disk. LEMU
   accepts them (`hw/ide/core.c`); upstream QEMU aborts the command and
@@ -95,7 +97,14 @@ of [../release](../release/README.md):
   mouse: it decouples the Mac cursor (CrsrCouple 0) and reads motion
   itself. With `abs-mouse=off` the pointer moves; keys still don't reach
   the X clients. It was the same with `via=pmu` and USB (where the
-  pointer moved 0.1 pixel a count).
+  pointer moved 0.1 pixel a count). X gets no events at all: no keys,
+  clicks or motion in xev. Mac OS posts the keys and an application takes
+  them from the event queue at once, but they reach neither the X server
+  nor the tty of its terminal window (`/dev/wina0`). Tenon's Mac OS 9.1
+  update (new MachLib, SocketLib, OTSocketLib) is on the disk. A report
+  from 2004 (comp.unix.machten) has the same on a real G4 with Mac OS 9,
+  so it is MachTen's, not QEMU's; Tenon gave Mac OS 8.5 on a G3 as the
+  best host.
 - Once X has run, quitting MachTen (`halt`, or File > Quit) hangs the VM;
   `startX` from telnet hangs at once. `startX` from the console terminal
   window works, and so do X clients started from telnet. After X: `sync`,

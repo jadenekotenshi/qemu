@@ -55,6 +55,9 @@ static int pit_get_count(PITChannelState *s)
     uint64_t d = 0;
     int counter;
 
+    if (!s->gate && (s->mode == 2 || s->mode == 3)) {
+        return s->gate_count;
+    }
     if (pit_counting(s)) {
         d = muldiv64(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - s->count_load_time,
                      PIT_FREQ, NANOSECONDS_PER_SECOND);
@@ -104,12 +107,15 @@ static void pit_set_channel_gate(PITCommonState *s, PITChannelState *sc,
         break;
     case 2:
     case 3:
-        if (sc->gate < val) {
-            /* restart counting on rising edge */
+        if (sc->gate > val) {
+            /* hold the current count while GATE is low */
+            sc->gate_count = pit_get_count(sc);
+        } else if (sc->gate < val) {
+            /* reload and restart counting on rising edge */
+            sc->gate = val;
             sc->count_load_time = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
             pit_irq_timer_update(sc, sc->count_load_time);
         }
-        /* XXX: disable/enable counting */
         break;
     }
     sc->gate = val;
@@ -121,6 +127,9 @@ static inline void pit_load_count(PITChannelState *s, int val)
         val = 0x10000;
     s->count_load_time = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     s->count = val;
+    if (!s->gate && (s->mode == 2 || s->mode == 3)) {
+        s->gate_count = val;
+    }
     pit_irq_timer_update(s, s->count_load_time);
 }
 

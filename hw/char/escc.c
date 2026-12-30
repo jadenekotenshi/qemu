@@ -393,6 +393,17 @@ static void escc_update_intr_regs(ESCCChannelState *s)
 
 uint8_t escc_iack(ESCCState *s)
 {
+    int i;
+
+    if (s->iack_wr2) {
+        for (i = 0; i < 2; i++) {
+            if (escc_update_irq_chn(&s->chn[i])) {
+                return s->chn[i].wregs[W_IVEC];
+            }
+        }
+        return 0;
+    }
+
     escc_update_intr_regs(&s->chn[0]);
     return s->chn[0].rregs[R_IVEC];
 }
@@ -564,6 +575,7 @@ static void escc_reset_chn(ESCCChannelState *s)
     bitmap_zero(s->sunkbd_down, ESCC_SUNKBD_KEYS);
     memset(s->sunkbd_count, 0, sizeof(s->sunkbd_count));
     s->sunmouse_dx = s->sunmouse_dy = s->sunmouse_buttons = 0;
+    s->sunmouse_dz = 0;
     clear_queue(s);
 }
 
@@ -994,7 +1006,11 @@ static void escc_mem_write(void *opaque, hwaddr addr,
         s->tx = val;
         if (s->wregs[W_TXCTRL2] & TXCTRL2_TXEN) { /* tx enabled */
             if (s->wregs[W_MISC2] & MISC2_LCL_LOOP) {
-                serial_receive_byte(s, s->tx);
+                if (s->type == escc_kbd || s->type == escc_mouse) {
+                    put_queue(s, s->tx);    /* where its reads look */
+                } else {
+                    serial_receive_byte(s, s->tx);
+                }
             } else if (qemu_chr_fe_backend_connected(&s->chr)) {
                 /*
                  * XXX this blocks entire thread. Rewrite to use
@@ -1469,6 +1485,12 @@ static void sunmouse_handle_event(DeviceState *dev, QemuConsole *src,
             }
             /* Indicate we have a supported button event */
             s->sunmouse_buttons |= 0x80;
+        } else if (s->sunmouse_wheel && evt->btn.down) {
+            if (evt->btn.button == INPUT_BUTTON_WHEEL_UP) {
+                s->sunmouse_dz--;
+            } else if (evt->btn.button == INPUT_BUTTON_WHEEL_DOWN) {
+                s->sunmouse_dz++;
+            }
         }
         break;
 
@@ -1480,6 +1502,16 @@ static void sunmouse_handle_event(DeviceState *dev, QemuConsole *src,
 
 /* MSC protocol: a start byte with the buttons, then two pairs of motion */
 #define SUNMOUSE_PACKET 5
+
+/*
+ * No Sun mouse has a wheel, and the protocol has no place for one. With the
+ * property sunmouse-wheel, a byte of its own between two packets carries it:
+ * 0x90 plus the steps as a signed number of four bits, 1 to 7 down and -1 to
+ * -7 up. A driver that does not know it skips it, because it waits for a
+ * start byte there: SunOS, Solaris and NeXTSTEP take 0x80 to 0x8f, Linux 0x80
+ * to 0x87, NetBSD 0x80 to 0x8f and 0xc0 to 0xcf.
+ */
+#define SUNMOUSE_WHEEL 0x90
 
 /*
  * Send the motion and the buttons as one packet. While the guest has two
@@ -1507,20 +1539,31 @@ static int sunmouse_first(int d)
 
 static void sunmouse_send(ESCCChannelState *s)
 {
-    int ch, dx, dy;
+    int ch, dx, dy, dz;
 
-    if (s->sunmouse_dx == 0 && s->sunmouse_dy == 0 &&
+    if (s->sunmouse_dx == 0 && s->sunmouse_dy == 0 && s->sunmouse_dz == 0 &&
         (s->sunmouse_buttons & 0x80) == 0) {
         /* Nothing to do after button event filter */
         return;
     }
-    if (s->queue.count > ESCC_SERIO_QUEUE_SIZE - SUNMOUSE_PACKET) {
+    if (s->queue.count > ESCC_SERIO_QUEUE_SIZE - SUNMOUSE_PACKET - 1) {
         /* Half a packet would put the guest out of step with the stream */
         return;
     }
     if ((s->sunmouse_buttons & 0x80) == 0 &&
         s->queue.count >= 2 * SUNMOUSE_PACKET) {
         return;
+    }
+
+    if (s->sunmouse_dz) {
+        dz = MAX(-7, MIN(7, s->sunmouse_dz));
+        s->sunmouse_dz -= dz;
+        trace_escc_sunmouse_wheel(dz);
+        put_queue(s, SUNMOUSE_WHEEL | (dz & 0xf));
+        if (s->sunmouse_dx == 0 && s->sunmouse_dy == 0 &&
+            (s->sunmouse_buttons & 0x80) == 0) {
+            return;
+        }
     }
 
     /* Clear our button event flag */
@@ -1637,6 +1680,13 @@ static const Property escc_properties[] = {
     DEFINE_PROP_UINT32("break-ms",  ESCCState, break_ms, 0),
     DEFINE_PROP_BOOL("brg-zero-count", ESCCState, brg_zero_count, false),
     DEFINE_PROP_BOOL("honor-mie", ESCCState, honor_mie, false),
+    DEFINE_PROP_BOOL("sunmouse-wheel", ESCCState, chn[0].sunmouse_wheel,
+                     false),
+    /*
+     * A pseudo IACK port that puts WR2 on the bus unmodified (MVME1600's
+     * SCC IRQ test sweeps every value of WR2 and compares it verbatim).
+     */
+    DEFINE_PROP_BOOL("iack-wr2", ESCCState, iack_wr2, false),
     DEFINE_PROP_UINT32("chnBtype",  ESCCState, chn[0].type, 0),
     DEFINE_PROP_UINT32("chnAtype",  ESCCState, chn[1].type, 0),
     DEFINE_PROP_CHR("chrB", ESCCState, chn[0].chr),

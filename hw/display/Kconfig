@@ -111,6 +111,9 @@ config SM501
 config TCX
     bool
 
+config SUN386I_FB
+    bool
+
 config CG3
     bool
 
@@ -226,4 +229,7 @@ config HOSTGL
     bool
 
 config SGI_NEWPORT
+    bool
+
+config NEWS_LCD
     bool

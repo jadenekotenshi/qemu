@@ -39,6 +39,7 @@ struct MSDState {
     BlockConf conf;
     bool removable;
     bool commandlog;
+    int32_t scsi_version;       /* -1: the disk's own */
     SCSIDevice *scsi_dev;
     bool needs_reset;
 };

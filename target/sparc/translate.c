@@ -1735,9 +1735,16 @@ static DisasASI resolve_asi(DisasContext *dc, int asi, MemOp memop)
         case ASI_PST16_SL:
         case ASI_PST32_S:
         case ASI_PST32_SL:
+            /*
+             * An explicit secondary ASI names the secondary context at
+             * any trap level; only the implicit ASI is the nucleus at
+             * TL > 0.  Linux 2.4's TLB miss handlers load the virtually
+             * mapped page table with ASI_S at TL 1.
+             */
             if (mem_idx == MMU_USER_IDX) {
                 mem_idx = MMU_USER_SECONDARY_IDX;
-            } else if (mem_idx == MMU_KERNEL_IDX) {
+            } else if (mem_idx == MMU_KERNEL_IDX ||
+                       mem_idx == MMU_NUCLEUS_IDX) {
                 mem_idx = MMU_KERNEL_SECONDARY_IDX;
             }
             break;
@@ -1753,6 +1760,16 @@ static DisasASI resolve_asi(DisasContext *dc, int asi, MemOp memop)
         case ASI_FL16_P:
         case ASI_FL16_PL:
         case ASI_MON_P:
+        case ASI_PST8_P:
+        case ASI_PST8_PL:
+        case ASI_PST16_P:
+        case ASI_PST16_PL:
+        case ASI_PST32_P:
+        case ASI_PST32_PL:
+            /* likewise, an explicit primary ASI names the primary context */
+            if (mem_idx == MMU_NUCLEUS_IDX) {
+                mem_idx = MMU_KERNEL_IDX;
+            }
             break;
         }
         switch (asi) {
@@ -3477,6 +3494,7 @@ TRANS(RDPR_ver, 64, do_rd_special, supervisor(dc), a->rd, do_rdver)
 static bool trans_FLUSHW(DisasContext *dc, arg_FLUSHW *a)
 {
     if (avail_64(dc)) {
+        save_state(dc);
         gen_helper_flushw(tcg_env);
         return advance_pc(dc);
     }
@@ -4323,8 +4341,18 @@ static void gen_op_alignaddrl(TCGv dst, TCGv s1, TCGv s2)
 #endif
 }
 
-TRANS(ALIGNADDR, VIS1, do_rrr, a, gen_op_alignaddr)
-TRANS(ALIGNADDRL, VIS1, do_rrr, a, gen_op_alignaddrl)
+/* These write %gsr, so they trap with the FPU off like the other VIS insns. */
+static bool do_rrr_gsr(DisasContext *dc, arg_r_r_r *a,
+                       void (*func)(TCGv, TCGv, TCGv))
+{
+    if (gen_trap_ifnofpu(dc)) {
+        return true;
+    }
+    return do_rrr(dc, a, func);
+}
+
+TRANS(ALIGNADDR, VIS1, do_rrr_gsr, a, gen_op_alignaddr)
+TRANS(ALIGNADDRL, VIS1, do_rrr_gsr, a, gen_op_alignaddrl)
 
 static void gen_op_bmask(TCGv dst, TCGv s1, TCGv s2)
 {
@@ -4336,7 +4364,7 @@ static void gen_op_bmask(TCGv dst, TCGv s1, TCGv s2)
 #endif
 }
 
-TRANS(BMASK, VIS2, do_rrr, a, gen_op_bmask)
+TRANS(BMASK, VIS2, do_rrr_gsr, a, gen_op_bmask)
 
 static bool do_cmask(DisasContext *dc, int rs2, void (*func)(TCGv, TCGv, TCGv))
 {
@@ -4470,6 +4498,9 @@ static bool trans_MOVfcc(DisasContext *dc, arg_MOVfcc *a)
     if (src2 == NULL) {
         return false;
     }
+    if (gen_trap_ifnofpu(dc)) {
+        return true;
+    }
     gen_fcompare(&cmp, a->cc, a->cond);
     return do_mov_cond(dc, &cmp, a->rd, src2);
 }
@@ -4554,6 +4585,7 @@ TRANS(RETT, 32, do_add_special, a, do_rett)
 static bool do_return(DisasContext *dc, int rd, TCGv src)
 {
     gen_check_align(dc, src, 3);
+    save_state(dc);
     gen_helper_restore(tcg_env);
 
     gen_mov_pc_npc(dc);
@@ -4568,6 +4600,8 @@ TRANS(RETURN, 64, do_add_special, a, do_return)
 
 static bool do_save(DisasContext *dc, int rd, TCGv src)
 {
+    /* pc and npc for a window trap: the helper raises it without unwinding */
+    save_state(dc);
     gen_helper_save(tcg_env);
     gen_store_gpr(dc, rd, src);
     return advance_pc(dc);
@@ -4577,6 +4611,8 @@ TRANS(SAVE, ALL, do_add_special, a, do_save)
 
 static bool do_restore(DisasContext *dc, int rd, TCGv src)
 {
+    /* pc and npc for a window trap: the helper raises it without unwinding */
+    save_state(dc);
     gen_helper_restore(tcg_env);
     gen_store_gpr(dc, rd, src);
     return advance_pc(dc);
@@ -6794,14 +6830,13 @@ static const uint32_t linux20_idle_top[][2] = {
     { 0x01000000, 0xffffffff },     /*         nop */
 };
 
-/* Linux 2.0: the call of schedule() in sys_idle() at dc->pc? */
-static bool gen_linux_idle_20(DisasContext *dc, CPUSPARCState *env,
-                              uint32_t insn)
+static bool linux_idle_20_sun4c_check(DisasContext *dc, CPUSPARCState *env,
+                                      uint32_t insn)
 {
     enum { LEN = ARRAY_SIZE(linux20_idle_loop) };
     enum { TOP_LEN = ARRAY_SIZE(linux20_idle_top) };
     target_ulong branch = dc->pc + 4 * LINUX20_IDLE_BRANCH;
-    target_ulong top, schedule, vars[4];
+    target_ulong top;
     uint32_t w[LEN], t[TOP_LEN];
     int i, r;
 
@@ -6837,6 +6872,41 @@ static bool gen_linux_idle_20(DisasContext *dc, CPUSPARCState *env,
     if (extract32(t[0], 14, 5) != r ||
         extract32(t[1], 14, 5) != extract32(t[0], 25, 5) ||
         top + 8 + 4 * sextract32(t[2], 0, 22) != dc->pc) {
+        return false;
+    }
+
+    return true;
+}
+
+/*
+ * Red Hat 4.0's sys_idle() sets current->counter to -100, then calls
+ * schedule(). The delay slot subtracts 8 from %o7, so schedule() returns
+ * to the call itself.
+ */
+static bool linux_idle_20_self_return(DisasContext *dc, CPUSPARCState *env)
+{
+    uint32_t mov, st;
+
+    return translator_is_same_page(&dc->base, dc->pc + 4) &&
+           translator_ldl_end(env, &dc->base, dc->pc + 4, MO_BE) ==
+               0x9e03fff8 &&                 /* add %o7, -8, %o7 */
+           sparc_linux_idle_code(env, dc->pc - 8, &mov) &&
+           (mov & 0xc1ffffff) == 0x80103f9c && /* mov -100, %r */
+           extract32(mov, 25, 5) != 0 &&
+           sparc_linux_idle_code(env, dc->pc - 4, &st) &&
+           (st & 0xc1f83fff) == 0xc0202004 &&  /* st %r, [%task + 4] */
+           extract32(st, 14, 5) != 0 &&
+           extract32(st, 25, 5) == extract32(mov, 25, 5);
+}
+
+/* Linux 2.0: the call of schedule() in sys_idle() at dc->pc? */
+static bool gen_linux_idle_20(DisasContext *dc, CPUSPARCState *env,
+                              uint32_t insn)
+{
+    target_ulong schedule, vars[4];
+
+    if (!linux_idle_20_sun4c_check(dc, env, insn) &&
+        !linux_idle_20_self_return(dc, env)) {
         return false;
     }
 

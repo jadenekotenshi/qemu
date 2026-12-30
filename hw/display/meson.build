@@ -37,6 +37,7 @@ system_ss.add(when: 'CONFIG_FRAMEBUFFER', if_true: files('framebuffer.c'))
 system_ss.add(when: 'CONFIG_RASPI', if_true: files('bcm2835_fb.c'))
 system_ss.add(when: 'CONFIG_SM501', if_true: files('sm501.c'))
 system_ss.add(when: 'CONFIG_TCX', if_true: files('tcx.c'))
+system_ss.add(when: 'CONFIG_SUN386I_FB', if_true: files('sun386i_fb.c'))
 system_ss.add(when: 'CONFIG_CG3', if_true: files('cg3.c'))
 system_ss.add(when: 'CONFIG_P9100', if_true: files('p9100.c'))
 system_ss.add(when: 'CONFIG_CG14', if_true: files('cg14.c', 'sun-sx.c'))
@@ -44,7 +45,9 @@ system_ss.add(when: 'CONFIG_CG6', if_true: files('cg6.c'))
 system_ss.add(when: 'CONFIG_SUN_FFB', if_true: files('sun_ffb.c'))
 system_ss.add(when: 'CONFIG_MACFB', if_true: files('macfb.c', 'nubus-lemufb.c', 'nubus-mdc824.c',
                                                    'nubus-toby.c'))
-system_ss.add(when: 'CONFIG_NEXTCUBE', if_true: files('next-fb.c', 'bt463.c'))
+system_ss.add(when: 'CONFIG_NEXTCUBE', if_true: files('next-fb.c', 'bt463.c',
+                                                      'next-dimension.c',
+                                                      'i860/i860.c'))
 system_ss.add(when: 'CONFIG_ACORN_ARCHIMEDES', if_true: files('acorn_vidc.c'))
 system_ss.add(when: 'CONFIG_ACORN_RISCPC', if_true: files('acorn_vidc20.c'))
 system_ss.add(when: 'CONFIG_LISA', if_true: files('lisa_video.c'))
@@ -175,3 +178,4 @@ system_ss.add(when: 'CONFIG_SGI_NEWPORT', if_true: files('sgi_newport.c', 'sgi_n
 system_ss.add(when: 'CONFIG_OMAP', if_true: files('omap_lcdc.c'))
 
 modules += { 'hw-display': hw_display_modules }
+system_ss.add(when: 'CONFIG_NEWS_LCD', if_true: files('news_lcd.c'))

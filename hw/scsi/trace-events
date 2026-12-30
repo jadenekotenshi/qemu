@@ -485,3 +485,13 @@ sun_isp_write(uint32_t addr, uint32_t val) "0x%03x <- 0x%04x"
 sun_isp_mailbox(uint32_t cmd, uint32_t a, uint32_t b, uint32_t c, uint32_t status) "command 0x%02x (0x%04x 0x%04x 0x%04x) -> 0x%04x"
 sun_isp_command(uint32_t handle, uint32_t target, uint32_t lun, uint32_t op, uint32_t len) "handle 0x%x target %u lun %u op 0x%02x, %u bytes"
 sun_isp_response(uint32_t handle, uint32_t completion, uint32_t status, uint32_t residual) "handle 0x%x completion 0x%x status 0x%x residual %u"
+
+# cxd1185.c
+cxd1185_read(uint64_t addr, unsigned val) "reg 0x%"PRIx64" -> 0x%02x"
+cxd1185_write(uint64_t addr, unsigned val) "reg 0x%"PRIx64" <- 0x%02x"
+cxd1185_command(unsigned cmd, unsigned count) "command 0x%02x count %u"
+cxd1185_irq(unsigned req1, unsigned req2, bool on) "requests 0x%02x 0x%02x line %d"
+cxd1185_phase(int target, int phase) "target %d phase %d"
+cxd1185_cdb(int target, int lun, unsigned b0, unsigned b1, unsigned b2, unsigned b3, unsigned b4, unsigned b5) "target %d lun %d cdb %02x %02x %02x %02x %02x %02x"
+cxd1185_msgout(unsigned msg) "message 0x%02x"
+cxd1185_complete(unsigned status) "status 0x%02x"

@@ -635,13 +635,15 @@ static int bbs_split(char *line, char **argv, int max)
 
 /*
  * Read a line with echo and editing: Backspace, Ctrl-U, Ctrl-C.
- * Returns its length, BBS_INTR, BBS_HANGUP or BBS_QUIT. A ZMODEM upload
- * or a Kermit packet that comes instead gives BBS_AUTO_ZMODEM or
- * BBS_AUTO_KERMIT, with its first bytes given back.
+ * Returns its length, BBS_INTR, BBS_HANGUP or BBS_QUIT. A ZMODEM upload,
+ * a Kermit packet, SLIP or PPP that comes instead gives BBS_AUTO_...,
+ * with its first bytes given back.
  */
 int bbs_readline(Bbs *b, char *line, int size, bool echo)
 {
     static const uint8_t zrqinit[] = { '*', 0x18, 'B', '0', '0' };
+    /* The start of PPP's first frame, an LCP request */
+    static const uint8_t lcp[] = { 0x7e, 0xff, 0x7d, 0x23, 0xc0 };
     uint8_t tail[sizeof(zrqinit)] = { 0 };
     int n = 0, esc = 0;
     bool junk = false;
@@ -649,6 +651,10 @@ int bbs_readline(Bbs *b, char *line, int size, bool echo)
     for (;;) {
         int c = bbs_getc(b, -1);
 
+        if (c == BBS_TIMEOUT) {
+            /* A late packet of a network that was left */
+            continue;
+        }
         if (c < 0) {
             return c;
         }
@@ -659,6 +665,23 @@ int bbs_readline(Bbs *b, char *line, int size, bool echo)
 
             bbs_unget(b, hdr, sizeof(hdr));
             return BBS_AUTO_ZMODEM;
+        }
+        if (!memcmp(tail, lcp, sizeof(tail))) {
+            bbs_unget(b, tail, sizeof(tail));
+            return BBS_AUTO_PPP;
+        }
+        if (tail[0] == 0xc0 && (tail[1] & ~0x30) == 0x45) {
+            /* END, then an IPv4 header or CSLIP's: its length is next */
+            int len = tail[3] << 8 | tail[4];
+
+            if (len >= 20 && len <= 2048) {
+                bbs_unget(b, tail, sizeof(tail));
+                return BBS_AUTO_SLIP;
+            }
+        }
+        if ((tail[1] == 0xc0 && (tail[2] & ~0x30) == 0x45) ||
+            (tail[2] == 0xc0 && (tail[3] & ~0x30) == 0x45)) {
+            continue;
         }
         if (c == 0x01) {
             uint8_t soh = c;
@@ -1011,6 +1034,15 @@ static void bbs_cmd_ssh(Bbs *b, int argc, char **argv)
     bbs_ssh(b, argc, argv);
 }
 
+static void bbs_cmd_ip(Bbs *b, int argc, char **argv)
+{
+    if (!b->net) {
+        bbs_puts(b, "The network is off (net=off)\n");
+        return;
+    }
+    bbs_ip(b, !g_ascii_strcasecmp(argv[0], "ppp"), false);
+}
+
 static const char *const bbs_flow_names[] = {
     [0] = "none",
     [BBS_FLOW_RTSCTS] = "rts",
@@ -1069,15 +1101,20 @@ static const BbsCmd bbs_cmds[] = {
     { "pwd",    bbs_cmd_pwd,    "",                 "show the folder" },
     { "cat",    bbs_cmd_cat,    "FILE",             "show a text file" },
     { "type",   bbs_cmd_cat,    NULL,               NULL },
-    { "sz",     bbs_cmd_sz,     "FILE...",          "send files with ZMODEM" },
-    { "rz",     bbs_cmd_rz,     "",                 "receive files with ZMODEM" },
-    { "sb",     bbs_cmd_sz,     "FILE...",          "send files with YMODEM" },
-    { "rb",     bbs_cmd_rz,     "",                 "receive files with YMODEM" },
-    { "sx",     bbs_cmd_sx,     "[-k] FILE",        "send a file with XMODEM" },
-    { "rx",     bbs_cmd_rx,     "FILE",             "receive a file with XMODEM" },
+    { "sz",     bbs_cmd_sz,     "| sb | sx FILE...",
+      "send files with ZMODEM, YMODEM or XMODEM" },
+    { "rz",     bbs_cmd_rz,     "| rb | rx FILE",
+      "receive files with ZMODEM, YMODEM or XMODEM" },
+    { "sb",     bbs_cmd_sz,     NULL,               NULL },
+    { "rb",     bbs_cmd_rz,     NULL,               NULL },
+    { "sx",     bbs_cmd_sx,     NULL,               NULL },
+    { "rx",     bbs_cmd_rx,     NULL,               NULL },
     { "kermit", bbs_cmd_kermit, "[-s FILE...|-r]",  "Kermit server, send or receive" },
     { "telnet", bbs_cmd_telnet, "[-E] HOST [PORT]", "log in to another computer" },
     { "ssh",    bbs_cmd_ssh,    "[-E] [-p PORT] [USER@]HOST", "log in with ssh" },
+    { "slip",   bbs_cmd_ip,     "",                 "TCP/IP for this computer, with SLIP" },
+    { "cslip",  bbs_cmd_ip,     NULL,               NULL },
+    { "ppp",    bbs_cmd_ip,     "",                 "TCP/IP for this computer, with PPP" },
     { "flow",   bbs_cmd_flow,   "[none|rts|xon|both]", "show or set flow control" },
     { "bye",    bbs_cmd_bye,    "",                 "end the session" },
     { "exit",   bbs_cmd_bye,    NULL,               NULL },
@@ -1098,26 +1135,30 @@ static void bbs_cmd_help(Bbs *b, int argc, char **argv)
         bbs_printf(b, "  %-32s %s\n", use, c->help);
     }
     bbs_puts(b, "  ATDT HOST[:PORT]                 dial a telnet host, like a modem\n"
+                "  ATDT SLIP, ATDT PPP              dial the network\n"
                 "Ctrl-] leaves telnet and ssh (not with -E). +++ with a second of\n"
-                "quiet before and after stops any command; after telnet or ssh,\n"
-                "ATO goes back and ATH hangs up. Dropping DTR hangs up.\n");
+                "quiet before and after stops any command; after telnet, ssh, slip\n"
+                "or ppp, ATO goes back and ATH hangs up. Dropping DTR hangs up.\n");
 }
 
 /*
  * Hayes commands, so that terminal programs can dial and hang up. ATD
- * HOST[:PORT] dials a telnet host, ATD alone (or ATD LEMU) gives this
- * command line. +++ while a command runs comes back here with OK: ATO
- * goes back to telnet or ssh, ATH hangs up. E, V, Q, Sn=v and Sn? work
- * as on a modem; S2 and S12 set the escape. Flow control: AT&K0 none,
- * &K3 RTS/CTS, &K4 XON/XOFF, &K6 both; \Q0, \Q1 and \Q3 the same; AT&V
- * shows it. ATZ and AT&F set all back, ATZ hangs up too. The other
- * commands of init strings answer OK and do nothing.
+ * HOST[:PORT] dials a telnet host, ATD SLIP and ATD PPP the network. ATD
+ * alone, ATD LEMU or a phone number gives this command line, where PPP
+ * starts by itself: for dialers that want a number. +++ while a command
+ * runs comes back here with OK: ATO goes back to telnet, ssh, SLIP or
+ * PPP, ATH hangs up. E, V, Q, Sn=v and Sn? work as on a modem; S2 and
+ * S12 set the escape. Flow control: AT&K0 none, &K3 RTS/CTS, &K4
+ * XON/XOFF, &K6 both; \Q0, \Q1 and \Q3 the same; AT&V shows it. ATZ and
+ * AT&F set all back, ATZ hangs up too. The other commands of init
+ * strings answer OK and do nothing.
  */
 static void bbs_at(Bbs *b, const char *cmd)
 {
     const char *p = cmd, *d = NULL;
     g_autofree char *host = NULL;
     char *port;
+    bool ppp;
 
     while (*p) {
         char pre = 0, c = g_ascii_toupper(*p++);
@@ -1227,7 +1268,14 @@ static void bbs_at(Bbs *b, const char *cmd)
         d++;
     }
     host = g_strstrip(g_strdup(d));
-    if (!host[0] || !g_ascii_strcasecmp(host, "lemu") ||
+    ppp = !g_ascii_strcasecmp(host, "ppp");
+    if (b->net && (ppp || !g_ascii_strcasecmp(host, "slip") ||
+                   !g_ascii_strcasecmp(host, "cslip"))) {
+        bbs_ip(b, ppp, true);
+        return;
+    }
+    if (!host[strspn(host, "0123456789-()*#, ")] ||
+        !g_ascii_strcasecmp(host, "lemu") ||
         !g_ascii_strcasecmp(host, "bbs")) {
         bbs_link_close(b);
         bbs_result(b, BBS_CONNECT);
@@ -1330,6 +1378,14 @@ void bbs_main(Bbs *b)
             break;
         case BBS_AUTO_KERMIT:
             bbs_kermit_server(b);
+            break;
+        case BBS_AUTO_SLIP:
+        case BBS_AUTO_PPP:
+            if (b->net) {
+                bbs_ip(b, n == BBS_AUTO_PPP, false);
+            } else {
+                bbs_purge(b, 200);
+            }
             break;
         case BBS_INTR:
             break;

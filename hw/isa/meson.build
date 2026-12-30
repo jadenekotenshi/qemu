@@ -10,6 +10,7 @@ system_ss.add(when: 'CONFIG_LPC47B27_ISA', if_true: files('lpc47b27.c'))
 system_ss.add(when: 'CONFIG_INTEL_82468GX_IFB',
               if_true: files('intel_82468gx.c'))
 system_ss.add(when: 'CONFIG_PC87312', if_true: files('pc87312.c'))
+system_ss.add(when: 'CONFIG_PC87303', if_true: files('pc87303.c'))
 system_ss.add(when: 'CONFIG_PIIX', if_true: files('piix.c'))
 system_ss.add(when: 'CONFIG_SMC37C669', if_true: files('smc37c669-superio.c'))
 system_ss.add(when: 'CONFIG_VT82C686', if_true: files('vt82c686.c'))

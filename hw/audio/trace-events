@@ -10,6 +10,12 @@ cs4231_play_format(int freq, int channels, int fmt) "playback %d Hz, %d channels
 cs4231_play_next(uint32_t va, uint32_t count) "playback buffer 0x%08x, %u bytes"
 cs4231_play_empty(void) "playback pipe empty"
 cs4231_play_dma_error(uint32_t va, uint32_t count) "playback buffer unreadable at 0x%08x, %u bytes left"
+cs4231_capture_next(uint32_t va, uint32_t count) "capture buffer 0x%08x, %u bytes"
+cs4231_capture_empty(void) "capture pipe empty"
+cs4231_capture_dma_error(uint32_t va, uint32_t count) "capture buffer unwritable at 0x%08x, %u bytes left"
+cs4231_capture_format(int freq, int channels, int fmt) "capture %d Hz, %d channels, format %d"
+cs4231_capture_silence(uint32_t got, uint32_t frames) "capture input had %u frames, %u filled with silence"
+cs4231_capture_input(const char *lsrc, unsigned lgain, unsigned lboost, const char *rsrc, unsigned rgain, unsigned rboost) "input left %s gain %u boost %u dB, right %s gain %u boost %u dB"
 
 # es1370.c
 es1370_frame_address_rd(int ch, uint32_t addr) "ch=%d addr=0x%08x"
@@ -82,8 +88,11 @@ sun_dbri_cmd(uint32_t addr, uint32_t word) "command @0x%08x: 0x%08x"
 sun_dbri_intr(uint32_t word) "interrupt word 0x%08x"
 sun_dbri_ctrl(uint8_t a, uint8_t b, uint8_t c, uint8_t d) "CS4215 control %02x %02x %02x %02x"
 sun_dbri_play_open(int freq, int channels, int fmt) "open output: %d Hz, %d channels, format %d"
+sun_dbri_rec_open(int freq, int channels, int fmt) "open input: %d Hz, %d channels, format %d"
 sun_dbri_play_data(uint32_t guest_len, uint32_t slot_bytes, uint32_t w0, uint32_t w1) "play %u guest bytes, %u bytes per frame, first words 0x%08x 0x%08x"
 sun_dbri_data(uint8_t a, uint8_t b, uint8_t c, uint8_t d) "CS4215 data slots %02x %02x %02x %02x"
+sun_dbri_rec_gain(unsigned left, unsigned right) "CS4215 input gain: left %u right %u (1.5 dB steps)"
+sun_dbri_rec_input(const char *input, unsigned boost_db, const char *plugged) "CS4215 input: %s, boost %u dB%s"
 sun_dbri_td(uint32_t addr, uint32_t w1, uint32_t ba, uint32_t nda) "TD @0x%08x: flags 0x%08x buffer 0x%08x next 0x%08x"
 sun_dbri_sdp(uint32_t pipe, uint32_t val, uint32_t ptr) "SDP pipe %u word 0x%08x pointer 0x%08x"
 sun_dbri_cdp(uint32_t pipe, uint32_t desc, uint32_t last) "CDP pipe %u (current 0x%08x, last 0x%08x)"
@@ -102,3 +111,8 @@ sgi_hal2_late(int engine, uint64_t frames) "engine %d drops %"PRIu64" frames aft
 sgi_hal2_voice(uint32_t rate) "host voice at %u Hz"
 sgi_hal2_underrun(uint32_t frames) "the host ran dry with %u frames left"
 sgi_hal2_overrun(uint32_t frames) "%u frames the host did not take"
+
+# harmony.c
+harmony_read(uint64_t addr, uint32_t val) "read 0x%02"PRIx64": 0x%08x"
+harmony_write(uint64_t addr, uint64_t val) "write 0x%02"PRIx64": 0x%08"PRIx64
+harmony_page(const char *dir, uint32_t addr) "%s page 0x%08x"

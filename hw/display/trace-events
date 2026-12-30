@@ -288,6 +288,7 @@ s3_vga_cmd(uint16_t cmd) "execute command %04x"
 s3_vga_cmd_line_bresenham(uint16_t cur_x, uint16_t cur_y, int inc_x, int inc_y, uint16_t dmajor, char major_axis) "cur_x=%u cur_y=%u inc_x=%d inc_y=%d dmajor=%u major_axis=%c"
 s3_vga_cmd_line_vector(uint16_t cur_x, uint16_t cur_y, uint8_t line_type, uint16_t length) "cur_x=%u cur_y=%u line_type=%u length=%u"
 s3_vga_cmd_rect(uint16_t cur_x, uint16_t cur_y, int inc_x, int inc_y, uint16_t width, uint16_t height) "cur_x=%u cur_y=%u inc_x=%d inc_y=%d width=%u height=%u"
+s3_vga_pixel(uint32_t offset, uint32_t value, uint16_t x, uint16_t y, uint16_t maj, uint16_t maj_pcnt, uint16_t min, uint16_t min_pcnt, uint16_t gp, uint16_t cmd) "off=%u val=%08x x=%u y=%u maj=%u/%u min=%u/%u gp=%04x cmd=%04x"
 s3_vga_cmd_bitblt(uint16_t x1, uint16_t y1, uint16_t x2, uint16_t y2, uint16_t width, uint16_t height) "from=(%u,%u) to=(%u,%u) width=%u height=%u"
 s3_vga_enable_readb(uint32_t addr, uint32_t val) "read addr=%04x: 0x%02x"
 s3_vga_enable_writeb(uint32_t addr, uint32_t val) "write addr=%04x: 0x%02x"
@@ -297,7 +298,14 @@ s3_vga_io_readb(uint32_t addr, uint32_t val) "read addr=%04x: 0x%02x"
 s3_vga_io_readw(uint32_t addr, uint32_t val) "read addr=%04x: 0x%04x"
 s3_vga_io_writeb(uint32_t addr, uint32_t val) "write addr=%04x: 0x%02x"
 s3_vga_io_writew(uint32_t addr, uint32_t val) "write addr=%04x: 0x%04x"
+s3_vga_io_readl(uint32_t addr, uint32_t val) "read addr=%04x: 0x%08x"
 s3_vga_io_writel(uint32_t addr, uint32_t val) "write addr=%04x: 0x%08x"
+s3_vga_cmd_full(uint16_t cmd, uint16_t cur_x, uint16_t cur_y, uint16_t dst_x, uint16_t dst_y, uint16_t maj, uint16_t min, uint16_t pix_cntl) "cmd=%04x cur=(%u,%u) dst=(%u,%u) maj=%u min=%u pix_cntl=%04x"
+s3_vga_mix_state(uint16_t frgd_mix, uint16_t bkgd_mix, uint32_t rd_mask, uint32_t wrt_mask, uint32_t frgd, uint32_t bkgd, uint32_t color_cmp, uint16_t color_compare) "fmix=%04x bmix=%04x rdmask=%08x wrtmask=%08x frgd=%08x bkgd=%08x cmpc=%08x cmpctl=%04x"
+s3_vga_crtc_write(uint8_t idx, uint8_t val) "cr%02x = %02x"
+s3_vga_cursor_pixel(uint32_t offset, uint32_t value, uint16_t x, uint16_t y) "cursor-image off=%u val=%08x (%u,%u)"
+s3_vga_bpp(uint8_t cr50, uint8_t cr67, uint8_t cr3a, uint16_t advfunc, int depth, int native) "cr50=%02x cr67=%02x cr3a=%02x advfunc=%04x depth=%d native=%d"
+s3_vga_planar(uint16_t unit, uint16_t x, uint16_t y, uint16_t maj, uint16_t min, uint16_t cmd, uint16_t fmix, uint16_t bmix) "unit=%04x at (%u,%u) maj=%u min=%u cmd=%04x fmix=%04x bmix=%04x"
 
 # acorn_vidc.c
 acorn_vidc_timing(unsigned reg, unsigned val14, uint32_t raw) "reg 0x%02x = 0x%x (raw 0x%06x)"
@@ -348,3 +356,11 @@ sun_ffb_dac_write(uint32_t reg, uint64_t val) "0x%04x = 0x%08"PRIx64
 sun_ffb_cur_write(uint32_t reg, uint64_t val) "0x%03x = 0x%08"PRIx64
 sun_ffb_retrace(void) ""
 sun_ffb_draw(uint32_t op, int32_t bx, int32_t by, int32_t dx, int32_t dy, int32_t bw, int32_t bh) "op %u b %d,%d d %d,%d size %d,%d"
+
+# next-dimension.c
+next_dimension_mc_read(int reg, uint32_t val) "register %d = 0x%08x"
+next_dimension_mc_write(int reg, uint32_t val) "register %d = 0x%08x"
+next_dimension_iic(bool start, uint32_t val) "start %d 0x%08x"
+
+# sun386i_fb.c
+sun386i_fb_write(unsigned int addr, uint32_t val) "0x%02x <- 0x%08x"

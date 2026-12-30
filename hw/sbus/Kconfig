@@ -20,3 +20,4 @@ config SBUS_CARDS
     select SUN_QE
     select SUN_SWIFT
     select SUNPC
+    select USB_SBUS

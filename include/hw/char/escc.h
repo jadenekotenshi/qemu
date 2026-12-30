@@ -65,6 +65,8 @@ typedef struct ESCCChannelState {
     int sunmouse_dx;
     int sunmouse_dy;
     int sunmouse_buttons;
+    int sunmouse_dz;
+    bool sunmouse_wheel;    /* tell the guest about it (sunmouse-wheel) */
     /* a break on the line, and the latched external/status interrupt */
     bool brk;
     bool brk_wait;
@@ -101,12 +103,15 @@ struct ESCCState {
     uint64_t tx_pace_ns;        /* serial Tx buffer busy this long, 0: never */
     bool brg_zero_count;        /* the BRG counts down and interrupts at 0 */
     bool honor_mie;             /* WR9 MIE gates the interrupt line */
+    bool iack_wr2;              /* an ack returns WR2 of the pending channel */
 };
 
 /*
  * An interrupt acknowledge cycle: the vector in WR2 with the status of the
  * interrupt that goes first, as a chip with VIS set in WR9 puts it on the
- * bus.  It needs the property vector-readback.
+ * bus (it needs the property vector-readback).  With the property iack-wr2
+ * it is plain WR2 of the first channel with an interrupt pending instead,
+ * for a board whose pseudo IACK port reads WR2 without status bits.
  */
 uint8_t escc_iack(ESCCState *s);
 

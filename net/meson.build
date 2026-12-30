@@ -40,7 +40,9 @@ if enable_passt
   system_ss.add(files('passt.c'))
 endif
 system_ss.add(when: slirp, if_true: files('slirp.c'))
-system_ss.add(when: [slirp, 'CONFIG_NEXTCUBE'], if_true: files(
+# NeXTSTEP and OPENSTEP run on the NeXT, on PCs and on sun4m, and NeXTSTEP 3.3
+# also on the HP 9000/715
+next_net_ss = files(
   'next/bootparam.c',
   'next/filetable.c',
   'next/filter-next.c',
@@ -53,7 +55,11 @@ system_ss.add(when: [slirp, 'CONFIG_NEXTCUBE'], if_true: files(
   'next/tcp.c',
   'next/vfs.c',
   'next/xdr.c',
-))
+)
+system_ss.add(when: [slirp, 'CONFIG_NEXTCUBE'], if_true: next_net_ss)
+system_ss.add(when: [slirp, 'CONFIG_HPPA_B160L'], if_true: next_net_ss)
+system_ss.add(when: [slirp, 'CONFIG_I440FX'], if_true: next_net_ss)
+system_ss.add(when: [slirp, 'CONFIG_SUN4M'], if_true: next_net_ss)
 system_ss.add(when: vde, if_true: files('vde.c'))
 if have_netmap
   system_ss.add(files('netmap.c'))

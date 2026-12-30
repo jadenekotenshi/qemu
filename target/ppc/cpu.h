@@ -1351,6 +1351,10 @@ struct CPUArchState {
     uint32_t tlb_need_flush; /* Delayed flush needed */
 #define TLB_NEED_LOCAL_FLUSH   0x1
 #define TLB_NEED_GLOBAL_FLUSH  0x2
+#define TLB_NEED_PAGES_FLUSH   0x4 /* the tlbie pages below */
+#define TLBIE_PAGES_MAX        16
+    uint32_t tlbie_pages_nb; /* > TLBIE_PAGES_MAX: too many, flush all */
+    target_ulong tlbie_pages[TLBIE_PAGES_MAX];
 #endif
 
     /* Other registers */
@@ -1507,6 +1511,11 @@ struct CPUArchState {
      * running cycles.
      */
     uint64_t pmu_base_time;
+
+#if !defined(CONFIG_USER_ONLY)
+    /* 32-bit hash MMU: page indexes within a segment the TLB may hold */
+    unsigned long tlb_pidx[BITS_TO_LONGS(1 << 16)];
+#endif
 };
 
 #define THREAD_SIBLING_FOREACH(cs, cs_sibling)                  \
@@ -1556,6 +1565,12 @@ struct ArchCPU {
     bool vhyp_vrma_wrap;
     void *machine_data;
     int32_t node_id; /* NUMA node this CPU belongs to */
+    /*
+     * Pulsed when the CPU takes an external interrupt, so that an
+     * interrupt controller which needs an acknowledge to move the
+     * request out of its pending state gets one, as on real hardware.
+     */
+    qemu_irq ext_int_ack;
     PPCHash64Options *hash64_opts;
     bool rtas_stopped_state;
 
@@ -1858,6 +1873,7 @@ void ppc_compat_add_property(Object *obj, const char *name,
 #define SPR_XER               (0x001)
 #define SPR_601_VRTCU         (0x004)
 #define SPR_601_VRTCL         (0x005)
+#define SPR_601_VDECR         (0x006)
 #define SPR_LR                (0x008)
 #define SPR_CTR               (0x009)
 #define SPR_UAMR              (0x00D)

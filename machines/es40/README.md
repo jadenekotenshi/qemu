@@ -7,10 +7,10 @@ the serial console or on an S3 Trio64 with the CDE desktop.
 
 | Folder | What |
 |---|---|
-| `tru64/` | an example `run.sh` for Tru64 UNIX V5.1B; there is no kit |
+| `tru6451/` | the kit `tru6451es40-lemu`: Tru64 UNIX V5.1B |
 | `decunix40/` | the kit `decunix40es40-lemu`: Digital UNIX V4.0G |
 | `openvms84/` | the kit `openvms84es40-lemu`: OpenVMS Alpha V8.4 |
-| `release/` | `pack.sh` packs the two kits; build once with `../release` |
+| `release/` | `pack.sh` packs the three kits; build once with `../release` |
 
 ## Machine options
 

@@ -165,15 +165,49 @@ static void cg3_invalidate_display(void *opaque)
                             memory_region_size(&s->vram_mem));
 }
 
+/*
+ * One byte of the colour map, as the Bt458 reads it back: red, green and
+ * blue of the entry at the address register, the same counter as the
+ * writes, then on to the next entry.
+ */
+static uint8_t cg3_dac_read(CG3State *s)
+{
+    uint8_t v;
+
+    switch (s->dac_state) {
+    case 0:
+        v = s->r[s->dac_index];
+        s->dac_state++;
+        break;
+    case 1:
+        v = s->g[s->dac_index];
+        s->dac_state++;
+        break;
+    default:
+        v = s->b[s->dac_index];
+        s->dac_index = (s->dac_index + 1) & 0xff;
+        s->dac_state = 0;
+        break;
+    }
+    return v;
+}
+
 static uint64_t cg3_reg_read(void *opaque, hwaddr addr, unsigned size)
 {
     CG3State *s = opaque;
-    int val;
+    uint32_t val;
+    int i;
 
     switch (addr) {
     case CG3_REG_BT458_ADDR:
+        val = s->dac_index;
+        break;
     case CG3_REG_BT458_COLMAP:
+        /* a byte, or as many bytes as the access has, first in the top */
         val = 0;
+        for (i = 0; i < size; i++) {
+            val = (val << 8) | cg3_dac_read(s);
+        }
         break;
     case CG3_REG_FBC_CTRL:
         val = s->regs[0];

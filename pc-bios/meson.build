@@ -43,6 +43,7 @@ blobs = [
   'ultra2-obp-3.25.bin',
   'ultra5-obp-3.31.bin',
   'ss20-obp-2.25.bin',
+  'sun386i-prom.bin',
   'openbios-sun4v',
   'openbios-ppc',
   'QEMU,tcx.bin',

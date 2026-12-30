@@ -1293,6 +1293,23 @@ struct ArchCPU {
     int64_t nt_idle_last;
     /* The same for the IRIX idle loop */
     bool irix_idle;
+    /* and for the one of NEWS-OS */
+    bool news_idle;
+
+    /*
+     * Run the kernel's delay loops as fast as a CPU with this clock, set by
+     * the board (tcg/delay_loop.c); 0: as fast as they go
+     */
+    uint32_t delay_loop_hz;
+    vaddr delay_loop_pc;
+    int64_t delay_loop_last;
+
+    /*
+     * The interrupt input (2 to 7) that the board wires the FPU to, for its
+     * exceptions; 0: they are exceptions of the CPU, as from the R4000 on
+     */
+    int fpu_irq;
+
     /*
      * The board's own system calls.  It gets those of user programs first:
      * true if it has done the call, with the results in the registers.

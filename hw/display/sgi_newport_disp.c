@@ -1040,11 +1040,10 @@ static void decode_pixel_mode(const NewportDisplay *d, uint32_t mode,
 
 enum { RUN_LUT, RUN_INDEX24, RUN_RGB24 };
 
-static QEMU_ALWAYS_INLINE void line_run(const NewportDisplay *d,
-                                        const PixelMode *p, int kind,
-                                        const uint32_t *rgb,
-                                        const uint32_t *aux, int x, int end,
-                                        uint32_t *out)
+static inline QEMU_ALWAYS_INLINE
+void line_run(const NewportDisplay *d, const PixelMode *p, int kind,
+              const uint32_t *rgb, const uint32_t *aux, int x, int end,
+              uint32_t *out)
 {
     const uint32_t *lut = p->lut;
     uint32_t aux_mask = p->aux_mask, mask = p->mask;

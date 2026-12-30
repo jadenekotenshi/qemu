@@ -14,7 +14,7 @@ Extra QEMU options are passed through, e.g. ./run.sh -display vnc=127.0.0.1:1.
 The terminal holds the QEMU monitor. quit there stops QEMU at once.
 Network is QEMU user mode NAT on 192.168.1.0/24: Mac OS gets 192.168.1.15 by DHCP (TCP/IP control panel), the host side is 192.168.1.10, and QEMU is the gateway and DNS at 192.168.1.1. MachTen uses Open Transport, so it reaches the Internet too.
 MachTen's licence is tied to the network card's address. With QEMU's default address it is ready; with another mac= MachTen asks for its licence number at start: 1-5-11-3fff99eff-2418048-95-4MT.
-Shut down with halt as root: MachTen quits, Mac OS shuts down and QEMU exits. After X has run, halt (and File > Quit) hangs: type sync, then quit in the QEMU monitor. At the next start, press Return at the Disk First Aid note, and MachTen checks its disks. Don't use Restart in the Finder: it hangs in OpenBIOS.
+Shut down with halt as root: MachTen quits, Mac OS shuts down and QEMU exits. After X has run, halt (and File > Quit) hangs: type sync, then quit in the QEMU monitor. At the next start, press Return at the Disk First Aid note, and MachTen checks its disks.
 macOS: if the binary is blocked, run xattr -cr . in this folder.
 
 AI agents (macOS, Linux): in this folder, claude mcp add lemu -s user -- "$PWD/bin/macos-arm64/qemu-system-ppc" -mcp-bridge (on an Intel Mac bin/macos-x86_64, on Linux bin/linux-x86_64 or bin/linux-aarch64) lets an agent such as Claude Code see the screen and use the keyboard, mouse and serial ports of the running VM. See MCP.md in the QEMU source.

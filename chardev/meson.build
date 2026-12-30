@@ -31,6 +31,7 @@ endif
 chardev_ss = chardev_ss.apply({})
 
 system_ss.add(files(
+    'bbs-ip.c',
     'bbs-kermit.c',
     'bbs-net.c',
     'bbs-shell.c',
@@ -38,6 +39,7 @@ system_ss.add(files(
     'bbs-zmodem.c',
     'char-bbs.c',
     'msmouse.c',
+    'serial-ip.c',
     'sunkbd.c',
     'wctablet.c',
     'testdev.c'))

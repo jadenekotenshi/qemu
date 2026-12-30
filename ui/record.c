@@ -1045,12 +1045,12 @@ static void rec_cut(Recorder *r, int64_t skipped_ns, const char *why)
     qlist_append(r->cuts, c);
 }
 
-/* Is anything going on: a call, a hold, a change or a sound? */
+/* Is anything going on: a call that acts, a hold, a change or a sound? */
 static bool rec_active(Recorder *r, int64_t now)
 {
     int64_t last = MAX(r->active_v, r->loud_v);
 
-    return mcp_calls_running() || r->holding ||
+    return mcp_calls_acting() || r->holding ||
            now - last < r->skip_still_ns;
 }
 
@@ -1071,7 +1071,7 @@ static void rec_tick(void *opaque)
     }
 
     qemu_console_hw_update(r->con);
-    if (rec_refresh(r) >= REC_ACTIVE_PIXELS || mcp_calls_running() ||
+    if (rec_refresh(r) >= REC_ACTIVE_PIXELS || mcp_calls_acting() ||
         r->holding) {
         r->active_v = now;
     }

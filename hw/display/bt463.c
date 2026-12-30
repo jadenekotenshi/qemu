@@ -147,9 +147,8 @@ static void bt463_write_wtt(BT463State *s, uint8_t val)
     }
 }
 
-static uint64_t bt463_read(void *opaque, hwaddr addr, unsigned size)
+uint8_t bt463_reg_read(BT463State *s, unsigned addr)
 {
-    BT463State *s = opaque;
     uint8_t result = 0;
 
     switch (addr & 3) {
@@ -179,11 +178,8 @@ static uint64_t bt463_read(void *opaque, hwaddr addr, unsigned size)
     return 0;
 }
 
-static void bt463_write(void *opaque, hwaddr addr, uint64_t val,
-                        unsigned size)
+void bt463_reg_write(BT463State *s, unsigned addr, uint8_t val)
 {
-    BT463State *s = opaque;
-
     switch (addr & 3) {
     case 0:
         s->addr = (s->addr & 0x0F00) | (val & 0xFF);
@@ -213,6 +209,17 @@ static void bt463_write(void *opaque, hwaddr addr, uint64_t val,
         bt463_autoinc(s);
         break;
     }
+}
+
+static uint64_t bt463_read(void *opaque, hwaddr addr, unsigned size)
+{
+    return bt463_reg_read(opaque, addr);
+}
+
+static void bt463_write(void *opaque, hwaddr addr, uint64_t val,
+                        unsigned size)
+{
+    bt463_reg_write(opaque, addr, val);
 }
 
 static const MemoryRegionOps bt463_ops = {

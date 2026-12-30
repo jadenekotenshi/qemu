@@ -54,6 +54,8 @@ struct MouseState {
     QemuInputHandlerState *hs;
     int buttons_state, last_buttons_state;
     int dx, dy, dz;
+    bool extended;              /* the guest may ask for the protocol below */
+    uint8_t wheel_down;         /* the wheel's button the guest saw go down */
 
     /* macos-abs: the absolute pointer for classic Mac OS, see below */
     bool macos_abs;
@@ -95,6 +97,22 @@ struct ADBMouseClass {
 
 #define ADB_MOUSE_BUTTON_LEFT   0x01
 #define ADB_MOUSE_BUTTON_RIGHT  0x02
+
+/*
+ * Apple's Extended Mouse Protocol, for a guest that sets handler 4. Register
+ * 0 then has more bytes after the first two, each with two more buttons (0
+ * when down) and three higher bits of the motion in y and in x:
+ *
+ *   b1 y6-y0, b2 x6-x0, b3 y9-y7 b4 x9-x7, b5 y12-y10 b6 x12-x10
+ *
+ * The protocol has no wheel. As in X11, a step up is a click of button 4 and
+ * a step down one of button 5, so each step takes two polls.
+ */
+#define ADB_MOUSE_HANDLER_EXT   4
+#define ADB_MOUSE_EXT_BUTTONS   5
+#define ADB_MOUSE_EXT_CPI       200
+#define ADB_MOUSE_EXT_UP        0x08    /* button 4, in the third byte */
+#define ADB_MOUSE_EXT_DOWN      0x80    /* button 5, in the fourth */
 
 /*
  * macos-abs: an absolute pointer for classic Mac OS on 68k and PowerPC Macs.
@@ -677,6 +695,14 @@ static void adb_mouse_handle_event(DeviceState *dev, QemuConsole *src,
         break;
 
     case INPUT_EVENT_KIND_BTN:
+        if (ADB_DEVICE(s)->handler == ADB_MOUSE_HANDLER_EXT &&
+            evt->btn.down) {
+            if (evt->btn.button == INPUT_BUTTON_WHEEL_UP) {
+                s->dz--;
+            } else if (evt->btn.button == INPUT_BUTTON_WHEEL_DOWN) {
+                s->dz++;
+            }
+        }
         if (bmap[evt->btn.button]) {
             if (evt->btn.down) {
                 s->buttons_state |= bmap[evt->btn.button];
@@ -692,6 +718,20 @@ static void adb_mouse_handle_event(DeviceState *dev, QemuConsole *src,
     default:
         /* keep gcc happy */
         break;
+    }
+}
+
+static void adb_mouse_set_handler(MouseState *s, int handler)
+{
+    ADBDevice *d = ADB_DEVICE(s);
+
+    if (handler == 1 || handler == 2 ||
+        (handler == ADB_MOUSE_HANDLER_EXT && s->extended)) {
+        d->handler = handler;
+    }
+    if (d->handler != ADB_MOUSE_HANDLER_EXT) {
+        s->dz = 0;
+        s->wheel_down = 0;
     }
 }
 
@@ -722,7 +762,7 @@ static int adb_mouse_poll(ADBDevice *d, uint8_t *obuf)
     int dx, dy;
 
     if (s->last_buttons_state == buttons &&
-        s->dx == 0 && s->dy == 0) {
+        s->dx == 0 && s->dy == 0 && s->dz == 0 && !s->wheel_down) {
         return 0;
     }
 
@@ -744,6 +784,22 @@ static int adb_mouse_poll(ADBDevice *d, uint8_t *obuf)
     s->dy -= dy;
     adb_mouse_buttons_taken(s, buttons);
 
+    if (d->handler == ADB_MOUSE_HANDLER_EXT) {
+        /* the higher bits of the motion are its sign, the buttons are up */
+        obuf[2] = obuf[3] = 0x88 | (dy < 0 ? 0x70 : 0) | (dx < 0 ? 0x07 : 0);
+        if (s->wheel_down) {
+            s->wheel_down = 0;
+        } else if (s->dz < 0) {
+            s->dz++;
+            s->wheel_down = ADB_MOUSE_EXT_UP;
+            obuf[2] &= ~ADB_MOUSE_EXT_UP;
+        } else if (s->dz > 0) {
+            s->dz--;
+            s->wheel_down = ADB_MOUSE_EXT_DOWN;
+            obuf[3] &= ~ADB_MOUSE_EXT_DOWN;
+        }
+    }
+
     dx &= 0x7f;
     dy &= 0x7f;
 
@@ -756,7 +812,7 @@ static int adb_mouse_poll(ADBDevice *d, uint8_t *obuf)
 
     obuf[0] = dy;
     obuf[1] = dx;
-    return 2;
+    return d->handler == ADB_MOUSE_HANDLER_EXT ? 4 : 2;
 }
 
 static int adb_mouse_request(ADBDevice *d, uint8_t *obuf,
@@ -772,6 +828,7 @@ static int adb_mouse_request(ADBDevice *d, uint8_t *obuf,
         s->dx = 0;
         s->dy = 0;
         s->dz = 0;
+        s->wheel_down = 0;
         trace_adb_device_mouse_flush();
         return 0;
     }
@@ -816,17 +873,15 @@ static int adb_mouse_request(ADBDevice *d, uint8_t *obuf,
                  * we support handlers:
                  * 0x01: Classic Apple Mouse Protocol / 100 cpi operations
                  * 0x02: Classic Apple Mouse Protocol / 200 cpi operations
+                 * 0x04: Extended Apple Mouse Protocol, if "extended" is on
                  * we don't support handlers (at least):
                  * 0x03: Mouse systems A3 trackball
-                 * 0x04: Extended Apple Mouse Protocol
                  * 0x2f: Microspeed mouse
                  * 0x42: Macally
                  * 0x5f: Microspeed mouse
                  * 0x66: Microspeed mouse
                  */
-                if (buf[2] == 1 || buf[2] == 2) {
-                    d->handler = buf[2];
-                }
+                adb_mouse_set_handler(s, buf[2]);
 
                 trace_adb_device_mouse_request_change_addr_and_handler(
                     d->devaddr, d->handler);
@@ -840,6 +895,14 @@ static int adb_mouse_request(ADBDevice *d, uint8_t *obuf,
             olen = adb_mouse_poll(d, obuf);
             break;
         case 1:
+            if (d->handler == ADB_MOUSE_HANDLER_EXT) {
+                /* who made it, counts an inch, a mouse, its buttons */
+                memcpy(obuf, "lemu", 4);
+                stw_be_p(obuf + 4, ADB_MOUSE_EXT_CPI);
+                obuf[6] = 1;
+                obuf[7] = ADB_MOUSE_EXT_BUTTONS;
+                olen = 8;
+            }
             break;
         case 3:
             obuf[0] = d->devaddr;
@@ -861,7 +924,7 @@ static bool adb_mouse_has_data(ADBDevice *d)
     MouseState *s = ADB_MOUSE(d);
 
     return !(s->last_buttons_state == adb_mouse_buttons_next(s) &&
-             s->dx == 0 && s->dy == 0);
+             s->dx == 0 && s->dy == 0 && s->dz == 0 && !s->wheel_down);
 }
 
 static void adb_mouse_reset(DeviceState *dev)
@@ -873,6 +936,7 @@ static void adb_mouse_reset(DeviceState *dev)
     d->devaddr = ADB_DEVID_MOUSE;
     s->last_buttons_state = s->buttons_state = 0;
     s->dx = s->dy = s->dz = 0;
+    s->wheel_down = 0;
     if (s->macos_abs) {
         adb_mouse_abs_disarm(s, "reset");
     }
@@ -894,6 +958,22 @@ static const VMStateDescription vmstate_adb_mouse_abs = {
     }
 };
 
+static bool adb_mouse_wheel_needed(void *opaque)
+{
+    return ((MouseState *)opaque)->wheel_down;
+}
+
+static const VMStateDescription vmstate_adb_mouse_wheel = {
+    .name = "adb_mouse/wheel",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = adb_mouse_wheel_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT8(wheel_down, MouseState),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static const VMStateDescription vmstate_adb_mouse = {
     .name = "adb_mouse",
     .version_id = 2,
@@ -910,6 +990,7 @@ static const VMStateDescription vmstate_adb_mouse = {
     },
     .subsections = (const VMStateDescription * const []) {
         &vmstate_adb_mouse_abs,
+        &vmstate_adb_mouse_wheel,
         NULL
     }
 };
@@ -935,6 +1016,8 @@ static void adb_mouse_realizefn(DeviceState *dev, Error **errp)
 static const Property adb_mouse_properties[] = {
     /* an absolute pointer for classic Mac OS: see adb_mouse_abs_read() */
     DEFINE_PROP_BOOL("macos-abs", MouseState, macos_abs, false),
+    /* the Extended Mouse Protocol, with the wheel, if the guest asks for it */
+    DEFINE_PROP_BOOL("extended", MouseState, extended, false),
 };
 
 static void adb_mouse_initfn(Object *obj)

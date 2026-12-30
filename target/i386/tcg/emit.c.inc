@@ -2515,6 +2515,8 @@ static void gen_IRET(DisasContext *s, X86DecodedInsn *decode)
     if (!PE(s) || VM86(s)) {
         gen_helper_iret_real(tcg_env, tcg_constant_i32(s->dflag - 1));
     } else {
+        /* A task switch saves the flags. */
+        gen_update_cc_op(s);
         gen_helper_iret_protected(tcg_env, tcg_constant_i32(s->dflag - 1),
                                   eip_next_i32(s));
     }

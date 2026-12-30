@@ -25,6 +25,7 @@
 #include "qemu/error-report.h"
 #include "qemu/timer.h"
 #include "exec/cpu-interrupt.h"
+#include "exec/translation-block.h"
 #include "system/address-spaces.h"
 #include "system/block-backend.h"
 #include "system/blockdev.h"
@@ -38,6 +39,7 @@
 #include "hw/core/irq.h"
 #include "hw/core/boards.h"
 #include "hw/core/loader.h"
+#include "monitor/qdev.h"
 #include "hw/core/sysbus.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/char/escc.h"
@@ -53,6 +55,8 @@
 #include "hw/display/bt463.h"
 #include "hw/m68k/next-tmc.h"
 #include "hw/m68k/next-ncc.h"
+#include "hw/m68k/next-nbic.h"
+#include "hw/display/next-dimension.h"
 #include "hw/core/or-irq.h"
 #include "hw/char/next-printer.h"
 #include "hw/rtc/next-rtc.h"
@@ -490,19 +494,41 @@ static int64_t next_us(void)
     return qemu_clock_get_us(QEMU_CLOCK_VIRTUAL);
 }
 
-static void next_hardclock_tick(void *opaque)
+static void next_hardclock_arm(NeXTPC *s)
 {
-    NeXTPC *s = opaque;
-    int64_t now = next_us();
+    timer_mod(s->hardclock_timer,
+              (s->hardclock_last + s->hardclock_counter) * SCALE_US);
+}
 
+/*
+ * The host may run the timer milliseconds late, and the CPU can tell from
+ * the event counter: the ROM's self-test wants the interrupt of a 1000 us
+ * period within 1100 us. So whoever looks at either clock also calls this.
+ */
+static void next_hardclock_check(NeXTPC *s)
+{
+    int64_t late;
+
+    if (!(s->hardclock_csr & HARDCLOCK_ENABLE) || !s->hardclock_counter) {
+        return;
+    }
+    late = next_us() - s->hardclock_last - s->hardclock_counter;
+    if (late < 0) {
+        return;
+    }
     next_pc_set_int(s, NEXT_INT_TIMER, true);
+    /* the next period began when this one was due, not when it was seen */
+    s->hardclock_last += s->hardclock_counter;
     s->hardclock_counter = s->hardclock_latch;
     if (s->hardclock_counter) {
-        s->hardclock_last = now;
-        timer_mod(s->hardclock_timer,
-                  qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-                  (int64_t)s->hardclock_counter * SCALE_US);
+        s->hardclock_last += QEMU_ALIGN_DOWN(late, s->hardclock_counter);
+        next_hardclock_arm(s);
     }
+}
+
+static void next_hardclock_tick(void *opaque)
+{
+    next_hardclock_check(opaque);
 }
 
 static uint16_t next_hardclock_now(NeXTPC *s)
@@ -523,6 +549,7 @@ static MemTxResult next_hardclock_read(void *opaque, hwaddr addr,
 
     switch (addr & 7) {
     case 0:
+        next_hardclock_check(s);
         *data = next_hardclock_now(s) >> 8;
         break;
     case 1:
@@ -531,6 +558,8 @@ static MemTxResult next_hardclock_read(void *opaque, hwaddr addr,
     case 4:
         *data = s->hardclock_csr;
         next_pc_set_int(s, NEXT_INT_TIMER, false);
+        /* after that: one that is due now has not been seen yet */
+        next_hardclock_check(s);
         break;
     default:
         return MEMTX_DECODE_ERROR;
@@ -562,9 +591,7 @@ static MemTxResult next_hardclock_write(void *opaque, hwaddr addr,
             ((val & HARDCLOCK_LATCH) || (changed & HARDCLOCK_ENABLE))) {
             if (s->hardclock_counter) {
                 s->hardclock_last = next_us();
-                timer_mod(s->hardclock_timer,
-                          qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-                          (int64_t)s->hardclock_counter * SCALE_US);
+                next_hardclock_arm(s);
             }
         } else if (!(val & HARDCLOCK_ENABLE) &&
                    (changed & HARDCLOCK_ENABLE)) {
@@ -603,6 +630,7 @@ static uint64_t next_eventc_read(void *opaque, hwaddr addr, unsigned size)
     NeXTPC *s = opaque;
 
     if ((addr & 3) == 0) {
+        next_hardclock_check(s);
         s->eventc_latch = (next_us() - s->eventc_offset) & 0xFFFFF;
     }
     return extract32(s->eventc_latch, (4 - (addr & 3) - size) * 8, size * 8);
@@ -1120,6 +1148,7 @@ struct NeXTState {
     NeXTPrinterState printer;
     ESCCState escc;
     NeXTPC pc;
+    NeXTNBICState nbic;
 
     uint32_t bank_size[4];
     bool new_rtc;
@@ -1128,6 +1157,7 @@ struct NeXTState {
     bool nitro;
     bool dsp_ram_expansion;
     bool nextstep_idle;
+    bool nextdimension;
 };
 
 /*
@@ -1345,6 +1375,46 @@ static void next_cpu_reset(void *opaque)
     cpu->env.pc = ldl_phys(cs->as, 4);
     cpu->env.vbr = 0;
     cpu->env.sr = 0x2700;
+}
+
+/* A NeXTdimension on the NeXTbus, and the bus interface it needs */
+static void next_add_dimension(NeXTState *m, NeXTMachineClass *nc,
+                               M68kCPU *cpu, MemoryRegion *sysmem)
+{
+    DeviceState *dev = qdev_new(TYPE_NEXT_DIMENSION);
+    SysBusDevice *sbd = SYS_BUS_DEVICE(dev);
+    hwaddr slot;
+
+    /* the name of its screen, for the monitor and the displays */
+    qdev_set_id(dev, g_strdup("nextdimension"), &error_fatal);
+    sysbus_realize_and_unref(sbd, &error_fatal);
+    slot = object_property_get_uint(OBJECT(dev), "slot", &error_abort);
+    memory_region_add_subregion(sysmem, slot * NEXT_BOARD_SIZE,
+                                sysbus_mmio_get_region(sbd, 0));
+    memory_region_add_subregion(sysmem, NEXT_SLOT_BASE + slot * NEXT_SLOT_SIZE,
+                                sysbus_mmio_get_region(sbd, 1));
+    sysbus_connect_irq(sbd, 0,
+                       qdev_get_gpio_in(DEVICE(&m->pc), NEXT_INT_REMOTE));
+
+    /*
+     * The i860 is another thread that sees the same memory: the 68040's
+     * loads and stores must stay in their order, and TAS be atomic.
+     */
+    tcg_cflags_set(CPU(cpu), CF_PARALLEL);
+
+    /*
+     * NeXTSTEP looks for the CPU board's own ID in slot 0 before it looks
+     * for other boards; the chip's registers are not there on the Turbo.
+     */
+    object_initialize_child(OBJECT(m), "nbic", &m->nbic, TYPE_NEXT_NBIC);
+    sbd = SYS_BUS_DEVICE(&m->nbic);
+    sysbus_realize(sbd, &error_fatal);
+    if (!nc->turbo) {
+        memory_region_add_subregion(sysmem, NEXT_NBIC_BASE,
+                                    sysbus_mmio_get_region(sbd, 0));
+    }
+    memory_region_add_subregion(sysmem, NEXT_SLOT_BASE + NEXT_NBIC_SLOT_OFFSET,
+                                sysbus_mmio_get_region(sbd, 1));
 }
 
 static void next_machine_init(MachineState *machine)
@@ -1635,6 +1705,7 @@ static void next_machine_init(MachineState *machine)
     /* Turbo memory controller, with the ADB keyboard and mouse */
     if (nc->turbo) {
         BusState *adb;
+        DeviceState *mouse;
 
         object_initialize_child(OBJECT(m), "tmc", &m->tmc, TYPE_NEXT_TMC);
         qdev_prop_set_uint8(DEVICE(&m->tmc), "machine-type",
@@ -1671,7 +1742,10 @@ static void next_machine_init(MachineState *machine)
         adb = qdev_get_child_bus(DEVICE(&m->tmc), "adb.0");
         qdev_realize_and_unref(qdev_new(TYPE_ADB_KEYBOARD), adb,
                                &error_fatal);
-        qdev_realize_and_unref(qdev_new(TYPE_ADB_MOUSE), adb, &error_fatal);
+        mouse = qdev_new(TYPE_ADB_MOUSE);
+        /* nothing changes until the guest asks for it */
+        qdev_prop_set_bit(mouse, "extended", true);
+        qdev_realize_and_unref(mouse, adb, &error_fatal);
     }
 
     /* Sound, in the monitor at the other end of the KMS link */
@@ -1723,6 +1797,10 @@ static void next_machine_init(MachineState *machine)
             memory_region_add_subregion(sysmem, NEXT_VRAM_MWF_BASE,
                                         &m->vram_mwf);
         }
+    }
+
+    if (m->nextdimension) {
+        next_add_dimension(m, nc, cpu, sysmem);
     }
 
     /* ROM: 128 kB, repeating through 16 MB at 0, and at 16 MB but on 030 */
@@ -1828,6 +1906,22 @@ static void next_set_nextstep_idle(Object *obj, bool value, Error **errp)
     NEXT_MACHINE(obj)->nextstep_idle = value;
 }
 
+static bool next_get_nextdimension(Object *obj, Error **errp)
+{
+    return NEXT_MACHINE(obj)->nextdimension;
+}
+
+static void next_set_nextdimension(Object *obj, bool value, Error **errp)
+{
+    NeXTMachineClass *nc = NEXT_MACHINE_GET_CLASS(obj);
+
+    if (value && (!nc->cube || nc->model == NEXT_MODEL_COMPUTER)) {
+        error_setg(errp, "only the 68040 cubes can have a NeXTdimension");
+        return;
+    }
+    NEXT_MACHINE(obj)->nextdimension = value;
+}
+
 static void next_machine_instance_init(Object *obj)
 {
     NeXTMachineClass *nc = NEXT_MACHINE_GET_CLASS(obj);
@@ -1873,6 +1967,12 @@ static void next_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "nextstep-idle",
         "Halt the CPU in Mach's idle loop, which spins on a real NeXT "
         "(default: on)");
+    object_class_property_add_bool(oc, "nextdimension",
+                                   next_get_nextdimension,
+                                   next_set_nextdimension);
+    object_class_property_set_description(oc, "nextdimension",
+        "On the 68040 cubes, a NeXTdimension colour graphics board "
+        "(default: off)");
     object_class_property_set_description(oc, "nfs-share",
         "A host folder to share by NFS on the user network; NeXTSTEP "
         "mounts it on /Net");

@@ -185,5 +185,8 @@ system_ss.add(when: 'CONFIG_LASI', if_true: files('lasi.c'))
 
 system_ss.add(when: 'CONFIG_AXIADO_CLK', if_true: files('axiado_clk.c'))
 
+system_ss.add(when: 'CONFIG_VME2PCI', if_true: files('vme2pci.c'))
+system_ss.add(when: 'CONFIG_Z8536', if_true: files('z8536.c'))
+
 # Qualcomm Hexagon DSP subsystems
 system_ss.add(when: 'CONFIG_QCOM_QDSP6SS_CLK', if_true: files('qcom-qdsp6ss-clk.c'))

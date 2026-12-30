@@ -2906,6 +2906,9 @@ static void uart_puts(QTestState *qts, const char *s)
     }
 }
 
+/* The guest's tty does not echo, as after stty -echo */
+static bool uart_noecho;
+
 /* Read a line typed into COM1, echoing it as a terminal does */
 static char *uart_gets(QTestState *qts)
 {
@@ -2921,10 +2924,14 @@ static char *uart_gets(QTestState *qts)
         }
         c = qtest_inb(qts, COM1);
         if (c == '\r') {
-            uart_puts(qts, "\r\n");
+            if (!uart_noecho) {
+                uart_puts(qts, "\r\n");
+            }
             return g_string_free(line, false);
         }
-        qtest_outb(qts, COM1, c);
+        if (!uart_noecho) {
+            qtest_outb(qts, COM1, c);
+        }
         g_string_append_c(line, c);
     }
 }
@@ -3077,6 +3084,93 @@ static void test_serial_expect(void)
     ret = qdict_get_qdict(rsp, "return");
     g_assert(qdict_get_bool(ret, "matched"));
     g_assert_cmpstr(qdict_get_str(ret, "match"), ==, "Keep? [y/n]");
+    qobject_unref(rsp);
+    qtest_quit(qts);
+}
+
+/* a serial-expect with @args, which must end within @min_ms to @max_ms */
+static QDict *expect_timed(QTestState *qts, const char *args, int min_ms,
+                           int max_ms)
+{
+    QObject *a = qobject_from_json(args, &error_abort);
+    int64_t t0 = g_get_monotonic_time();
+    QDict *rsp = qtest_qmp(qts, "{'execute': 'serial-expect',"
+                           " 'arguments': %p}", a);
+    int64_t ms = (g_get_monotonic_time() - t0) / 1000;
+
+    g_test_message("%s: %d ms", args, (int)ms);
+    g_assert(qdict_haskey(rsp, "return"));
+    g_assert_cmpint(ms, >=, min_ms);
+    g_assert_cmpint(ms, <, max_ms);
+    return rsp;
+}
+
+/* serial-expect with quiet-ms waits for the end of a redraw */
+static void test_serial_expect_quiet(void)
+{
+    QTestState *qts = serial_init();
+    QDict *rsp, *ret;
+    int64_t t0;
+    int i;
+
+    /* the output stopped before the call; the cursor moves past it all */
+    uart_puts(qts, "screen one");
+    rsp = expect_timed(qts, "{'quiet-ms': 300, 'timeout-ms': 20000}",
+                       300, 10000);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(qdict_get_bool(ret, "matched"));
+    g_assert(qdict_get_bool(ret, "quiet"));
+    g_assert(!qdict_haskey(ret, "match"));
+    g_assert_cmpint(qdict_get_int(ret, "cursor"), ==, 10);
+    g_assert(strstr(qdict_get_str(ret, "summary"), "screen one"));
+    qobject_unref(rsp);
+
+    /* nothing new: quiet needs some output first */
+    rsp = expect_timed(qts, "{'quiet-ms': 100, 'timeout-ms': 600}",
+                       600, 10000);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(!qdict_get_bool(ret, "matched"));
+    g_assert(!qdict_haskey(ret, "quiet"));
+    g_assert(strstr(qdict_get_str(ret, "summary"),
+                    "no 100 ms of quiet within 600 ms"));
+    qobject_unref(rsp);
+
+    /* a pattern that comes first wins */
+    uart_puts(qts, "login: ");
+    rsp = expect_timed(qts, "{'pattern': 'login: ', 'quiet-ms': 5000}",
+                       0, 5000);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(qdict_get_bool(ret, "matched"));
+    g_assert(!qdict_haskey(ret, "quiet"));
+    g_assert_cmpstr(qdict_get_str(ret, "match"), ==, "login: ");
+    qobject_unref(rsp);
+
+    rsp = qtest_qmp(qts, "{'execute': 'serial-expect'}");
+    g_assert(qdict_haskey(rsp, "error"));
+    qobject_unref(rsp);
+    rsp = qtest_qmp(qts, "{'execute': 'serial-expect', 'arguments':"
+                    " {'quiet-ms': 0}}");
+    g_assert(qdict_haskey(rsp, "error"));
+    qobject_unref(rsp);
+
+    /* a redraw in pieces, with gaps shorter than quiet-ms, comes whole */
+    qtest_qmp_send(qts, "{'execute': 'serial-expect', 'arguments':"
+                   " {'pattern': 'never', 'quiet-ms': 1000}}");
+    for (i = 0; i < 6; i++) {
+        g_autofree char *part = g_strdup_printf("\033[%d;1Hpart%d\r\n", i, i);
+
+        g_usleep(200 * 1000);
+        uart_puts(qts, part);
+    }
+    t0 = g_get_monotonic_time();
+    rsp = wait_reply(qts);
+    g_assert_cmpint(g_get_monotonic_time() - t0, >=, 900 * 1000);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(ret);
+    g_assert(qdict_get_bool(ret, "quiet"));
+    g_assert(strstr(qdict_get_str(ret, "summary"), "no match, but quiet"));
+    g_assert(strstr(qdict_get_str(ret, "summary"), "part0"));
+    g_assert(strstr(qdict_get_str(ret, "summary"), "part5"));
     qobject_unref(rsp);
     qtest_quit(qts);
 }
@@ -3280,6 +3374,18 @@ static void test_serial_run_tty(void)
     ret = qdict_get_qdict(rsp, "return");
     g_assert_cmpint(qdict_get_int(ret, "exit-status"), ==, 0);
     g_assert(!strstr(qdict_get_str(ret, "summary"), "the tty takes"));
+    g_assert(g_str_has_suffix(qdict_get_str(ret, "summary"), ":\n3\nu@h"));
+    qobject_unref(rsp);
+
+    /* the same after stty -echo: the first line is output, not the echo */
+    uart_noecho = true;
+    rsp = run_tty(qts, "{'command': \"grep -c '^#' f; echo u@h\"}",
+                  "__lemuk_@echo __lemue_\\#\\@ echo __lemuf_x#y__\r\n"
+                  "%0__\r\n$ ", "3\r\nu@h\r\n%0__\r\n$ ", &line);
+    uart_noecho = false;
+    g_assert(g_str_has_prefix(line, "grep -c '^#' f; echo u@h; echo __lemu"));
+    g_free(line);
+    ret = qdict_get_qdict(rsp, "return");
     g_assert(g_str_has_suffix(qdict_get_str(ret, "summary"), ":\n3\nu@h"));
     qobject_unref(rsp);
 
@@ -4065,6 +4171,90 @@ static void test_record_calls(void)
     }
     g_assert_cmpint(n, ==, 2);         /* the screenshot and the stop */
     qobject_unref(sc);
+    unlink(json);
+    unlink(avi);
+    steps_vm_stop(&v);
+}
+
+static int64_t record_skipped_ms(StepsVm *v)
+{
+    QDict *rsp = qtest_qmp(v->qts, "{'execute': 'record', 'arguments':"
+                           " {'action': 'status'}}");
+    QDict *ret = qdict_get_qdict(rsp, "return");
+    int64_t ms;
+
+    g_assert(ret);
+    ms = qdict_get_try_int(ret, "skipped-ms", 0);
+    qobject_unref(rsp);
+    return ms;
+}
+
+/*
+ * Send @tool with @args (JSON) and step the guest's clock by @steps times
+ * 50 ms while it runs.  Returns how much the recorder has skipped then.
+ */
+static int64_t mcp_tool_step(StepsVm *v, int id, const char *tool,
+                             const char *args, int steps)
+{
+    g_autofree char *req = g_strdup_printf(
+        "{\"jsonrpc\": \"2.0\", \"id\": %d, \"method\": \"tools/call\", "
+        "\"params\": {\"name\": \"%s\", \"arguments\": %s}}",
+        id, tool, args);
+    GPollFD pfd = { .fd = v->fd, .events = G_IO_IN };
+    g_autofree char *line = NULL;
+    int64_t skipped;
+    int i;
+
+    mcp_send(v->fd, req);
+    g_usleep(200 * 1000);               /* the call has begun */
+    for (i = 0; i < steps; i++) {
+        qtest_clock_step(v->qts, 50 * SCALE_MS);
+    }
+    skipped = record_skipped_ms(v);
+    /* the input tools wait by the guest's clock: let the call end */
+    while (g_poll(&pfd, 1, 10) == 0) {
+        qtest_clock_step(v->qts, 50 * SCALE_MS);
+    }
+    line = mcp_recv(v->fd);
+    g_test_message("%s: %s", tool, line);
+    g_assert(strstr(line, "\"isError\": false"));
+    return skipped;
+}
+
+/*
+ * skip-still-ms leaves out the time a call only waits on a still screen,
+ * and keeps the time a call acts
+ */
+static void test_record_skip(void)
+{
+    g_autofree char *base = NULL;
+    g_autofree char *json = NULL;
+    g_autofree char *start = NULL;
+    g_autofree char *avi = NULL;
+    int64_t skipped, before;
+    StepsVm v;
+
+    steps_vm_start(&v, "-machine pc -vga std");
+    base = g_build_filename(v.dir, "take", NULL);
+    json = g_strdup_printf("%s.json", base);
+    avi = g_strdup_printf("%s.avi", base);
+    start = g_strdup_printf("{\"action\": \"start\", \"file\": \"%s\", "
+                            "\"skip-still-ms\": 500}", base);
+    mcp_tool_ok(v.fd, 2, "record", start);
+    /* 5 s of the guest's time in each wait */
+    skipped = mcp_tool_step(&v, 3, "wait-screen", "{\"until\": \"change\", "
+                            "\"timeout-ms\": 3000}", 100);
+    g_assert_cmpint(skipped, >=, 3000);
+    before = skipped;
+    skipped = mcp_tool_step(&v, 4, "serial-expect", "{\"pattern\": "
+                            "\"never\", \"timeout-ms\": 3000}", 100);
+    g_assert_cmpint(skipped - before, >=, 3000);
+    /* a key held down is an action: 2 s of it stay in the video */
+    before = record_skipped_ms(&v);
+    skipped = mcp_tool_step(&v, 5, "key", "{\"keys\": [\"a\"], "
+                            "\"hold-ms\": 4000}", 40);
+    g_assert_cmpint(skipped - before, <=, 200);
+    mcp_tool_ok(v.fd, 6, "record", "{\"action\": \"stop\"}");
     unlink(json);
     unlink(avi);
     steps_vm_stop(&v);
@@ -8801,9 +8991,11 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/record", test_record);
     qtest_add_func("/mcp/record/calls", test_record_calls);
     qtest_add_func("/mcp/record/pointer", test_record_pointer);
+    qtest_add_func("/mcp/record/skip", test_record_skip);
     qtest_add_func("/mcp/vm-stats", test_vm_stats);
     qtest_add_func("/mcp/vm-window", test_vm_window);
     qtest_add_func("/mcp/serial/expect", test_serial_expect);
+    qtest_add_func("/mcp/serial/expect-quiet", test_serial_expect_quiet);
     qtest_add_func("/mcp/serial/run", test_serial_run);
     qtest_add_func("/mcp/serial/run-cancel", test_serial_run_cancel);
     qtest_add_func("/mcp/serial/run-takeover", test_serial_run_takeover);

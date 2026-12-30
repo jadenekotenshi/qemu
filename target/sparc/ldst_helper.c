@@ -2297,7 +2297,6 @@ void HELPER(st_asi)(CPUSPARCState *env, target_ulong addr, target_ulong val,
         case 0x70: /* send them, to the CPU at the UPA port in the address */
             {
                 CPUState *to = qemu_get_cpu(extract64(addr, 14, 5));
-                CPUState *cs = env_cpu(env);
                 uint64_t *data = env->ivec_out;
                 int64_t now = g_get_monotonic_time();
                 bool sent = false;

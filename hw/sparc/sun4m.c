@@ -111,6 +111,8 @@ struct sun4m_hwdef {
     hwaddr afx_base, idreg_base, dma_base, esp_base, le_base;
     hwaddr tcx_base, cs_base, apc_base, aux1_base, aux2_base;
     hwaddr bpp_base, dbri_base, sx_base, cg6_base, mctl_base;
+    bool dbri_speakerbox;   /* the DBRI's codec is in the SpeakerBox */
+    bool dbri_prom_at_0;    /* its FCode PROM at offset 0, not 0x1000 */
     hwaddr vme_base, lebuffer_base;
     hwaddr amd_audio_base;      /* if set: the AMD 79C30's 8 registers */
     struct {
@@ -1898,17 +1900,15 @@ static void sun4m_hw_init(MachineState *machine)
         /* ISDN chip with attached CS4215 audio codec */
         /* prom space */
         MemoryRegion *dbri_prom = g_new(MemoryRegion, 1);
+        hwaddr prom_offset = hwdef->dbri_prom_at_0 ? 0 : 0x1000;
 
         memory_region_init_io(dbri_prom, NULL, &dbri_prom_ops, NULL,
                               "sun-DBRI.prom", DBRI_PROM_SIZE);
         /* below a frame buffer that -vga puts in the same slot (LX) */
         memory_region_add_subregion_overlap(get_system_memory(),
-                                            hwdef->dbri_base + 0x1000,
+                                            hwdef->dbri_base + prom_offset,
                                             dbri_prom, -1000);
-        /*
-         * Its registers, which take the command queue and nothing more:
-         * the drivers find no codec (sun4m_dbri.c).
-         */
+        /* the chip and its CS4215, on the board or in the SpeakerBox */
         dev = qdev_new("sun-DBRI");
         object_property_set_link(OBJECT(dev), "iommu", OBJECT(iommu),
                                  &error_abort);
@@ -1916,6 +1916,7 @@ static void sun4m_hw_init(MachineState *machine)
         if (machine->audiodev) {
             qdev_prop_set_string(dev, "audiodev", machine->audiodev);
         }
+        qdev_prop_set_bit(dev, "speakerbox", hwdef->dbri_speakerbox);
         sysbus_realize_and_unref(s, &error_fatal);
         sysbus_mmio_map_overlap(s, 0, hwdef->dbri_base + 0x10000, -1000);
         sysbus_connect_irq(s, 0, qdev_get_gpio_in(sbus5_orgate, 1));
@@ -2092,6 +2093,10 @@ static void sun4m_machine_pre_plug(const HotplugHandler *hotplug_dev,
                                    DeviceState *dev, Error **errp)
 {
     SBusCard *card = SBUS_CARD(dev);
+    uint64_t base = SUN4M_MACHINE_GET_CLASS(hotplug_dev)->hwdef->iommu_base;
+    g_autofree char *path = g_strdup_printf("/iommu@%x,%x/sbus@%x,%x",
+        (uint32_t)(base >> 32), (uint32_t)base,
+        (uint32_t)(base >> 32), (uint32_t)base + 0x1000);
 
     if (card->slot == SBUS_SLOT_AUTO) {
         card->slot = 1;
@@ -2101,6 +2106,7 @@ static void sun4m_machine_pre_plug(const HotplugHandler *hotplug_dev,
         return;
     }
     card->obp2_intr = true;
+    card->bus_path = g_intern_string(path);
     object_property_set_link(OBJECT(dev), "dma-mr",
                              OBJECT(&sun4m_iommu_dev->iommu), errp);
 }
@@ -2143,6 +2149,11 @@ static GlobalProperty sun4m_compat_props[] = {
     { TYPE_ESCC, "txint-follows-ie", "on" },
     /* a faulting DVMA read is the bus master's business, not the CPU's */
     { TYPE_SUN4M_IOMMU, "read-fault-irq", "off" },
+    /*
+     * Solaris' scsi_watch sends a write of no blocks to disks of SCSI-3 on,
+     * without a buffer, and that panics its USB disk driver.
+     */
+    { "usb-storage", "scsi_version", "2" },
 };
 
 static void sun4m_add_compat_props(MachineClass *mc)
@@ -2256,9 +2267,24 @@ static void ss10_class_init(ObjectClass *oc, const void *data)
         .dma_base     = 0xef0400000ULL,
         .esp_base     = 0xef0800000ULL,
         .le_base      = 0xef0c00000ULL,
+        /*
+         * The parallel port in slot f at 0x4800000, as on the SS-20: Sun's
+         * SS-10 PROM makes its SUNW,bpp node, and NetBSD faults at attach
+         * reading the registers of a slot nothing backs
+         */
+        .bpp_base     = 0xef4800000ULL,
         .apc_base     = 0xefa000000ULL, /* XXX should not exist */
         .aux1_base    = 0xff1800000ULL,
         .aux2_base    = 0xff1a01000ULL,
+        /*
+         * The DBRI in slot f at 0x8000000, its FCode PROM at the start
+         * and its registers at 0x10000, where the PROM looks for them
+         * (the SS-20 has it in slot e). The SS-10 has no codec on the
+         * board: its sound is in the SpeakerBox
+         */
+        .dbri_base    = 0xef8000000ULL,
+        .dbri_prom_at_0 = true,
+        .dbri_speakerbox = true,
         .mctl_base    = 0xff8c00000ULL,
         .vsimm        = {
             {

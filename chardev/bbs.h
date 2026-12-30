@@ -11,6 +11,8 @@
 #ifndef CHARDEV_BBS_H
 #define CHARDEV_BBS_H
 
+#include "qapi/qapi-builtin-types.h"
+
 #define BBS_TIMEOUT     (-1)    /* nothing came in time */
 #define BBS_HANGUP      (-2)    /* the guest dropped DTR */
 #define BBS_QUIT        (-3)    /* the chardev goes away */
@@ -19,6 +21,8 @@
 #define BBS_AUTO_ZMODEM (-5)    /* the guest started a ZMODEM upload */
 #define BBS_AUTO_KERMIT (-6)    /* a Kermit packet came */
 #define BBS_ESCAPE      (-7)    /* the guest sent +++, like to a modem */
+#define BBS_AUTO_SLIP   (-8)    /* a SLIP packet came */
+#define BBS_AUTO_PPP    (-9)    /* the guest starts PPP */
 
 #define BBS_LINE_MAX    256
 
@@ -54,6 +58,8 @@ typedef struct BbsOps {
     void (*drop_output)(void *opaque);
     /* After a hangup: start a new session */
     void (*reset)(void *opaque);
+    /* Make read return BBS_TIMEOUT now. From any thread. */
+    void (*wake)(void *opaque);
     /* The flow control to use from now on: BBS_FLOW_* */
     void (*flow)(void *opaque, int flow);
     /*
@@ -64,17 +70,22 @@ typedef struct BbsOps {
 } BbsOps;
 
 typedef struct BbsLink BbsLink;
+typedef struct BbsNet BbsNet;
+typedef struct BbsIp BbsIp;
 
 typedef struct Bbs {
     const BbsOps *ops;
     void *opaque;
 
     /* Options */
+    const char *label;          /* the chardev's id */
     char *root;                 /* host folder, NULL: no file commands */
     char *root_real;            /* the same, symbolic links resolved */
-    bool net;                   /* telnet and ssh allowed */
+    bool net;                   /* telnet, ssh, SLIP and PPP allowed */
     bool ssh_keys;              /* ssh may use the host user's keys */
     int flow_opt;               /* BBS_FLOW_*, after ATZ and a hangup */
+
+    BbsNet *ipnet;              /* the network for SLIP and PPP */
 
     /* Input */
     uint8_t ibuf[4096];
@@ -96,7 +107,7 @@ typedef struct Bbs {
     bool verbose;               /* V1: words, V0: numbers */
     bool quiet;                 /* Q1: no result codes */
     uint8_t sreg[32];           /* S registers */
-    BbsLink *link;              /* telnet or ssh kept after +++, for ATO */
+    BbsLink *link;              /* what +++ left, for ATO */
 } Bbs;
 
 /* Hayes result codes */
@@ -160,8 +171,19 @@ void bbs_kermit_server(Bbs *b);
 bool bbs_telnet(Bbs *b, const char *host, const char *port, bool escape,
                 bool dialed);
 void bbs_ssh(Bbs *b, int argc, char **argv);
+void bbs_ip(Bbs *b, bool ppp, bool dialed);
 void bbs_link_resume(Bbs *b);
 void bbs_link_close(Bbs *b);
+
+/* SLIP and PPP: the network, for the main thread */
+BbsNet *bbs_net_new(Bbs *b, strList *hostfwd);
+void bbs_net_quit(BbsNet *n);
+void bbs_net_free(BbsNet *n);
+
+/* and the guest's end, for the session thread */
+BbsIp *bbs_ip_new(Bbs *b, bool ppp, bool dialed);
+int bbs_ip_relay(BbsIp *ip);
+void bbs_ip_free(BbsIp *ip);
 
 /* Checks */
 uint16_t bbs_crc16(uint16_t crc, const uint8_t *buf, size_t len);

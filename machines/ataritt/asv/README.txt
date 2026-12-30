@@ -1,16 +1,18 @@
 Atari System V 1.1-06 on an Atari TT030, in LEMU (QEMU)
 =======================================================
 
-An Atari TT030: 68030 with MMU, 68882 FPU, 10 MB ST-RAM, 64 MB TT-RAM,
+An Atari TT030: 68030 with MMU, 68882 FPU, 10 MB ST-RAM, 256 MB TT-RAM,
 TOS 3.06, the TT high resolution monitor (1280x960 mono) and a 1 GB
 SCSI disk with Atari System V (ASV, UNIX System V Release 4 for the
 TT), production release 1.0 with Update 1.1-06 (1992). A Riebl network
 card on the VME bus connects it to the internet through QEMU's user
 networking (NAT).
 
-The disk is the one of ataritt-asv1106-ultimate-hatari.tar.lz. This kit
-runs it in LEMU, a QEMU with an Atari TT machine (-M ataritt), not in
-Hatari.
+The disk is the one of ataritt-asv1106-ultimate+sp1-hatari.tar.lz: the
+ultimate disk plus parts of Slaapliedje's Atari System V Service Pack
+1, such as the TT-RAM patch (256 MB). See "Service Pack 1" below. This
+kit runs it in LEMU, a QEMU with an Atari TT machine (-M ataritt), not
+in Hatari.
 
 Run ./run.sh (macOS 26+ arm64 or 13+ x86_64, Linux x86_64/aarch64 with
 glibc 2.34+ and X11/XWayland) or run.cmd (Windows 10+ x64 or arm64).
@@ -24,8 +26,10 @@ Start
   Root has no password: at "Password:" push Return. Set one with passwd.
 - If the boot stops at "Boot: hd(0,0)unix", push Return. A key or a
   mouse move in the window during the boot loader's countdown stops it
-  there. On a slow or emulated computer (such as the Intel binary under
-  Rosetta) it can stop there by itself.
+  there.
+- run.sh and run.cmd start QEMU with -icount shift=auto: the TT's clock
+  then counts instructions. Without it, a busy host could stop the boot
+  at "Boot:" or hang it after "Loading unix".
 - Click in the window to grab the mouse; Ctrl-Alt-G (Ctrl-Option-G on a
   Mac) lets it go. In X, click in a window before you type in it.
 - The left mouse button on the desktop opens the menu. New Window
@@ -97,7 +101,10 @@ tools and programs (in /usr/local).
   setups (/usr/lib/X11/twm, /usr/lib/X11/xdm.net and xdm.nonet,
   /home/X-distr).
 
-It is asv-ultimate.img.lz from os/asv/diskimages on osarchive. That
+It is asv-ultimate+sp1.img.lz from os/asv/diskimages on osarchive,
+booted once with a Riebl card (that image has a kernel made for a
+NetUSBee; with a Riebl the first boot rebuilds it). Without Service
+Pack 1, it is asv-ultimate.img.lz. That
 folder also has the disks of the earlier steps (Runtime only; with
 networking; with the Devel tape, as Atari shipped it), and the repaired
 Runtime tape is in os/asv/installmedia. The packages built for ASV are
@@ -107,9 +114,10 @@ in os/asv/gnu.
 Network
 -------
 
-- The host name is ultiasv. en0 (driver la) is 10.0.2.15/24, the
-  gateway 10.0.2.2, DNS 10.0.2.3 (/etc/resolv.conf). Host names come
-  from /etc/inet/hosts first, then from DNS.
+- The host name is ultiasv. The interface is en0 (driver la). DHCP
+  (dhcpc) gives it 10.0.2.15/24, the gateway 10.0.2.2 and DNS 10.0.2.3
+  (/etc/resolv.conf). Host names come from /etc/inet/hosts first, then
+  from DNS.
 - 10.0.2.2 also reaches your computer's own 127.0.0.1.
 - run.sh forwards your computer's 127.0.0.1 port 2337 to telnet, and
   port 2537 to rsh:
@@ -131,7 +139,8 @@ Known problems
 - An X program started from telnet or rsh waits while the X login
   screen shows. Log in on the X screen first.
 - g++ -O2 can stop with "virtual memory exhausted": ASV allows 16 MB
-  for each process. As root, run first:  ulimit -d 49152; ulimit -v 49152
+  for each process, also with 256 MB of memory. As root, run first:
+  ulimit -d 49152; ulimit -v 49152
 - Most web sites today use https, which Mosaic cannot open: use http
   sites, or Archaic. Mosaic shows GIF pictures; JPEG and PNG pictures
   show as an icon (Mosaic-pngjpeg can show them, but it crashes on
@@ -143,6 +152,32 @@ Known problems
   ask for font names that ASV's fonts do not have, so they show the
   default font. Apps > Motif Demos has the others.
 - No floppy drive and no sound yet.
+
+
+Service Pack 1
+--------------
+
+These parts come from Slaapliedje's Atari System V Service Pack 1
+(unofficial), https://github.com/slaapliedje/atari-sysv-sp1 (GPL-2.0).
+Thank you, Slaapliedje!
+
+- TT-RAM up to 256 MB: the stock kernel hangs with more than about
+  64 MB. The patch moves the kernel's per-page tables to TT-RAM and
+  lets it use up to 256 MB.
+- A swap file: ASV keeps swap for all program memory, so with more
+  than 160 MB of memory it adds /home/swapfile (the size of the
+  memory) at boot.
+- DLM, the loadable kernel module loader by Ash Nazag (kdedon) for
+  AMIX (MIT), ported to ASV by Slaapliedje: modadmin, mkksym.
+- dhcpc, and sp1hw, which finds the network card at boot.
+- Modules for a NetUSBee (nu, its chip code is Ash Nazag's, MIT), a
+  DaynaPORT SCSI/Link (dp) and USB on the NetUSBee (ub, FreeMiNT's USB
+  stack, GPL-2). LEMU has none of these cards: they are for Hatari
+  (ataritt-asv1106-ultimate+sp1-hatari.tar.lz) and real TTs.
+
+Not included: the ATW800/2 and transputer parts, X11R6.3, XView,
+sound, MIDI, AMIX and apkg. Details, the licenses and the stock kernel
+files are in /usr/local/lib/sp1 in ASV.
 
 
 LEMU
@@ -162,4 +197,5 @@ in the QEMU source.
 
 QEMU source: https://github.com/tenox7/lemu branch master (GPLv2, see
 bin/COPYING). qemu-system-m68k --version names the commit.
-Atari System V and TOS belong to their owners.
+Atari System V and TOS belong to their owners. Service Pack 1 is
+GPL-2.0, with MIT parts (see above).

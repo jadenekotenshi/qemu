@@ -36,6 +36,7 @@ tests = {
   'test-rcu-tailq': [],
   'test-rcu-slist': [],
   'test-qdist': [],
+  'test-serial-ip': [meson.project_source_root() / 'chardev/serial-ip.c'],
   'test-qht': [],
   'test-qtree': [],
   'test-bitops': [],
@@ -277,6 +278,24 @@ if multi_target_objects != []
                   objects: multi_target_objects,
                   link_depends: [block_syms, qemu_syms],
                   link_args: multi_target_link_args),
+       suite: ['unit'])
+endif
+
+if 'm68k-softmmu' in target_dirs
+  i860_test = executable(
+    'test-i860',
+    [
+      'test-i860.c',
+      meson.project_source_root() / 'hw/display/i860/i860.c',
+      meson.project_source_root() / 'fpu/softfloat.c',
+    ],
+    dependencies: [qemuutil],
+    include_directories: include_directories('../..'))
+
+  test('test-i860', i860_test,
+       args: ['--tap', '-k'],
+       protocol: 'tap',
+       timeout: 30,
        suite: ['unit'])
 endif
 

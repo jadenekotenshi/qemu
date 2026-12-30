@@ -44,6 +44,11 @@
 #include <sys/prctl.h>
 #endif
 
+#ifdef CONFIG_DARWIN
+#include <sys/event.h>
+#include "qemu/thread.h"
+#endif
+
 /***********************************************************/
 /* timers */
 
@@ -321,6 +326,70 @@ int qemu_timeout_ns_to_ms(int64_t ns)
 }
 
 
+#ifdef CONFIG_DARWIN
+static __thread int poll_kq = -1;
+static __thread Notifier poll_kq_exit;
+
+static void poll_kq_close(Notifier *n, void *unused)
+{
+    close(poll_kq);
+    poll_kq = -1;
+}
+
+/*
+ * macOS has no ppoll(), and poll() waits for whole milliseconds: a device
+ * that asks for 100 us would get more than ten times that. Wait without a
+ * timeout instead, for one more descriptor: a kqueue with a timer in it.
+ *
+ * Returns false if there is no such timer to be had.
+ */
+static bool qemu_poll_kqueue(GPollFD *fds, guint nfds, int64_t timeout,
+                             int *ret)
+{
+    g_autofree GPollFD *heap = NULL;
+    GPollFD stack[64];
+    GPollFD *all = stack;
+    struct kevent ev[2], res[2];
+
+    if (poll_kq < 0) {
+        poll_kq = kqueue();
+        if (poll_kq < 0) {
+            return false;
+        }
+        qemu_set_cloexec(poll_kq);
+        poll_kq_exit.notify = poll_kq_close;
+        qemu_thread_atexit_add(&poll_kq_exit);
+    }
+
+    /* The last one may still run, or have fired: there is none the 1st time */
+    EV_SET(&ev[0], 0, EVFILT_TIMER, EV_DELETE | EV_RECEIPT, 0, 0, NULL);
+    EV_SET(&ev[1], 0, EVFILT_TIMER, EV_ADD | EV_ONESHOT | EV_RECEIPT,
+           NOTE_NSECONDS | NOTE_CRITICAL, timeout, NULL);
+    if (kevent(poll_kq, ev, 2, res, 2, NULL) != 2 || res[1].data != 0) {
+        return false;
+    }
+
+    if (nfds >= ARRAY_SIZE(stack)) {
+        all = heap = g_new(GPollFD, nfds + 1);
+    }
+    if (nfds) {
+        memcpy(all, fds, nfds * sizeof(*fds));
+    }
+    all[nfds] = (GPollFD) { .fd = poll_kq, .events = G_IO_IN };
+
+    *ret = g_poll(all, nfds + 1, -1);
+    if (*ret > 0) {
+        for (guint i = 0; i < nfds; i++) {
+            fds[i].revents = all[i].revents;
+        }
+        if (all[nfds].revents) {
+            (*ret)--;
+        }
+    }
+    return true;
+}
+#endif
+
 /* qemu implementation of g_poll which uses a nanosecond timeout but is
  * otherwise identical to g_poll
  */
@@ -343,6 +412,13 @@ int qemu_poll_ns(GPollFD *fds, guint nfds, int64_t timeout)
         return ppoll((struct pollfd *)fds, nfds, &ts, NULL);
     }
 #else
+#ifdef CONFIG_DARWIN
+    int ret;
+
+    if (timeout > 0 && qemu_poll_kqueue(fds, nfds, timeout, &ret)) {
+        return ret;
+    }
+#endif
     return g_poll(fds, nfds, qemu_timeout_ns_to_ms(timeout));
 #endif
 }

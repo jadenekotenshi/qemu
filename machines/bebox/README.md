@@ -145,9 +145,9 @@ DHCP requests here with either card, only ARP requests for 0.0.128.0.
 
 ## Sound
 
-The CS4231A plays through QEMU's default audio backend, or the one named
-with `-M bebox,audiodev=ID`. BeOS's driver plays on DMA 6 and records on
-DMA 7; QEMU's codec only plays, so there is no recording.
+The CS4231A plays and records through QEMU's default audio backend, or
+the one named with `-M bebox,audiodev=ID`. BeOS's driver plays on DMA 6
+and records on DMA 7, both supported.
 
 BeOS R5's audio output drops a buffer that comes even a little late.
 Under plain TCG the guest's clock does not match the work the emulated

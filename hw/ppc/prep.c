@@ -70,6 +70,7 @@
 #define PREP_NIC_IO_BASE  0x20001000
 #define PREP_NIC_MEM_BASE 0x08000000
 #define PREP_PCI_IRQ      15
+#define PREP_SCSI_IRQ     13
 
 /* Two ports physically on the machine */
 #define PREP_SERIAL_PORTS 2
@@ -246,6 +247,7 @@ static int prep_set_cmos_checksum(DeviceState *dev, void *opaque)
 
 static PCIBus *prep_pci_bus;
 static PCIDevice *prep_vga;
+static PCIDevice *prep_onboard_scsi;
 
 /* -M 40p,vga-bar=on also assigns the BARs of command-line display devices */
 static bool prep_vga_bar;
@@ -318,9 +320,19 @@ static void prep_nic_bar_assign(PCIBus *bus, PCIDevice *d, void *opaque)
         pci_default_write_config(d, pci_bar(d, r), *next, 4);
         *next += region->size;
     }
-    pci_default_write_config(d, PCI_INTERRUPT_LINE, PREP_PCI_IRQ, 1);
     pci_default_write_config(d, PCI_COMMAND, PCI_COMMAND_IO |
                              PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER, 2);
+}
+
+/*
+ * All PCI cards use the shared IRQ 15, as the PReP specification says.
+ * The onboard 40p SCSI controller keeps its fixed IRQ 13 route.
+ */
+static void prep_pci_irq_assign(PCIBus *bus, PCIDevice *d, void *opaque)
+{
+    pci_default_write_config(d, PCI_INTERRUPT_LINE,
+                             d == prep_onboard_scsi ? PREP_SCSI_IRQ
+                                                    : PREP_PCI_IRQ, 1);
 }
 
 static void prep_pci_bar_reset(void *opaque)
@@ -335,6 +347,7 @@ static void prep_pci_bar_reset(void *opaque)
         pci_for_each_device(bus, 0, prep_vga_bar_assign, NULL);
     }
     pci_for_each_device(bus, 0, prep_nic_bar_assign, &w);
+    pci_for_each_device(bus, 0, prep_pci_irq_assign, NULL);
 }
 
 static void prep_machine_done(Notifier *notifier, void *data)
@@ -471,7 +484,13 @@ static void ibm_40p_init(MachineState *machine)
     isa_dev = isa_new("prep-systemio");
     dev = DEVICE(isa_dev);
     qdev_prop_set_uint32(dev, "ibm-planar-id", 0xfc);
-    qdev_prop_set_uint32(dev, "equipment", 0xc0);
+    /*
+     * No L2 cache card is emulated. The L2 present, L2 256 KB and L2
+     * copy-back bits are active low, so set all three to report absent.
+     *
+     * This also makes the L2 cache test not appear on SMS.
+     */
+    qdev_prop_set_uint32(dev, "equipment", 0xc0 | 0x01 | 0x04 | 0x08);
     isa_realize_and_unref(isa_dev, isa_bus, &error_fatal);
 
     qdev_connect_gpio_out(dev, 0, qdev_get_gpio_in(DEVICE(pcihost), 0));
@@ -496,6 +515,7 @@ static void ibm_40p_init(MachineState *machine)
     /* RTC */
     isa_dev = isa_new(TYPE_MC146818_RTC);
     isa_realize_and_unref(isa_dev, isa_bus, &error_fatal);
+    isa_connect_gpio_out(isa_dev, 0, RTC_ISA_IRQ);
 
     /* initialize CMOS checksums */
     cmos_checksum = 0x6aa9;
@@ -506,18 +526,25 @@ static void ibm_40p_init(MachineState *machine)
     if (defaults_enabled()) {
         m48t59 = NVRAM(isa_create_simple(isa_bus, "isa-m48t59"));
 
+        /*
+         * The 40p base system wires the CS4231A to DMA 6 (playback) and
+         * DMA 7 (capture), leaving DMA 0, 1, 3 and 5 free.
+         */
         isa_dev = isa_new("cs4231a");
         dev = DEVICE(isa_dev);
         qdev_prop_set_uint32(dev, "iobase", 0x830);
         qdev_prop_set_uint32(dev, "irq", 10);
+        qdev_prop_set_uint32(dev, "dma", 6);
+        qdev_prop_set_uint32(dev, "dma-capture", 7);
         if (machine->audiodev) {
             qdev_prop_set_string(dev, "audiodev", machine->audiodev);
         }
         isa_realize_and_unref(isa_dev, isa_bus, &error_fatal);
 
+        /* Parallel port at 0x3bc on IRQ 7 leaves IRQ 5 free. */
         isa_dev = isa_new("pc87312");
         dev = DEVICE(isa_dev);
-        qdev_prop_set_uint32(dev, "config", 12);
+        qdev_prop_set_uint32(dev, "config", 13);
         qdev_prop_set_bit(dev, "uarts", false);
         isa_realize_and_unref(isa_dev, isa_bus, &error_fatal);
 
@@ -552,8 +579,10 @@ static void ibm_40p_init(MachineState *machine)
         }
 
         dev = DEVICE(pci_create_simple(pci_bus, PCI_DEVFN(1, 0), "lsi53c810"));
+        prep_onboard_scsi = PCI_DEVICE(dev);
         lsi53c8xx_handle_legacy_cmdline(dev);
-        qdev_connect_gpio_out(dev, 0, qdev_get_gpio_in(i82378_dev, 13));
+        qdev_connect_gpio_out(dev, 0, qdev_get_gpio_in(i82378_dev,
+                                                       PREP_SCSI_IRQ));
 
         prep_vga = pci_vga_init(pci_bus);
 
@@ -659,6 +688,8 @@ static void ibm_40p_machine_init(MachineClass *mc)
         { "scsi-cd", "quirk_mode_sense_rom_use_dbd", "on" },
         { "pcnet", "dword-decode", "on" },
         { "i8042", "ctrl-reply-first", "on" },
+        /* The PReP PIC starts with IRQ 15 level-sensitive for PCI. */
+        { "isa-i8259-pic", "level-irqs", "0x8000" },
         { "lsi53c810", "wait-phase-idle", "on" },
         { "lsi53c810", "stack-sist", "on" },
         { "lsi53c810", "sip-until-read", "on" },

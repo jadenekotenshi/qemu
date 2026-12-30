@@ -31,6 +31,7 @@
 
 typedef struct PITChannelState {
     int count; /* can be 65536 */
+    int gate_count; /* counter value held while GATE is low */
     uint16_t latched_count;
     uint8_t count_latched;
     uint8_t status_latched;
@@ -68,10 +69,10 @@ struct PITCommonClass {
     void (*post_load)(PITCommonState *s);
 };
 
-/* modes 0 and 4 do not count while GATE is low */
+/* modes 0, 2, 3 and 4 do not count while GATE is low */
 static inline bool pit_counting(PITChannelState *s)
 {
-    return s->gate || (s->mode != 0 && s->mode != 4);
+    return s->gate || (s->mode == 1 || s->mode == 5);
 }
 
 int pit_get_out(PITChannelState *s, int64_t current_time);

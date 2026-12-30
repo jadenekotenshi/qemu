@@ -304,12 +304,12 @@ static void register_604_sprs(CPUPPCState *env)
 
     spr_register(env, SPR_7XX_SIAR, "SIAR",
                  SPR_NOACCESS, SPR_NOACCESS,
-                 &spr_read_generic, SPR_NOACCESS,
+                 &spr_read_generic, &spr_write_generic,
                  0x00000000);
 
     spr_register(env, SPR_SDA, "SDA",
                  SPR_NOACCESS, SPR_NOACCESS,
-                 &spr_read_generic, SPR_NOACCESS,
+                 &spr_read_generic, &spr_write_generic,
                  0x00000000);
     /* External access control */
     spr_register(env, SPR_EAR, "EAR",
@@ -3276,6 +3276,12 @@ static void register_601_sprs(CPUPPCState *env)
                  &spr_read_601_rtcl, SPR_NOACCESS,
                  &spr_read_601_rtcl, SPR_NOACCESS,
                  0x00000000);
+#if !defined(CONFIG_USER_ONLY)
+    spr_register(env, SPR_601_VDECR, "DEC",
+                 &spr_read_decr, SPR_NOACCESS,
+                 &spr_read_decr, SPR_NOACCESS,
+                 0x00000000);
+#endif
     spr_register(env, SPR_601_RTCU, "RTCU",
                  SPR_NOACCESS, SPR_NOACCESS,
                  SPR_NOACCESS, &spr_write_601_rtcu,
@@ -3337,7 +3343,8 @@ static void init_excp_601(CPUPPCState *env)
     env->excp_vectors[POWERPC_EXCP_DECR]     = 0x00000900;
     env->excp_vectors[POWERPC_EXCP_IO]       = 0x00000A00;
     env->excp_vectors[POWERPC_EXCP_SYSCALL]  = 0x00000C00;
-    env->excp_vectors[POWERPC_EXCP_TRACE]    = 0x00000D00;
+    /* On the 601, 0x00D00 is reserved; trace (MSR[SE]) vectors to 0x02000 */
+    env->excp_vectors[POWERPC_EXCP_TRACE]    = 0x00002000;
     env->excp_vectors[POWERPC_EXCP_RUNM]     = 0x00002000;
     env->hreset_vector = 0x00000100UL;
 #endif
@@ -7411,6 +7418,17 @@ static void ppc_cpu_reset_hold(Object *obj, ResetType type)
 #if !defined(CONFIG_USER_ONLY)
     env->nip = env->hreset_vector | env->excp_prefix;
 
+    /*
+     * BATs and segment registers live outside env->spr[], so the loop at
+     * the end does not reset them. Firmware that expects the power-on
+     * state (OpenBIOS does not clear the BATs) then runs through the
+     * mappings the last OS left: after a Mac OS 9 restart, OpenBIOS wrote
+     * its data through a stale BAT to the ROM and hung.
+     */
+    memset(env->IBAT, 0, sizeof(env->IBAT));
+    memset(env->DBAT, 0, sizeof(env->DBAT));
+    memset(env->sr, 0, sizeof(env->sr));
+
     if (tcg_enabled()) {
         cpu_breakpoint_remove_all(cs, BP_CPU);
         cpu_watchpoint_remove_all(cs, BP_CPU);
@@ -7533,6 +7551,8 @@ static void ppc_cpu_instance_init(Object *obj)
     CPUPPCState *env = &cpu->env;
 
     cpu->vcpu_id = UNASSIGNED_CPU_INDEX;
+
+    qdev_init_gpio_out_named(DEVICE(obj), &cpu->ext_int_ack, "ext-ack", 1);
 
     env->msr_mask = pcc->msr_mask;
     env->mmu_model = pcc->mmu_model;

@@ -381,7 +381,7 @@ void m48t59_write(M48t59State *NVRAM, uint32_t addr, uint32_t val)
     case 0x07FF:
         /* year */
         tmp = from_bcd(val);
-        if (tmp >= 0 && tmp <= 99) {
+        if (tmp >= 0 && (tmp <= 99 || NVRAM->year_overflow)) {
             get_time(NVRAM, &tm);
             tm.tm_year = from_bcd(val) + NVRAM->base_year - 1900;
             set_time(NVRAM, &tm);
@@ -486,6 +486,13 @@ uint32_t m48t59_read(M48t59State *NVRAM, uint32_t addr)
     case 0x07FF:
         /* year */
         get_time(NVRAM, &tm);
+        if (NVRAM->year_overflow) {
+            /* 2026 is 0xc6, as a guest that counts from 1900 writes it */
+            int year = tm.tm_year + 1900 - NVRAM->base_year;
+
+            retval = ((year / 10) << 4) | (year % 10);
+            break;
+        }
         retval = to_bcd((tm.tm_year + 1900 - NVRAM->base_year) % 100);
         break;
     default:
@@ -506,6 +513,17 @@ uint32_t m48t59_read(M48t59State *NVRAM, uint32_t addr)
 }
 
 /* IO access to NVRAM */
+
+/*
+ * The address latch of the boards that use this chip can carry more bits
+ * than the chip has address lines, so only the lines the part decodes
+ * reach it. Some firmware relies on that and leaves the spare bits set.
+ */
+static uint32_t nvram_io_address(M48t59State *NVRAM)
+{
+    return NVRAM->addr & (NVRAM->size - 1);
+}
+
 static void NVRAM_writeb(void *opaque, hwaddr addr, uint64_t val,
                          unsigned size)
 {
@@ -522,7 +540,7 @@ static void NVRAM_writeb(void *opaque, hwaddr addr, uint64_t val,
         NVRAM->addr |= val << 8;
         break;
     case 3:
-        m48t59_write(NVRAM, NVRAM->addr, val);
+        m48t59_write(NVRAM, nvram_io_address(NVRAM), val);
         NVRAM->addr = 0x0000;
         break;
     default:
@@ -537,7 +555,7 @@ static uint64_t NVRAM_readb(void *opaque, hwaddr addr, unsigned size)
 
     switch (addr) {
     case 3:
-        retval = m48t59_read(NVRAM, NVRAM->addr);
+        retval = m48t59_read(NVRAM, nvram_io_address(NVRAM));
         break;
     default:
         retval = -1;
@@ -748,6 +766,9 @@ static void m48txx_sysbus_toggle_lock(Nvram *obj, int lock)
 
 static const Property m48t59_sysbus_properties[] = {
     DEFINE_PROP_INT32("base-year", M48txxSysBusState, state.base_year, 0),
+    /* the tens of the year go past 9 after 99 years, not back to 0 */
+    DEFINE_PROP_BOOL("year-overflow", M48txxSysBusState, state.year_overflow,
+                     false),
     DEFINE_PROP_DRIVE("drive", M48txxSysBusState, state.blk),
 };
 

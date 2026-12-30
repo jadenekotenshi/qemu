@@ -108,3 +108,7 @@ config VHOST_USER_SCSI
 config WD33C93
     bool
     select SCSI
+
+config CXD1185
+    bool
+    select SCSI

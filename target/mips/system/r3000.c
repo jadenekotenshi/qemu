@@ -190,7 +190,7 @@ static MemTxResult r3000_uc_read(void *opaque, hwaddr addr, uint64_t *val,
                                  unsigned size, MemTxAttrs attrs)
 {
     MIPSCPU *cpu = opaque;
-    uint8_t buf[4];
+    uint8_t buf[8];                 /* room for all that ld/stn_*_p take */
     MemTxResult res;
 
     if (!r3000_parity_ok(cpu, addr, size)) {
@@ -205,7 +205,7 @@ static MemTxResult r3000_uc_write(void *opaque, hwaddr addr, uint64_t val,
                                   unsigned size, MemTxAttrs attrs)
 {
     MIPSCPU *cpu = opaque;
-    uint8_t buf[4];
+    uint8_t buf[8];                 /* room for all that ld/stn_*_p take */
     MemTxResult res;
 
     if (cpu->is_big_endian) {
