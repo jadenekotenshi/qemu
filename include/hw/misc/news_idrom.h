@@ -15,6 +15,30 @@
 
 #define NEWS_IDROM_SIZE 256
 
+/* Each byte becomes two, with four bits in the low half */
+static inline void news_idrom_spread(uint8_t *out, const uint8_t *rom)
+{
+    int i;
+
+    for (i = 0; i < NEWS_IDROM_SIZE / 2; i++) {
+        out[2 * i] = 0xf0 | (rom[i] >> 4);
+        out[2 * i + 1] = 0xf0 | (rom[i] & 0x0f);
+    }
+}
+
+/* The older boards have the model, a serial number and the MAC address in it */
+static inline void news_idrom_make_old(uint8_t *out, const uint8_t *mac,
+                                       uint8_t model)
+{
+    uint8_t rom[NEWS_IDROM_SIZE / 2];
+
+    memset(rom, 0xff, sizeof(rom));
+    rom[0] = model;
+    stw_be_p(rom + 1, 12345);           /* serial number */
+    memcpy(rom + 0x08, mac, 6);
+    news_idrom_spread(out, rom);
+}
+
 static inline void news_idrom_make(uint8_t *out, const uint8_t *mac,
                                    uint16_t board_id, const char *board,
                                    const char *model, const char *family,
@@ -38,10 +62,7 @@ static inline void news_idrom_make(uint8_t *out, const uint8_t *mac,
         sum += ldl_be_p(rom + i);
     }
     stl_be_p(rom + 0x7c, -sum);
-    for (i = 0; i < sizeof(rom); i++) {
-        out[2 * i] = 0xf0 | (rom[i] >> 4);
-        out[2 * i + 1] = 0xf0 | (rom[i] & 0x0f);
-    }
+    news_idrom_spread(out, rom);
 }
 
 #endif

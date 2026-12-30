@@ -98,6 +98,8 @@ config NEWS_68K
     select NEWS_HID
     select NEWS_LANCE
     select NEWS_LCD
+    select NEWS_POPC
+    select NCR5380
     select OR_IRQ
 
 config M68K_VIRT

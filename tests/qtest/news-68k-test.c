@@ -1,9 +1,11 @@
 /*
- * QTest: the board of the Sony NEWS NWS-1250, a 68030 laptop
+ * QTest: the boards of the Sony NEWS NWS-1250, a 68030 laptop, and NWS-1580,
+ * a 68030 desktop
  *
  * The ID PROM, the mirrors of the RAM and the SCSI controller, driven by the
  * test itself, and a small program in the place of the monitor ROM for what
  * needs the CPU: the timer, its interrupt and the speed of the delay loop.
+ * For the NWS-1580 also its colour frame buffer and the keyboard.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -11,6 +13,7 @@
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
 #include "libqtest.h"
+#include "qobject/qdict.h"
 
 #define IDROM           0xe1400000ULL
 #define IDROM_MODEL     0x30
@@ -43,10 +46,10 @@
 #define NEWS_ARGS       "-machine nws1250 "
 
 /* The ID PROM gives four bits a byte */
-static uint8_t idrom_byte(QTestState *qts, unsigned addr)
+static uint8_t idrom_byte(QTestState *qts, uint64_t base, unsigned addr)
 {
-    return (qtest_readb(qts, IDROM + 2 * addr) & 0x0f) << 4 |
-           (qtest_readb(qts, IDROM + 2 * addr + 1) & 0x0f);
+    return (qtest_readb(qts, base + 2 * addr) & 0x0f) << 4 |
+           (qtest_readb(qts, base + 2 * addr + 1) & 0x0f);
 }
 
 static void test_idrom(void)
@@ -58,10 +61,10 @@ static void test_idrom(void)
     int i;
 
     for (i = 0; i < sizeof(mac); i++) {
-        g_assert_cmphex(idrom_byte(qts, 8 + i), ==, mac[i]);
+        g_assert_cmphex(idrom_byte(qts, IDROM, 8 + i), ==, mac[i]);
     }
     for (i = 0; i < sizeof(model); i++) {
-        model[i] = idrom_byte(qts, IDROM_MODEL + i);
+        model[i] = idrom_byte(qts, IDROM, IDROM_MODEL + i);
     }
     g_assert_cmpstr(model, ==, "NWS-1250");
     qtest_quit(qts);
@@ -229,6 +232,241 @@ static void test_delay_loop(void)
     unlink(path);
 }
 
+/* ---- the NWS-1580 ------------------------------------------------------ */
+
+#define NEWS1580_ARGS   "-machine nws1580 "
+
+#define D_IDROM         0xe1c00000ULL
+#define D_MODEL         0x4d
+#define D_SWITCHES      0xe1c00100ULL
+#define D_RAM_ON        0xe1200000ULL
+
+/* a 5380 */
+#define D_SCSI          0xe0cc0000ULL
+#define SCSI_DATA       (D_SCSI + 0)
+#define SCSI_ICR        (D_SCSI + 1)
+#define ICR_ACK         0x10
+#define ICR_BSY         0x08
+#define ICR_SEL         0x04
+#define ICR_DATA        0x01
+#define SCSI_MODE       (D_SCSI + 2)
+#define MODE_MON_BSY    0x04
+#define SCSI_TCR        (D_SCSI + 3)
+#define SCSI_CSB        (D_SCSI + 4)
+#define CSB_BSY         0x40
+#define CSB_REQ         0x20
+#define CSB_PHASE       0x1c
+#define CSB_COMMAND     0x08
+#define CSB_STATUS      0x0c
+#define CSB_MSG_IN      0x1c
+#define SCSI_BSR        (D_SCSI + 5)
+#define BSR_IRQ         0x10
+#define BSR_BUSY_ERR    0x04
+#define SCSI_RESET_IRQ  (D_SCSI + 7)
+
+#define D_KBD           0xe0d00000ULL
+#define KBD_DATA        (D_KBD + 0)
+#define KBD_STATUS      (D_KBD + 1)
+#define KBD_READY       0x80
+#define KBD_IEN         (D_KBD + 2)
+#define KBD_RESET       (D_KBD + 3)
+#define KEY_SHIFT       0x36
+#define KEY_A           0x29
+
+#define POPC            0xf0fc0000ULL
+#define POPC_COLOR      0xc0            /* in the status */
+#define POPC_READ(n)    (POPC + 0x20000 + 2 * (n))
+#define POPC_FUNC(n)    (POPC + 0x20010 + 2 * (n))
+#define POPC_CMD        (POPC + 0x20030)
+#define POPC_DATA       (POPC + 0x20050)
+#define POPC_PLANES     (POPC + 0x20060)
+#define POPC_DST(y)     (POPC + 0x28000 + 2 * (y))
+#define POPC_SRC(y)     (POPC + 0x30000 + 2 * (y))
+#define POPC_LIMIT(n)   (POPC + 0x38000 + 2 * (n))
+#define POPC_SHIFT      0x2000
+#define POPC_EXEC       0x4000
+#define CMD_COPY        0x0f            /* to the right and down */
+#define CMD_FILL        0xad
+#define CMD_READ        0xcf
+#define FUNC_SOURCE     0x0f
+
+static void test_1580_board(void)
+{
+    QTestState *qts = qtest_init(NEWS1580_ARGS
+                                 "-nic user,mac=08:00:46:12:34:56");
+    static const uint8_t mac[] = { 0x08, 0x00, 0x46, 0x12, 0x34, 0x56 };
+    int i;
+
+    g_assert_cmphex(idrom_byte(qts, D_IDROM, 0), ==, D_MODEL);
+    for (i = 0; i < sizeof(mac); i++) {
+        g_assert_cmphex(idrom_byte(qts, D_IDROM, 8 + i), ==, mac[i]);
+    }
+    g_assert_cmphex(qtest_readb(qts, D_SWITCHES) & SW1_NO_AUTOBOOT, ==,
+                    SW1_NO_AUTOBOOT);
+
+    qtest_writel(qts, RAM_MIRROR(1) + 0x1000, 0x12345678);
+    g_assert_cmphex(qtest_readl(qts, ROM_LOW + 0x1000), ==, 0);
+    qtest_writeb(qts, D_RAM_ON, 0);
+    g_assert_cmphex(qtest_readl(qts, 0x1000), ==, 0x12345678);
+    qtest_quit(qts);
+}
+
+static bool scsi5380_select(QTestState *qts, int id)
+{
+    bool found;
+
+    qtest_writeb(qts, SCSI_DATA, 1 << OWN_ID | 1 << id);
+    qtest_writeb(qts, SCSI_ICR, ICR_BSY | ICR_SEL | ICR_DATA);
+    qtest_writeb(qts, SCSI_ICR, ICR_SEL | ICR_DATA);
+    found = qtest_readb(qts, SCSI_CSB) & CSB_BSY;
+    qtest_writeb(qts, SCSI_ICR, 0);
+    return found;
+}
+
+static void scsi5380_phase(QTestState *qts, uint8_t phase)
+{
+    int i;
+
+    for (i = 0; i < 1000; i++) {
+        uint8_t csb = qtest_readb(qts, SCSI_CSB);
+
+        if ((csb & CSB_REQ) && (csb & CSB_PHASE) == phase) {
+            qtest_writeb(qts, SCSI_TCR, phase >> 2);
+            return;
+        }
+        g_usleep(1000);
+    }
+    g_assert_not_reached();
+}
+
+static uint8_t scsi5380_byte(QTestState *qts, uint8_t phase, uint8_t out)
+{
+    uint8_t drive = phase == CSB_COMMAND ? ICR_DATA : 0;
+    uint8_t in;
+
+    scsi5380_phase(qts, phase);
+    qtest_writeb(qts, SCSI_DATA, out);
+    in = qtest_readb(qts, SCSI_DATA);
+    qtest_writeb(qts, SCSI_ICR, drive | ICR_ACK);
+    qtest_writeb(qts, SCSI_ICR, 0);
+    return in;
+}
+
+/*
+ * The driver of NEWS-OS learns from the loss of BSY that a target is not
+ * there: also when BSY was gone before it began to look.
+ */
+static void test_1580_scsi(void)
+{
+    QTestState *qts = qtest_init(NEWS1580_ARGS
+                                 "-blockdev driver=null-co,node-name=hd,size=1048576 "
+                                 "-device scsi-hd,drive=hd,scsi-id=2");
+    int i;
+
+    g_assert_false(scsi5380_select(qts, 5));
+    g_assert_cmphex(qtest_readb(qts, SCSI_BSR) & BSR_IRQ, ==, 0);
+    qtest_writeb(qts, SCSI_MODE, MODE_MON_BSY);
+    g_assert_cmphex(qtest_readb(qts, SCSI_BSR) & (BSR_IRQ | BSR_BUSY_ERR), ==,
+                    BSR_IRQ | BSR_BUSY_ERR);
+    qtest_writeb(qts, SCSI_MODE, 0);
+    qtest_readb(qts, SCSI_RESET_IRQ);
+    g_assert_cmphex(qtest_readb(qts, SCSI_BSR) & (BSR_IRQ | BSR_BUSY_ERR), ==,
+                    0);
+
+    g_assert_true(scsi5380_select(qts, 2));
+    qtest_writeb(qts, SCSI_MODE, MODE_MON_BSY);
+    for (i = 0; i < 6; i++) {
+        scsi5380_byte(qts, CSB_COMMAND, 0);     /* TEST UNIT READY */
+    }
+    scsi5380_byte(qts, CSB_STATUS, 0);
+    g_assert_cmphex(qtest_readb(qts, SCSI_BSR) & BSR_BUSY_ERR, ==, 0);
+    scsi5380_byte(qts, CSB_MSG_IN, 0);
+    g_assert_cmphex(qtest_readb(qts, SCSI_CSB) & CSB_BSY, ==, 0);
+    g_assert_cmphex(qtest_readb(qts, SCSI_BSR) & BSR_BUSY_ERR, ==,
+                    BSR_BUSY_ERR);
+    qtest_quit(qts);
+}
+
+/* The ROM resets the interface after each key: the next one must not go */
+static void test_1580_keyboard(void)
+{
+    QTestState *qts = qtest_init(NEWS1580_ARGS);
+    QDict *rsp;
+
+    qtest_writeb(qts, KBD_IEN, 1);
+    rsp = qtest_qmp(qts, "{'execute': 'input-send-event',"
+                    " 'arguments': {'events': ["
+                    " {'type': 'key', 'data': {'down': true,"
+                    "  'key': {'type': 'qcode', 'data': 'shift'}}},"
+                    " {'type': 'key', 'data': {'down': true,"
+                    "  'key': {'type': 'qcode', 'data': 'a'}}}]}}");
+    g_assert(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
+
+    g_assert_cmphex(qtest_readb(qts, KBD_STATUS) & KBD_READY, ==, KBD_READY);
+    g_assert_cmphex(qtest_readb(qts, KBD_DATA), ==, KEY_SHIFT);
+    qtest_writeb(qts, KBD_RESET, 0xff);
+    g_assert_cmphex(qtest_readb(qts, KBD_STATUS) & KBD_READY, ==, 0);
+    qtest_clock_step(qts, 10 * 1000 * 1000);
+    g_assert_cmphex(qtest_readb(qts, KBD_STATUS) & KBD_READY, ==, KBD_READY);
+    g_assert_cmphex(qtest_readb(qts, KBD_DATA), ==, KEY_A);
+    qtest_quit(qts);
+}
+
+/* Three words of a line of one plane; X is at a word */
+static void popc_check(QTestState *qts, int plane, int x, int y,
+                       const uint16_t *want)
+{
+    int i;
+
+    qtest_writew(qts, POPC_CMD, CMD_READ);
+    qtest_writew(qts, POPC_DST(0), x);
+    qtest_writew(qts, POPC_SRC(y), x);
+    qtest_writew(qts, POPC_LIMIT(0) + POPC_SHIFT + POPC_EXEC, x + 47);
+    for (i = 0; i < 3; i++) {
+        g_assert_cmphex(qtest_readw(qts, POPC_READ(plane)), ==, want[i]);
+    }
+}
+
+/* Fill 34 x 3 pixels in planes 0 and 2, then copy them to another phase */
+static void test_1580_popc(void)
+{
+    static const uint16_t none[3];
+    static const uint16_t fill[] = { 0x1fff, 0xffff, 0xf800 };
+    static const uint16_t copy[] = { 0x00ff, 0xffff, 0xffc0 };
+    QTestState *qts = qtest_init(NEWS1580_ARGS);
+    int i;
+
+    qtest_writew(qts, POPC, 1);
+    g_assert_cmphex(qtest_readw(qts, POPC) & POPC_COLOR, ==, POPC_COLOR);
+    for (i = 0; i < 8; i++) {
+        qtest_writew(qts, POPC_FUNC(i), FUNC_SOURCE);
+    }
+    qtest_writew(qts, POPC_PLANES, 0x05);
+    qtest_writew(qts, POPC_CMD, CMD_FILL);
+    qtest_writew(qts, POPC_DST(10), 0x23);
+    qtest_writew(qts, POPC_LIMIT(2) + POPC_EXEC, 0x45);
+    for (i = 0; i < 3; i++) {
+        qtest_writew(qts, POPC_DATA, 0xffff);
+    }
+    qtest_writew(qts, POPC_PLANES, 0xff);
+    popc_check(qts, 0, 0x20, 9, none);
+    popc_check(qts, 0, 0x20, 10, fill);
+    popc_check(qts, 1, 0x20, 10, none);
+    popc_check(qts, 2, 0x20, 12, fill);
+    popc_check(qts, 2, 0x20, 13, none);
+
+    qtest_writew(qts, POPC_CMD, CMD_COPY);
+    qtest_writew(qts, POPC_DST(100), 0x105);
+    qtest_writew(qts, POPC_SRC(10), 0x20);
+    qtest_writew(qts, POPC_LIMIT(2) + POPC_SHIFT + POPC_EXEC, 0x135);
+    popc_check(qts, 0, 0x100, 100, copy);
+    popc_check(qts, 1, 0x100, 100, none);
+    popc_check(qts, 2, 0x100, 102, copy);
+    popc_check(qts, 2, 0x100, 103, none);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -237,5 +475,9 @@ int main(int argc, char **argv)
     qtest_add_func("/news-68k/dip", test_dip);
     qtest_add_func("/news-68k/scsi", test_scsi);
     qtest_add_func("/news-68k/delay-loop", test_delay_loop);
+    qtest_add_func("/news-68k/nws1580/board", test_1580_board);
+    qtest_add_func("/news-68k/nws1580/scsi", test_1580_scsi);
+    qtest_add_func("/news-68k/nws1580/keyboard", test_1580_keyboard);
+    qtest_add_func("/news-68k/nws1580/popc", test_1580_popc);
     return g_test_run();
 }
