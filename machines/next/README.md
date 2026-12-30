@@ -73,7 +73,7 @@ and, if the VM has one, `nvram.bin`. It is only read.
 | Ethernet | `hw/net/mb8795.c` | thin or twisted pair; `-nic user` adds NeXT's network services, below |
 | Sound | `hw/audio/next-sound.c` | 16-bit 44.1 kHz out, mu-law in; `-M ...,audiodev=ID` |
 | DSP | `hw/audio/next-dsp.c`, `hw/audio/dsp56k/` | the DSP56001 at 25 MHz with 8K words (`dsp-ram-expansion=on`: 32K) |
-| Keyboard, mouse | `hw/input/next-kms.c`; ADB on the Turbo machines | |
+| Keyboard, mouse | `hw/input/next-kms.c`; ADB on the Turbo machines | the ADB mouse has a wheel, below |
 | Screen | `hw/display/next-fb.c` | 2-bit grey, or 16-bit colour |
 | Clock, NVRAM | `hw/rtc/next-rtc.c` | MC68HC68T1, or the MCCS1850 (`new-rtc=on`, on by default on the Turbo machines) |
 | Printer | `hw/char/next-printer.c` | the NeXT 400 dpi laser printer; pages are saved as PBM images |
@@ -93,6 +93,15 @@ and, if the VM has one, `nvram.bin`. It is only read.
 | `-M next-station-turbo...,nitro=on` | The Nitro board |
 | `-M next-cube...,nextdimension=on` | A NeXTdimension colour board (default: off) |
 | `-drive file=nvram.bin,format=raw,if=mtd` | Keep the NVRAM in a 64-byte file; without it the defaults are built at every start |
+
+## Mouse wheel
+
+NeXT mice have no wheel, and NeXTSTEP has no wheel events. On the Turbo
+machines the ADB mouse knows Apple's Extended Mouse Protocol, and sends a
+step of the wheel as a click of button 4 (up) or 5 (down) once the guest has
+set its handler to 4. OPENSTEP 4.2 does that by itself, but ignores the two
+buttons. [WheelMouse](https://github.com/jadenekotenshi/WheelMouse) has a
+driver for both and makes applications scroll.
 
 ## Network
 
