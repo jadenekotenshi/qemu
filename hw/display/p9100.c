@@ -80,6 +80,7 @@
 #define P9100_BLIT_CMD          0x2004
 #define P9100_QUAD_CMD          0x2008
 #define P9100_PIXEL8_CMD        0x200c
+#define P9100_NEXT_PIXELS       0x2014
 
 #define P9100_PIXEL1_FIRST      0x2080
 #define P9100_PIXEL1_LAST       0x20fc
@@ -166,6 +167,8 @@
 #define RGB525_IDX_CURSOR_HOTX  0x35
 #define RGB525_IDX_CURSOR_HOTY  0x36
 #define RGB525_IDX_CURSOR_COL   0x40
+#define RGB525_IDX_MISC3        0x72
+#define RGB525_MISC3_SWAP_RB    (1 << 7)
 #define RGB525_CURSOR_ARRAY     0x100
 #define RGB525_INDEX_LAST       (RGB525_CURSOR_ARRAY + RGB525_CURSOR_BYTES)
 
@@ -300,6 +303,13 @@ static void p9100_draw_line(P9100State *s, uint32_t *dst, const uint8_t *src,
         }
         break;
     case 24:
+        if (s->dac_indexed[RGB525_IDX_MISC3] & RGB525_MISC3_SWAP_RB) {
+            for (x = 0; x < width; x++) {
+                *dst++ = (src[3 * x] << 16) | (src[3 * x + 1] << 8)
+                       | src[3 * x + 2];
+            }
+            break;
+        }
         /* Blue, green then red, following the 16bpp byte order. */
         for (x = 0; x < width; x++) {
             *dst++ = (src[3 * x + 2] << 16) | (src[3 * x + 1] << 8)
@@ -632,6 +642,9 @@ static void p9100_dac_write(P9100State *s, unsigned rs, uint8_t val)
                 idx < RGB525_IDX_CURSOR_COL + 9) {
                 s->cursor_dirty = true;
             }
+            if (idx == RGB525_IDX_MISC3) {
+                s->full_update = true;
+            }
         } else if (idx >= RGB525_CURSOR_ARRAY && idx < RGB525_INDEX_LAST) {
             s->dac_cursor[idx - RGB525_CURSOR_ARRAY] = val;
             s->cursor_dirty = true;
@@ -685,6 +698,9 @@ static const uint8_t de_pattern_colour[4] = {
 /* Cheating: swap colors */
 static unsigned p9100_colour_lane(P9100State *s, unsigned lane)
 {
+    if (s->msb_first) {
+        return 3 - lane;
+    }
     if (SYSCONFIG_SWAP(s->sysconfig) & P9100_SWAP_BYTE) {
         lane = (s->depth / 8) - 1 - lane;
     }
@@ -1178,17 +1194,23 @@ static uint32_t p9100_coord_read(P9100State *s, unsigned reg, unsigned sel)
     }
 }
 
+/*
+ * A vertex goes to all the corners it stands for at once, and the index stays
+ * where it is after a command: so a driver gives only the next vertex for the
+ * next line of a polyline, and a rectangle may begin at its second corner.
+ */
 static void p9100_loadcoord_write(P9100State *s, unsigned vtype, unsigned sel,
                                   bool vertex_rel, uint32_t val)
 {
-    int32_t ox, oy;
     static const unsigned needed[8] = { 1, 2, 3, 4, 2, 1, 1, 1 };
     unsigned n = needed[vtype];
-    unsigned i;
+    int32_t ox, oy;
+    unsigned v, i;
 
     if (s->load_idx >= n) {
         s->load_idx = 0;
     }
+    v = s->load_idx;
 
     if (vertex_rel) {
         ox = s->last_vx;
@@ -1196,47 +1218,40 @@ static void p9100_loadcoord_write(P9100State *s, unsigned vtype, unsigned sel,
     } else {
         p9100_window_origin(s, &ox, &oy);
     }
-    p9100_coord_write(s, s->load_idx, sel, ox, oy, val);
+
+    switch (vtype) {
+    case VTYPE_RECT:
+        v *= 2;
+        p9100_coord_write(s, v, sel, ox, oy, val);
+        s->x[3 - v] = s->x[v];
+        s->y[v + 1] = s->y[v];
+        break;
+    case VTYPE_LINE:
+        p9100_coord_write(s, v, sel, ox, oy, val);
+        p9100_coord_write(s, 3 - v, sel, ox, oy, val);
+        break;
+    case VTYPE_TRIANGLE:
+        p9100_coord_write(s, v, sel, ox, oy, val);
+        if (v == 2) {
+            p9100_coord_write(s, 3, sel, ox, oy, val);
+        }
+        break;
+    case VTYPE_POINT:
+        for (i = 0; i < 4; i++) {
+            p9100_coord_write(s, i, sel, ox, oy, val);
+        }
+        break;
+    default:
+        p9100_coord_write(s, v, sel, ox, oy, val);
+        break;
+    }
 
     if (sel == COORD_SEL_X) {
         return;
     }
-    s->last_vx = s->x[s->load_idx];
-    s->last_vy = s->y[s->load_idx];
-    s->load_idx++;
-
-    if (s->load_idx < n) {
-        return;
-    }
-    s->load_idx = 0;
-
-    switch (vtype) {
-    case VTYPE_RECT:
-        s->x[3] = s->x[0];
-        s->y[3] = s->y[1];
-        s->x[2] = s->x[1];
-        s->y[2] = s->y[1];
-        s->y[1] = s->y[0];
-        break;
-    case VTYPE_TRIANGLE:
-        s->x[3] = s->x[2];
-        s->y[3] = s->y[2];
-        break;
-    case VTYPE_LINE:
-        s->x[2] = s->x[1];
-        s->y[2] = s->y[1];
-        s->x[3] = s->x[0];
-        s->y[3] = s->y[0];
-        break;
-    case VTYPE_POINT:
-        for (i = 1; i < 4; i++) {
-            s->x[i] = s->x[0];
-            s->y[i] = s->y[0];
-        }
-        break;
-    default:
-        break;
-    }
+    s->last_vx = s->x[v];
+    s->last_vy = s->y[v];
+    s->load_idx = (s->load_idx + 1) % n;
 }
 
 static uint32_t p9100_apply_wc(uint32_t old, uint32_t val, uint32_t bits)
@@ -1435,10 +1450,17 @@ static void p9100_reg_write(void *opaque, hwaddr addr, uint64_t val,
     case P9100_PIXEL8_CMD:
         p9100_pixel8(s, val);
         break;
+    case P9100_NEXT_PIXELS:
+        /* the area for pixel1 and pixel8 goes to the right, for a letter */
+        s->x[0] = s->x[1] = s->x[2];
+        s->x[2] += val;
+        s->y[1] = s->y[2];
+        break;
     case P9100_PIXEL1_FIRST ... P9100_PIXEL1_LAST:
         p9100_pixel1(s, P9100_PIXEL1_NPIX(reg), val);
         break;
-    case P9100_PIXEL8_CMD + 4 ... P9100_PIXEL1_FIRST - 1:
+    case P9100_PIXEL8_CMD + 4 ... P9100_NEXT_PIXELS - 1:
+    case P9100_NEXT_PIXELS + 4 ... P9100_PIXEL1_FIRST - 1:
     case P9100_PIXEL1_LAST + 4 ... P9100_PE_LAST:
         s->pe[(reg - P9100_PE_FIRST) / 4] = val;
         break;

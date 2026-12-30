@@ -46,6 +46,8 @@ typedef struct P9100State {
     uint32_t vram_size;
     uint32_t pu_config;
     uint8_t silicon_rev;
+    /* the first byte of a pixel is the top one of the colour registers */
+    bool msb_first;
 
     /* system control group */
     uint32_t sysconfig;
@@ -88,7 +90,8 @@ typedef struct P9100State {
 extern const VMStateDescription vmstate_p9100_chip;
 
 /*
- * Set up the chip, whose vram_size, pu_config and silicon_rev are set.
+ * Set up the chip, whose vram_size, pu_config, silicon_rev and msb_first are
+ * set.
  * s->bar then is all that it decodes. s->regs_be, which is not in there, are
  * the registers for a big-endian bus with swapped lanes.
  */
