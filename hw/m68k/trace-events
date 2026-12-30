@@ -37,3 +37,11 @@ stride_page(int n, uint16_t val) "entry %d <- 0x%04x"
 stride_mmu_control(uint8_t val) "0x%02x"
 stride_irq4(int n, int level) "%d level %d"
 stride_timer(int n, int mode, uint16_t count) "counter %d mode %d count %u"
+
+# news_68k.c
+news_68k_irq(int n, int level, unsigned irqs) "irq %d level %d pending 0x%04x"
+news_68k_power(uint64_t val) "0x%02"PRIx64
+news_68k_leds(uint64_t val) "0x%02"PRIx64
+news_68k_timer(uint64_t addr, uint64_t val) "reg %"PRIu64" <- 0x%02"PRIx64
+news_68k_fdc_read(uint64_t addr, unsigned val) "reg %"PRIu64" -> 0x%02x"
+news_68k_fdc_write(uint64_t addr, uint64_t val) "reg %"PRIu64" <- 0x%02"PRIx64

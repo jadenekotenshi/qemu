@@ -86,6 +86,20 @@ config MACII
     select ASC
     select NUBUS_AE6
 
+config NEWS_68K
+    bool
+    default y
+    depends on M68K
+    select CXD1185
+    select ESCC
+    select FDC_SYSBUS
+    select M48T59
+    select NEWS_DMAC_0266
+    select NEWS_HID
+    select NEWS_LANCE
+    select NEWS_LCD
+    select OR_IRQ
+
 config M68K_VIRT
     bool
     default y
