@@ -6,7 +6,7 @@ release 5 on.
 
 | Machine | What it is | State |
 |---|---|---|
-| `nws3260` | NWS-3260, a laptop from 1991: R3000A at 20 MHz, LCD of 1120x780 in black and white | NEWS-OS 4.1R installs and runs: console, X11, Sony's Motif desktop, network, floppy |
+| `nws3260` | NWS-3260, a laptop from 1991: R3000A at 20 MHz, LCD of 1120x780 in black and white | NEWS-OS 4.1R, 5.0.1U and 5.0.2U install and run: console, X11, Motif, network, floppy |
 
 ## The board of the NWS-3260
 
@@ -39,12 +39,13 @@ MAME's `nws3260.zip` and give its folder with `-L`:
 | `autoboot=on` | DIP switch 5: the ROM boots the disk by itself. Without it, type `bo` at `NEWS>` |
 | `serial-console=on` | The console is the first serial port, not the LCD |
 | `diag=on` | DIP switch 6: the ROM runs its long tests |
-| `news-idle=off` | Let the CPU spin in NEWS-OS's idle loop |
+| `news-idle=off` | Let the CPU spin in the idle loop of NEWS-OS 4 and 5 |
 
-- **The year:** NEWS-OS 4 does not know the years from 2000 on. Give it the
+- **The year:** NEWS-OS 4 and 5 do not know the years from 2000 on. Give it the
   time of 28 years ago: the days of the week are the same.
-- **Power off:** `shutdown -x now` ends LEMU. `shutdown -h now` goes to
-  `NEWS>`.
+- **Power off:** in release 4 `shutdown -x now` ends LEMU and
+  `shutdown -h now` goes to `NEWS>`. In release 5 `shutdown -y -i0 -g0` ends
+  LEMU.
 
 ## Installing NEWS-OS 4.1R
 
@@ -69,3 +70,21 @@ is the biggest one of the 4.1R list, `hd1280`:
    partitions, then move space from `f` (`/export`) to `h` (`/usr`) if you
    want all packages: they need about 260 MB.
 3. All 37 packages take about a minute.
+
+## Installing NEWS-OS 5.0.1U and 5.0.2U
+
+These come on QIC tapes (`-device scsi-tape,scsi-id=5`, records of 512
+bytes). `NEWS> bo st(5)` labels the disk and copies a mini root to
+partition `b`. The next step wants Sony's boot and root floppies. No dump of
+them is known, so build a small installer disk from the mini root and the
+package `core` of the tape, and start the installation from that.
+
+**A bug in Sony's kernels** stops programs that write much to a pipe:
+`setqsched()` (5.0.1) and `kmem_free()` (5.0.2) call `softcall()` before they
+set `strbcflag`. The soft interrupt runs at once, sees the flag clear and
+does not wake the process that waits for a STREAMS buffer. The fix is to
+store the flag before the call: a few instructions in `/stand/unix`.
+
+**DNS:** `/etc/netconfig` needs `tcpip.so,/usr/lib/resolv.so` in 5.0.1 and
+`tcpip.so,resolv.so` in 5.0.2, and `/etc/inet/resolv.conf` needs a `domain`
+line.
