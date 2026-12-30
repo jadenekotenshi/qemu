@@ -264,7 +264,8 @@ qtests_mips = \
 
 qtests_mipsel = qtests_mips
 qtests_mips64 = qtests_mips + \
-  (config_all_devices.has_key('CONFIG_SGI_INDY') ? ['indy-test', 'wd33c93-test'] : [])
+  (config_all_devices.has_key('CONFIG_SGI_INDY') ? ['indy-test', 'wd33c93-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_NEWS_R3K') ? ['news-test'] : [])
 qtests_mips64el = qtests_mips + \
   (pixman.found() ? ['mcp-test'] : [])
 
