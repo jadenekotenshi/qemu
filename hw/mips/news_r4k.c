@@ -6,8 +6,10 @@
  *
  *   00000000  RAM, 256 MiB at most, and again at 100000000
  *   14400000  memory controller
- *   14900000  the display card (none: reads ff)
+ *   10000000  memory of the display card, 14800000 its ROM, 14900000 its
+ *             registers
  *   14c00000  APbus controller, 14c20000 its 128 KiB of DMA map
+ *   18000000  the other slots: empty, a bus error
  *   1e200000  SCSI bus 0: DMAC3, 1e280000 SPIFI3. Bus 1 is at 1e300000
  *   1e500000  SONIC3 Ethernet DMA, 1e600000 ID ROM with the MAC address,
  *             1e610000 SONIC, 1e620000 its 32 KiB of RAM
@@ -50,6 +52,7 @@
 #include "hw/core/qdev-properties-system.h"
 #include "hw/core/sysbus.h"
 #include "hw/core/or-irq.h"
+#include "hw/display/news_dsc32.h"
 #include "hw/dma/news_dmac3.h"
 #include "hw/dma/news_fifo.h"
 #include "hw/input/news_hid.h"
@@ -101,14 +104,13 @@ OBJECT_DECLARE_SIMPLE_TYPE(NewsR4KState, NWS5000X_MACHINE)
 #define NIRQ_FDC        NIRQ(0, 0x10)
 #define NIRQ_HID        NIRQ(1, 0x01)
 #define NIRQ_ESCC       NIRQ(1, 0x02)
+#define NIRQ_VSYNC      NIRQ(1, 0x80)
 #define NIRQ_TIMER0     NIRQ(2, 0x01)
 
 /* DIP switches */
-#define SW_CONSOLE_BM   0x01
-#define SW_NO_BITMAP    0x02
+#define SW_CONSOLE_BM   0x01    /* the console is the screen */
 #define SW_AUTOBOOT     0x10
 #define SW_DIAG         0x20
-#define SW_NO_PROBE     0x40    /* do not look for cards in the slots */
 
 enum {
     LED_POWER, LED_DISK, LED_FLOPPY, LED_SECURITY, LED_NET, LED_CD, LED_COUNT
@@ -123,7 +125,7 @@ struct NewsR4KState {
     MemoryRegion *fdc_mr, *rtc_mr;
 
     MemoryRegion unmapped, ram_window, ram_high, no_ram,
-                 ram_bank[NEWS_BANKS], memc, no_card, mrom, idrom, macrom,
+                 ram_bank[NEWS_BANKS], memc, no_slot, mrom, idrom, macrom,
                  dip_mr, slots, leds, intclr, sysc, timer, freerun, nvram,
                  intc, fdc_io, fdc_aux, monram, monram_mr,
                  monram_alias[2 * MiB / MONRAM_SIZE];
@@ -288,6 +290,20 @@ static void news_unmapped_write(void *opaque, hwaddr addr, uint64_t val,
     qemu_log_mask(LOG_UNIMP, "news: write of 0x%08" HWADDR_PRIx " = 0x%"
                   PRIx64 "\n", addr, val);
 }
+
+/* an empty slot: a bus error, by which the monitor ROM knows it */
+static bool news_no_slot_accepts(void *opaque, hwaddr addr, unsigned size,
+                                 bool is_write, MemTxAttrs attrs)
+{
+    return false;
+}
+
+static const MemoryRegionOps news_no_slot_ops = {
+    .read = news_zero_read,
+    .write = news_ignore_write,
+    .valid.accepts = news_no_slot_accepts,
+    .endianness = DEVICE_BIG_ENDIAN,
+};
 
 /*
  * The memory controller. Eight half words, from MC_MAP on, say what is in
@@ -769,8 +785,8 @@ static void nws5000x_init(MachineState *machine)
     /* controllers of the memory and the APbus */
     news_io(s, &s->memc, &news_memc_ops, s, "news.memc", 0x14400000,
             sizeof(s->memc_reg));
-    news_io(s, &s->no_card, &news_ff_ops, s, "news.no-card", 0x14900000,
-            1 * MiB);
+    news_io(s, &s->no_slot, &news_no_slot_ops, s, "news.no-slot", 0x18000000,
+            64 * MiB);
     news_io(s, &s->sysc, &news_sysc_ops, s, "news.sysc", 0x1f520000,
             0x18);
     s->apbus = qdev_new(TYPE_NEWS_APBUS);
@@ -810,6 +826,14 @@ static void nws5000x_init(MachineState *machine)
 
     news_floppy(s);
 
+    /* display */
+    sbd = SYS_BUS_DEVICE(qdev_new(TYPE_NEWS_DSC32));
+    sysbus_realize_and_unref(sbd, &error_fatal);
+    sysbus_mmio_map(sbd, 0, 0x10000000);
+    sysbus_mmio_map(sbd, 1, 0x14800000);
+    sysbus_mmio_map(sbd, 2, 0x14800000 + NEWS_DSC32_REGS_OFFSET);
+    sysbus_connect_irq(sbd, 0, news_irq(s, NIRQ_VSYNC));
+
     /* keyboard and mouse */
     irq = news_shared_irq(s, NIRQ_HID, 2);
     s->hid = qdev_new(TYPE_NEWS_HID);
@@ -836,8 +860,9 @@ static void nws5000x_init(MachineState *machine)
     news_io(s, &s->macrom, &news_idrom_ops, s->mac_data, "news.macrom",
             0x1e600000, 0x400);
 
-    s->dip = SW_NO_PROBE | SW_NO_BITMAP | (s->autoboot ? SW_AUTOBOOT : 0) |
-             (s->diag ? SW_DIAG : 0);
+    s->dip = (machine->enable_graphics && !s->serial_console
+              ? SW_CONSOLE_BM : 0) |
+             (s->autoboot ? SW_AUTOBOOT : 0) | (s->diag ? SW_DIAG : 0);
     news_io(s, &s->dip_mr, &news_dip_ops, s, "news.dip", 0x1f3d0000, 8);
 
     qemu_register_reset(news_machine_reset, s);
@@ -861,6 +886,16 @@ static bool news_get_diag(Object *obj, Error **errp)
 static void news_set_diag(Object *obj, bool on, Error **errp)
 {
     NWS5000X_MACHINE(obj)->diag = on;
+}
+
+static bool news_get_serial_console(Object *obj, Error **errp)
+{
+    return NWS5000X_MACHINE(obj)->serial_console;
+}
+
+static void news_set_serial_console(Object *obj, bool on, Error **errp)
+{
+    NWS5000X_MACHINE(obj)->serial_console = on;
 }
 
 static bool news_get_idle(Object *obj, Error **errp)
@@ -910,6 +945,12 @@ static void nws5000x_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_bool(oc, "diag", news_get_diag, news_set_diag);
     object_class_property_set_description(oc, "diag",
         "DIP switch 6: the monitor ROM runs its long tests");
+    object_class_property_add_bool(oc, "serial-console",
+                                   news_get_serial_console,
+                                   news_set_serial_console);
+    object_class_property_set_description(oc, "serial-console",
+        "DIP switch 1: the console is the first serial port, as with "
+        "-nographic, not the screen");
     object_class_property_add_bool(oc, "news-idle", news_get_idle,
                                    news_set_idle);
     object_class_property_set_description(oc, "news-idle",

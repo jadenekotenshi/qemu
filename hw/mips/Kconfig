@@ -162,6 +162,7 @@ config NEWS_R4K
     select M48T59
     select NEWS_APBUS
     select NEWS_DMAC3
+    select NEWS_DSC32
     select NEWS_ESCC1
     select NEWS_FIFO
     select NEWS_HID
