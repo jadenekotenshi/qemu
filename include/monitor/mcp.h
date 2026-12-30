@@ -45,6 +45,14 @@ void mcp_set_call_hook(McpCallHook *hook, void *opaque);
 int mcp_calls_running(void);
 
 /*
+ * How many of them do something, and don't only wait for the guest.  A
+ * tool says mcp_call_waits(true) before such a wait and (false) after
+ * it, from the call's coroutine; outside MCP that does nothing.
+ */
+int mcp_calls_acting(void);
+void mcp_call_waits(bool waits);
+
+/*
  * Between mcp_quiet_runstate(true) and (false), MCP clients get no STOP
  * and RESUME events: for the recorder, which pauses the VM between
  * calls.

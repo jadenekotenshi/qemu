@@ -19,3 +19,7 @@ int64_t mcp_wait_max_ms(void)
 {
     return MCP_WAIT_MAX_MS;
 }
+
+void mcp_call_waits(bool waits)
+{
+}

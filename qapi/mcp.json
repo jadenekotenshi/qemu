@@ -2092,7 +2092,8 @@
 # @skip-still-ms: with start: when the screen stands still and the
 #     sound is quiet for longer than this, leave the rest of that time
 #     out of the video; a blinking text cursor does not count as a
-#     change.  0 records everything (default: 0)
+#     change, and a tool that only waits does not count as an action.
+#     0 records everything (default: 0)
 #
 # @kind: with mark: chapter, caption, zoom or note (default: chapter)
 #

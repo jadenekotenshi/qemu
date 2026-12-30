@@ -91,6 +91,7 @@ static GHashTable *mcp_calls_by_co;
 static McpCallHook *mcp_call_hook;
 static void *mcp_call_hook_opaque;
 static int mcp_running;
+static int mcp_waiting;
 static int mcp_runstate_quiet;
 
 static void mcp_handle_message(void *opaque, QObject *msg, Error *err);
@@ -130,6 +131,11 @@ int mcp_calls_running(void)
     return mcp_running;
 }
 
+int mcp_calls_acting(void)
+{
+    return mcp_running - mcp_waiting;
+}
+
 void mcp_quiet_runstate(bool quiet)
 {
     mcp_runstate_quiet += quiet ? 1 : -1;
@@ -150,6 +156,14 @@ static int64_t mcp_call_time_left(McpCall *call)
     int64_t used = qemu_clock_get_ms(QEMU_CLOCK_REALTIME) - call->start_ms;
 
     return MAX(MCP_WAIT_MAX_MS - used, 0);
+}
+
+void mcp_call_waits(bool waits)
+{
+    if (mcp_current_call()) {
+        mcp_waiting += waits ? 1 : -1;
+        assert(mcp_waiting >= 0 && mcp_waiting <= mcp_running);
+    }
 }
 
 int64_t mcp_wait_max_ms(void)

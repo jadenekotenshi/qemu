@@ -455,7 +455,9 @@ paused VM records nothing. Two options leave the waiting out:
   a `then` wait or `wait-screen` to let the guest work, or a mark's
   `hold-ms` to record some seconds of it.
 - **`skip-still-ms`** leaves out time when the screen and the sound
-  stand still for longer than that, such as a long install.
+  stand still for longer than that, such as a long install. A tool that
+  only waits, such as `wait-screen`, does not count as something going
+  on, so this also works with `freeze`.
 
 ## Networking
 

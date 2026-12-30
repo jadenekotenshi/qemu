@@ -619,6 +619,7 @@ static bool coroutine_fn mcp_serial_wait(McpSerialPort *port,
     uint64_t end = from;
     bool ret = false;
 
+    mcp_call_waits(true);
     qemu_chr_tap_add_notifier(port->tap, &w.notifier);
     for (;;) {
         int64_t now, until = deadline;
@@ -653,6 +654,7 @@ static bool coroutine_fn mcp_serial_wait(McpSerialPort *port,
         }
     }
     qemu_chr_tap_remove_notifier(&w.notifier);
+    mcp_call_waits(false);
     return ret;
 }
 

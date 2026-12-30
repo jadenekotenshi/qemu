@@ -4157,6 +4157,90 @@ static void test_record_calls(void)
     steps_vm_stop(&v);
 }
 
+static int64_t record_skipped_ms(StepsVm *v)
+{
+    QDict *rsp = qtest_qmp(v->qts, "{'execute': 'record', 'arguments':"
+                           " {'action': 'status'}}");
+    QDict *ret = qdict_get_qdict(rsp, "return");
+    int64_t ms;
+
+    g_assert(ret);
+    ms = qdict_get_try_int(ret, "skipped-ms", 0);
+    qobject_unref(rsp);
+    return ms;
+}
+
+/*
+ * Send @tool with @args (JSON) and step the guest's clock by @steps times
+ * 50 ms while it runs.  Returns how much the recorder has skipped then.
+ */
+static int64_t mcp_tool_step(StepsVm *v, int id, const char *tool,
+                             const char *args, int steps)
+{
+    g_autofree char *req = g_strdup_printf(
+        "{\"jsonrpc\": \"2.0\", \"id\": %d, \"method\": \"tools/call\", "
+        "\"params\": {\"name\": \"%s\", \"arguments\": %s}}",
+        id, tool, args);
+    GPollFD pfd = { .fd = v->fd, .events = G_IO_IN };
+    g_autofree char *line = NULL;
+    int64_t skipped;
+    int i;
+
+    mcp_send(v->fd, req);
+    g_usleep(200 * 1000);               /* the call has begun */
+    for (i = 0; i < steps; i++) {
+        qtest_clock_step(v->qts, 50 * SCALE_MS);
+    }
+    skipped = record_skipped_ms(v);
+    /* the input tools wait by the guest's clock: let the call end */
+    while (g_poll(&pfd, 1, 10) == 0) {
+        qtest_clock_step(v->qts, 50 * SCALE_MS);
+    }
+    line = mcp_recv(v->fd);
+    g_test_message("%s: %s", tool, line);
+    g_assert(strstr(line, "\"isError\": false"));
+    return skipped;
+}
+
+/*
+ * skip-still-ms leaves out the time a call only waits on a still screen,
+ * and keeps the time a call acts
+ */
+static void test_record_skip(void)
+{
+    g_autofree char *base = NULL;
+    g_autofree char *json = NULL;
+    g_autofree char *start = NULL;
+    g_autofree char *avi = NULL;
+    int64_t skipped, before;
+    StepsVm v;
+
+    steps_vm_start(&v, "-machine pc -vga std");
+    base = g_build_filename(v.dir, "take", NULL);
+    json = g_strdup_printf("%s.json", base);
+    avi = g_strdup_printf("%s.avi", base);
+    start = g_strdup_printf("{\"action\": \"start\", \"file\": \"%s\", "
+                            "\"skip-still-ms\": 500}", base);
+    mcp_tool_ok(v.fd, 2, "record", start);
+    /* 5 s of the guest's time in each wait */
+    skipped = mcp_tool_step(&v, 3, "wait-screen", "{\"until\": \"change\", "
+                            "\"timeout-ms\": 3000}", 100);
+    g_assert_cmpint(skipped, >=, 3000);
+    before = skipped;
+    skipped = mcp_tool_step(&v, 4, "serial-expect", "{\"pattern\": "
+                            "\"never\", \"timeout-ms\": 3000}", 100);
+    g_assert_cmpint(skipped - before, >=, 3000);
+    /* a key held down is an action: 2 s of it stay in the video */
+    before = record_skipped_ms(&v);
+    skipped = mcp_tool_step(&v, 5, "key", "{\"keys\": [\"a\"], "
+                            "\"hold-ms\": 4000}", 40);
+    g_assert_cmpint(skipped - before, <=, 200);
+    mcp_tool_ok(v.fd, 6, "record", "{\"action\": \"stop\"}");
+    unlink(json);
+    unlink(avi);
+    steps_vm_stop(&v);
+}
+
 /*
  * The record JSON has the pointer's path: [ms, x, y] each time it
  * moved, also in the middle of a move, in time order
@@ -8888,6 +8972,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/record", test_record);
     qtest_add_func("/mcp/record/calls", test_record_calls);
     qtest_add_func("/mcp/record/pointer", test_record_pointer);
+    qtest_add_func("/mcp/record/skip", test_record_skip);
     qtest_add_func("/mcp/vm-stats", test_vm_stats);
     qtest_add_func("/mcp/vm-window", test_vm_window);
     qtest_add_func("/mcp/serial/expect", test_serial_expect);
