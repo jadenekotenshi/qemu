@@ -139,6 +139,20 @@ config MIPS_RX2030
     select PS2
     select PCNET_COMMON
 
+config NEWS_R3K
+    bool
+    default y
+    depends on MIPS && TARGET_BIG_ENDIAN
+    select CXD1185
+    select ESCC
+    select FDC_SYSBUS
+    select M48T59
+    select NEWS_DMAC
+    select NEWS_HID
+    select NEWS_LCD
+    select OR_IRQ
+    select PCNET_COMMON
+
 config SGI_INDY
     bool
     default y

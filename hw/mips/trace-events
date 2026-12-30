@@ -76,3 +76,11 @@ sgi_hpc3_seeq_write(int reg, uint8_t val) "reg %d <- 0x%02x"
 sgi_hpc3_enet_tx(uint32_t len) "%u bytes"
 sgi_hpc3_enet_rx(size_t len, uint32_t desc, uint32_t room) "%zu bytes to desc 0x%08x, room %u"
 sgi_hpc3_enet_rx_lost(size_t len) "%zu bytes, channel stopped"
+
+# news_r3k.c
+news_r3k_irq(int n, int level, unsigned status, unsigned enable) "irq %d level %d status 0x%04x enable 0x%04x"
+news_r3k_power(uint64_t val) "0x%02"PRIx64
+news_r3k_leds(uint64_t val) "0x%02"PRIx64
+news_r3k_floppy(bool on) "eject pin %d"
+news_r3k_fdc_read(uint64_t addr, uint64_t val) "reg %"PRIu64" -> 0x%02"PRIx64
+news_r3k_fdc_write(uint64_t addr, uint64_t val) "reg %"PRIu64" <- 0x%02"PRIx64
