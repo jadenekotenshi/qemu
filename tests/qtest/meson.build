@@ -75,6 +75,8 @@ qtests_i386 = \
   (config_all_devices.has_key('CONFIG_FDC_ISA') ? ['fdc-test'] : []) +                      \
   (config_all_devices.has_key('CONFIG_PCKBD') ? ['i8042-test'] : []) +                      \
   (config_all_devices.has_key('CONFIG_I440FX') ? ['fw_cfg-test'] : []) +                    \
+  (config_all_devices.has_key('CONFIG_I440FX') ? ['x86-fpu-page-cross-test'] : []) +        \
+  (config_all_devices.has_key('CONFIG_I440FX') ? ['x86-bt-flags-test'] : []) +              \
   (config_all_devices.has_key('CONFIG_Q35') ? ['e820-test'] : []) +                          \
   (config_all_devices.has_key('CONFIG_FW_CFG_DMA') ? ['vmcoreinfo-test'] : []) +            \
   (config_all_devices.has_key('CONFIG_Q35') ? ['dump-test'] : []) +                         \
@@ -88,6 +90,7 @@ qtests_i386 = \
    config_all_accel.has_key('CONFIG_TCG') ? ['apic-reset-test'] : []) +                     \
   (config_all_devices.has_key('CONFIG_I440FX') and                                          \
    config_all_devices.has_key('CONFIG_E1000_PCI') ? ['pci-slot-clash-test'] : []) +         \
+  (config_all_devices.has_key('CONFIG_I440FX') ? ['x86-task-switch-flags-test'] : []) +     \
   (config_all_devices.has_key('CONFIG_ISA_TESTDEV') ? ['endianness-test'] : []) +           \
   ['boot-serial-test'] + \
   (config_all_devices.has_key('CONFIG_ISA_IPMI_KCS') ? ['ipmi-kcs-test'] : []) +            \
@@ -320,7 +323,8 @@ qtests_sparc = ['prom-env-test', 'm48t59-test', 'boot-serial-test',
                 'sun4m-ss600mp-test',
                 'sun4m-iommu-regs-test',
                 'sun4m-sbus-error-test',
-                'sun4m-cg3-dac-test'] + \
+                'sun4m-cg3-dac-test',
+                'sun4m-cg6-test'] + \
   qtests_filter
 
 qtests_sparc64 = \
@@ -330,7 +334,9 @@ qtests_sparc64 = \
    'sun4u-idprom-test', 'sun4u-softint-test', 'sun4u-idle-test',
    'sun4u-sabre-irq-test', 'sun4u-sabre-reset-test',
    'sun4u-migration-test', 'sun4u-ultra5-test',
-   'sun4u-tick-disable-test'] + \
+   'sun4u-tick-disable-test',
+   'sun4u-pil-test',
+   'sun4u-irq-level-test'] + \
   (config_all_devices.has_key('CONFIG_ULTRA2') ? ['ultra2-test'] : []) + \
   (host_os != 'windows' ? ['sun4u-sunhme-reset-test', 'sun4u-sab82532-test'] : [])
 
