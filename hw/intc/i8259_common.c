@@ -79,6 +79,7 @@ static void i8259_common_realize(DeviceState *dev, Error **errp)
     I8259CommonState *cs = I8259_COMMON(dev);
     ISADevice *isa = ISA_DEVICE(dev);
 
+    cs->elcr = cs->elcr_init;
     isa_register_ioport(isa, &cs->base_io, cs->iobase);
     if (cs->elcr_addr != -1) {
         isa_register_ioport(isa, &cs->elcr_io, cs->elcr_addr);

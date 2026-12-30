@@ -30,6 +30,7 @@
 #include "hw/isa/isa.h"
 #include "hw/core/qdev-properties.h"
 #include "migration/vmstate.h"
+#include "qemu/timer.h"
 #include "qemu/module.h"
 #include "qemu/error-report.h"
 #include "qapi/error.h"
@@ -37,7 +38,6 @@
 
 /*
   Missing features:
-  ADC
   Loopback
   Timer
   ADPCM
@@ -63,6 +63,12 @@ static struct {
 #define CS_REGS 16
 #define CS_DREGS 32
 
+/* The capture clock: ticks every 10 ms, handed to DMA in 10 steps */
+#define CS_CAP_TICK_NS (10 * 1000000LL)
+#define CS_CAP_STEPS   10
+#define CS_CAP_BLOCK   2048     /* bytes: more than a tick at 48 kHz stereo 16-bit */
+#define CS_CAP_FIFO    8192     /* codec capture FIFO size in bytes */
+
 #define TYPE_CS4231A "cs4231a"
 typedef struct CSState CSState;
 DECLARE_INSTANCE_CHECKER(CSState, CS4231A,
@@ -83,14 +89,39 @@ struct CSState {
     bool exact_dma;
     uint32_t irq;
     uint32_t dma;
+    int32_t dma_capture;
     uint32_t port;
     IsaDma *isa_dma;
+    IsaDma *isa_cdma;
+    IsaDma *cap_dma;
+    int cap_dmach;
     int shift;
+    int cshift;
+    int cfmt;
+    int cchannels;
+    int cfreq;
+    uint32_t in_cfg;
     int dma_running;
+    int cdma_running;
     int audio_free;
     int transferred;
+    int ctransferred;
     int aci_counter;
+    bool in_failed;
+    bool cap_running;
+    uint64_t cap_ticks;
+    uint64_t cap_frames;
+    int64_t cap_tick_at;
+    int cap_step;
+    uint32_t cap_len;
+    uint32_t cap_done;
+    uint8_t cap_block[CS_CAP_BLOCK];
+    uint8_t cap_fifo[CS_CAP_FIFO];
+    uint32_t cap_fifo_pos;
+    uint32_t cap_count;
     SWVoiceOut *voice;
+    SWVoiceIn *voice_in;
+    QEMUTimer *cap_timer;
     const int16_t *tab;
 };
 
@@ -100,12 +131,20 @@ struct CSState {
 #define CMCE (1 << 5)
 #define TE (1 << 6)
 #define PEN (1 << 0)
+#define CEN (1 << 1)
+#define SDC (1 << 2)
+#define CPIO (1 << 7)
 #define INT (1 << 0)
 #define IEN (1 << 1)
 #define PPIO (1 << 6)
 #define PI (1 << 4)
 #define CI (1 << 5)
 #define TI (1 << 6)
+#define TRD (1 << 5)      /* R0: DMA transfers stop while INT is set */
+#define CRDY (1 << 5)     /* R2: capture data available */
+#define SER (1 << 4)      /* R2: sample error */
+#define CO (1 << 2)       /* I24: capture overrun */
+#define COR (1 << 7)      /* I11: capture overrun */
 
 enum {
     Index_Address,
@@ -227,9 +266,32 @@ static const int16_t ALawDecompressTable[256] =
       944,   912,  1008,   976,   816,   784,   880,   848
 };
 
+static void cs_update_irq (CSState *s);
+static void cs_cap_release_dreq (CSState *s);
+
 static void cs4231a_reset (DeviceState *dev)
 {
     CSState *s = CS4231A (dev);
+
+    s->cap_running = false;
+    timer_del(s->cap_timer);
+    cs_cap_release_dreq(s);
+    s->cap_dma = s->isa_cdma;
+    s->cap_dmach = s->dma_capture;
+    if (s->audio_be) {
+        audio_be_set_active_in(s->audio_be, s->voice_in, false);
+    }
+    s->cdma_running = 0;
+    s->ctransferred = 0;
+    s->in_failed = false;
+    s->in_cfg = 0;
+    s->cap_ticks = 0;
+    s->cap_frames = 0;
+    s->cap_step = 0;
+    s->cap_len = 0;
+    s->cap_done = 0;
+    s->cap_count = 0;
+    s->cap_fifo_pos = 0;
 
     s->regs[Index_Address] = 0x40;
     s->regs[Index_Data]    = 0x00;
@@ -268,6 +330,7 @@ static void cs4231a_reset (DeviceState *dev)
     s->dregs[RESERVED_3]                      = 0x00;
     s->dregs[Capture_Upper_Base_Count]        = 0x00;
     s->dregs[Capture_Lower_Base_Count]        = 0x00;
+    cs_update_irq (s);
 }
 
 static void cs_audio_callback (void *opaque, int free)
@@ -367,6 +430,442 @@ static void cs_reset_voices (CSState *s, uint32_t val)
     }
 }
 
+/* G.711 encoders, after Sun's public domain g711.c */
+static uint8_t cs_seg (int v, const int *end)
+{
+    uint8_t seg;
+
+    for (seg = 0; seg < 8 && v > end[seg]; seg++) {
+        /* find the segment */
+    }
+    return seg;
+}
+
+static uint8_t cs_enc_ulaw (int16_t pcm)
+{
+    static const int end[8] = {
+        0x3f, 0x7f, 0xff, 0x1ff, 0x3ff, 0x7ff, 0xfff, 0x1fff
+    };
+    int v = pcm >> 2, mask;
+    uint8_t seg;
+
+    if (v < 0) {
+        v = -v;
+        mask = 0x7f;
+    } else {
+        mask = 0xff;
+    }
+    v = MIN (v, 8159) + 0x21;
+    seg = cs_seg (v, end);
+    if (seg >= 8) {
+        return 0x7f ^ mask;
+    }
+    return ((seg << 4) | ((v >> (seg + 1)) & 0x0f)) ^ mask;
+}
+
+static uint8_t cs_enc_alaw (int16_t pcm)
+{
+    static const int end[8] = {
+        0x1f, 0x3f, 0x7f, 0xff, 0x1ff, 0x3ff, 0x7ff, 0xfff
+    };
+    int v = pcm >> 3, mask;
+    uint8_t seg, aval;
+
+    if (v >= 0) {
+        mask = 0xd5;
+    } else {
+        mask = 0x55;
+        v = -v - 1;
+    }
+    seg = cs_seg (v, end);
+    if (seg >= 8) {
+        return 0x7f ^ mask;
+    }
+    aval = seg << 4;
+    aval |= seg < 2 ? (v >> 1) & 0x0f : (v >> seg) & 0x0f;
+    return aval ^ mask;
+}
+
+/* The input gain in 1/256: 256 * 10^(1.5 * gain / 20) */
+static const uint16_t cs_in_gain_q8[16] = {
+    256, 304, 362, 430, 511, 607, 722, 858,
+    1019, 1211, 1440, 1711, 2033, 2417, 2872, 3414,
+};
+
+static int32_t cs_in_factor (uint8_t adc)
+{
+    int32_t g = cs_in_gain_q8[adc & 0x0f];
+
+    if ((adc >> 6) == 2 && (adc & 0x20)) { /* microphone with MGE */
+        g *= 10;
+    }
+    return g;
+}
+
+/* I0 and I1's gain on recorded samples (mono: I0's) */
+static void cs_in_gain (CSState *s, int channels, int16_t *pcm, uint32_t frames)
+{
+    int32_t g[2] = {
+        cs_in_factor(s->dregs[Left_ADC_Input_Control]),
+        cs_in_factor(s->dregs[Right_ADC_Input_Control]),
+    };
+    uint32_t i, n = frames * channels;
+
+    if (g[0] == 256 && g[1] == 256) {
+        return;
+    }
+    for (i = 0; i < n; i++) {
+        int32_t v = (int32_t)pcm[i] * g[i % channels] / 256;
+
+        pcm[i] = MIN(MAX(v, INT16_MIN), INT16_MAX);
+    }
+}
+
+/* Encode frames of recorded samples into the capture format */
+static uint32_t cs_cap_encode (int fmt, int channels, const int16_t *pcm,
+                               uint8_t *out, uint32_t frames)
+{
+    uint32_t i, n = frames * channels;
+
+    switch (fmt) {
+    case 0: /* linear 8-bit unsigned */
+        for (i = 0; i < n; i++) {
+            out[i] = (pcm[i] >> 8) + 128;
+        }
+        return n;
+    case 1: /* u-law */
+        for (i = 0; i < n; i++) {
+            out[i] = cs_enc_ulaw(pcm[i]);
+        }
+        return n;
+    case 3: /* A-law */
+        for (i = 0; i < n; i++) {
+            out[i] = cs_enc_alaw(pcm[i]);
+        }
+        return n;
+    case 2: /* linear 16-bit little endian */
+        for (i = 0; i < n; i++) {
+            stw_le_p(out + 2 * i, pcm[i]);
+        }
+        return 2 * n;
+    case 6: /* linear 16-bit big endian */
+        for (i = 0; i < n; i++) {
+            stw_be_p(out + 2 * i, pcm[i]);
+        }
+        return 2 * n;
+    default:
+        return 0;
+    }
+}
+
+/* the capture clock pulls what the input voice has */
+static void cs_capture_callback (void *opaque, int avail)
+{
+}
+
+/* Record what is due for one tick, from the input voice or silence */
+static void cs_cap_record (CSState *s)
+{
+    int16_t pcm[512];
+    uint64_t due;
+    uint32_t channels = s->cchannels;
+    uint32_t frame = channels * 2;
+
+    s->cap_ticks++;
+    due = muldiv64(s->cap_ticks * CS_CAP_TICK_NS, s->cfreq,
+                   NANOSECONDS_PER_SECOND) - s->cap_frames;
+    s->cap_len = 0;
+    s->cap_done = 0;
+    while (due) {
+        uint32_t frames = MIN(due, ARRAY_SIZE(pcm) / channels);
+        uint32_t got = 0;
+
+        /* a read stops at the end of the backend's ring: read on */
+        while (s->voice_in && got < frames) {
+            size_t r = audio_be_read(s->audio_be, s->voice_in,
+                                     (uint8_t *)pcm + got * frame,
+                                     (frames - got) * frame);
+            if (r < frame) {
+                break;
+            }
+            got += r / frame;
+        }
+        if (got < frames) {
+            memset((uint8_t *)pcm + got * frame, 0, (frames - got) * frame);
+        }
+        cs_in_gain(s, channels, pcm, frames);
+        assert(s->cap_len + frames * frame <= CS_CAP_BLOCK);
+        s->cap_frames += frames;
+        due -= frames;
+        s->cap_len += cs_cap_encode(s->cfmt, channels, pcm,
+                                    s->cap_block + s->cap_len, frames);
+    }
+}
+
+/* CRDY follows the capture FIFO; IRQ pin is INT (R2) gated by IEN (I10) */
+static void cs_update_irq (CSState *s)
+{
+    if (s->cap_running && s->cap_count) {
+        s->regs[Status] |= CRDY;
+    }
+    else {
+        s->regs[Status] &= ~CRDY;
+    }
+    if ((s->regs[Status] & INT) && (s->dregs[Pin_Control] & IEN)) {
+        qemu_irq_raise (s->pic);
+    }
+    else {
+        qemu_irq_lower (s->pic);
+    }
+}
+
+/* in SDC mode capture shares the playback DMA channel, which PEN owns */
+static bool cs_cap_channel_is_playback (CSState *s)
+{
+    return s->cap_dma == s->isa_dma &&
+           s->cap_dmach == (int)s->dma &&
+           (s->dregs[Interface_Configuration] & PEN);
+}
+
+static void cs_cap_release_dreq (CSState *s)
+{
+    if (s->cap_dma && !cs_cap_channel_is_playback(s)) {
+        IsaDmaClass *k = ISADMA_GET_CLASS(s->cap_dma);
+        k->release_DREQ(s->cap_dma, s->cap_dmach);
+    }
+}
+
+static bool cs_cap_owns_channel (CSState *s)
+{
+    uint32_t iconf = s->dregs[Interface_Configuration];
+
+    /* in SDC mode playback wins when both PEN and CEN are set */
+    return s->cdma_running && (iconf & CEN) && !(iconf & CPIO) &&
+           !((iconf & SDC) && (iconf & PEN));
+}
+
+static bool cs_cap_can_dma (CSState *s)
+{
+    if (!cs_cap_owns_channel(s)) {
+        return false;
+    }
+    if ((s->regs[Index_Address] & TRD) && (s->regs[Status] & INT)) {
+        return false;
+    }
+    return s->cap_count != 0;
+}
+
+static void cs_cap_dreq_update (CSState *s)
+{
+    if (!s->cap_dma) {
+        return;
+    }
+    if (cs_cap_can_dma(s)) {
+        IsaDmaClass *k = ISADMA_GET_CLASS(s->cap_dma);
+        k->hold_DREQ(s->cap_dma, s->cap_dmach);
+    }
+    else {
+        cs_cap_release_dreq(s);
+    }
+}
+
+static void cs_cap_fifo_push (CSState *s, const uint8_t *data, uint32_t len)
+{
+    uint32_t wpos, first, unit = 1 << s->cshift;
+    uint32_t room = CS_CAP_FIFO - s->cap_count;
+
+    if (len > room) {
+        /* overrun: keep the buffered samples, discard the new ones */
+        s->regs[Status] |= SER;
+        s->dregs[Error_Status_And_Initialization] |= COR;
+        s->dregs[Alternate_Feature_Status] |= CO;
+        len = room & ~(unit - 1);
+        if (!len) {
+            return;
+        }
+    }
+    wpos = (s->cap_fifo_pos + s->cap_count) % CS_CAP_FIFO;
+    first = MIN(len, (uint32_t)CS_CAP_FIFO - wpos);
+    memcpy(s->cap_fifo + wpos, data, first);
+    if (len > first) {
+        memcpy(s->cap_fifo, data + first, len - first);
+    }
+    s->cap_count += len;
+}
+
+/*
+ * The capture clock. Each tick records what the input has for it and
+ * fills the codec's FIFO in CS_CAP_STEPS parts over the tick, requesting
+ * DMA while the FIFO has bytes.
+ */
+static void cs_cap_tick (void *opaque)
+{
+    CSState *s = opaque;
+    uint32_t upto, unit = 1 << s->cshift;
+
+    if (!s->cap_running) {
+        return;
+    }
+    if (s->cap_step == 0) {
+        s->cap_tick_at = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        cs_cap_record(s);
+    }
+    s->cap_step++;
+    upto = s->cap_len * s->cap_step / CS_CAP_STEPS;
+    upto -= upto % unit;
+    if (s->cap_step == CS_CAP_STEPS) {
+        upto = s->cap_len;
+    }
+    if (upto > s->cap_done) {
+        cs_cap_fifo_push(s, s->cap_block + s->cap_done, upto - s->cap_done);
+        s->cap_done = upto;
+    }
+    cs_cap_dreq_update (s);
+    cs_update_irq (s);
+    if (s->cap_step == CS_CAP_STEPS) {
+        s->cap_step = 0;
+    }
+    timer_mod(s->cap_timer, s->cap_tick_at + (s->cap_step ?
+              CS_CAP_TICK_NS * s->cap_step / CS_CAP_STEPS :
+              CS_CAP_TICK_NS));
+}
+
+static void cs_stop_capture (CSState *s)
+{
+    cs_cap_release_dreq(s);
+    s->cdma_running = 0;
+    s->cap_running = false;
+    timer_del(s->cap_timer);
+    if (s->audio_be) {
+        audio_be_set_active_in(s->audio_be, s->voice_in, false);
+    }
+    s->ctransferred = 0;
+    s->cap_count = 0;
+    s->cap_fifo_pos = 0;
+    s->cap_len = 0;
+    s->cap_done = 0;
+    s->in_cfg = 0;
+    cs_update_irq (s);
+}
+
+/*
+ * Start or stop capture with CEN and the capture format. The codec has
+ * one sample clock, I8's, for playback and capture; capture format and
+ * channels come from I28 in MODE 2, else from I8. Capture DMA runs on
+ * its own DMA channel (CDRQ) unless SDC (single DMA) is set, in which
+ * case it uses the playback DMA channel whenever PEN is clear.
+ */
+static void cs_reset_capture (CSState *s)
+{
+    int xtal, fmt, mode2, freq, channels, sdc;
+    uint32_t cfg, iconf = s->dregs[Interface_Configuration];
+    uint32_t val = s->dregs[FS_And_Playback_Data_Format];
+    IsaDma *cap_dma;
+    int cap_dmach;
+
+    if (!(iconf & CEN) || (iconf & CPIO) ||
+        ((iconf & SDC) && (iconf & PEN))) {
+        if ((iconf & CEN) && (iconf & CPIO)) {
+            lwarn("capture PIO is not supported");
+        }
+        cs_stop_capture (s);
+        return;
+    }
+
+    xtal = val & 1;
+    freq = freqs[xtal][(val >> 1) & 7];
+
+    if (freq == -1) {
+        lerr("unsupported capture frequency (val=0x%x)", val);
+        goto error;
+    }
+
+    mode2 = s->dregs[MODE_And_ID] & MODE2;
+    val = mode2 ? s->dregs[Capture_Data_Format] : val;
+    fmt = (val >> 5) & (mode2 ? 7 : 3);
+    channels = (val & (1 << 4)) ? 2 : 1;
+
+    switch (fmt) {
+    case 0: /* U8 */
+    case 1: /* u-law */
+    case 3: /* A-law */
+        s->cshift = channels == 2;
+        break;
+
+    case 6: /* S16 big endian */
+    case 2: /* S16 little endian */
+        s->cshift = channels;
+        break;
+
+    case 5:
+        lerr("capture ADPCM 4 bit IMA compatible format is not supported");
+        goto error;
+
+    default:
+        lerr("unsupported capture format value (0x%x)", val);
+        goto error;
+    }
+
+    sdc = iconf & SDC;
+    cap_dma = sdc ? s->isa_dma : s->isa_cdma;
+    cap_dmach = sdc ? (int)s->dma : s->dma_capture;
+    cfg = 1 | (fmt << 4) | (channels << 8) | ((uint32_t)freq << 9) |
+          (sdc ? (1u << 25) : 0) | (mode2 ? (1u << 26) : 0);
+
+    s->cfmt = fmt;
+    s->cchannels = channels;
+    s->cfreq = freq;
+
+    if (s->in_cfg != cfg || !s->cap_running || s->cap_dma != cap_dma ||
+        s->cap_dmach != cap_dmach) {
+        if (!s->in_failed) {
+            struct audsettings in_as = {
+                .freq = freq,
+                .nchannels = channels,
+                .fmt = AUDIO_FORMAT_S16,
+                .big_endian = HOST_BIG_ENDIAN,
+            };
+
+            s->voice_in = audio_be_open_in(
+                s->audio_be,
+                s->voice_in,
+                "cs4231a.capture",
+                s,
+                cs_capture_callback,
+                &in_as
+                );
+            /* no input in this backend: record silence until reset */
+            s->in_failed = !s->voice_in;
+        }
+        if (s->voice_in) {
+            audio_be_set_active_in(s->audio_be, s->voice_in, true);
+        }
+
+        /* a change of capture config restarts the clock and FIFO */
+        cs_cap_release_dreq (s);
+        s->cap_dma = cap_dma;
+        s->cap_dmach = cap_dmach;
+        s->cap_running = true;
+        s->cap_ticks = 0;
+        s->cap_frames = 0;
+        s->cap_step = 0;
+        s->cap_len = 0;
+        s->cap_done = 0;
+        s->cap_count = 0;
+        s->cap_fifo_pos = 0;
+        s->ctransferred = 0;
+        timer_mod(s->cap_timer,
+                  qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + CS_CAP_TICK_NS);
+    }
+    s->cdma_running = 1;
+    s->in_cfg = cfg;
+    cs_cap_dreq_update (s);
+    return;
+
+ error:
+    cs_stop_capture (s);
+}
+
 static uint64_t cs_read (void *opaque, hwaddr addr, unsigned size)
 {
     CSState *s = opaque;
@@ -396,6 +895,13 @@ static uint64_t cs_read (void *opaque, hwaddr addr, unsigned size)
         }
         break;
 
+    case Status:
+        ret = s->regs[saddr];
+        /* datasheet: reading R2 clears COR (I11) and SER (R2); I24 CO is not specified */
+        s->regs[Status] &= ~SER;
+        s->dregs[Error_Status_And_Initialization] &= ~COR;
+        break;
+
     default:
         ret = s->regs[saddr];
         break;
@@ -420,6 +926,7 @@ static void cs_write (void *opaque, hwaddr addr,
             s->aci_counter = conf.aci_counter;
 
         s->regs[Index_Address] = val & ~(1 << 7);
+        cs_cap_dreq_update (s);
         break;
 
     case Index_Data:
@@ -454,11 +961,13 @@ static void cs_write (void *opaque, hwaddr addr,
                 }
             }
             s->dregs[iaddr] = val;
+            cs_reset_capture (s);
             break;
 
         case Interface_Configuration:
             val &= ~(1 << 5);   /* D5 is reserved */
             s->dregs[iaddr] = val;
+            cs_reset_capture (s);
             if (val & PPIO) {
                 lwarn("PIO is not supported (0x%x)", val);
                 break;
@@ -476,6 +985,12 @@ static void cs_write (void *opaque, hwaddr addr,
                     s->dma_running = 0;
                 }
             }
+            cs_cap_dreq_update (s);
+            break;
+
+        case Pin_Control:
+            s->dregs[iaddr] = val;
+            cs_update_irq (s);
             break;
 
         case Error_Status_And_Initialization:
@@ -488,6 +1003,7 @@ static void cs_write (void *opaque, hwaddr addr,
                 s->dregs[iaddr] |= MODE2;
             else
                 s->dregs[iaddr] &= ~MODE2;
+            cs_reset_capture (s);
             break;
 
         case Alternate_Feature_Enable_I:
@@ -497,12 +1013,36 @@ static void cs_write (void *opaque, hwaddr addr,
             break;
 
         case Alternate_Feature_Status:
-            if ((s->dregs[iaddr] & PI) && !(val & PI)) {
-                /* XXX: TI CI */
-                qemu_irq_lower (s->pic);
+            /* PI, CI and TI are write-0-to-clear; INT goes when none is left */
+            s->dregs[iaddr] &= val | (uint8_t)~(PI | CI | TI);
+            if (!(s->dregs[iaddr] & (PI | CI | TI))) {
                 s->regs[Status] &= ~INT;
             }
+            cs_update_irq (s);
+            cs_cap_dreq_update (s);
+            break;
+
+        case Capture_Data_Format:
+            /* FMT1-FMT0, C/L and S/M need MCE or CMCE (I16) */
+            if ((s->regs[Index_Address] & MCE) ||
+                (s->dregs[Alternate_Feature_Enable_I] & CMCE)) {
+                s->dregs[iaddr] = val & 0xf0;
+                cs_reset_capture (s);
+            }
+            break;
+
+        case Playback_Upper_Base_Count:
             s->dregs[iaddr] = val;
+            /* in MODE 1 or SDC I14/I15 are capture's base count too */
+            if (!(s->dregs[MODE_And_ID] & MODE2) ||
+                (s->dregs[Interface_Configuration] & SDC)) {
+                s->ctransferred = 0;
+            }
+            break;
+
+        case Capture_Upper_Base_Count:
+            s->dregs[iaddr] = val;
+            s->ctransferred = 0;
             break;
 
         case Version_Chip_ID:
@@ -518,11 +1058,10 @@ static void cs_write (void *opaque, hwaddr addr,
         break;
 
     case Status:
-        if (s->regs[Status] & INT) {
-            qemu_irq_lower (s->pic);
-        }
         s->regs[Status] &= ~INT;
         s->dregs[Alternate_Feature_Status] &= ~(PI | CI | TI);
+        cs_update_irq (s);
+        cs_cap_dreq_update (s);
         break;
 
     case PIO_Data:
@@ -630,6 +1169,145 @@ static int cs_dma_read (void *opaque, int nchan, int dma_pos, int dma_len)
     return dma_pos;
 }
 
+static int cs_read_audio (CSState *s, int nchan, int dma_pos,
+                          int dma_len, int len, bool autoinit)
+{
+    IsaDmaClass *k = ISADMA_GET_CLASS(s->cap_dma);
+    uint8_t tmpbuf[4096];
+    uint32_t unit = 1 << s->cshift;
+    int temp = len, net = 0;
+
+    while (temp > 0 && s->cap_count) {
+        int left = dma_len - dma_pos;
+        int copied, to_copy;
+        size_t first;
+        uint32_t pos = s->cap_fifo_pos;
+
+        if (left < (int)unit) {
+            if (!autoinit) {
+                break;
+            }
+            dma_pos = 0;
+            left = dma_len;
+        }
+        to_copy = MIN (temp, left) & ~(unit - 1);
+        to_copy = MIN (to_copy, (int)sizeof (tmpbuf));
+        to_copy = MIN (to_copy, (int)s->cap_count) & ~(unit - 1);
+        if (to_copy <= 0) {
+            break;
+        }
+
+        first = MIN((size_t)to_copy, (size_t)CS_CAP_FIFO - pos);
+        memcpy(tmpbuf, s->cap_fifo + pos, first);
+        if ((size_t)to_copy > first) {
+            memcpy(tmpbuf + first, s->cap_fifo, to_copy - first);
+        }
+
+        copied = k->write_memory(s->cap_dma, nchan, tmpbuf, dma_pos, to_copy);
+        if (copied <= 0) {
+            break;
+        }
+        s->cap_fifo_pos = (pos + copied) % CS_CAP_FIFO;
+        s->cap_count -= copied;
+
+        temp -= copied;
+        dma_pos += copied;
+        if (dma_pos >= dma_len) {
+            if (!autoinit) {
+                net += copied;
+                break;
+            }
+            dma_pos %= dma_len;
+        }
+        net += copied;
+    }
+
+    return net;
+}
+
+static int cs_dma_write (void *opaque, int nchan, int dma_pos, int dma_len)
+{
+    CSState *s = opaque;
+    IsaDmaClass *k = ISADMA_GET_CLASS(s->cap_dma);
+    bool autoinit = k->has_autoinitialization(s->cap_dma, nchan);
+    uint32_t iconf = s->dregs[Interface_Configuration];
+    uint32_t base_reg, unit = 1 << s->cshift;
+    int copy, written, count;
+
+    if (!cs_cap_owns_channel(s)) {
+        cs_cap_release_dreq (s);
+        return dma_pos;
+    }
+
+    if (dma_len <= 0 || dma_pos < 0) {
+        cs_cap_release_dreq (s);
+        return dma_pos;
+    }
+
+    /* Capture base count: I30/I31 in MODE 2 with SDC clear, else I14/I15 */
+    base_reg = ((s->dregs[MODE_And_ID] & MODE2) && !(iconf & SDC)) ?
+               Capture_Lower_Base_Count : Playback_Lower_Base_Count;
+
+    /* the base count holds the number of sample frames less one */
+    count = ((s->dregs[base_reg] | (s->dregs[base_reg - 1] << 8)) + 1) <<
+            s->cshift;
+    if (s->ctransferred >= count) {
+        s->ctransferred = 0;
+    }
+    copy = MIN (count - (int)s->ctransferred, (int)s->cap_count);
+
+    if (!autoinit) {
+        int left = (dma_len - dma_pos) & ~(int)(unit - 1);
+
+        if (left <= 0) {
+            /* no whole sample left in the DMA buffer: terminal count */
+            cs_cap_release_dreq (s);
+            return dma_len;
+        }
+        copy = MIN (copy, left);
+    }
+    copy &= ~(unit - 1);
+
+    if (copy > 0) {
+        written = cs_read_audio (s, nchan, dma_pos, dma_len, copy, autoinit);
+
+        dma_pos += written;
+        if (autoinit && dma_pos >= dma_len) {
+            dma_pos %= dma_len;
+        }
+
+        s->ctransferred += written;
+        if (s->ctransferred >= count) {
+            /* base count rolled under, even with IEN clear */
+            s->regs[Status] |= INT;
+            if (iconf & SDC) {
+                /* CI is non-functional in SDC mode, PI covers both */
+                s->dregs[Alternate_Feature_Status] |= PI;
+            }
+            else {
+                s->dregs[Alternate_Feature_Status] |= CI;
+            }
+            s->ctransferred = 0;
+        }
+    }
+    cs_update_irq (s);
+    cs_cap_dreq_update (s);
+
+    return dma_pos;
+}
+
+/* the playback DMA channel only serves capture in SDC mode */
+static int cs_dma_playback (void *opaque, int nchan, int dma_pos, int dma_len)
+{
+    CSState *s = opaque;
+
+    if ((s->dregs[Interface_Configuration] & SDC) &&
+        cs_cap_owns_channel (s)) {
+        return cs_dma_write (opaque, nchan, dma_pos, dma_len);
+    }
+    return cs_dma_read (opaque, nchan, dma_pos, dma_len);
+}
+
 static int cs4231a_pre_load (void *opaque)
 {
     CSState *s = opaque;
@@ -640,19 +1318,47 @@ static int cs4231a_pre_load (void *opaque)
         audio_be_set_active_out(s->audio_be, s->voice, 0);
     }
     s->dma_running = 0;
+
+    cs_stop_capture (s);
+    s->in_failed = false;
     return 0;
 }
 
 static int cs4231a_post_load (void *opaque, int version_id)
 {
     CSState *s = opaque;
+    int cdma_running = s->cdma_running;
 
     if (s->dma_running && (s->dregs[Interface_Configuration] & PEN)) {
         s->dma_running = 0;
         cs_reset_voices (s, s->dregs[FS_And_Playback_Data_Format]);
     }
+    s->cdma_running = 0;
+    s->in_cfg = 0;
+    s->in_failed = false;
+    if (cdma_running && (s->dregs[Interface_Configuration] & CEN)) {
+        cs_reset_capture (s);
+    }
     return 0;
 }
+
+static bool cs4231a_capture_needed (void *opaque)
+{
+    CSState *s = opaque;
+
+    return s->cdma_running != 0;
+}
+
+static const VMStateDescription vmstate_cs4231a_capture = {
+    .name = "cs4231a/capture",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = cs4231a_capture_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_INT32 (cdma_running, CSState),
+        VMSTATE_END_OF_LIST ()
+    }
+};
 
 static const VMStateDescription vmstate_cs4231a = {
     .name = "cs4231a",
@@ -668,6 +1374,10 @@ static const VMStateDescription vmstate_cs4231a = {
         VMSTATE_INT32 (transferred, CSState),
         VMSTATE_INT32 (aci_counter, CSState),
         VMSTATE_END_OF_LIST ()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_cs4231a_capture,
+        NULL
     }
 };
 
@@ -686,6 +1396,18 @@ static void cs4231a_initfn (Object *obj)
 
     memory_region_init_io (&s->ioports, OBJECT(s), &cs_ioport_ops, s,
                            "cs4231a", 4);
+    s->cap_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, cs_cap_tick, s);
+    s->cap_dma = NULL;
+}
+
+static void cs4231a_finalize (Object *obj)
+{
+    CSState *s = CS4231A (obj);
+
+    timer_free(s->cap_timer);
+    if (s->voice_in && s->audio_be) {
+        audio_be_close_in(s->audio_be, s->voice_in);
+    }
 }
 
 static void cs4231a_realizefn (DeviceState *dev, Error **errp)
@@ -701,6 +1423,24 @@ static void cs4231a_realizefn (DeviceState *dev, Error **errp)
         return;
     }
 
+    if (s->dma_capture == -1) {
+        s->dma_capture = (s->dma == 0) ? 1 : 0;
+    }
+    if (s->dma_capture < 0 || s->dma_capture >= 8 ||
+        (uint32_t)s->dma_capture == s->dma) {
+        error_setg(errp, "Invalid capture DMA channel %" PRId32
+                   " (must be 0-7 and differ from playback DMA %u)",
+                   s->dma_capture, s->dma);
+        return;
+    }
+    s->isa_cdma = isa_bus_get_dma(bus, s->dma_capture);
+    if (!s->isa_cdma) {
+        error_setg(errp, "ISA controller does not support capture DMA");
+        return;
+    }
+    s->cap_dma = s->isa_cdma;
+    s->cap_dmach = s->dma_capture;
+
     if (!audio_be_check(&s->audio_be, errp)) {
         return;
     }
@@ -711,7 +1451,9 @@ static void cs4231a_realizefn (DeviceState *dev, Error **errp)
     }
     s->pic = isa_bus_get_irq(bus, s->irq);
     k = ISADMA_GET_CLASS(s->isa_dma);
-    k->register_channel(s->isa_dma, s->dma, cs_dma_read, s);
+    k->register_channel(s->isa_dma, s->dma, cs_dma_playback, s);
+    k = ISADMA_GET_CLASS(s->isa_cdma);
+    k->register_channel(s->isa_cdma, s->dma_capture, cs_dma_write, s);
 
     isa_register_ioport (d, &s->ioports, s->port);
 }
@@ -721,6 +1463,7 @@ static const Property cs4231a_properties[] = {
     DEFINE_PROP_UINT32 ("iobase",  CSState, port, 0x534),
     DEFINE_PROP_UINT32 ("irq",     CSState, irq,  9),
     DEFINE_PROP_UINT32 ("dma",     CSState, dma,  3),
+    DEFINE_PROP_INT32 ("dma-capture", CSState, dma_capture, -1),
     DEFINE_PROP_BOOL ("exact-dma", CSState, exact_dma, false),
 };
 
@@ -741,6 +1484,7 @@ static const TypeInfo cs4231a_info = {
     .parent        = TYPE_ISA_DEVICE,
     .instance_size = sizeof (CSState),
     .instance_init = cs4231a_initfn,
+    .instance_finalize = cs4231a_finalize,
     .class_init    = cs4231a_class_initfn,
 };
 
