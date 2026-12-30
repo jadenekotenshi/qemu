@@ -3,9 +3,9 @@
 # NetBSD/atari 6.1.4 on an Atari TT030 (ataritt): 68030, 68882, 10 MB ST-RAM,
 # 64 MB TT-RAM, TT high resolution (1280 x 960 mono), EtherNEC network card on the cartridge port.
 #   ./run.sh                    boot NetBSD
-#   ./run.sh crazydots          also a Crazy Dots II colour card (2 MB) in a second window:
+#   ./run-crazydots.sh          also a Crazy Dots II colour card (2 MB) in a second window:
 #                               startcd2 starts X on it, 1600 x 1200 in 256 colours
-#   VIDEO=crazydots ./run.sh    the same
+#                               (the same: ./run.sh crazydots, VIDEO=crazydots ./run.sh)
 #   MONITOR=color ./run.sh      colour monitor: 640 x 400 console (no X11)
 #   FWD=... ./run.sh            other port forwards, QEMU hostfwd rules, comma separated
 #                               (FWD= for none). Default: telnet 127.0.0.1 2339, rsh port

@@ -12,6 +12,8 @@ The MCP mouse tools then send absolute positions; with the relative mouse they r
 on the Crazy Dots II, so clicks land exactly (closed loop).
 `asv/run.sh` starts ASV. The device logic comes from Hatari; Hatari is not linked in.
 Kits: `release/mkrelease.sh asv VMDIR STAGE/m68k ataritt-asv1106-ultimate-lemu.tar.lz`;
+`release/mkrelease.sh asvcd VMDIR STAGE/m68k ataritt-asv1106-crazydots-lemu.tar.lz` (ASV with the Crazy Dots II,
+`asvcd/run.sh`; VMDIR as for asv);
 `release/mkrelease.sh tos VMDIR STAGE/m68k ataritt-tos306-ultimate-lemu.tar.lz` (TOS 3.06, Geneva, NeoDesk,
 `tos/run.sh`; Modem 1 is the serial gateway, `-chardev bbs`);
 `release/mkrelease.sh mint VMDIR STAGE/m68k ataritt-freemint119-lemu.tar.lz` (FreeMiNT 1.19, XaAES, TeraDesk,
@@ -79,13 +81,21 @@ one window each; with cocoa, View picks one. The MCP tools take `console`.
 - `tos/cd2check.S` (`m68k-atari-mint-gcc -nostdlib -s -o CD2CHECK.PRG cd2check.S`), first in `AUTO`, turns
   REDIRECT and SLCT_DEV on or off by whether the card answers, so one disk boots with and without it.
   It also sets Geneva's start resolution (`GENEVA.CNF` line 3) from the monitor and `rez=`.
-- NetBSD 6.1.4: `et4k0 at vme0`; X with XF68_SVGA (`netbsd614/run.sh crazydots`, then `startcd2`: 1600x1200 in
+- NetBSD 6.1.4: `et4k0 at vme0`; X with XF68_SVGA (`netbsd614/run-crazydots.sh`, then `startcd2`: 1600x1200 in
   256 colours with 2 MB). Its probe writes planar memory without setting SR02 and GR08, and checks the word it
   wrote at 1 MB - 4: the card starts with all planes and bits open, and planar addresses wrap. The NetBSD
   kernel (all releases since the et to et4k rename) has no cdevsw for major 40 (`/dev/etvme`), and et4kmmap
   stops at the card's 1 MB: the kit's /netbsd is patched (cdevsw0[40] = &et4k_cdevsw at file 0x20bc6c;
   `move.l #0x800000,d1; nop; nop` at file 0x2ad2a, et4kmmap+130). X runs without its `crazy_dots` option,
   which maps 1 MB, and with `dac_8_bit` (the palette takes 8 bits).
+- ASV: `asvcd/run.sh` (kit `ataritt-asv1106-crazydots`). ASV has no driver; its disk has Xcd2, a new X11R6.3
+  server (Slaapliedje's sp1 xserver-r6 tree plus `hw/cd2`; source in the guest's /usr/local/src/xcd2). It maps
+  the ports and the memory through /dev/mem and sets every VGA and ET4000 register itself (the card has no
+  BIOS), 8 bpp, `-mode` up to 1600x1200. The stock LA (Riebl) row of /stand/edt_data probes 0xfec0fff0, inside
+  the card's memory, and lainit hangs: the row moves to 0xfee0fff0/0xfee10000 and LEMU gets
+  `riebl-addr=0xe10000`. buildsys links the kernel with the addresses of the running boot's EDT, so: edit
+  edt_data, boot (without the card), then buildsys, then boot with the card. Run buildsys on the serial console:
+  from rsh its ld stopped ("load failed"). The X libraries have only TCP, so Xservers names `localhost:0`.
 
 ## Start resolution
 
@@ -94,7 +104,6 @@ then sets its own resolution. `rez=` puts `'T'` and the TT mode (7 low, 4 medium
 and 15, which TOS 3.06 does not use on the TT (the Falcon keeps its video mode there), for a boot program to
 read. `cd2check.S` does: it writes `09`, `06` or `08` into `\GENEVA\GENEVA.CNF`. `08` (TT high) on a colour
 monitor makes Geneva pick ST medium, where NVDI 5 crashes (4 bombs).
-- NetBSD/atari has a driver for it (`et* at vme`). Not tried here.
 
 ## ASV
 
