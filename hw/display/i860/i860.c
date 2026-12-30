@@ -1259,9 +1259,9 @@ static void i860_exec(I860State *s, uint32_t insn, uint32_t pc)
 {
     uint32_t src1 = s->r[ISRC1(insn)];
     uint32_t src2 = s->r[ISRC2(insn)];
-    uint32_t near = pc + 4 + (i860_split16(insn) << 2);
-    uint32_t far = pc + 4 + (((insn & 0x03ffffff) ^ 0x02000000) -
-                             0x02000000) * 4;
+    uint32_t target16 = pc + 4 + (i860_split16(insn) << 2);
+    uint32_t target26 = pc + 4 + (((insn & 0x03ffffff) ^ 0x02000000) -
+                                  0x02000000) * 4;
     bool cc = s->cr[I860_CR_PSR] & I860_PSR_CC;
 
     switch (insn >> 26) {
@@ -1339,22 +1339,22 @@ static void i860_exec(I860State *s, uint32_t insn, uint32_t pc)
         break;
     case 0x14: /* btne */
         if (src1 != src2) {
-            i860_jump(s, JUMP_NOW, near);
+            i860_jump(s, JUMP_NOW, target16);
         }
         break;
     case 0x15:
         if (ISRC1(insn) != src2) {
-            i860_jump(s, JUMP_NOW, near);
+            i860_jump(s, JUMP_NOW, target16);
         }
         break;
     case 0x16: /* bte */
         if (src1 == src2) {
-            i860_jump(s, JUMP_NOW, near);
+            i860_jump(s, JUMP_NOW, target16);
         }
         break;
     case 0x17:
         if (ISRC1(insn) == src2) {
-            i860_jump(s, JUMP_NOW, near);
+            i860_jump(s, JUMP_NOW, target16);
         }
         break;
     case 0x18: /* pfld */
@@ -1362,27 +1362,27 @@ static void i860_exec(I860State *s, uint32_t insn, uint32_t pc)
         i860_fld(s, insn, true);
         break;
     case 0x1a: /* br */
-        i860_jump(s, JUMP_DELAYED, far);
+        i860_jump(s, JUMP_DELAYED, target26);
         break;
     case 0x1b: /* call */
         i860_set_r(s, 1, i860_after_slot(s));
-        i860_jump(s, JUMP_DELAYED, far);
+        i860_jump(s, JUMP_DELAYED, target26);
         break;
     case 0x1c: /* bc */
         if (cc) {
-            i860_jump(s, JUMP_NOW, far);
+            i860_jump(s, JUMP_NOW, target26);
         }
         break;
     case 0x1d: /* bc.t: the delay slot is only for the branch taken */
-        i860_jump(s, cc ? JUMP_DELAYED : JUMP_SKIP, far);
+        i860_jump(s, cc ? JUMP_DELAYED : JUMP_SKIP, target26);
         break;
     case 0x1e: /* bnc */
         if (!cc) {
-            i860_jump(s, JUMP_NOW, far);
+            i860_jump(s, JUMP_NOW, target26);
         }
         break;
     case 0x1f: /* bnc.t */
-        i860_jump(s, cc ? JUMP_SKIP : JUMP_DELAYED, far);
+        i860_jump(s, cc ? JUMP_SKIP : JUMP_DELAYED, target26);
         break;
     case 0x20:
         i860_addu(s, insn, src1);
@@ -1429,7 +1429,7 @@ static void i860_exec(I860State *s, uint32_t insn, uint32_t pc)
         i860_set_r(s, ISRC2(insn), src1 + src2);
         i860_jump(s, JUMP_DELAYED,
                   s->cr[I860_CR_PSR] & I860_PSR_LCC ?
-                  near : i860_after_slot(s));
+                  target16 : i860_after_slot(s));
         break;
     case 0x2e: /* shra */
         i860_set_r(s, IDEST(insn), (int32_t)src2 >> (src1 & 0x1f));
