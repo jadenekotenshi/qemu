@@ -785,6 +785,11 @@ static void news_r3k_init(MachineState *machine)
     qdev_prop_set_uint32(s->escc, "chnBtype", escc_serial);
     /* SCCVECT gives the vector in WR2 with the status in it */
     qdev_prop_set_bit(s->escc, "vector-readback", true);
+    /*
+     * A terminal is there: NEWS-OS 5 waits for the carrier when a program
+     * opens /dev/tty on a serial console without CLOCAL.
+     */
+    qdev_prop_set_bit(s->escc, "modem-lines", true);
     sbd = SYS_BUS_DEVICE(s->escc);
     sysbus_realize_and_unref(sbd, &error_fatal);
     sysbus_mmio_map(sbd, 0, 0x1fec0000);
