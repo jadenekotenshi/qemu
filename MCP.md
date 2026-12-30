@@ -175,6 +175,7 @@ Use these:
 | Run a command in the guest, get its output and exit status | `serial-run` (log in on a serial port first) |
 | Type into a serial console | `serial-write` (old Unix wants `\r`) |
 | Wait for serial text | `serial-expect` |
+| Wait until a text-mode installer has redrawn its serial screen | `serial-expect` with `quiet-ms` |
 | Read what a serial port printed | `serial-read`; its last lines (a log `tail -f` still writes): `serial-read` with `tail` |
 | Log in over the network, when the console is the screen | `serial-connect`, then the serial tools on the port it names |
 | Wait for the screen | `wait-screen` |

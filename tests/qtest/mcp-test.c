@@ -3081,6 +3081,93 @@ static void test_serial_expect(void)
     qtest_quit(qts);
 }
 
+/* a serial-expect with @args, which must end within @min_ms to @max_ms */
+static QDict *expect_timed(QTestState *qts, const char *args, int min_ms,
+                           int max_ms)
+{
+    QObject *a = qobject_from_json(args, &error_abort);
+    int64_t t0 = g_get_monotonic_time();
+    QDict *rsp = qtest_qmp(qts, "{'execute': 'serial-expect',"
+                           " 'arguments': %p}", a);
+    int64_t ms = (g_get_monotonic_time() - t0) / 1000;
+
+    g_test_message("%s: %d ms", args, (int)ms);
+    g_assert(qdict_haskey(rsp, "return"));
+    g_assert_cmpint(ms, >=, min_ms);
+    g_assert_cmpint(ms, <, max_ms);
+    return rsp;
+}
+
+/* serial-expect with quiet-ms waits for the end of a redraw */
+static void test_serial_expect_quiet(void)
+{
+    QTestState *qts = serial_init();
+    QDict *rsp, *ret;
+    int64_t t0;
+    int i;
+
+    /* the output stopped before the call; the cursor moves past it all */
+    uart_puts(qts, "screen one");
+    rsp = expect_timed(qts, "{'quiet-ms': 300, 'timeout-ms': 20000}",
+                       300, 10000);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(qdict_get_bool(ret, "matched"));
+    g_assert(qdict_get_bool(ret, "quiet"));
+    g_assert(!qdict_haskey(ret, "match"));
+    g_assert_cmpint(qdict_get_int(ret, "cursor"), ==, 10);
+    g_assert(strstr(qdict_get_str(ret, "summary"), "screen one"));
+    qobject_unref(rsp);
+
+    /* nothing new: quiet needs some output first */
+    rsp = expect_timed(qts, "{'quiet-ms': 100, 'timeout-ms': 600}",
+                       600, 10000);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(!qdict_get_bool(ret, "matched"));
+    g_assert(!qdict_haskey(ret, "quiet"));
+    g_assert(strstr(qdict_get_str(ret, "summary"),
+                    "no 100 ms of quiet within 600 ms"));
+    qobject_unref(rsp);
+
+    /* a pattern that comes first wins */
+    uart_puts(qts, "login: ");
+    rsp = expect_timed(qts, "{'pattern': 'login: ', 'quiet-ms': 5000}",
+                       0, 5000);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(qdict_get_bool(ret, "matched"));
+    g_assert(!qdict_haskey(ret, "quiet"));
+    g_assert_cmpstr(qdict_get_str(ret, "match"), ==, "login: ");
+    qobject_unref(rsp);
+
+    rsp = qtest_qmp(qts, "{'execute': 'serial-expect'}");
+    g_assert(qdict_haskey(rsp, "error"));
+    qobject_unref(rsp);
+    rsp = qtest_qmp(qts, "{'execute': 'serial-expect', 'arguments':"
+                    " {'quiet-ms': 0}}");
+    g_assert(qdict_haskey(rsp, "error"));
+    qobject_unref(rsp);
+
+    /* a redraw in pieces, with gaps shorter than quiet-ms, comes whole */
+    qtest_qmp_send(qts, "{'execute': 'serial-expect', 'arguments':"
+                   " {'pattern': 'never', 'quiet-ms': 1000}}");
+    for (i = 0; i < 6; i++) {
+        g_autofree char *part = g_strdup_printf("\033[%d;1Hpart%d\r\n", i, i);
+
+        g_usleep(200 * 1000);
+        uart_puts(qts, part);
+    }
+    t0 = g_get_monotonic_time();
+    rsp = wait_reply(qts);
+    g_assert_cmpint(g_get_monotonic_time() - t0, >=, 900 * 1000);
+    ret = qdict_get_qdict(rsp, "return");
+    g_assert(ret);
+    g_assert(qdict_get_bool(ret, "quiet"));
+    g_assert(strstr(qdict_get_str(ret, "summary"), "no match, but quiet"));
+    g_assert(strstr(qdict_get_str(ret, "summary"), "part0"));
+    g_assert(strstr(qdict_get_str(ret, "summary"), "part5"));
+    qobject_unref(rsp);
+    qtest_quit(qts);
+}
+
 static void test_serial_run(void)
 {
     QTestState *qts = serial_init();
@@ -8804,6 +8891,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/vm-stats", test_vm_stats);
     qtest_add_func("/mcp/vm-window", test_vm_window);
     qtest_add_func("/mcp/serial/expect", test_serial_expect);
+    qtest_add_func("/mcp/serial/expect-quiet", test_serial_expect_quiet);
     qtest_add_func("/mcp/serial/run", test_serial_run);
     qtest_add_func("/mcp/serial/run-cancel", test_serial_run_cancel);
     qtest_add_func("/mcp/serial/run-takeover", test_serial_run_takeover);

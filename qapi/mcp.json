@@ -1278,7 +1278,11 @@
 # @lost: bytes that were too old to keep, between the cursor that was
 #     asked for and @start
 #
-# @matched: serial-expect: the pattern matched
+# @matched: serial-expect: the pattern matched, or the output went
+#     quiet
+#
+# @quiet: serial-expect with quiet-ms: true if the output went quiet
+#     before the pattern matched
 #
 # @match: serial-expect: the text that matched
 #
@@ -1287,7 +1291,8 @@
 { 'struct': 'McpSerialResult',
   'base': 'McpResult',
   'data': { 'port': 'str', 'cursor': 'int', 'start': 'int',
-            '*lost': 'int', '*matched': 'bool', '*match': 'str' } }
+            '*lost': 'int', '*matched': 'bool', '*quiet': 'bool',
+            '*match': 'str' } }
 
 ##
 # @serial-read:
@@ -1358,14 +1363,18 @@
 
 ##
 # @serial-expect:
-#     Wait until serial output matches a regular expression.  Returns
-#     the text up to the end of the match and the cursor after it.
+#     Wait until serial output matches a regular expression, or goes
+#     quiet.  Returns the text up to there and the cursor after it.
 #     Use "(?i)" for case-insensitive matching.
 #
 # @port: "serial0", "serial1", ..., a chardev id, or a telnet session
 #     from serial-connect (default: serial0)
 #
-# @pattern: a regular expression (PCRE)
+# @pattern: a regular expression (PCRE); may be left out with quiet-ms
+#
+# @quiet-ms: return when output came and then none for this long, for
+#     a full-screen program that redraws and ends anywhere, such as
+#     500.  With a pattern, whichever comes first
 #
 # @cursor: offset to search from (default: where the last
 #     serial-read or serial-expect stopped, or where the last
@@ -1383,8 +1392,8 @@
 # Since: 11.2
 ##
 { 'command': 'serial-expect',
-  'data': { '*port': 'str', 'pattern': 'str', '*cursor': 'int',
-            '*timeout-ms': 'int' },
+  'data': { '*port': 'str', '*pattern': 'str', '*quiet-ms': 'int',
+            '*cursor': 'int', '*timeout-ms': 'int' },
   'returns': 'McpSerialResult',
   'features': [ 'mcp', 'mcp-read-only' ],
   'coroutine': true }
