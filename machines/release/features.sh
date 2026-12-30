@@ -10,6 +10,7 @@ list() {
     sed -n "/$1/,/^\$/p" | sed '1d;/^$/d;s/^ *//;s/ .*//'
 }
 
+# -M none: qemu-system-arm and -aarch64 have no default machine and list nothing without -M
 {
     case $("$q" --version | head -1) in
     *'(v'*) echo "version git-id" ;;
@@ -18,12 +19,12 @@ list() {
     case $out in
     *"monitor - type 'help'"*) echo "monitor hmp" ;;
     esac
-    "$q" -display help | list '^Available display' | sed 's/^/display /'
-    "$q" -audiodev help | list '^Available audio' | sed 's/^/audio /'
-    "$q" -netdev help | list '^Available netdev' | sed 's/^/netdev /'
-    "$q" -chardev help | list '^Available chardev' | sed 's/^/chardev /'
+    "$q" -M none -display help | list '^Available display' | sed 's/^/display /'
+    "$q" -M none -audiodev help | list '^Available audio' | sed 's/^/audio /'
+    "$q" -M none -netdev help | list '^Available netdev' | sed 's/^/netdev /'
+    "$q" -M none -chardev help | list '^Available chardev' | sed 's/^/chardev /'
     "$q" -accel help | list '^Accelerators supported' | sed 's/^/accel /'
-    "$q" -drive format=help | sed -n 's/^Supported formats: *//p' |
+    "$q" -M none -drive format=help | sed -n 's/^Supported formats: *//p' |
         tr ' ' '\n' | sed '/^$/d;s/^/format /'
     "$q" -machine help | sed '1d' | awk 'NF {print "machine " $1}'
     "$q" -device help | sed -n 's/^name "\([^"]*\)".*/device \1/p'
