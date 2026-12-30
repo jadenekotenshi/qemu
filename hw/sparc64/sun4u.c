@@ -1263,6 +1263,27 @@ static void sun4u_obp_pci_machine_done(Notifier *notifier, void *data)
     pci_for_each_bus(s->bus, sun4u_obp_pci_bus, NULL);
 }
 
+/*
+ * The power button. On an Ultra 5/10 a press raises the sabre's power fail
+ * ino (0x25), where the ebus "power" node's interrupt goes in OpenBoot's
+ * interrupt-map (and OpenBIOS's); the node has no register that tells of
+ * the press. Solaris's power driver asks init to shut down and power off
+ * ("Power off requested from power button or SC"), as does Linux's sparc
+ * power driver. system_powerdown (QMP, Proxmox's qm shutdown) presses it:
+ * before, sun4u had nothing for it and the request did nothing.
+ */
+typedef struct Sun4uPowerButton {
+    Notifier powerdown;
+    qemu_irq irq;
+} Sun4uPowerButton;
+
+static void sun4u_powerdown_req(Notifier *n, void *opaque)
+{
+    Sun4uPowerButton *b = container_of(n, Sun4uPowerButton, powerdown);
+
+    qemu_irq_pulse(b->irq);
+}
+
 static void sun4uv_init(MemoryRegion *address_space_mem,
                         MachineState *machine,
                         const struct hwdef *hwdef)
@@ -1398,6 +1419,15 @@ static void sun4uv_init(MemoryRegion *address_space_mem,
         qdev_get_gpio_in_named(DEVICE(sabre), "pbm-irq", OBIO_MSE_IRQ));
     qdev_connect_gpio_out_named(DEVICE(ebus), "isa-irq", 4,
         qdev_get_gpio_in_named(DEVICE(sabre), "pbm-irq", OBIO_SER_IRQ));
+
+    if (hwdef->machine_id == sun4u_id) {
+        Sun4uPowerButton *button = g_new0(Sun4uPowerButton, 1);
+
+        button->irq = qdev_get_gpio_in_named(DEVICE(sabre), "pbm-irq",
+                                             OBIO_POWER_IRQ);
+        button->powerdown.notify = sun4u_powerdown_req;
+        qemu_register_powerdown_notifier(&button->powerdown);
+    }
 
     switch (vga_interface_type) {
     case VGA_STD:
