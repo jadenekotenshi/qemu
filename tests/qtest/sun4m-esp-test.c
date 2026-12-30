@@ -19,8 +19,8 @@
  * With sysbus-esp's irq-latency-us the ESP's interrupt (STAT_INT and the
  * line) comes that long after the event: NeXTSTEP 3.3 and OPENSTEP 4.2
  * deadlock when a command ends in the instruction that started it, and
- * need 500 us. It is off by default. The irq-latency cases check that the
- * interrupt comes at once by default, and with 500 us that neither shows
+ * want 250 us. It is off by default. The irq-latency cases check that the
+ * interrupt comes at once by default, and with 250 us that neither shows
  * until then, both do after it, the interrupt register has its bits at
  * once, and reading it or a reset before then cancels the interrupt. They
  * see the line in the ESP DMA's CSR, whose DMA_INTR bit follows it.
@@ -40,8 +40,8 @@
 #define DMA_INTR        0x01
 
 /* The latency the tests set, as NeXTSTEP needs it */
-#define IRQ_LATENCY_ON  "-global sysbus-esp.irq-latency-us=500"
-#define IRQ_LATENCY_NS  500000
+#define IRQ_LATENCY_ON  "-global sysbus-esp.irq-latency-us=250"
+#define IRQ_LATENCY_NS  250000
 
 #define ESP_FIFO        0x2
 #define ESP_CMD         0x3
