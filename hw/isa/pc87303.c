@@ -140,17 +140,17 @@ static bool pc87303_parallel_enabled(ISASuperIODevice *sio, uint8_t index)
 static uint16_t pc87303_serial_iobase(ISASuperIODevice *sio, uint8_t index)
 {
     static const uint16_t base[] = { 0x3f8, 0x2f8, 0x3e8, 0x2e8 };
-    uint8_t far = pc87303_far(PC87303(sio));
+    uint8_t far_reg = pc87303_far(PC87303(sio));
 
-    return base[(far >> (2 * index + 2)) & 0x03];
+    return base[(far_reg >> (2 * index + 2)) & 0x03];
 }
 
 static unsigned pc87303_serial_irq(ISASuperIODevice *sio, uint8_t index)
 {
-    uint8_t far = pc87303_far(PC87303(sio));
+    uint8_t far_reg = pc87303_far(PC87303(sio));
 
     /* COM1 and COM3 share IRQ4, COM2 and COM4 share IRQ3 */
-    return (far >> (2 * index + 2)) & 0x01 ? 3 : 4;
+    return (far_reg >> (2 * index + 2)) & 0x01 ? 3 : 4;
 }
 
 static bool pc87303_serial_enabled(ISASuperIODevice *sio, uint8_t index)
