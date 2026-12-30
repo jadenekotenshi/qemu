@@ -49,7 +49,7 @@ kit, so their `run.sh` is an example.
 | Sony NEWS NWS-3260 (R3000A) | [NEWS-OS 4.1R](machines/news/newsos41r/run.sh) |
 | DEC Jensen (DECpc AXP 150, Alpha) | [Windows NT 3.1](machines/jensen/nt31/run.sh), [Windows NT 3.51](machines/jensen/nt351/run.sh), [Windows NT 4.0](machines/jensen/nt40/run.sh), [OpenVMS AXP 1.5-1H1](machines/jensen/vms15/run.sh), [DEC OSF/1 2.0](machines/jensen/osf20/run.sh), [DEC OSF/1 3.0](machines/jensen/osf30/run.sh), [DEC OSF/1 3.2B](machines/jensen/osf32b/run.sh), [Digital UNIX 3.2C](machines/jensen/osf32c/run.sh), [Digital UNIX 3.2G](machines/jensen/osf32g/run.sh) |
 | Compaq AlphaServer ES40 (EV68, Alpha) | [Tru64 UNIX 5.1B](machines/es40/tru6451/run.sh) |
-| Intel PC (PCI) | [Windows NT 3.1](machines/pc/nt31/run.sh), [Windows NT 3.51](machines/pc/nt351/run.sh), [Windows NT 4.0](machines/pc/nt40/run.sh), [AIX PS/2 1.3](machines/pc/aix13/run.sh) ([TCF cluster of 2](machines/pc/aix13tcf/run.sh)), [Dell UNIX SVR4 2.2](machines/pc/dellunix/run.sh), [2.2.1](machines/pc/dellunix221/run.sh) ([with apps](machines/pc/dellunix221apps/run.sh)), [DG/UX R4.20](machines/pc/dgux/run.sh), [SINIX-Z 5.42](machines/pc/sinixz/run.sh), [UnixWare 1.0](machines/pc/unixware10/run.sh), [QNX 2.21](machines/pc/qnx221/run.sh) |
+| Intel PC (PCI) | [Windows NT 3.1](machines/pc/nt31/run.sh), [Windows NT 3.51](machines/pc/nt351/run.sh), [Windows NT 4.0](machines/pc/nt40/run.sh), [AIX PS/2 1.3](machines/pc/aix13/run.sh) ([TCF cluster of 2](machines/pc/aix13tcf/run.sh)), [Dell UNIX SVR4 2.2](machines/pc/dellunix/run.sh), [2.2.1](machines/pc/dellunix221/run.sh) ([with apps](machines/pc/dellunix221apps/run.sh)), [DG/UX R4.20](machines/pc/dgux/run.sh), [SINIX-Z 5.42](machines/pc/sinixz/run.sh), [UnixWare 1.0](machines/pc/unixware10/run.sh), [QNX 2.21](machines/pc/qnx221/run.sh), [NeXTSTEP 3.3](machines/pc/ns33/run.sh), [OPENSTEP 4.2](machines/pc/os42/run.sh) |
 | Intel 486 PC AT (ISA) | [386/ix 2.0](machines/pc/ix20/run.sh), [INTERACTIVE UNIX 2.2](machines/pc/isc22/run.sh), [3.0](machines/pc/isc30/run.sh), [4.0](machines/pc/isc40/run.sh), [4.1](machines/pc/isc41/run.sh), [SCO XENIX 386 2.3.4](machines/pc/xenix234/run.sh) |
 | Sequent EISA machine (486) | [DYNIX/ptx V4.1.3](machines/sequent/ptx413/run.sh) |
 | Sun386i (386) | [SunOS 4.0.2](machines/sun386i/sunos402/run.sh) |
@@ -79,6 +79,7 @@ kit, so their `run.sh` is an example.
 | NeXT Computer (68030) | [NeXTSTEP 0.8](machines/next/ns08computer/run.sh), [0.9](machines/next/ns09computer/run.sh), [1.0](machines/next/ns10computer/run.sh), [1.0a](machines/next/ns10acomputer/run.sh), [2.2](machines/next/ns22computer/run.sh) |
 | NeXTcube, NeXTcube Turbo, NeXTstation, NeXTstation Color, NeXTstation Turbo, NeXTstation Turbo Color (68040) | [NeXTSTEP 2.0](machines/next/ns20cube/run.sh), [2.1](machines/next/ns21color/run.sh), [3.0](machines/next/ns30station/run.sh), [3.1](machines/next/ns31turbo/run.sh), [3.2](machines/next/ns32cube/run.sh), [3.3](machines/next/ns33station/run.sh) ([Turbo Color](machines/next/ns33turbocolor/run.sh)), [OPENSTEP 4.0](machines/next/os40cubeturbo/run.sh), [4.2](machines/next/os42color/run.sh) |
 | Sun SPARCstation 5 (sun4m, microSPARC II) | [SunOS 4.1.4](machines/sun4m/sunos414/run.sh) |
+| Sun SPARCstation 20 (sun4m, SuperSPARC-II) | [NeXTSTEP 3.3](machines/sun4m/ns33/run.sh), [OPENSTEP 4.2](machines/sun4m/os42/run.sh) |
 
 ## Build
 

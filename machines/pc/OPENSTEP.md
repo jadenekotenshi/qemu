@@ -11,6 +11,10 @@ default, so no other guest changes:
 
 (`openstep.img` and the ISO are yours; they are not part of LEMU.)
 
+[os42/run.sh](os42/run.sh) and [ns33/run.sh](ns33/run.sh) start OPENSTEP 4.2
+and NeXTSTEP 3.3 with these switches and with network and sound cards they have
+drivers for. Their README.txt files say how to install from your own CD.
+
 ## The mouse jumps to the top and clicks by itself
 
 - **Cause.** The i8042 made the next mouse byte, and IRQ12, available the

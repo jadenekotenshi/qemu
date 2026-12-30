@@ -147,6 +147,11 @@ handler takes too. A real disk takes a while to answer; LEMU's answers at once.
 The option makes each interrupt of the SCSI chip come that many microseconds
 later.
 
+[os42/run.sh](os42/run.sh) and [ns33/run.sh](ns33/run.sh) start both systems
+on the SS-20 with it. Their README.txt files say how to install from your own
+CD. Their `nvram.bin` has the PROM's defaults with `diag-switch?` off: with an
+empty one the PROM starts from the network.
+
 - **It is off (0) by default.** Solaris, SunOS, Linux and the BSDs don't need
   it, and it slows the disk: these systems take four interrupts for a read.
 - **250 is the recommended value.** OPENSTEP 4.2 on an SS-20 makes about 750
