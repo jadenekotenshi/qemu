@@ -10,7 +10,7 @@ X10, the Japanese manuals, the documents and the dictionaries are on the partiti
 With SERIAL=1 use only shutdown -x now: reboot and shutdown -h now end in a panic, because Sony's kernel wants a screen there.
 Click in the QEMU window to grab the mouse; Ctrl-Alt-G (Ctrl-Option-G on a Mac) lets it go.
 SERIAL=1 ./run.sh: no window, a login in the terminal. Windows: set SERIAL=1, then run.cmd.
-FD=file.img ./run.sh: a 1.44 MB floppy. Windows: set FD=file.img, then run.cmd.
+FD=file.img ./run.sh: a 1.44 MB floppy (/dev/rfh0a). Windows: set FD=file.img, then run.cmd.
 Extra QEMU options are passed through, e.g. ./run.sh -display vnc=127.0.0.1:1.
 The terminal holds the QEMU monitor. quit there stops QEMU at once.
 Network is QEMU user mode NAT on 192.168.1.0/24: NEWS-OS is 192.168.1.245 (hostname newsos32), the host side is 192.168.1.10 (host in /etc/hosts), and the gateway and the DNS are 192.168.1.1. NEWS-OS reaches the Internet. NEWS-OS 3.2 has no DNS: it reads only /etc/hosts.

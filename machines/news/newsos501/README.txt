@@ -9,7 +9,7 @@ Sony's kernel has a bug that can stop a pipe for minutes when a program writes m
 Go to / before the shutdown command (cd /): elsewhere it refuses.
 Click in the QEMU window to grab the mouse; Ctrl-Alt-G (Ctrl-Option-G on a Mac) lets it go.
 SERIAL=1 ./run.sh: no window, a login in the terminal. Windows: set SERIAL=1, then run.cmd.
-FD=file.img ./run.sh: a 1.44 MB floppy. Windows: set FD=file.img, then run.cmd.
+FD=file.img ./run.sh: a 1.44 MB floppy (/dev/rfd00a). Windows: set FD=file.img, then run.cmd.
 More RAM: ./run.sh -m 48 (4 to 48 MB).
 Extra QEMU options are passed through, e.g. ./run.sh -display vnc=127.0.0.1:1.
 The terminal holds the QEMU monitor. quit there stops QEMU at once.

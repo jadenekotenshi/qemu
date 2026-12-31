@@ -15,6 +15,7 @@ The terminal holds the QEMU monitor. quit there stops QEMU at once.
 Network is QEMU user mode NAT on 192.168.1.0/24: NEWS-OS is 192.168.1.246 (hostname newsos421), the host side is 192.168.1.10 (host in /etc/hosts), and the gateway and the DNS are 192.168.1.1. NEWS-OS reaches the Internet.
 From this computer: telnet localhost 33223, or rsh port 33214. Both ports listen on this computer only.
 The clock is 28 years back, because NEWS-OS 4.2.1R does not know the year 2000. The days of the week are right.
+The time zone is US Eastern. For another one: /etc/chzone -l PST8PDT (the names are in /etc/zoneinfo).
 There is no sound.
 halt -x as root ends NEWS-OS and QEMU. halt stops at the prompt of the ROM: bo there boots again. Do not just close the window: the disk is checked at the next boot, and new files can be lost.
 macOS: if the binary is blocked, run xattr -cr . in this folder.
