@@ -61,7 +61,10 @@ On an Apple M-series Mac, with four CPUs:
 - Solaris 10 1/13: installed by hand from its DVD, boots from disk, restarts and powers
   off; network (`hme`, user mode); the Java Desktop in 24 bits on the Creator and on
   a PGX64; X on two Creators, and on two Creators and two PGX64s together.
-- One, two and four jobs at once: a calculation in `awk` takes 7.7, 7.1 and 8.3 s,
+- Solaris 8 2/04: the smallest package set from its first CD, boots from disk on ttya;
+  four CPUs, network. That set (`SUNWCreq`) has no driver for the SCSI: add `SUNWpd`,
+  `SUNWpdx`, `SUNWhmd` and `SUNWhmdx` with `pkgadd -R /a` before the restart.
+- One, two and four jobs at once on Solaris 10: a calculation in `awk` takes 7.7, 7.1 and 8.3 s,
   starting 200 programs per job 4.1, 4.7 and 6.4 s.
 - Four `gzip` and `gunzip` jobs with checksums, also with a `migrate` to a file and
   back in the middle.
@@ -73,4 +76,7 @@ On an Apple M-series Mac, with four CPUs:
 - OpenBoot measures the CPU's speed between two timer interrupts. On a busy
   host these are late and it gets up to 576 MHz instead of about 452. Solaris
   times by that value.
+- Small writes through pipes are slower than on a two-CPU Ultra 2: 20000 blocks of 512
+  bytes through three programs took 3.0 s against 1.6 s (Solaris 9 DVD, busy host). The
+  cause has not been looked into.
 - BSD and Linux have not been tried.
