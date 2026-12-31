@@ -281,7 +281,7 @@ h# b44164 constant sun-blue
   ffb-w encode-int " awidth" property
   h# 4c encode-int " v_freq" property
   h# 0 encode-int " monitor_mode" property
-  h# 1e encode-int " upa-portid" property
+  my-space h# 1c0 - 2/ encode-int " upa-portid" property
   h# 5 encode-int " interrupts" property
   0 0 encode-bytes " upa-interrupt-slave" property
   h# 33 encode-int " board_type" property
