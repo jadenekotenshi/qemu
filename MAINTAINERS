@@ -1967,9 +1967,15 @@ F: hw/sparc64/sun4u_iommu.c
 F: hw/sparc64/sun4u_sysio.c
 F: hw/sparc64/sun_obp_nvram.c
 F: hw/sparc64/ultra2.c
+F: hw/sparc64/ultra80.c
+F: hw/pci-host/psycho.c
+F: include/hw/pci-host/psycho.h
+F: include/hw/sparc/sun4u_ebus.h
 F: hw/display/sun_ffb.c
 F: machines/ultra2/
 F: tests/qtest/ultra2-test.c
+F: machines/ultra80/
+F: tests/qtest/ultra80-test.c
 F: hw/net/sunhme-onboard.c
 F: hw/net/lance-sbus.c
 F: hw/net/sungem-sbus.c

@@ -56,6 +56,7 @@
 #include "hw/sparc/sun_obp_nvram.h"
 #include "hw/nvram/chrp_nvram.h"
 #include "hw/sparc/sparc64.h"
+#include "hw/sparc/sun4u_ebus.h"
 #include "hw/nvram/fw_cfg.h"
 #include "hw/core/sysbus.h"
 #include "hw/ide/pci.h"
@@ -110,6 +111,7 @@ struct EbusState {
 
     /* ultra5: the ebus of a real Ultra 5/10, for Sun's OpenBoot */
     bool ultra5;
+    uint32_t bar0_addr;
     MemoryRegion *prom;
     MemoryRegion bar0_flash;
     MemoryRegion bar1_boot;
@@ -128,7 +130,6 @@ struct EbusState {
     bool fdc_irq;
 };
 
-#define TYPE_EBUS "ebus"
 OBJECT_DECLARE_SIMPLE_TYPE(EbusState, EBUS)
 
 const char *fw_cfg_arch_key_name(uint16_t key)
@@ -712,8 +713,18 @@ static void ebus_reset_exit(Object *obj, ResetType type)
 
     if (s->ultra5) {
         pci_default_write_config(pci_dev, PCI_BASE_ADDRESS_0,
-                                 ULTRA5_EBUS_BAR0, 4);
+                                 s->bar0_addr, 4);
     }
+}
+
+MemoryRegion *sun4u_ebus_bar1(PCIDevice *ebus)
+{
+    return &EBUS(ebus)->bar1;
+}
+
+MemoryRegion *sun4u_ebus_bar1_boot(PCIDevice *ebus)
+{
+    return &EBUS(ebus)->bar1_boot;
 }
 
 static void ebus_realize_ultra5(EbusState *s, PCIDevice *pci_dev)
@@ -907,6 +918,7 @@ static const Property ebus_properties[] = {
                        console_serial_base, 0),
     DEFINE_PROP_BOOL("sun-keyboard", EbusState, sun_keyboard, false),
     DEFINE_PROP_BOOL("ultra5", EbusState, ultra5, false),
+    DEFINE_PROP_UINT32("bar0", EbusState, bar0_addr, ULTRA5_EBUS_BAR0),
     DEFINE_PROP_LINK("prom", EbusState, prom, TYPE_MEMORY_REGION,
                      MemoryRegion *),
 };
@@ -1234,6 +1246,13 @@ static void sun4u_obp_pci_dev(PCIBus *bus, PCIDevice *d, void *opaque)
 {
     uint8_t *c = d->config;
 
+    if (pci_get_word(c + PCI_VENDOR_ID) == PCI_VENDOR_ID_LSI_LOGIC &&
+        pci_get_word(c + PCI_DEVICE_ID) == PCI_DEVICE_ID_LSI_53C875 &&
+        !pci_get_word(c + PCI_SUBSYSTEM_VENDOR_ID)) {
+        /* its driver in OpenBoot is only for the 53C875 without one */
+        pci_set_word(c + PCI_SUBSYSTEM_ID, 0);
+        return;
+    }
     if ((c[PCI_HEADER_TYPE] & ~PCI_HEADER_TYPE_MULTI_FUNCTION) !=
         PCI_HEADER_TYPE_NORMAL ||
         pci_get_word(c + PCI_SUBSYSTEM_VENDOR_ID) !=
@@ -1261,6 +1280,15 @@ static void sun4u_obp_pci_machine_done(Notifier *notifier, void *data)
     Sun4uObpPci *s = container_of(notifier, Sun4uObpPci, machine_done);
 
     pci_for_each_bus(s->bus, sun4u_obp_pci_bus, NULL);
+}
+
+void sun4u_obp_pci_ids(PCIBus *bus)
+{
+    Sun4uObpPci *s = g_new0(Sun4uObpPci, 1);
+
+    s->bus = bus;
+    s->machine_done.notify = sun4u_obp_pci_machine_done;
+    qemu_add_machine_init_done_notifier(&s->machine_done);
 }
 
 /*
@@ -1358,11 +1386,7 @@ static void sun4uv_init(MemoryRegion *address_space_mem,
 
     pci_bus = PCI_HOST_BRIDGE(sabre)->bus;
     if (obp) {
-        Sun4uObpPci *obp_pci = g_new0(Sun4uObpPci, 1);
-
-        obp_pci->bus = pci_bus;
-        obp_pci->machine_done.notify = sun4u_obp_pci_machine_done;
-        qemu_add_machine_init_done_notifier(&obp_pci->machine_done);
+        sun4u_obp_pci_ids(pci_bus);
     }
     pci_busA = pci_bridge_get_sec_bus(sabre->bridgeA);
     pci_busB = pci_bridge_get_sec_bus(sabre->bridgeB);

@@ -348,6 +348,7 @@ qtests_sparc64 = \
    'sun4u-mmu-context-test',
    'sun4u-wintrap-test'] + \
   (config_all_devices.has_key('CONFIG_ULTRA2') ? ['ultra2-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_ULTRA80') ? ['ultra80-test'] : []) + \
   (host_os != 'windows' ? ['sun4u-sunhme-reset-test', 'sun4u-sab82532-test'] : [])
 
 qtests_npcm7xx = \

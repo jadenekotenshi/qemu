@@ -55,3 +55,13 @@ config ULTRA2
     select OR_IRQ
     select EMPTY_SLOT
     select UNIMP
+
+config ULTRA80
+    bool
+    default y
+    depends on SUN4U
+    select PCI_PSYCHO
+    select SUN_FFB
+    select LSI_SCSI_PCI
+    select SUNHME
+    select UNIMP

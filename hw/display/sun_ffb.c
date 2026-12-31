@@ -270,6 +270,7 @@ struct FFBState {
 
     uint16_t width;
     uint16_t height;
+    uint8_t card_no;
 };
 
 /* what a drawing operation needs of the registers, looked up once */
@@ -1368,7 +1369,8 @@ static void ffb_realize(DeviceState *dev, Error **errp)
     }
 
     /* the CPU never sees this: the apertures are ways into it */
-    if (!memory_region_init_ram(&s->vram, obj, "ffb.vram",
+    if (!memory_region_init_ram(&s->vram, obj,
+                                s->card_no ? "ffb1.vram" : "ffb.vram",
                                 3 * FFB_PIXELS * sizeof(uint32_t), errp)) {
         return;
     }
@@ -1377,7 +1379,9 @@ static void ffb_realize(DeviceState *dev, Error **errp)
     s->yz = s->buf[1] + FFB_PIXELS;
 
     memory_region_init(&s->card, obj, "ffb", FFB_SIZE);
-    if (!memory_region_init_rom(&s->rom, obj, "ffb.prom", FFB_ROM_SIZE,
+    if (!memory_region_init_rom(&s->rom, obj,
+                                s->card_no ? "ffb1.prom" : "ffb.prom",
+                                FFB_ROM_SIZE,
                                 errp)) {
         return;
     }
@@ -1444,6 +1448,8 @@ static const VMStateDescription vmstate_sun_ffb = {
 static const Property ffb_properties[] = {
     DEFINE_PROP_UINT16("width", FFBState, width, 1280),
     DEFINE_PROP_UINT16("height", FFBState, height, 1024),
+    /* 1 for a second card, to tell its memory from the first one's */
+    DEFINE_PROP_UINT8("card", FFBState, card_no, 0),
 };
 
 static void ffb_class_init(ObjectClass *klass, const void *data)

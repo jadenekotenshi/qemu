@@ -8,6 +8,7 @@ sparc64_ss.add(when: 'CONFIG_SUN4V_LDOM', if_true: files('sun4v_ldom.c', 'sun4v_
                                                                  'sun4v_ds.c', 'sun4v_vars.c',
                                                                  'sun4v_snmp.c', 'sun4v_null.c'))
 sparc64_ss.add(when: 'CONFIG_ULTRA2', if_true: files('ultra2.c', 'sun4u_sysio.c'))
+sparc64_ss.add(when: 'CONFIG_ULTRA80', if_true: files('ultra80.c'))
 sparc64_ss.add(when: 'CONFIG_SUN4U_IOMMU', if_true: files('sun4u_iommu.c'))
 sparc64_ss.add(when: 'CONFIG_SUN4U', if_true: files('sun4u.c'))
 

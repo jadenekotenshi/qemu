@@ -94,3 +94,11 @@ iosapic_reg_read(uint64_t reg_select, int size, uint64_t val) "reg_select 0x%"PR
 # hp-zx1-mio.c
 hp_zx1_mio_read(uint64_t addr, uint64_t value, unsigned size, bool ok) "addr=0x%04" PRIx64 " value=0x%016" PRIx64 " size=%u ok=%d"
 hp_zx1_mio_write(uint64_t addr, uint64_t value, unsigned size, bool ok) "addr=0x%04" PRIx64 " value=0x%016" PRIx64 " size=%u ok=%d"
+
+# psycho.c
+psycho_read(uint64_t addr, uint64_t val, unsigned size) "addr 0x%"PRIx64" val 0x%"PRIx64" size %u"
+psycho_write(uint64_t addr, uint64_t val, unsigned size) "addr 0x%"PRIx64" val 0x%"PRIx64" size %u"
+psycho_config_read(uint64_t addr, uint64_t val, unsigned size) "addr 0x%"PRIx64" val 0x%"PRIx64" size %u"
+psycho_config_write(uint64_t addr, uint64_t val, unsigned size) "addr 0x%"PRIx64" val 0x%"PRIx64" size %u"
+psycho_set_irq(int ino, int level) "ino 0x%x level %d"
+psycho_ivec(unsigned ino, unsigned cpu) "ino 0x%x to cpu %u"

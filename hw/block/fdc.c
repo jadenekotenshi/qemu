@@ -2351,6 +2351,7 @@ static void fdctrl_handle_recalibrate(FDCtrl *fdctrl, int direction)
     FDrive *cur_drv;
 
     SET_CUR_DRV(fdctrl, fdctrl->fifo[1] & FD_DOR_SELMASK);
+    fdctrl->seek_unit = fdctrl->fifo[1] & 3;
     cur_drv = get_cur_drv(fdctrl);
     fd_recalibrate(cur_drv);
     fdctrl_to_command_phase(fdctrl);
@@ -2379,7 +2380,8 @@ static void fdctrl_handle_sense_interrupt_status(FDCtrl *fdctrl, int direction)
     } else {
         fdctrl->fifo[0] =
                 (fdctrl->status0 & ~(FD_SR0_HEAD | FD_SR0_DS1 | FD_SR0_DS0))
-                | GET_CUR_DRV(fdctrl);
+                | (fdctrl->four_units ? fdctrl->seek_unit :
+                                        GET_CUR_DRV(fdctrl));
     }
 
     fdctrl->fifo[1] = cur_drv->track;
@@ -2393,6 +2395,7 @@ static void fdctrl_handle_seek(FDCtrl *fdctrl, int direction)
     FDrive *cur_drv;
 
     SET_CUR_DRV(fdctrl, fdctrl->fifo[1] & FD_DOR_SELMASK);
+    fdctrl->seek_unit = fdctrl->fifo[1] & 3;
     cur_drv = get_cur_drv(fdctrl);
     fdctrl_to_command_phase(fdctrl);
     /* The seek command just sends step pulses to the drive and doesn't care if

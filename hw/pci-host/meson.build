@@ -64,3 +64,5 @@ specific_ss.add(when: 'CONFIG_PCI_POWERNV', if_true: files(
   'pnv_phb5_pec.c',
   'pnv_phb.c',
 ))
+
+specific_ss.add(when: 'CONFIG_PCI_PSYCHO', if_true: files('psycho.c'))

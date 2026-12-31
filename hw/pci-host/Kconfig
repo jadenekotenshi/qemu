@@ -42,6 +42,10 @@ config VERSATILE_PCI
     select PCI
     bool
 
+config PCI_PSYCHO
+    bool
+    select PCI
+
 config PCI_SABRE
     select PCI
     bool

@@ -300,6 +300,7 @@ static const Property isa_fdc_properties[] = {
     DEFINE_PROP_BOOL("strict-pio", FDCtrlISABus, state.strict_pio, false),
     DEFINE_PROP_BOOL("fixed-rate", FDCtrlISABus, state.fixed_rate, false),
     DEFINE_PROP_BOOL("sra", FDCtrlISABus, sra, false),
+    DEFINE_PROP_BOOL("four-units", FDCtrlISABus, state.four_units, false),
     DEFINE_PROP_UINT32("seek-latency-us", FDCtrlISABus,
                        state.seek_latency_us, 0),
     DEFINE_PROP_UINT32("dma-latency-us", FDCtrlISABus,

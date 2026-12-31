@@ -31,6 +31,12 @@
   0x253b0 (260476 bytes) and the POST image at 0x653d0 (259696 bytes),
   each padded with 0xff to 512 KiB, as in the flash.
 
+- ultra80-obp-3.31.bin is Sun's OpenBoot 3.31 and its POST for the Ultra 80
+  and E420R, the firmware of the ultra80 machine. It comes from Sun's patch
+  109082-05, file flash-update-Ultra80-latest: the OpenBoot image at offset
+  0x5d428 and the POST image at 0xdd448, each padded with 0xff to 512 KiB, as
+  in the flash.
+
 - QEMU,cgsix.bin and QEMU,ffb.bin are the FCode of the cg6 and the Creator,
   our own. Their sources are machines/sun4m/cgsix/cgsix.fs and
   machines/ultra2/ffb/ffb.fs, each with a build.sh.

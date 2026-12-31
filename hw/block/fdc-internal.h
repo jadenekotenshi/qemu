@@ -129,6 +129,8 @@ struct FDCtrl {
      * only comes back in the status. Off, the unit in the command does.
      */
     bool dor_selects_drive;
+    bool four_units;    /* a seek reports the unit it was given, 0 to 3 */
+    uint8_t seek_unit;
     /*
      * Suns and the Sony NWS-4000 have a drive with a motor that ejects the
      * disk. The line of the motor of drive 3 in the DOR starts it, for the

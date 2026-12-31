@@ -1,6 +1,9 @@
 #ifndef CONFIG_USER_ONLY
 DEF_HELPER_3(solaris_idle_mp, void, env, tl, tl)
 #endif
+#if defined(TARGET_SPARC64) && !defined(CONFIG_USER_ONLY)
+DEF_HELPER_1(shutdown, noreturn, env)
+#endif
 #ifndef TARGET_SPARC64
 DEF_HELPER_1(rett, void, env)
 DEF_HELPER_2(wrpsr, void, env, tl)

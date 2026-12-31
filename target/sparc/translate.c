@@ -2875,6 +2875,25 @@ static bool raise_priv(DisasContext *dc)
     return true;
 }
 
+static bool trans_SHUTDOWN(DisasContext *dc, arg_SHUTDOWN *a)
+{
+#if defined(TARGET_SPARC64) && !defined(CONFIG_USER_ONLY)
+    if (!avail_VIS1(dc)) {
+        return false;
+    }
+    if (!supervisor(dc)) {
+        return raise_priv(dc);
+    }
+    finishing_insn(dc);
+    save_state(dc);
+    gen_helper_shutdown(tcg_env);
+    dc->base.is_jmp = DISAS_NORETURN;
+    return true;
+#else
+    return false;
+#endif
+}
+
 static bool raise_unimpfpop(DisasContext *dc)
 {
     gen_op_fpexception_im(dc, FSR_FTT_UNIMPFPOP);

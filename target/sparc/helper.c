@@ -202,6 +202,21 @@ target_ulong HELPER(tsubcctv)(CPUSPARCState *env, target_ulong src1,
     cpu_raise_exception_ra(env, TT_TOVF, GETPC());
 }
 
+#if defined(TARGET_SPARC64) && !defined(CONFIG_USER_ONLY)
+/*
+ * The CPU stops until the next reset. Its PC stays here, so that an
+ * interrupt that wakes the thread changes nothing.
+ */
+void HELPER(shutdown)(CPUSPARCState *env)
+{
+    CPUState *cs = env_cpu(env);
+
+    cs->halted = 1;
+    cs->exception_index = EXCP_HLT;
+    cpu_loop_exit(cs);
+}
+#endif
+
 #ifndef TARGET_SPARC64
 void HELPER(power_down)(CPUSPARCState *env)
 {
