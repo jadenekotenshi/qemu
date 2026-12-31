@@ -61,6 +61,9 @@ On an Apple M-series Mac, with four CPUs:
 - Solaris 10 1/13: installed by hand from its DVD, boots from disk, restarts and powers
   off; network (`hme`, user mode); the Java Desktop in 24 bits on the Creator and on
   a PGX64; X on two Creators, and on two Creators and two PGX64s together.
+- Solaris 9 (Update 8 DVD): installed by hand (52 minutes on a busy host), boots from
+  disk, network, powers off; CDE in 24 bits on the Creator. One, two and four jobs at
+  once: 5.9, 6.1 and 6.9 s for the calculation, 6.4, 7.1 and 7.6 s for starting programs.
 - Solaris 8 2/04: the smallest package set from its first CD, boots from disk on ttya;
   four CPUs, network. That set (`SUNWCreq`) has no driver for the SCSI: add `SUNWpd`,
   `SUNWpdx`, `SUNWhmd` and `SUNWhmdx` with `pkgadd -R /a` before the restart.
