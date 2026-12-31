@@ -21,7 +21,11 @@ qemu-system-sparc64 -M ultra80 -smp 4 -m 1024 \
 - Screen: the Creator (`-vga std`, the default), two of them
   (`-M ultra80,creators=2`), or a PGX64 (`-vga ati`). With a screen the console is
   there, with a Sun type 5 keyboard and mouse.
-- More PGX64s: `-device ati-rage-pro,vram-mb=8,addr=4`, and `addr=5`.
+- PGX64s next to the Creators or each other:
+  `-device ati-rage-pro,vram-mb=8,addr=2`, `addr=4` and `addr=5`. After a change of
+  cards boot Solaris once with `boot -r`. X takes several screens:
+  `Xsun :0 -dev /dev/fbs/ffb0 -dev /dev/fbs/ffb1 -dev /dev/fbs/m640`. Each screen is a
+  view of the LEMU window (Ctrl-Alt-1, Ctrl-Alt-2 and so on, or its View menu).
 - `-nographic`, or `-vga none`: no screen and no keyboard, so the console is on
   ttya.
 - PCI slots: devices 2, 4 and 5 on the 33 MHz bus (`bus=pciB`), and device 1 on the
@@ -33,16 +37,40 @@ qemu-system-sparc64 -M ultra80 -smp 4 -m 1024 \
   (`truncate -s 8192 nvram.bin`):
   `-drive file=nvram.bin,if=none,id=nv,format=raw -global sysbus-m48t59.drive=nv`.
 
-## State
+## Installing Solaris
 
-Work in progress. On an Apple M-series Mac:
+See `machines/ultra2/README.md`; it is the same here, also the fonts that an install
+by hand of Solaris 10 leaves out. A disk installed on an Ultra 2 does not start as it
+is: its `/dev` has the names of that machine's devices.
 
-- OpenBoot starts with one to four CPUs and up to 4 GB, on the Creator, a PGX64
-  or ttya, and finds the disks, the CD and the network.
-- The Solaris 10 1/13 DVD boots to its shell with four CPUs, and `prtdiag` lists
-  them all. Its installer runs; an installed disk has not been started yet.
-- Not tried: X, the network under load, other systems.
+## What OpenBoot and Solaris needed
+
+| Symptom | Fix |
+|---|---|
+| With two CPUs or more LEMU stopped at an illegal instruction | OpenBoot parks the other CPUs with the SHUTDOWN instruction before it resets the machine |
+| OpenBoot asked for the floppy's interrupt status forever | the drive is unit 2, and a seek has to report that (`four-units`) |
+| `data overrun: got too much data from target`, then no disk | the SCSI chip waits during SYNCHRONIZE CACHE (`wait-complete`) |
+| Solaris 9: `Auto configure failed` in `format` | the disk has the mode page with its geometry |
+| No driver for the second Creator | its FCode takes `upa-portid` from the card's address |
+
+## Tested
+
+On an Apple M-series Mac, with four CPUs:
+
+- OpenBoot with one to four CPUs and up to 4 GB; the Creator, a PGX64 or ttya.
+- Solaris 10 1/13: installed by hand from its DVD, boots from disk, restarts and powers
+  off; network (`hme`, user mode); the Java Desktop in 24 bits on the Creator and on
+  a PGX64; X on two Creators, and on two Creators and two PGX64s together.
+- One, two and four jobs at once: a calculation in `awk` takes 7.7, 7.1 and 8.3 s,
+  starting 200 programs per job 4.1, 4.7 and 6.4 s.
+- Four `gzip` and `gunzip` jobs with checksums, also with a `migrate` to a file and
+  back in the middle.
+- Idle: about 7% of a host core at the DVD's shell, 11% with the Java Desktop.
+
+## Limits
+
 - No sound, and no floppy or parallel transfers: the EBus' DMA has no data path.
 - OpenBoot measures the CPU's speed between two timer interrupts. On a busy
   host these are late and it gets up to 576 MHz instead of about 452. Solaris
   times by that value.
+- BSD and Linux have not been tried.

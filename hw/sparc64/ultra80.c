@@ -35,6 +35,7 @@
 #include "system/runstate.h"
 #include "system/system.h"
 #include "migration/vmstate.h"
+#include "monitor/qdev.h"
 #include "trace.h"
 
 #define ULTRA80_OBP         "ultra80-obp-3.31.bin"
@@ -630,6 +631,9 @@ static void ultra80_init(MachineState *machine)
         } else {
             for (int i = 0; i < ULTRA80_MACHINE(machine)->creators; i++) {
                 dev = qdev_new("sun-ffb");
+                /* for the monitor's screendump */
+                qdev_set_id(dev, g_strdup_printf("creator%d", i),
+                            &error_fatal);
                 qdev_prop_set_uint8(dev, "card", i);
                 sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
                 sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, UPA_PORT(0x1e - i));
@@ -720,6 +724,8 @@ static void ultra80_class_init(ObjectClass *oc, const void *data)
     static GlobalProperty compat[] = {
         /* OpenBoot calls the drive unit 2 */
         { "isa-fdc", "four-units", "on" },
+        /* the geometry, for format(1M) before Solaris 10 */
+        { "scsi-hd", "quirk_mode_page_format_device", "on" },
     };
 
     compat_props_add(mc->compat_props, compat, G_N_ELEMENTS(compat));

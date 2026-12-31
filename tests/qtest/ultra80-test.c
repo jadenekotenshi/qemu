@@ -235,6 +235,38 @@ static void test_shutdown(void)
     unlink(path);
 }
 
+/* Two Creators, each in its own UPA port and with its own memory */
+static void test_two_creators(void)
+{
+    QTestState *qts = qtest_init("-machine ultra80,creators=2 -display none "
+                                 "-serial null -vga std");
+    /* the FCode: "upa-portid" is my-space 1c0 - 2/, not a number */
+    static const uint8_t portid[] = {
+        0x01, 0x03, 0x10, 0x00, 0x00, 0x01, 0xc0, 0x1f, 0x57, 0x01, 0x11,
+        0x12, 0x0a, 'u', 'p', 'a', '-', 'p', 'o', 'r', 't', 'i', 'd',
+    };
+
+    for (int i = 0; i < 2; i++) {
+        uint64_t card = UPA_PORT(0x1e - i);
+        uint8_t rom[2048];
+        bool found = false;
+
+        qtest_memread(qts, card, rom, sizeof(rom));
+        g_assert_cmphex(rom[0], ==, 0xf1);
+        for (int j = 0; j + sizeof(portid) <= sizeof(rom); j++) {
+            found |= !memcmp(rom + j, portid, sizeof(portid));
+        }
+        g_assert_true(found);
+        /* a pixel each, in the 24-bit view */
+        qtest_writel(qts, card + 0x2000000, 0x00112233 * (i + 1));
+    }
+    g_assert_cmphex(qtest_readl(qts, UPA_PORT(0x1e) + 0x2000000) & 0xffffff,
+                    ==, 0x112233);
+    g_assert_cmphex(qtest_readl(qts, UPA_PORT(0x1d) + 0x2000000) & 0xffffff,
+                    ==, 0x224466);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -247,6 +279,7 @@ int main(int argc, char **argv)
                         test_scsi_dma);
     qtest_add_data_func("/ultra80/scsi-dma/1", GINT_TO_POINTER(1),
                         test_scsi_dma);
+    qtest_add_func("/ultra80/two-creators", test_two_creators);
     qtest_add_func("/ultra80/floppy-unit", test_floppy_unit);
     if (qtest_has_accel("tcg")) {
         qtest_add_func("/ultra80/shutdown", test_shutdown);
