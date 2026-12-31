@@ -24,6 +24,7 @@ compiles the same code 15 times, with slightly different features.
 | qemu-system-mips64el | nt31mips, nt351-jazz, nt351-rm200, nt4-jazz, nt4-rm200, nt4-rm200-smp, nt4srv-rm300-smp4 | `../rm200/release/pack.sh` |
 | qemu-system-mips64 | sinixn545 | `../rm200/release/pack.sh` |
 | qemu-system-mips64 | indy-irix53, indy-irix65 | `../indy/release/mkrelease.sh` |
+| qemu-system-mips64 | newsos41r-nws3260, newsos421-nws5000x, newsos501-nws3260, newsos502-nws3260, newsos612-nws4000 | `../news/release/mkrelease.sh` |
 | qemu-system-hppa | hpux1020b160l, hpux905-715, hpux907-715, hpux1100b160l, hpux11v1b160l, hpux11v2c3700, hpux11v3a400 | `../hppa/release/mkrelease.sh` |
 | qemu-system-i386 | nt31x86, nt351x86, nt40x86, aix13ps2, aix13ps2-tcf, dellunix22, dgux420x86, mpras30205x86, sinixz542, unixware10x86, icldrsnx77x86, qnx221x86, qnx425x86, xenix234x86, 386ix20x86, sol7-x86, sol8-x86, sol9-x86, dynixptx413x86 | `../pc/release/pack.sh` |
 | qemu-system-i386 | sunos402-sun386i | `../sun386i/release/mkrelease.sh` |
@@ -38,6 +39,7 @@ compiles the same code 15 times, with slightly different features.
 | qemu-system-m68k | lisaos-1.0-lisa, lisaos-1.2-lisa, lisaos-2.0-lisa2, lisaos-3.1-lisa2, lisaos-3.0-lisa210, lisabasic-2.0-lisa2, lisaworkshop-2.0-lisa210, lisaworkshop-3.0-lisa210, uniplus-1.4-lisa210, xenix-3.0-lisa210, macworksxl-3.0-macxl | `../lisa/release/mkrelease.sh` |
 | qemu-system-m68k | ncrunix301-tower1632, ncrunixv3-tower32 | `../ncr-tower/release/mkrelease.sh` |
 | qemu-system-m68k | unistride21-stride440 | `../stride/release/mkrelease.sh` |
+| qemu-system-m68k | newsos32-pws1560, newsos33-nws1580, newsos41c-nws1250 | `../news/release/mkrelease.sh` |
 | qemu-system-ia64 | hpux11v3rx2660, openvms84rx2660, w2k3ia64, w2k8ia64, aix51i2000, hpux1120i2000 | `../ia64/release/mkrelease.sh` |
 | qemu-system-arm | ar120a420, ro200a3000, riscix121r140, riscix121a540, ro310a5000, ro350rpc600, ro360rpc700, ro371rpcsa | `../acorn/release/mkrelease.sh` |
 | qemu-system-x86_64 | vms923x86 (private: not for osarchive), sol10-x86, sol11-x86, serenityos-x86_64 | `../pc/release/pack.sh` |

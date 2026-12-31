@@ -1,16 +1,33 @@
 #!/bin/sh
-# NEWS-OS 4.1C on the Sony NEWS NWS-1250. Needs newsos41c.img and the folder
-# nws1250 with the files of MAME's nws1250.zip. See ../README.md.
+# SPDX-License-Identifier: GPL-2.0-or-later
+# NEWS-OS 4.1C (1991) on a Sony NEWS NWS-1250 laptop. See README.txt.
 cd "$(dirname "$0")" || exit 1
+case "$(uname -s)-$(uname -m)" in
+Darwin-arm64) q=bin/macos-arm64/qemu-system-m68k ;;
+Darwin-x86_64) q=bin/macos-x86_64/qemu-system-m68k ;;
+Linux-x86_64) q=bin/linux-x86_64/qemu-system-m68k ;;
+Linux-aarch64) q=bin/linux-aarch64/qemu-system-m68k ;;
+*) echo "No QEMU binary for $(uname -sm)" >&2; exit 1 ;;
+esac
+# SERIAL=1 ./run.sh: no window, a login in this terminal. Else the terminal holds the QEMU monitor.
+# FD=file.img ./run.sh: a 1.44 MB floppy.
+# Network: QEMU user networking (NAT). NEWS-OS has the fixed address 192.168.1.243, so QEMU is
+# given that network: telnet port 32923 and rsh port 32914 on this host.
+# Clock: 28 years back, as NEWS-OS 4.1C does not know the year 2000. The days of the week are right.
+# Notes: machines/news/README.md in the QEMU source.
+if [ -n "$SERIAL" ]; then
+	set -- -serial stdio -display none -monitor none "$@"
+else
+	set -- -monitor stdio "$@"
+fi
 now=$(date -u -v-28y +%Y-%m-%dT%H:%M:%S 2>/dev/null ||
 	date -u -d '28 years ago' +%Y-%m-%dT%H:%M:%S)
-exec "${QEMU:-qemu-system-m68k}" \
+exec "$q" \
 	-name "NEWS-OS 4.1C 68030 NWS-1250" \
-	-M nws1250,autoboot=on \
-	-L nws1250 \
+	-M "nws1250,autoboot=on${SERIAL:+,serial-console=on}" -L rom \
 	-rtc base="$now" \
-	-drive file=newsos41c.img,format=raw,if=none,id=hd \
+	-drive file=newsos41c.qcow2,format=qcow2,if=none,id=hd \
 	-device scsi-hd,drive=hd,scsi-id=0,vendor=HITACHI,product=DK516C,ver=CS01 \
-	-nic user \
-	-monitor stdio \
+	${FD:+-drive "file=$FD,format=raw,if=floppy"} \
+	-nic user,net=192.168.1.0/24,host=192.168.1.10,dns=192.168.1.1,hostfwd=tcp:127.0.0.1:32923-192.168.1.243:23,hostfwd=tcp:127.0.0.1:32914-192.168.1.243:514 \
 	"$@"

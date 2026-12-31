@@ -122,6 +122,16 @@ its folder with `-L` (`nws4000` needs nothing):
   LEMU, in release 6 `init 0`. On the NWS-5000X use `halt -x`, or `off` at the
   monitor's prompt.
 
+- **3.2 with `serial-console=on`:** only `shutdown -x now` ends it well. The
+  kernel wants a screen when it reboots or halts, and panics without one.
+
+## The kits
+
+The folders `newsos*` hold run.sh, run.cmd and README.txt of the portable
+kits. `release/mkrelease.sh KIT VMDIR BINDIR OUT.tar.lz` packs one: VMDIR has
+the disk `KIT.img` and the ROMs, BINDIR is the output of
+`../release/buildall.sh`. The names are in `../release/README.md`.
+
 ## Installing NEWS-OS 3.2
 
 The tape is `newsos32.01` to `newsos32.22`, one file each, in 512-byte

@@ -1,0 +1,33 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# NEWS-OS 4.2.1R (1993) on a Sony NEWS NWS-5000X workstation. See README.txt.
+cd "$(dirname "$0")" || exit 1
+case "$(uname -s)-$(uname -m)" in
+Darwin-arm64) q=bin/macos-arm64/qemu-system-mips64 ;;
+Darwin-x86_64) q=bin/macos-x86_64/qemu-system-mips64 ;;
+Linux-x86_64) q=bin/linux-x86_64/qemu-system-mips64 ;;
+Linux-aarch64) q=bin/linux-aarch64/qemu-system-mips64 ;;
+*) echo "No QEMU binary for $(uname -sm)" >&2; exit 1 ;;
+esac
+# SERIAL=1 ./run.sh: no window, a login in this terminal. Else the terminal holds the QEMU monitor.
+# FD=file.img ./run.sh: a 1.44 MB floppy.
+# Network: QEMU user networking (NAT). NEWS-OS has the fixed address 192.168.1.246, so QEMU is
+# given that network: telnet port 33223 and rsh port 33214 on this host.
+# Clock: 28 years back, as NEWS-OS 4.2.1R does not know the year 2000. The days of the week are right.
+# Notes: machines/news/README.md in the QEMU source.
+if [ -n "$SERIAL" ]; then
+	set -- -serial stdio -display none -monitor none "$@"
+else
+	set -- -monitor stdio "$@"
+fi
+now=$(date -u -v-28y +%Y-%m-%dT%H:%M:%S 2>/dev/null ||
+	date -u -d '28 years ago' +%Y-%m-%dT%H:%M:%S)
+exec "$q" \
+	-name "NEWS-OS 4.2.1R MIPS NWS-5000X" \
+	-M nws5000x,autoboot=on -L rom \
+	-rtc base="$now" \
+	-drive file=newsos421.qcow2,format=qcow2,if=none,id=hd \
+	-device scsi-hd,drive=hd,scsi-id=0 \
+	${FD:+-drive "file=$FD,format=raw,if=floppy"} \
+	-nic user,net=192.168.1.0/24,host=192.168.1.10,dns=192.168.1.1,hostfwd=tcp:127.0.0.1:33223-192.168.1.246:23,hostfwd=tcp:127.0.0.1:33214-192.168.1.246:514 \
+	"$@"
