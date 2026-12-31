@@ -80,6 +80,15 @@ as in a BTB flush when entering/exiting the guest. This results in a
 significant MMIO performance increase at the detriment of security
 mitigations.
 
+``-accel whpx,io-burst=on`` makes loops around I/O much faster in 16 and
+32 bit guests, without that detriment. Each access to an emulated device
+otherwise leaves and enters the guest once, which old systems do for each
+word they read from an IDE disk or draw in a VGA mode. With this, QEMU
+interprets the instructions after such an access for as long as they keep
+using devices. It is off by default, and does nothing for guests with more
+than one CPU, PAE or long mode, nor for those that use Hyper-V
+enlightenments.
+
 Known issues on x86_64
 ----------------------
 

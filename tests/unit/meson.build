@@ -90,6 +90,11 @@ tests = {
   ],
 }
 
+# compares the interpreter with the host's processor where that is an x86
+if host_machine.endian() == 'little'
+  tests += {'test-whpx-io-burst': []}
+endif
+
 if have_system or have_tools
   tests += {
     'test-qmp-event': [testqapi],
