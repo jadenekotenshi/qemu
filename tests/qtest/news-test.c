@@ -2,8 +2,8 @@
  * QTest: the board and the chips of the Sony NEWS NWS-3260
  *
  * The ID ROM, the interval timer, the power and reset port, the SCSI
- * controller with its DMA, and the screen's memory. Nothing runs on the CPU:
- * the test drives the registers itself and needs no ROM.
+ * controller with its DMA, the mouse, and the screen's memory. Nothing runs
+ * on the CPU: the test drives the registers itself and needs no ROM.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -42,6 +42,12 @@
 #define PHASE_STATUS    0x18
 #define LINES_REQ       0x04
 #define OWN_ID          7
+
+#define MOUSE_DATA      0x1fd00004ULL
+#define MOUSE_STATUS    0x1fd00005ULL
+#define MOUSE_IEN       0x1fd00007ULL
+#define MOUSE_READY     0x02
+#define MOUSE_BYTE_NS   (1000 * 1000 * 1000 / 120)
 
 #define VRAM            0x10200000ULL
 #define VRAM_MIRROR     0x90200000ULL
@@ -190,6 +196,53 @@ static void test_vram(void)
     qtest_quit(qts);
 }
 
+/* The next byte of the mouse; the one after it must take its time */
+static uint8_t mouse_byte(QTestState *qts)
+{
+    uint8_t val;
+
+    g_assert_cmphex(qtest_readb(qts, MOUSE_STATUS), ==, MOUSE_READY);
+    val = qtest_readb(qts, MOUSE_DATA);
+    qtest_clock_step(qts, MOUSE_BYTE_NS - 1000);
+    g_assert_cmphex(qtest_readb(qts, MOUSE_STATUS), ==, 0);
+    qtest_clock_step(qts, 1000);
+    return val;
+}
+
+/* A click and a move: the bytes come at 1200 baud, never two at once */
+static void test_mouse(void)
+{
+    static const uint8_t bytes[] = {
+        0x81, 0, 0,             /* left button down */
+        0x89, 0x7b, 0x03,       /* five to the left, three down */
+        0x80, 0, 0,             /* button up */
+    };
+    static const char *const events[] = {
+        "{'type': 'btn', 'data': {'down': true, 'button': 'left'}}",
+        "{'type': 'rel', 'data': {'axis': 'x', 'value': -5}},"
+        "{'type': 'rel', 'data': {'axis': 'y', 'value': 3}}",
+        "{'type': 'btn', 'data': {'down': false, 'button': 'left'}}",
+    };
+    QTestState *qts = qtest_init(NEWS_ARGS);
+    int i, j;
+
+    qtest_writeb(qts, MOUSE_IEN, 1);
+    for (i = 0; i < ARRAY_SIZE(events); i++) {
+        g_autofree char *cmd =
+            g_strdup_printf("{'execute': 'input-send-event',"
+                            " 'arguments': {'events': [%s]}}", events[i]);
+        QDict *rsp = qtest_qmp(qts, cmd, NULL);
+
+        g_assert(qdict_haskey(rsp, "return"));
+        qobject_unref(rsp);
+        for (j = 0; j < 3; j++) {
+            g_assert_cmphex(mouse_byte(qts), ==, bytes[i * 3 + j]);
+        }
+        g_assert_cmphex(qtest_readb(qts, MOUSE_STATUS), ==, 0);
+    }
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -198,6 +251,7 @@ int main(int argc, char **argv)
     qtest_add_func("/news/io-reset", test_io_reset);
     qtest_add_func("/news/power-off", test_power_off);
     qtest_add_func("/news/scsi", test_scsi);
+    qtest_add_func("/news/mouse", test_mouse);
     qtest_add_func("/news/vram", test_vram);
     return g_test_run();
 }
