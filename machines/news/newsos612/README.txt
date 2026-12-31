@@ -8,6 +8,8 @@ More colours: write /dev/fb0 depth:16 or /dev/fb0 depth:24 in /etc/X0.screens, t
 Japanese: write LANG=ja_JP.SJIS in /etc/sysinfo, then init 6. Now it is LANG=C, English.
 There is no C compiler on this disk. ksh, vi and Sony's demos (/usr/sony/demo) are here.
 The boot ROM of the NWS-4000 is lost. The one here (rom/nws4000-monitor.bin) was written for LEMU from scratch; its source is in LEMU's machines/news/monitor. The licence on the disk is tied to the machine-id in run.sh: without it the system does not start.
+SimCity (Micropolis): type simcity & in a terminal (right mouse button: Application, Terminal Emulator). Its files are in /usr/SimCity.
+Archaic, a web browser: type archaic & there. It shows the web of today through WRP (https://github.com/tenox7/wrp): start wrp on this computer first. Archaic looks for it at 192.168.1.10:8080, which is this computer.
 Click in the QEMU window to grab the mouse; Ctrl-Alt-G (Ctrl-Option-G on a Mac) lets it go.
 SERIAL=1 ./run.sh: no window, a login in the terminal (it asks for the name of the terminal: vt100). Windows: set SERIAL=1, then run.cmd.
 FD=file.img ./run.sh: a 1.44 MB floppy (/dev/rfloppy/c0d0u0p0; eject fd takes it out). Windows: set FD=file.img, then run.cmd.

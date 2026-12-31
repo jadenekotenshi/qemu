@@ -8,6 +8,8 @@ X10R4, the older X from before X11, is here too: log in, type X10, then xinit. X
 C, Fortran 77 and Pascal compilers (cc, f77, pc), lisp, make, vi, troff and the BSD games in /usr/games. Manuals: man in English, man -j in Japanese (type jterm & in X11: a terminal that shows Japanese). Sony's demos: /usr/sony/demo.
 X10, the Japanese manuals, the documents and the dictionaries are on the partition /usr2, with links from /usr.
 With SERIAL=1 use only shutdown -x now: reboot and shutdown -h now end in a panic, because Sony's kernel wants a screen there.
+SimCity (Micropolis): type uwm & and then simcity & in the xterm. Click once: that puts the empty first window of the game on the screen. Its files are in /usr/SimCity.
+Archaic, a web browser: type archaic & there. It shows the web of today through WRP (https://github.com/tenox7/wrp): start wrp on this computer first. Archaic looks for it at 192.168.1.10:8080, which is this computer.
 Click in the QEMU window to grab the mouse; Ctrl-Alt-G (Ctrl-Option-G on a Mac) lets it go.
 SERIAL=1 ./run.sh: no window, a login in the terminal. Windows: set SERIAL=1, then run.cmd.
 FD=file.img ./run.sh: a 1.44 MB floppy (/dev/rfh0a). Windows: set FD=file.img, then run.cmd.

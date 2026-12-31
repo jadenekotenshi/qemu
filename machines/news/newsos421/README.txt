@@ -7,6 +7,8 @@ Sony's desktop: the session window has menus that start the tools. Hold the mous
 Plain X11R5: /usr/sony/etc/dmset -n asks for a reboot and then gives a text login on the screen; startx there starts twm. /usr/sony/etc/dmset brings the NEWS window back.
 Sony's C compiler (cc), and in /usr/unsupported/bin the free software that Sony packed: gcc, g++, gmake, bash, perl, emacs and tex. The BSD games are in /usr/games. Manuals: man in English; in Japanese after setenv LANG ja_JP.SJIS, in the window of jterm &. Sony's demos, with their sources: /usr/sony/demo.
 eject fd does nothing here: Sony's driver for this machine does not send it to the drive.
+SimCity (Micropolis): type simcity & in a terminal (in the session window: Application, Terminal Emulator). Its files are in /usr/SimCity.
+Archaic, a web browser: type archaic & there. It shows the web of today through WRP (https://github.com/tenox7/wrp): start wrp on this computer first. Archaic looks for it at 192.168.1.10:8080, which is this computer.
 Click in the QEMU window to grab the mouse; Ctrl-Alt-G (Ctrl-Option-G on a Mac) lets it go.
 SERIAL=1 ./run.sh: no window, a login in the terminal (press Return after about 30 seconds). Windows: set SERIAL=1, then run.cmd.
 FD=file.img ./run.sh: a 1.44 MB floppy (/dev/rfd00a). Windows: set FD=file.img, then run.cmd.

@@ -6,6 +6,8 @@ This is a System V Release 4, installed in QEMU from Sony's tapes. Log in as roo
 The MIPS C compiler (cc, in /usr/ccs/bin and /usr/ucb), make, vi, ksh, the PBM picture tools and tcpdump. Manuals: man.
 Sony's kernel has a bug that can stop a pipe for ever when a program writes much to it. /stand/unix has a fix of a few instructions; Sony's own kernel is /stand/unix.orig.
 Go to / before the shutdown command (cd /): elsewhere it refuses.
+SimCity (Micropolis): type simcity & in a terminal of X11. Its files are in /usr/SimCity.
+Archaic, a web browser: type archaic & there. It shows the web of today through WRP (https://github.com/tenox7/wrp): start wrp on this computer first. Archaic looks for it at 192.168.1.10:8080, which is this computer.
 Click in the QEMU window to grab the mouse; Ctrl-Alt-G (Ctrl-Option-G on a Mac) lets it go.
 SERIAL=1 ./run.sh: no window, a login in the terminal. Windows: set SERIAL=1, then run.cmd.
 FD=file.img ./run.sh: a 1.44 MB floppy (/dev/rfd00a). Windows: set FD=file.img, then run.cmd.
