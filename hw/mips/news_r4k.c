@@ -19,7 +19,7 @@
  *   1e900000  serial ports, WSC-ESCC1
  *   1ed00000  WSC-FIFO for the floppy, sound and printer; 1ed60000 floppy
  *   1f3c0000  ID ROM, 1f3d0000 DIP switches, 1f3f0000 LEDs
- *   1f4c0000  power switch
+ *   1f4c0000  power switch, 1f4c0004 0 resets the APbus
  *   1f4e0000  interrupt clear, 1fa00000 enable, 1fa00020 status: six words
  *             each, for the CPU's INT0 to INT5
  *   1f520000  system controller: write buffer, clock write key
@@ -167,8 +167,8 @@ struct NewsR4KState {
 
     MemoryRegion unmapped, ram_window, ram_high, no_ram,
                  ram_bank[NEWS_BANKS], memc, no_slot, mrom, idrom, macrom,
-                 dip_mr, slots, leds, power, intclr, sysc, timer, freerun,
-                 nvram, intc, fdc_io, fdc_aux, monram, monram_mr,
+                 dip_mr, slots, leds, power, bus_reset, intclr, sysc, timer,
+                 freerun, nvram, intc, fdc_io, fdc_aux, monram, monram_mr,
                  monram_alias[2 * MiB / MONRAM_SIZE];
     uint8_t id_data[NEWS_IDROM_SIZE];
     uint8_t mac_data[NEWS_IDROM_SIZE];
@@ -463,6 +463,18 @@ static void news_power_write(void *opaque, hwaddr addr, uint64_t val,
         qemu_system_shutdown_request(SHUTDOWN_CAUSE_GUEST_SHUTDOWN);
     } else if (val == 2) {
         qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+    }
+}
+
+/*
+ * The monitor resets the APbus and all that is on it each time it starts.
+ * After a reboot the Ethernet chip would go on with its packets if not.
+ */
+static void news_bus_reset_write(void *opaque, hwaddr addr, uint64_t val,
+                                 unsigned size)
+{
+    if (!val) {
+        bus_cold_reset(sysbus_get_default());
     }
 }
 
@@ -854,6 +866,7 @@ NEWS_WORD_OPS(news_slots_ops, news_slots_read, news_ignore_write);
 NEWS_WORD_OPS(news_dip_ops, news_dip_read, news_ignore_write);
 NEWS_WORD_OPS(news_led_ops, news_zero_read, news_led_write);
 NEWS_WORD_OPS(news_power_ops, news_zero_read, news_power_write);
+NEWS_WORD_OPS(news_bus_reset_ops, news_zero_read, news_bus_reset_write);
 NEWS_WORD_OPS(news_idrom_ops, news_idrom_read, news_ignore_write);
 NEWS_WORD_OPS(news_nvram_ops, news_nvram_read, news_nvram_write);
 NEWS_WORD_OPS(news_fdc_ops, news_fdc_read, news_fdc_write);
@@ -1203,6 +1216,8 @@ static void nws5000x_init(MachineState *machine)
     /* interrupts, timers, ports */
     news_io(s, &s->intc, &news_intc_ops, s, "news.intc", 0x1fa00000, 0x40);
     news_io(s, &s->power, &news_power_ops, s, "news.power", 0x1f4c0000, 4);
+    news_io(s, &s->bus_reset, &news_bus_reset_ops, s, "news.bus-reset",
+            0x1f4c0004, 4);
     news_io(s, &s->intclr, &news_intclr_ops, s, "news.intclr", 0x1f4e0000,
             0x18);
     news_io(s, &s->timer, &news_timer_ops, s, "news.timer", 0x1f800000, 8);
