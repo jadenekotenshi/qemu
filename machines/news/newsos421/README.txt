@@ -5,7 +5,7 @@ The machine starts from Sony's ROMs (in rom) and boots NEWS-OS to a login in abo
 This is a 4.3BSD with Sony's additions, installed in QEMU from Sony's CD-ROM with all packages. Log in as root in the NEWS window: there is no password (Return, Return).
 Sony's desktop: the session window has menus that start the tools. Hold the mouse button down to keep a menu open. Tools: sxfiler (files), sxedit (editor), sxmail, sxcal (calendar), sxbitmap and sxparam (settings).
 Plain X11R5: /usr/sony/etc/dmset -n asks for a reboot and then gives a text login on the screen; startx there starts twm. /usr/sony/etc/dmset brings the NEWS window back.
-Sony's C compiler (cc), and in /usr/unsupported/bin the free software that Sony packed: gcc, g++, gmake, bash, perl, emacs and tex. The BSD games are in /usr/games. Manuals: man in English, jman in Japanese. Sony's demos, with their sources: /usr/sony/demo.
+Sony's C compiler (cc), and in /usr/unsupported/bin the free software that Sony packed: gcc, g++, gmake, bash, perl, emacs and tex. The BSD games are in /usr/games. Manuals: man in English; in Japanese after setenv LANG ja_JP.SJIS, in the window of jterm &. Sony's demos, with their sources: /usr/sony/demo.
 eject fd does nothing here: Sony's driver for this machine does not send it to the drive.
 Click in the QEMU window to grab the mouse; Ctrl-Alt-G (Ctrl-Option-G on a Mac) lets it go.
 SERIAL=1 ./run.sh: no window, a login in the terminal (press Return after about 30 seconds). Windows: set SERIAL=1, then run.cmd.

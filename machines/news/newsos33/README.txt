@@ -4,7 +4,8 @@ Run ./run.sh (macOS 26+ arm64 or 13+ x86_64, Linux x86_64/aarch64 with glibc 2.3
 The machine starts from Sony's ROMs (in rom) and boots NEWS-OS to a login in about 10 to 20 seconds.
 This is a 4.3BSD with Sony's additions, installed in QEMU from Sony's floppy and tapes with all packages. Log in as root: there is no password.
 X11R2: type startx. It starts twm with three terminals and a clock. Exit the terminal at the left to leave X11. Try ico &, xeyes &, maze &, muncher &, plaid & and puzzle &.
-C, Fortran 77 and Pascal compilers (cc, f77, pc), lisp, make, vi, troff and the BSD games in /usr/games. Manuals: man in English, jman in Japanese. Sony's demos: /usr/sony/demo.
+C, Fortran 77 and Pascal compilers (cc, f77, pc), lisp, make, vi, troff and the BSD games in /usr/games. Manuals: man in English, man -j in Japanese (type jterm & in X11: a terminal that shows Japanese). Sony's demos: /usr/sony/demo.
+Sony's NEWS pig, in an outline font: cd /usr/sony/demo/CDFF, ./boo > /tmp/boo, then xif -i /tmp/boo & in X11.
 Click in the QEMU window to grab the mouse; Ctrl-Alt-G (Ctrl-Option-G on a Mac) lets it go.
 SERIAL=1 ./run.sh: no window, a login in the terminal. Windows: set SERIAL=1, then run.cmd.
 FD=file.img ./run.sh: a 1.44 MB floppy (/dev/rfh0a). Windows: set FD=file.img, then run.cmd.

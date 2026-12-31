@@ -5,7 +5,7 @@ The machine starts from Sony's ROMs (in rom) and boots NEWS-OS to a login in abo
 This is a 4.3BSD with Sony's additions, the release for the MIPS machines, installed in QEMU from Sony's floppy and magneto-optical disk with all packages. Log in as root: there is no password.
 Sony's desktop: type sxdm, then log in as root in the NEWS window (Return, Return). The menus of the session window start the tools: sxfiler (files), sxedit (editor), sxmail, sxcal (calendar), sxbitmap and sxparam (settings).
 Plain X11R4 with twm: type startx. Motif's window manager is mwm.
-The MIPS C compiler (cc), make, vi, troff and the BSD games in /usr/games. Manuals: man in English, jman in Japanese. Sony's demos, with their sources: /usr/sony/demo.
+The MIPS C compiler (cc), make, vi, troff and the BSD games in /usr/games. Manuals: man in English; in Japanese after setenv LANG ja_JP.SJIS, in the window of jterm &. Sony's demos, with their sources: /usr/sony/demo.
 Click in the QEMU window to grab the mouse; Ctrl-Alt-G (Ctrl-Option-G on a Mac) lets it go.
 SERIAL=1 ./run.sh: no window, a login in the terminal. Windows: set SERIAL=1, then run.cmd.
 FD=file.img ./run.sh: a 1.44 MB floppy (/dev/rfd00a). Windows: set FD=file.img, then run.cmd.

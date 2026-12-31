@@ -5,7 +5,7 @@ The machine starts from Sony's ROMs (in rom) and boots NEWS-OS to a login in abo
 This is the system that Sony shipped in December 1988, a 4.3BSD, installed in QEMU from Sony's tape with all packages. Log in as root: there is no password.
 X11R2: type xinit. It opens an xterm. What you type goes to the window under the pointer, so put the pointer in the xterm first. There is no window manager: uwm & starts one. Then a new window waits for a click that says where it goes, and the middle button over the empty screen opens a menu. Try ico &, xclock &, xcalc &, muncher &, plaid & and puzzle &.
 X10R4, the older X from before X11, is here too: log in, type X10, then xinit. X11 switches back. This X server was made for a screen 816 pixels wide: the pictures of its pointers show at the right edge.
-C, Fortran 77 and Pascal compilers (cc, f77, pc), lisp, make, vi, troff and the BSD games in /usr/games. Manuals: man in English, jman in Japanese. Sony's demos: /usr/sony/demo.
+C, Fortran 77 and Pascal compilers (cc, f77, pc), lisp, make, vi, troff and the BSD games in /usr/games. Manuals: man in English, man -j in Japanese (type jterm & in X11: a terminal that shows Japanese). Sony's demos: /usr/sony/demo.
 X10, the Japanese manuals, the documents and the dictionaries are on the partition /usr2, with links from /usr.
 With SERIAL=1 use only shutdown -x now: reboot and shutdown -h now end in a panic, because Sony's kernel wants a screen there.
 Click in the QEMU window to grab the mouse; Ctrl-Alt-G (Ctrl-Option-G on a Mac) lets it go.
