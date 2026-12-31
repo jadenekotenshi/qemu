@@ -1094,7 +1094,7 @@ static void news_68k_init(MachineState *machine)
     sysbus_mmio_map(sbd, 0, board->rtc);
 
     s->lance = qdev_new(TYPE_NEWS_LANCE);
-    qemu_configure_nic_device(s->lance, true, "lance");
+    news_configure_nic(s->lance, "lance");
     sbd = SYS_BUS_DEVICE(s->lance);
     sysbus_realize_and_unref(sbd, &error_fatal);
     sysbus_mmio_map(sbd, 0, board->lance);

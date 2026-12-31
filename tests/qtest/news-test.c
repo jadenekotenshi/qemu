@@ -57,8 +57,9 @@ static uint8_t idrom_byte(QTestState *qts, unsigned addr)
 
 static void test_idrom(void)
 {
+    /* QEMU's prefix becomes Sony's */
     QTestState *qts = qtest_init(NEWS_ARGS
-                                 "-nic user,mac=08:00:46:12:34:56");
+                                 "-nic user,mac=52:54:00:12:34:56");
     static const uint8_t mac[] = { 0x08, 0x00, 0x46, 0x12, 0x34, 0x56 };
     char model[16];
     uint32_t sum = 0;

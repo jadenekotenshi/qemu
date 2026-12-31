@@ -66,7 +66,7 @@ Nothing here is like the older boards. The map is at the top of
 | DSC-32 display card (NWB-253) with a drawing engine | `hw/display/news_dsc32.c` |
 
 There is no sound and no printer port. RAM is 32, 64, 128 or 256 MB
-(default 64). The monitor wants a MAC address of Sony, `08:00:46:...`.
+(default 64).
 The card has a ROM of its own in LEMU: no dump of Sony's is known.
 
 Two things in X11 of 4.2.1R look wrong and are not LEMU's. Drawing with a
@@ -114,6 +114,9 @@ its folder with `-L` (`nws4000` needs nothing):
 
 - **The year:** NEWS-OS 3 to 5 do not know the years from 2000 on. Give it the
   time of 28 years ago: the days of the week are the same. 6.1.2 knows them.
+- **MAC address:** the monitor of the NWS-5000X and the boot program of
+  NEWS-OS 3.3 take only one of Sony's, `08:00:46:...`. The machines give
+  QEMU's own addresses (`52:54:00:...`) that prefix.
 - **Power off:** in releases 3 and 4 `shutdown -x now` ends LEMU and
   `shutdown -h now` goes to `NEWS>`. In release 5 `shutdown -y -i0 -g0` ends
   LEMU, in release 6 `init 0`. On the NWS-5000X use `halt -x`, or `off` at the

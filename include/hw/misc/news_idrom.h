@@ -12,8 +12,34 @@
 
 #include "qemu/bswap.h"
 #include "qemu/cutils.h"
+#include "hw/core/qdev-properties-system.h"
+#include "net/net.h"
+#include "net/util.h"
+#include "qapi/error.h"
 
 #define NEWS_IDROM_SIZE 256
+
+/*
+ * Connect the Ethernet chip to the -nic option. The monitor ROM of the
+ * NWS-5000X and the boot program of NEWS-OS 3.3 take only a MAC address with
+ * Sony's prefix, so QEMU's own addresses get that.
+ */
+static inline void news_configure_nic(DeviceState *chip, const char *alias)
+{
+    static const uint8_t qemu[3] = { 0x52, 0x54, 0x00 };
+    static const uint8_t sony[3] = { 0x08, 0x00, 0x46 };
+    g_autofree char *str = NULL;
+    MACAddr mac;
+
+    qemu_configure_nic_device(chip, true, alias);
+    str = object_property_get_str(OBJECT(chip), "mac", &error_abort);
+    net_parse_macaddr(mac.a, str);
+    qemu_macaddr_default_if_unset(&mac);
+    if (!memcmp(mac.a, qemu, sizeof(qemu))) {
+        memcpy(mac.a, sony, sizeof(sony));
+        qdev_prop_set_macaddr(chip, "mac", mac.a);
+    }
+}
 
 /* Each byte becomes two, with four bits in the low half */
 static inline void news_idrom_spread(uint8_t *out, const uint8_t *rom)

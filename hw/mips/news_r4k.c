@@ -1059,7 +1059,7 @@ static void news_ethernet(NewsR4KState *s, MACAddr *mac, qemu_irq irq)
     sysbus_mmio_map(sbd, 1, 0x1e620000);
     sysbus_connect_irq(sbd, 0, irq);
 
-    qemu_configure_nic_device(chip, true, "dp83932");
+    news_configure_nic(chip, "dp83932");
     qdev_prop_set_uint8(chip, "it_shift", SONIC_SHIFT);
     qdev_prop_set_bit(chip, "big_endian", true);
     qdev_prop_set_uint32(chip, "tx-delay", SONIC_TX_NS);
