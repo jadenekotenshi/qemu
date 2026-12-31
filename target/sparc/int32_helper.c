@@ -71,16 +71,17 @@ const char *sparc_exception_name(int excp)
 void cpu_check_irqs(CPUSPARCState *env)
 {
     CPUState *cs;
+    uint32_t pil_in = env->mbus_no_irq ? 0 : env->pil_in;
 
     /* We should be holding the BQL before we mess with IRQs */
     g_assert(bql_locked());
 
-    if (env->pil_in && (env->interrupt_index == 0 ||
-                        (env->interrupt_index & ~15) == TT_EXTINT)) {
+    if (pil_in && (env->interrupt_index == 0 ||
+                   (env->interrupt_index & ~15) == TT_EXTINT)) {
         unsigned int i;
 
         for (i = 15; i > 0; i--) {
-            if (env->pil_in & (1 << i)) {
+            if (pil_in & (1 << i)) {
                 int old_interrupt = env->interrupt_index;
 
                 env->interrupt_index = TT_EXTINT | i;
@@ -92,7 +93,7 @@ void cpu_check_irqs(CPUSPARCState *env)
                 break;
             }
         }
-    } else if (!env->pil_in && (env->interrupt_index & ~15) == TT_EXTINT) {
+    } else if (!pil_in && (env->interrupt_index & ~15) == TT_EXTINT) {
         cs = env_cpu(env);
         trace_sun4m_cpu_reset_interrupt(env->interrupt_index & 15);
         env->interrupt_index = 0;

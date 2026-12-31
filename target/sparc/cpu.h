@@ -665,6 +665,10 @@ struct CPUArchState {
     uint64_t ifetch_hold_paddr;
     int ifetch_hold_prot;
     uint8_t ifetch_hold_lg_page_size;
+    /* Kept off the MBus by its arbiter: doesn't run (hw/sparc/sun4m.c) */
+    bool prom_smp;              /* Sun's PROM starts all the CPUs */
+    uint8_t mbus_stalled;
+    bool mbus_no_irq;           /* its interrupts stay pending for now */
     /* Halt in the idle loop of SunOS 4.1.4, see sunos_idle.c */
     bool sunos_idle;
     int64_t sunos_idle_since;   /* when the loop first found no work */

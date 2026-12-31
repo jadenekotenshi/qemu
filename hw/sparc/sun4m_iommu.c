@@ -23,6 +23,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "hw/core/cpu.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/sparc/sun4m_iommu.h"
@@ -158,9 +159,26 @@ static uint64_t iommu_mem_read(void *opaque, hwaddr addr,
         ret = s->regs[saddr];
         qemu_irq_lower(s->irq);
         break;
+    case IOMMU_ARBEN:
+        /*
+         * The low bits are the MBus module ID of the CPU that reads. The
+         * boot PROM of the SS-20 tells its CPUs apart by them.
+         */
+        ret = s->regs[saddr] + (current_cpu ? current_cpu->cpu_index : 0);
+        break;
     }
     trace_sun4m_iommu_mem_readl(saddr, ret);
     return ret;
+}
+
+static void iommu_update_mbus_grant(IOMMUState *s)
+{
+    int i;
+
+    for (i = 0; i < IOMMU_MBUS_MASTERS; i++) {
+        qemu_set_irq(s->mbus_grant[i],
+                     !!(s->regs[IOMMU_AER] & (IOMMU_AER_EN_P0_ARB << i)));
+    }
 }
 
 static void iommu_mem_write(void *opaque, hwaddr addr,
@@ -220,6 +238,7 @@ static void iommu_mem_write(void *opaque, hwaddr addr,
         break;
     case IOMMU_AER:
         s->regs[saddr] = (val & IOMMU_AER_MASK) | IOMMU_AER_EN_P0_ARB;
+        iommu_update_mbus_grant(s);
         break;
     case IOMMU_AFSR:
         s->regs[saddr] = (val & IOMMU_AFSR_MASK) | IOMMU_AFSR_RESV;
@@ -400,10 +419,17 @@ static IOMMUTLBEntry sun4m_translate_iommu(IOMMUMemoryRegion *iommu,
     return ret;
 }
 
+static int iommu_post_load(void *opaque, int version_id)
+{
+    iommu_update_mbus_grant(opaque);
+    return 0;
+}
+
 static const VMStateDescription vmstate_iommu = {
     .name = "iommu",
     .version_id = 2,
     .minimum_version_id = 2,
+    .post_load = iommu_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32_ARRAY(regs, IOMMUState, IOMMU_NREGS),
         VMSTATE_UINT64(iostart, IOMMUState),
@@ -422,6 +448,7 @@ static void iommu_reset(DeviceState *d)
     s->regs[IOMMU_AFSR] = IOMMU_AFSR_RESV;
     s->regs[IOMMU_AER] = IOMMU_AER_EN_P0_ARB | IOMMU_AER_EN_P1_ARB;
     s->regs[IOMMU_MASK_ID] = IOMMU_TS_MASK;
+    iommu_update_mbus_grant(s);
 }
 
 static void iommu_realize(DeviceState *ds, Error **errp)
@@ -436,6 +463,8 @@ static void iommu_realize(DeviceState *ds, Error **errp)
     address_space_init(&s->iommu_as, MEMORY_REGION(&s->iommu), "iommu-as");
 
     sysbus_init_irq(dev, &s->irq);
+    qdev_init_gpio_out_named(ds, s->mbus_grant, "mbus-grant",
+                             IOMMU_MBUS_MASTERS);
 
     memory_region_init_io(&s->iomem, obj, &iommu_mem_ops, s, "iommu",
                           IOMMU_NREGS * sizeof(uint32_t));
