@@ -19,6 +19,7 @@ sparc_system_ss.add(files(
   'machine.c',
   'mmu_helper.c',
   'monitor.c',
+  'solaris_idle_mp.c',
 ))
 sparc_system_ss.add(when: 'TARGET_SPARC', if_true: files('sunos_idle.c'))
 sparc_system_ss.add(when: 'TARGET_SPARC', if_true: files('solaris_idle.c'))

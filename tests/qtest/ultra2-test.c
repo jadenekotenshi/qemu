@@ -454,6 +454,265 @@ static void test_ivec_queue(void)
     unlink(path);
 }
 
+/*
+ * Idle CPUs of a Solaris with more than one CPU (target/sparc/
+ * solaris_idle_mp.c). One CPU runs a loop laid out as idle() of Solaris 7 to
+ * 9, or of 10. It calls "disp_getwork", which finds nothing and counts the
+ * round, or "swtch" when disp_nrunnable is not 0, which takes the work and
+ * counts that. The other one, once told to, queues work about every
+ * millisecond at %pil 15, lowers %pil, waits until it is taken, and counts
+ * the times that took less than 3 ms.
+ */
+#define IDLE_CPU        0x800
+#define IDLE_FLAGS      0x08
+#define IDLE_NRUNNABLE  0xb4
+#define IDLE_DISP       0xe0            /* 10: the pointer to the disp_t */
+#define IDLE_DISP_NR    0x24            /* and disp_nrunnable in that */
+#define IDLE_ROUNDS     0x100
+#define IDLE_TAKEN      0x108
+#define IDLE_FIRST      0x110
+#define IDLE_GO         0x118
+#define IDLE_FAST       0x120
+#define IDLE_SPINS      50000           /* more in 500 ms: not halted */
+
+#define I5              29
+#define L0              16
+#define L1              17
+#define LDUW(rs1, imm, rd)      (OP3(0x00, rd, rs1) | (1 << 13) | (imm))
+#define LDUH(rs1, imm, rd)      (OP3(0x02, rd, rs1) | (1 << 13) | (imm))
+#define STW(rd, rs1, imm)       (OP3(0x04, rd, rs1) | (1 << 13) | (imm))
+#define LDX(rs1, imm, rd)       (OP3(0x0b, rd, rs1) | (1 << 13) | (imm))
+#define LDSTUB(rs1, imm, rd)    (OP3(0x0d, rd, rs1) | (1 << 13) | (imm))
+#define BTST(imm, rs1)          (ADD(rs1, imm, 0) | (0x11 << 19))
+#define MOV(rs2, rd)            ((2U << 30) | ((rd) << 25) | (0x02 << 19) | \
+                                 (rs2))
+#define BPICC(cond, a, disp)    (((a) << 29) | ((cond) << 25) | (1 << 22) | \
+                                 ((disp) & 0x7ffff))
+#define CALL(from, to)          ((1U << 30) | (((to) - (from)) & 0x3fffffff))
+#define RETL                    0x81c3e008
+#define WRPR_PIL(n)             (0x91902000 | (n))
+#define RD_TICK(rd)             (0x81410000 | ((rd) << 25))
+
+enum { IDLE_LOOP = 24, IDLE_FUNC = 64, IDLE_QUEUE = 96, IDLE_WORDS = 128 };
+enum { IDLE_GETWORK = IDLE_FUNC, IDLE_SWTCH = IDLE_FUNC + 8,
+       IDLE_RET = IDLE_FUNC + 16 };
+
+static QTestState *idle_start(bool sol10, const char *options, char **path)
+{
+    static const uint32_t start[] = {
+        ADD(G(0), IDLE_CPU, I5),
+        0x8f902000,                     /* wrpr 0, %tl */
+        WRPR_PIL(0),
+        0x8d902016,                     /* wrpr PEF | PRIV | IE, %pstate */
+        ADD(I5, IDLE_NRUNNABLE - IDLE_DISP_NR, G(1)),
+        STX(G(1), I5, IDLE_DISP),
+        LDSTUB(I5, IDLE_FIRST, O(0)),
+        CMP(O(0), 0),
+        BICC(9, IDLE_QUEUE - 8),
+        NOP,
+        BICC(8, IDLE_LOOP - 10),
+        LDUH(I5, IDLE_FLAGS, G(2)),
+    };
+    static const uint32_t sol9_loop[] = {
+        BTST(4, G(2)),
+        BPICC(9, 1, -1),
+        LDUH(I5, IDLE_FLAGS, G(2)),
+        LDUW(I5, IDLE_NRUNNABLE, G(2)),
+        CMP(G(2), 0),
+        BPICC(1, 1, 8),
+        LDUH(I5, IDLE_FLAGS, G(2)),
+        CALL(IDLE_LOOP + 7, IDLE_RET),          /* unset_idle_cpu */
+        NOP,
+        CALL(IDLE_LOOP + 9, IDLE_SWTCH),
+        NOP,
+        BICC(8, -11),
+        LDUH(I5, IDLE_FLAGS, G(2)),
+        BTST(0x20, G(2)),
+        BPICC(9, 1, -14),
+        LDUH(I5, IDLE_FLAGS, G(2)),
+        CALL(IDLE_LOOP + 16, IDLE_GETWORK),     /* the CPU halts here */
+        MOV(I5, O(0)),
+        BICC(8, -18),
+        LDUH(I5, IDLE_FLAGS, G(2)),
+    };
+    static const uint32_t sol10_loop[] = {
+        LDUH(I5, IDLE_FLAGS, O(3)),
+        BTST(4, O(3)),
+        BPICC(1, 0, 7),
+        NOP, NOP, NOP, NOP, NOP, NOP,           /* the call of idle_cpu */
+        LDX(I5, IDLE_DISP, L0),
+        LDUW(L0, IDLE_DISP_NR, O(7)),
+        CMP(O(7), 0),
+        BPICC(1, 0, 8),
+        NOP,
+        CALL(IDLE_LOOP + 14, IDLE_RET),         /* unset_idle_cpu */
+        NOP,
+        CALL(IDLE_LOOP + 16, IDLE_SWTCH),
+        NOP,
+        BICC(8, -18),
+        NOP,
+        LDUH(I5, IDLE_FLAGS, L1),
+        BTST(0x20, L1),
+        BPICC(9, 0, -22),
+        NOP,
+        CALL(IDLE_LOOP + 24, IDLE_GETWORK),     /* the CPU halts here */
+        MOV(I5, O(0)),
+        BICC(8, -26),
+        NOP,
+    };
+    static const uint32_t getwork[] = {
+        LDX(I5, IDLE_ROUNDS, O(1)),
+        ADD(O(1), 1, O(1)),
+        STX(O(1), I5, IDLE_ROUNDS),
+        RETL,
+        ADD(G(0), 0, O(0)),
+    };
+    static const uint32_t swtch[] = {
+        LDX(I5, IDLE_TAKEN, O(1)),
+        ADD(O(1), 1, O(1)),
+        STX(O(1), I5, IDLE_TAKEN),
+        RETL,
+        STW(G(0), I5, IDLE_NRUNNABLE),
+    };
+    static const uint32_t ret[] = { RETL, NOP };
+    static const uint32_t queue[] = {
+        LDUW(I5, IDLE_GO, O(1)),
+        CMP(O(1), 0),
+        BICC(1, -2),
+        NOP,
+        /* a millisecond, so that the other CPU halts */
+        RD_TICK(O(2)),
+        0x17000120,                     /* sethi %hi(0x48000), %o3 */
+        0x9402800b,                     /* add %o2, %o3, %o2 */
+        RD_TICK(O(3)),
+        0x80a2c00a,                     /* cmp %o3, %o2 */
+        BPICC(3, 0, -2) | 1 << 21,      /* bl %xcc */
+        NOP,
+        WRPR_PIL(15),
+        ADD(G(0), 1, O(4)),
+        RD_TICK(O(5)),
+        STW(O(4), I5, IDLE_NRUNNABLE),
+        WRPR_PIL(0),
+        LDUW(I5, IDLE_NRUNNABLE, O(4)),
+        CMP(O(4), 0),
+        BICC(9, -2),
+        NOP,
+        RD_TICK(O(3)),
+        0x9622c00d,                     /* sub %o3, %o5, %o3 */
+        0x19000370,                     /* sethi %hi(0xdc000), %o4 */
+        0x80a2c00c,                     /* cmp %o3, %o4 */
+        BPICC(11, 0, -24) | 1 << 21,    /* bge %xcc */
+        NOP,
+        LDX(I5, IDLE_FAST, O(3)),
+        ADD(O(3), 1, O(3)),
+        BICC(8, -28),
+        STX(O(3), I5, IDLE_FAST),
+    };
+    const struct {
+        int at;
+        const uint32_t *code;
+        int words;
+    } parts[] = {
+        { 0, start, ARRAY_SIZE(start) },
+        { IDLE_LOOP, sol10 ? sol10_loop : sol9_loop,
+          sol10 ? ARRAY_SIZE(sol10_loop) : ARRAY_SIZE(sol9_loop) },
+        { IDLE_GETWORK, getwork, ARRAY_SIZE(getwork) },
+        { IDLE_SWTCH, swtch, ARRAY_SIZE(swtch) },
+        { IDLE_RET, ret, ARRAY_SIZE(ret) },
+        { IDLE_QUEUE, queue, ARRAY_SIZE(queue) },
+    };
+    g_autofree uint8_t *prom = g_malloc0(PROM_SIZE);
+    QTestState *qts;
+    int fd;
+
+    memcpy(prom, "OBMD", 4);
+    for (int i = 0; i < ARRAY_SIZE(parts); i++) {
+        for (int j = 0; j < parts[i].words; j++) {
+            stl_be_p(prom + 0x20 + (parts[i].at + j) * 4, parts[i].code[j]);
+        }
+    }
+    fd = g_file_open_tmp("ultra2-prom-XXXXXX", path, NULL);
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(write(fd, prom, PROM_SIZE), ==, PROM_SIZE);
+    close(fd);
+
+    qts = qtest_initf("-M ultra2%s -accel tcg -smp 2 -nographic -serial null "
+                      "-bios %s", options, *path);
+    for (int i = 0; i < 1000; i++) {
+        if (qtest_readq(qts, IDLE_CPU + IDLE_ROUNDS)) {
+            break;
+        }
+        g_usleep(10000);
+    }
+    g_usleep(300 * 1000);
+    return qts;
+}
+
+static uint64_t idle_count(QTestState *qts, unsigned counter)
+{
+    uint64_t before = qtest_readq(qts, IDLE_CPU + counter);
+
+    g_usleep(500 * 1000);
+    before = qtest_readq(qts, IDLE_CPU + counter) - before;
+    g_test_message("%" PRIu64 " rounds in 500 ms", before);
+    return before;
+}
+
+/*
+ * The idle CPU halts, and only a timer wakes it, 100 times a second at most.
+ * The CPU that queues work wakes it long before that: without this, work
+ * queued a millisecond after the halt waits for 9 ms.
+ */
+static void test_idle_mp(const void *sol10)
+{
+    g_autofree char *path = NULL;
+    QTestState *qts = idle_start(sol10 != NULL, "", &path);
+    uint64_t n = 0, fast = 0;
+
+    /*
+     * One round each time, or on a busy host up to 100 us of them, against
+     * millions without the halt
+     */
+    for (int i = 0; i < 10; i++) {
+        n = idle_count(qts, IDLE_ROUNDS);
+        if (n < IDLE_SPINS) {
+            break;
+        }
+    }
+    g_assert_cmpuint(n, >, 0);
+    g_assert_cmpuint(n, <, IDLE_SPINS);
+
+    qtest_writel(qts, IDLE_CPU + IDLE_GO, 1);
+    /* a busy host may take more than one try */
+    for (int i = 0; i < 20; i++) {
+        uint64_t n0 = qtest_readq(qts, IDLE_CPU + IDLE_TAKEN);
+        uint64_t fast0 = qtest_readq(qts, IDLE_CPU + IDLE_FAST);
+
+        g_usleep(500 * 1000);
+        n = qtest_readq(qts, IDLE_CPU + IDLE_TAKEN) - n0;
+        fast = qtest_readq(qts, IDLE_CPU + IDLE_FAST) - fast0;
+        g_test_message("work taken %" PRIu64 " times, %" PRIu64 " fast", n,
+                       fast);
+        if (n > 20 && fast * 2 > n) {
+            break;
+        }
+    }
+    g_assert_cmpuint(n, >, 20);
+    g_assert_cmpuint(fast * 2, >, n);
+    qtest_quit(qts);
+    unlink(path);
+}
+
+static void test_idle_mp_off(void)
+{
+    g_autofree char *path = NULL;
+    QTestState *qts = idle_start(false, ",idle-halt=off", &path);
+
+    g_assert_cmpuint(idle_count(qts, IDLE_ROUNDS), >, IDLE_SPINS);
+    qtest_quit(qts);
+    unlink(path);
+}
+
 static void test_two_cpus(void)
 {
     QTestState *qts = qtest_init("-M ultra2 -nographic -serial null -smp 2");
@@ -1326,6 +1585,9 @@ int main(int argc, char **argv)
     qtest_add_func("/ultra2/sbus-qe", test_sbus_qe);
     qtest_add_func("/ultra2/sbus-isp", test_sbus_isp);
     qtest_add_func("/ultra2/floppy", test_floppy);
+    qtest_add_data_func("/ultra2/idle-mp/solaris9", NULL, test_idle_mp);
+    qtest_add_data_func("/ultra2/idle-mp/solaris10", "10", test_idle_mp);
+    qtest_add_func("/ultra2/idle-mp/off", test_idle_mp_off);
 
     return g_test_run();
 }

@@ -650,11 +650,14 @@ static void ultra2_init(MachineState *machine)
         cpu[i] = sparc64_cpu_create(machine->cpu_type);
         qemu_register_reset(ultra2_cpu_reset, cpu[i]);
         /*
-         * target/sparc/sparc64_idle.c: with two CPUs one could halt just
-         * as the other finds it work
+         * With two CPUs one could halt just as the other finds it work:
+         * only Solaris has a halt for that, see target/sparc/sparc64_idle.c
+         * and solaris_idle_mp.c
          */
         cpu[i]->env.idle_halt = machine->smp.cpus == 1 &&
                                 ULTRA2_MACHINE(machine)->idle_halt;
+        cpu[i]->env.solaris_idle_mp = machine->smp.cpus > 1 &&
+                                      ULTRA2_MACHINE(machine)->idle_halt;
         cpu[i]->env.tick->frequency = CPU_CLOCK;
         ultra2_upa_port(sysmem, i);
     }
@@ -944,8 +947,9 @@ static void ultra2_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_bool(oc, "idle-halt", ultra2_get_idle_halt,
                                    ultra2_set_idle_halt);
     object_class_property_set_description(oc, "idle-halt",
-        "With one CPU, halt it while a known guest kernel (NetBSD, OpenBSD, "
-        "Solaris, illumos, Linux 3.2 and later) is idle (default: on)");
+        "Halt a CPU while a known guest kernel is idle: with one CPU NetBSD, "
+        "OpenBSD, Solaris, illumos, and Linux 3.2 and later, with two "
+        "Solaris 2.6 to 10 (default: on)");
     object_class_property_add_bool(oc, "creator", ultra2_get_creator,
                                    ultra2_set_creator);
     object_class_property_set_description(oc, "creator",

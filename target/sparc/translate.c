@@ -196,6 +196,7 @@ typedef struct DisasContext {
 #ifdef TARGET_SPARC64
     bool hypervisor;
     bool idle_halt;
+    bool solaris_idle_mp;
     bool hv_native;     /* the sun4v-ldom machine: QEMU is the hypervisor */
 #else
     bool fsr_qne;
@@ -6084,6 +6085,8 @@ static void sparc_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
     dc->hypervisor = (dc->base.tb->flags & TB_FLAG_HYPER) != 0;
     dc->idle_halt = cpu_env(cs)->idle_halt && dc->supervisor &&
                     !(tb_cflags(dc->base.tb) & CF_SINGLE_STEP);
+    dc->solaris_idle_mp = cpu_env(cs)->solaris_idle_mp && dc->supervisor &&
+                          !(tb_cflags(dc->base.tb) & CF_SINGLE_STEP);
     dc->hv_native = cpu_env(cs)->hv_native;
 # else
     dc->fsr_qne = (dc->base.tb->flags & TB_FLAG_FSR_QNE) != 0;
@@ -6372,7 +6375,7 @@ static void gen_solaris_idle(DisasContext *dc, CPUSPARCState *env,
 /*
  * With more than one CPU, Solaris 2.5.1 to 9 call disp_getwork from the
  * multiprocessor idle loop when the CPU has no thread queued; see
- * solaris_idle.c. These are the words of that loop from the load of
+ * solaris_idle_mp.c. These are the words of that loop from the load of
  * disp_nrunnable to the call of disp_getwork, as the compiler of each
  * release laid them out.
  */
@@ -7429,6 +7432,87 @@ static bool s64_idle_solaris7(const uint32_t *w, target_ulong pc,
     return true;
 }
 
+/* lduh [%cpu + cpu_flags], %rd */
+static bool s64_cpu_flags(uint32_t w, int cpu, int f)
+{
+    return (w & 0xc1f82000) == 0xc0102000 && S64_RS1(w) == cpu &&
+           S64_RD(w) == f;
+}
+
+/*
+ * Solaris 2.6 to 10, idle() with more than one CPU; w[S64_IDLE_BEFORE] is
+ * the call of disp_getwork. See solaris_idle_mp.c.
+ *
+ * 2.6 to 9:                              10:
+ *                                              ldx  [%cpu + cpu_disp], %disp
+ *       ld   [%cpu + nrunnable], %x            ld   [%disp + nrunnable], %x
+ *       cmp  %x, 0                             cmp  %x, 0
+ *       be,a idle                              be   idle
+ *        lduh [%cpu + flags], %f                nop
+ *       call unset_idle_cpu                    call unset_idle_cpu
+ *        ...                                    nop
+ *       call swtch                             call swtch
+ *        nop                                    nop
+ *       b    ...                               b    ...
+ *        ...                                    nop
+ * idle:                                  idle: lduh [%cpu + flags], %f
+ *       btst CPU_OFFLINE, %f                   btst CPU_OFFLINE, %f
+ *       bne,a top                              bne  top
+ *        lduh [%cpu + flags], %f                nop
+ *       call disp_getwork    <- here           call disp_getwork    <- here
+ *        mov  %cpu, %o0                         mov  %cpu, %o0
+ */
+static bool s64_idle_solaris_mp(const uint32_t *w, target_ulong pc,
+                                S64IdleWord *iw)
+{
+    const uint32_t *c = w + S64_IDLE_BEFORE;
+    target_ulong t, top;
+    int cpu, disp, d, x, x2, f, i;
+    int32_t off;
+
+    /* mov %cpu, %o0 */
+    if ((c[1] & 0xffffffe0) != 0x90100000 || !s64_call(c[0], pc, &t)) {
+        return false;
+    }
+    cpu = extract32(c[1], 0, 5);
+
+    /* btst CPU_OFFLINE, %f; bne top */
+    f = S64_RS1(c[-3]);
+    if ((c[-3] & 0xfff83fff) != 0x80882020 || f == cpu || cpu < 16 ||
+        !s64_bcc(c[-2], pc - 8, S64_BNE, &top) || top >= pc - 4 * 15 ||
+        pc - top > 4 * 64) {
+        return false;
+    }
+
+    i = -13;                    /* the load of disp_nrunnable */
+    if (s64_cpu_flags(c[-1], cpu, f)) {
+        if (!s64_cpu_flags(c[-10], cpu, f)) {
+            return false;
+        }
+        disp = cpu;
+    } else {
+        i--;
+        if (c[-1] != S64_NOP || c[-11] != S64_NOP ||
+            !s64_cpu_flags(c[-4], cpu, f) ||
+            !s64_ldx(c[-15], &d, &off, &disp) || d != cpu || disp == f ||
+            disp == cpu) {
+            return false;
+        }
+    }
+    if (!s64_lduw(c[i], &d, &off, &x) || d != disp || x == disp || x == cpu ||
+        !s64_cmp0(c[i + 1], &x2) || x2 != x ||
+        !s64_bcc(c[i + 2], pc + 4 * (i + 2), S64_BE, &t) ||
+        t != pc + 4 * (i + 10) ||
+        !s64_call(c[i + 4], pc + 4 * (i + 4), &t) ||
+        !s64_call(c[i + 6], pc + 4 * (i + 6), &t) || c[i + 7] != S64_NOP ||
+        !s64_bcc(c[i + 8], pc + 4 * (i + 8), S64_BA, &t)) {
+        return false;
+    }
+    iw->reg = disp;
+    iw->off = off;
+    return true;
+}
+
 /* stw %rd, [%rs1 + simm13] */
 static bool s64_stw(uint32_t w, int *rs1, int32_t *off, int *rd)
 {
@@ -7654,6 +7738,7 @@ typedef struct Sparc64IdleLoop {
     bool linux_loop;    /* helper_sparc64_idle_linux(), at %pil pil */
     int pil;
     int flags;          /* SPARC64_IDLE_TL1, SPARC64_IDLE_NO_POLL */
+    bool solaris_mp;    /* helper_solaris_idle_mp(), more than one CPU */
 } Sparc64IdleLoop;
 
 static const Sparc64IdleLoop sparc64_idle_loops[] = {
@@ -7665,6 +7750,7 @@ static const Sparc64IdleLoop sparc64_idle_loops[] = {
       SPARC64_IDLE_TL1 | SPARC64_IDLE_NO_POLL },
     { "Linux", s64_idle_linux, true, 14 },
     { "Linux 3.2", s64_idle_linux32, true, 0 },
+    { "Solaris, more CPUs", s64_idle_solaris_mp, .solaris_mp = true },
 };
 
 /*
@@ -7705,6 +7791,9 @@ static void gen_sparc64_idle(DisasContext *dc, CPUSPARCState *env,
         const Sparc64IdleLoop *l = &sparc64_idle_loops[k];
         S64IdleWord iw = { 0 };
 
+        if (l->solaris_mp ? !dc->solaris_idle_mp : !dc->idle_halt) {
+            continue;
+        }
         if (!l->match(w, dc->pc, &iw)) {
             continue;
         }
@@ -7716,7 +7805,9 @@ static void gen_sparc64_idle(DisasContext *dc, CPUSPARCState *env,
         translator_io_start(&dc->base);
         addr = tcg_temp_new();
         tcg_gen_addi_tl(addr, gen_load_gpr(dc, iw.reg), iw.off);
-        if (l->linux_loop) {
+        if (l->solaris_mp) {
+            gen_helper_solaris_idle_mp(tcg_env, tcg_constant_tl(dc->pc), addr);
+        } else if (l->linux_loop) {
             gen_helper_sparc64_idle_linux(tcg_env, tcg_constant_tl(dc->pc),
                                           addr, tcg_constant_tl(l->pil));
         } else {
@@ -7763,9 +7854,9 @@ static void sparc_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
 #endif
 #if !defined(CONFIG_USER_ONLY) && defined(TARGET_SPARC64)
     /* call disp30, or call %rs1 (jmpl %rs1 + %g0 or + 0, %o7) */
-    if (dc->idle_halt && (extract32(insn, 30, 2) == 1 ||
-                          (insn & 0xfff83fff) == 0x9fc00000 ||
-                          (insn & 0xfff83fff) == 0x9fc02000)) {
+    if ((dc->idle_halt || dc->solaris_idle_mp) &&
+        (extract32(insn, 30, 2) == 1 || (insn & 0xfff83fff) == 0x9fc00000 ||
+         (insn & 0xfff83fff) == 0x9fc02000)) {
         gen_sparc64_idle(dc, cpu_env(cs), insn);
     }
 #endif

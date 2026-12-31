@@ -1,3 +1,6 @@
+#ifndef CONFIG_USER_ONLY
+DEF_HELPER_3(solaris_idle_mp, void, env, tl, tl)
+#endif
 #ifndef TARGET_SPARC64
 DEF_HELPER_1(rett, void, env)
 DEF_HELPER_2(wrpsr, void, env, tl)
@@ -7,7 +10,6 @@ DEF_HELPER_1(power_down, void, env)
 #ifndef CONFIG_USER_ONLY
 DEF_HELPER_5(sunos_idle, void, env, tl, tl, tl, tl)
 DEF_HELPER_3(solaris_idle, void, env, tl, tl)
-DEF_HELPER_3(solaris_idle_mp, void, env, tl, tl)
 DEF_HELPER_5(solaris_early_idle, void, env, tl, tl, tl, tl)
 DEF_HELPER_6(linux_idle, void, env, tl, tl, tl, tl, tl)
 DEF_HELPER_6(linux_idle_20, void, env, tl, tl, tl, tl, tl)

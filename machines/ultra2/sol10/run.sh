@@ -17,7 +17,7 @@ esac
 # Terminal: ttya and the QEMU monitor. Ctrl-A c switches between them, Ctrl-A x quits.
 #   NOGRAPHIC=1 ./run.sh   no screen: the console is on ttya in this terminal.
 #   CD=/full/path/file.iso ./run.sh   a CD in a drive at SCSI target 6 (c0t6d0).
-#   ./run.sh -smp 2   a second CPU. An idle guest then keeps almost two host cores busy.
+#   ./run.sh -smp 2   a second CPU.
 # Network: QEMU user networking (NAT). Solaris has the fixed address 10.0.2.15, gateway
 #   10.0.2.2. Telnet: port 42030 on this host.
 if [ -n "$NOGRAPHIC" ]; then

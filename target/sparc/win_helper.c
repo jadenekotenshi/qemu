@@ -425,15 +425,22 @@ void HELPER(wrpstate)(CPUSPARCState *env, target_ulong new_state)
 void HELPER(wrpil)(CPUSPARCState *env, target_ulong new_pil)
 {
 #if !defined(CONFIG_USER_ONLY)
+    bool lowered;
+
     trace_win_helper_wrpil(env->psrpil, (uint32_t)new_pil);
 
     /* PIL is 4 bits: Solaris' boot loader writes 0x100 and means 0 */
-    env->psrpil = new_pil & 0xf;
+    new_pil &= 0xf;
+    lowered = new_pil < env->psrpil;
+    env->psrpil = new_pil;
 
     if (cpu_interrupts_enabled(env)) {
         bql_lock();
         cpu_check_irqs(env);
         bql_unlock();
+    }
+    if (env->solaris_idle_mp && lowered) {
+        sparc_solaris_idle_mp_poke(env);
     }
 #endif
 }

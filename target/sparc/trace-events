@@ -25,7 +25,9 @@ sparc_sunos_idle(uint32_t pc) "idle loop halt, go on at 0x%08x"
 
 # solaris_idle.c
 sparc_solaris_idle(uint32_t pc) "idle loop halt, go on at 0x%08x"
-sparc_solaris_idle_mp(int cpu, uint32_t pc) "cpu %d: multiprocessor idle loop halt, go on at 0x%08x"
+
+# solaris_idle_mp.c
+sparc_solaris_idle_mp(int cpu, uint64_t pc) "cpu %d: multiprocessor idle loop halt, go on at 0x%08"PRIx64
 sparc_solaris_idle_mp_wake(int cpu, const char *why) "cpu %d: wake from the idle loop halt (%s)"
 
 # linux_idle.c
