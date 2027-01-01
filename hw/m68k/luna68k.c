@@ -17,13 +17,14 @@
  *   40000000  boot ROM, 128 KiB, and again at 41000000
  *   50000000  uPD7201: two serial ports, in the even bytes (level 6)
  *   58000000  DS1287 clock and NVRAM, its registers in the even bytes
- *   60000000  Am9513 timer: counter 1 is level 7, 2 is level 5, 3 level 1
+ *   60000000  Am9513 timer: counter 1 is level 7, 2 is level 5
  *   70000000  DIP switches
- *   78000000  write: LEDs, read: causes of a bus error
+ *   78000000  write: LEDs, and level 1 in bit 21 for the soft interrupts of
+ *             the kernel; read: causes of a bus error
  *   e0000000  the graphics board
  *
- * Counter 3 only interrupts while bit 21 of the LED register is set.  Bit 24
- * of it is the RUN LED, and its way from 1 to 0 turns the power off.
+ * Bit 21 of the LED register is the request of level 1, until the program
+ * clears it.  Bit 24 is the RUN LED: to turn it off is the power off.
  *
  * ROMs, in the -L directories, under the names of MAME's set "luna":
  * 0283__ac__8117__1.05.ic88, 8145__h__3.24.ic108, 8145__l__3.24.ic100,
@@ -75,7 +76,7 @@
 #define DIP_UNKNOWN_5       0x20
 #define DIP_NO_DIAG         0x80
 
-#define LED_TIMER3          (1u << 21)
+#define LED_SOFT_IRQ        (1u << 21)
 #define LED_RUN_OFF         (1u << 24)
 
 #define STATUS_NO_PARITY    0x00000002
@@ -89,7 +90,7 @@ enum {
     /* level 4, the first one wins, in the order of LUNA_IOC_IRQ_* */
     LIRQ_IOC,
     LIRQ_VIDEO = LIRQ_IOC + LUNA_IOC_IRQS,
-    LIRQ_TIMER1, LIRQ_TIMER2, LIRQ_TIMER3, LIRQ_SIO,
+    LIRQ_TIMER1, LIRQ_TIMER2, LIRQ_SOFT, LIRQ_SIO,
     LIRQ_COUNT
 };
 
@@ -115,7 +116,6 @@ struct Luna68kState {
     MemoryRegion isa_io;
     MC146818RtcState *rtc;
     Luna68kIOCState *ioc;
-    AM9513State *stc;
     uint8_t *gpu_nvram;
     qemu_irq *irq;
     Notifier exit;
@@ -258,7 +258,7 @@ static void luna68k_update(Luna68kState *s)
                 s->lines & (1 << LIRQ_SIO) ? 6 :
                 s->lines & (1 << LIRQ_TIMER2) ? 5 :
                 s->lines & LIRQ_LEVEL4 ? 4 :
-                s->lines & (1 << LIRQ_TIMER3) ? 1 : 0;
+                s->lines & (1 << LIRQ_SOFT) ? 1 : 0;
 
     luna68k_cpu_irq(s->cpu, level);
 }
@@ -274,9 +274,8 @@ static void luna68k_set_irq(void *opaque, int n, int level)
         s->video_vector = level;
         break;
     case LIRQ_TIMER2:
-    case LIRQ_TIMER3:
         /* a flip-flop that the edge sets and the acknowledge clears */
-        if (!edge || (n == LIRQ_TIMER3 && !(s->leds & LED_TIMER3))) {
+        if (!edge) {
             return;
         }
         break;
@@ -315,9 +314,6 @@ static int luna68k_iack(void *opaque, int level)
     Luna68kState *s = opaque;
 
     switch (level) {
-    case 1:
-        s->lines &= ~(1 << LIRQ_TIMER3);
-        break;
     case 4:
         return luna68k_vector4(s);
     case 5:
@@ -376,7 +372,7 @@ static void luna68k_led_write(void *opaque, hwaddr addr, uint64_t val,
         qemu_system_shutdown_request(SHUTDOWN_CAUSE_GUEST_SHUTDOWN);
     }
     s->leds = val;
-    am9513_set_output_used(s->stc, 3, val & LED_TIMER3);
+    luna68k_set_irq(s, LIRQ_SOFT, !!(val & LED_SOFT_IRQ));
 }
 
 static const MemoryRegionOps luna68k_led_ops = {
@@ -507,7 +503,7 @@ static void luna68k_machine_reset(void *opaque)
     Luna68kState *s = opaque;
 
     s->leds = UINT32_MAX;
-    s->lines &= ~(1 << LIRQ_TIMER2 | 1 << LIRQ_TIMER3);
+    s->lines &= ~(1 << LIRQ_TIMER2 | 1 << LIRQ_SOFT);
     luna68k_cpu_start(s->cpu, memory_region_get_ram_ptr(&s->rom));
 }
 
@@ -670,13 +666,12 @@ static void luna68k_init(MachineState *machine)
     sysbus_connect_irq(sbd, 0, s->irq[LIRQ_SIO]);
 
     dev = qdev_new(TYPE_AM9513);
-    s->stc = AM9513(dev);
     qdev_prop_set_uint32(dev, "frequency", 9830000 / 2);
     qdev_prop_set_bit(dev, "fout-gate1", true);
     sbd = SYS_BUS_DEVICE(dev);
     sysbus_realize_and_unref(sbd, &error_fatal);
     sysbus_mmio_map(sbd, 0, STC_BASE);
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 2; i++) {
         sysbus_connect_irq(sbd, i, s->irq[LIRQ_TIMER1 + i]);
     }
 
