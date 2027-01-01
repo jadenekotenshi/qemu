@@ -28,7 +28,8 @@
  *   70000000  the registers
  *   80000000  12 MiB of RAM
  *   b0004000  DIP switches
- *   b0080000  MC68901: timers, a serial port, the host's requests (level 2)
+ *   b0080000  MC68901: timers, a serial port, the host's requests and the
+ *             vertical blanking, which is the clock of the firmware (level 2)
  *   b0081000  MC68681: channel A is the keyboard (level 3)
  *   b0082000  another MC68681
  *   b0090000  256 bytes of NVRAM
@@ -91,6 +92,7 @@
 #define SHARED_VECTOR       0x3c
 #define SHARED_IO_SIZE      0x100
 
+#define MFP_GPIP_BLANKING   0
 #define MFP_GPIP_REQUEST    3
 
 #define ROP_CLEAR           0x30
@@ -129,6 +131,7 @@ struct Luna68kGPUState {
     SCN2681State duart[2];
     bool mfp_irq, duart_irq;
     qemu_irq host_irq;
+    QEMUTimer *blanking;
 
     QemuConsole *con;
     uint16_t *fb;
@@ -190,6 +193,17 @@ static int gpu_iack(void *opaque, int level)
         vector = scn2681_vector(&s->duart[0]);
     }
     return vector < 0 ? EXCP_INT_LEVEL_1 + level - 1 : vector;
+}
+
+static void gpu_blanking(void *opaque)
+{
+    Luna68kGPUState *s = opaque;
+    qemu_irq irq = qdev_get_gpio_in(s->mfp, MFP_GPIP_BLANKING);
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    timer_mod(s->blanking, now - now % FRAME_NS + DISPLAY_NS +
+                           (now % FRAME_NS >= DISPLAY_NS ? FRAME_NS : 0));
+    qemu_irq_pulse(irq);
 }
 
 /* A round of the idle task with work in it calls the firmware's kernel */
@@ -726,6 +740,7 @@ static void gpu_reset_hold(Object *obj, ResetType type)
         qemu_irq_raise(qdev_get_gpio_in(s->mfp, MFP_GPIP_REQUEST + i));
     }
     qemu_irq_lower(s->host_irq);
+    gpu_blanking(s);
     s->redraw = true;
 }
 
@@ -837,6 +852,7 @@ static void gpu_realize(DeviceState *dev, Error **errp)
     sysbus_connect_irq(SYS_BUS_DEVICE(&s->duart[0]), 0,
                        qemu_allocate_irq(gpu_duart_irq, s, 0));
 
+    s->blanking = timer_new_ns(QEMU_CLOCK_VIRTUAL, gpu_blanking, s);
     s->con = qemu_graphic_console_create(dev, 0, &gpu_hw_ops, s);
     qemu_console_resize(s->con, SCREEN_WIDTH, SCREEN_HEIGHT);
     qemu_register_reset(gpu_machine_reset, s);
@@ -879,6 +895,7 @@ static const VMStateDescription vmstate_luna68k_gpu = {
     .fields = (const VMStateField[]) {
         VMSTATE_BOOL(mfp_irq, Luna68kGPUState),
         VMSTATE_BOOL(duart_irq, Luna68kGPUState),
+        VMSTATE_TIMER_PTR(blanking, Luna68kGPUState),
         VMSTATE_UINT32_ARRAY(cmd, Luna68kGPUState, CMD_MAX),
         VMSTATE_UINT32(cmd_len, Luna68kGPUState),
         VMSTATE_UINT32(cmd_need, Luna68kGPUState),
