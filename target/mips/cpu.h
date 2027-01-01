@@ -1343,6 +1343,7 @@ struct ArchCPU {
     uint32_t *r3000_tag[2];
     uint32_t r3000_iso_gen;   /* counts the times IsC was cleared */
     bool *r3000_iover;        /* instruction cache line holds stored code */
+    uint32_t *r3000_iwgen;    /* r3000_iso_gen + 1 when it was last stored to */
     uint32_t r3000_noverride;
     /* memory words with bad parity, from stores with Status.PZ set */
     MemoryRegion r3000_uc;
