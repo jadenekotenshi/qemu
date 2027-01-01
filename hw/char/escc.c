@@ -879,6 +879,12 @@ static void escc_mem_write(void *opaque, hwaddr addr,
     case SERIAL_CTRL:
         trace_escc_mem_writeb_ctrl(CHN_C(s), s->reg, val & 0xff);
         newreg = 0;
+        if (s->reg == W_TXBUF) {
+            /* WR8 is the Tx buffer: the same as a write to the data port */
+            s->reg = 0;
+            escc_mem_write(opaque, addr | (1 << reg_shift(serial)), val, size);
+            return;
+        }
         switch (s->reg) {
         case W_CMD:
             newreg = val & CMD_PTR_MASK;
@@ -936,7 +942,7 @@ static void escc_mem_write(void *opaque, hwaddr addr,
             escc_update_brg(s);
             escc_update_dreq(s);
             break;
-        case W_SYNC1 ... W_TXBUF:
+        case W_SYNC1 ... W_SYNC2:
         case W_MISC1 ... W_CLOCK:
             s->wregs[s->reg] = val;
             break;
@@ -1083,6 +1089,11 @@ static uint64_t escc_mem_read(void *opaque, hwaddr addr,
     s = &serial->chn[channel];
     switch (saddr) {
     case SERIAL_CTRL:
+        if (s->reg == R_RXBUF) {
+            /* RR8 is the Rx buffer: the same as a read of the data port */
+            s->reg = 0;
+            return escc_mem_read(opaque, addr | (1 << reg_shift(serial)), size);
+        }
         if (s->reg == R_IVEC || s->reg == R_INTR) {
             /* The guest may have changed which interrupts are enabled */
             escc_update_intr_regs(s);
