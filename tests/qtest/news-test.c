@@ -22,6 +22,11 @@
 #define INTCLR0         0x1fc80004ULL
 #define ITIMER          0x1fc80006ULL
 #define INT0_TIMER      0x10
+#define INTST1          0x1fc80003ULL
+#define INTCLR1         0x1fc80005ULL
+#define INT1_DMA        0x10
+
+#define DIP_SWITCHES    0x1fe40000ULL
 
 #define IDROM           0x1fe80000ULL
 #define IDROM_MODEL     0x30
@@ -33,6 +38,7 @@
 #define SCSI_INT2       (SCSI + 3)
 #define SCSI_LINES      (SCSI + 4)
 #define SCSI_ID         (SCSI + 6)
+#define SCSI_INTEN2     (SCSI + 0xb)
 #define CMD_SELECT      0x41
 #define CMD_TRANSFER    0xc0
 #define INT1_TIMEOUT    0x10
@@ -124,6 +130,16 @@ static void test_io_reset(void)
     qtest_quit(qts);
 }
 
+/* Sony's ROM reads a byte; a wider read must not stop QEMU */
+static void test_dip_switches(void)
+{
+    QTestState *qts = qtest_init(NEWS_ARGS);
+
+    g_assert_cmphex(qtest_readl(qts, DIP_SWITCHES) >> 24, ==,
+                    qtest_readb(qts, DIP_SWITCHES));
+    qtest_quit(qts);
+}
+
 /* register-write: a 32-bit CPU has 4-byte registers in this binary too */
 static void test_register_write(void)
 {
@@ -195,8 +211,16 @@ static void test_scsi(void)
     g_assert_cmphex(qtest_readb(qts, SCSI_INT1) & INT1_TIMEOUT, ==,
                     INT1_TIMEOUT);
 
+    qtest_writeb(qts, SCSI_INTEN2, INT2_FNC);
     scsi_select(qts, 2);
+    /* the DMA bit stays while the SCSI chip asks */
+    g_assert_cmphex(qtest_readb(qts, INTST1) & INT1_DMA, ==, INT1_DMA);
+    qtest_writeb(qts, INTCLR1, 0xff);
+    g_assert_cmphex(qtest_readb(qts, INTST1) & INT1_DMA, ==, INT1_DMA);
     g_assert_cmphex(qtest_readb(qts, SCSI_INT2) & INT2_FNC, ==, INT2_FNC);
+    qtest_readb(qts, SCSI_INT1);
+    qtest_writeb(qts, INTCLR1, 0xff);
+    g_assert_cmphex(qtest_readb(qts, INTST1) & INT1_DMA, ==, 0);
     /* without a count, a command moves one byte */
     for (i = 0; i < 6; i++) {
         scsi_phase(qts, PHASE_COMMAND);
@@ -270,6 +294,7 @@ int main(int argc, char **argv)
     qtest_add_func("/news/idrom", test_idrom);
     qtest_add_func("/news/timer", test_timer);
     qtest_add_func("/news/io-reset", test_io_reset);
+    qtest_add_func("/news/dip-switches", test_dip_switches);
     if (qtest_has_accel("tcg")) {
         qtest_add_func("/news/register-write", test_register_write);
     }
