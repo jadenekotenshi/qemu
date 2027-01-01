@@ -1717,6 +1717,46 @@ static void test_mode_default(void)
 }
 
 /*
+ * The FCode in the card's PROM sets up the console and the node's width and
+ * height for the mode the card starts in: the image carries placeholders
+ * (b(lit) 0x5a5a5a01 and 0x5a5a5a02) that the device fills in, and its
+ * header's checksum is the sum of the bytes after the header
+ */
+static void check_prom_size(const char *args, uint32_t width, uint32_t height)
+{
+    QTestState *qts = qtest_initf("-M sun4u -vga ffb %s", args);
+    uint8_t prom[4096];
+    uint8_t lit[5] = { 0x10 };
+    uint32_t len;
+    uint16_t sum = 0;
+
+    qtest_memread(qts, FFB, prom, sizeof(prom));
+    /* the FCode header: start byte, format, checksum, length */
+    g_assert_cmphex(prom[0], ==, 0xf1);
+    len = ldl_be_p(prom + 4);
+    g_assert_cmpuint(len, >, 8);
+    g_assert_cmpuint(len, <=, sizeof(prom));
+    for (uint32_t i = 8; i < len; i++) {
+        sum += prom[i];
+    }
+    g_assert_cmphex(lduw_be_p(prom + 2), ==, sum);
+    stl_be_p(lit + 1, width);
+    g_assert_nonnull(memmem(prom, len, lit, sizeof(lit)));
+    stl_be_p(lit + 1, height);
+    g_assert_nonnull(memmem(prom, len, lit, sizeof(lit)));
+    g_assert_null(memmem(prom, len, "\x10\x5a\x5a\x5a", 4));
+    qtest_quit(qts);
+}
+
+static void test_prom_size(void)
+{
+    check_prom_size("", 1152, 900);
+    check_prom_size("-g 1280x1024", 1280, 1024);
+    check_prom_size("-global sun-ffb.width=1920 -global sun-ffb.height=1200",
+                    1920, 1200);
+}
+
+/*
  * The top mode, 1920x1200 at 75 Hz: high resolution (FBCFG0 0x30), pixel
  * format 8/2:1 (clocks of 4 pixels), no double buffering in the DAC
  */
@@ -2499,6 +2539,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sun4u/ffb/aaline", test_aaline);
     qtest_add_func("/sun4u/ffb/aadot", test_aadot);
     qtest_add_func("/sun4u/ffb/mode-default", test_mode_default);
+    qtest_add_func("/sun4u/ffb/prom-size", test_prom_size);
     qtest_add_func("/sun4u/ffb/mode-max", test_mode_max);
     qtest_add_func("/sun4u/ffb/mode-size-only", test_mode_size_only);
     qtest_add_func("/sun4u/ffb/mode-refused", test_mode_refused);

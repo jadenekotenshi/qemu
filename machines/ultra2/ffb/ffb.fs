@@ -20,8 +20,10 @@ h# 1000000 constant ffb-off-8r
 -1 value ffb-dac
 -1 value ffb-fbc
 -1 value fb-addr
-h# 500 value ffb-w
-h# 400 value ffb-h
+\ The size of the mode the card starts in: two placeholders that QEMU
+\ fills in when it loads the image (ffb_patch_fcode() in sun_ffb.c)
+h# 5a5a5a01 value ffb-w
+h# 5a5a5a02 value ffb-h
 
 : >phys ( offset -- phys.lo phys.hi )
   my-address + my-space
