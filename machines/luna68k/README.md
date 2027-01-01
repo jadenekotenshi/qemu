@@ -39,8 +39,12 @@ to the login.
 - Stop: `cd /; /etc/shutdown -y -g0 -i0`. That turns the machine off.
   Start again: `cd /; sync; /etc/uadmin 2 1`. Both work only on the console:
   leave X11 first.
-- X11: `/usr/bin/X11/xinit /usr/bin/X11/kterm -- /usr/bin/X11/Xsx :0`. The
-  pointer must be over a window to type there.
+- X11: `/usr/bin/X11/xinit /usr/bin/X11/kterm -- /usr/bin/X11/Xsx :0 >& /dev/null`.
+  The pointer must be over a window to type there.
+- Without `>& /dev/null`, the next shutdown hangs, and then the kernel panics
+  ("iinactive"). That is a bug of UniOS: X11 sets the console to "append", so
+  the login shell keeps `/dev/console` locked while it waits for a command.
+  Log out and in again before the shutdown, and it works too.
 - The keyboard is Japanese: `:` is the key right of `;`. For the MCP tools the
   layout is `ja`.
 - The clock is right: UniOS takes the year 2027.
