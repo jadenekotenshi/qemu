@@ -6,12 +6,13 @@
 # Feature set = everything the 40p, 7006, pseries, jensen and rm200 builds had;
 # qemu-system-hppa (HP B160L), qemu-system-i386 (PC), qemu-system-sparc
 # (SPARCstation 5), qemu-system-sparc64 (Ultra 5), qemu-system-m68k
-# (Quadra 800), qemu-system-ia64 (Itanium), qemu-system-x86_64 (PC, q35),
-# qemu-system-arm (Acorn Archimedes) and qemu-system-aarch64 (virt) get the same.
+# (Quadra 800), qemu-system-m88k (LUNA-88K), qemu-system-ia64 (Itanium),
+# qemu-system-x86_64 (PC, q35), qemu-system-arm (Acorn Archimedes) and
+# qemu-system-aarch64 (virt) get the same.
 # usage: build-linux.sh amd64|arm64 SRC OUT
 set -e
 # LEMU_BINS="qemu-system-ARCH ..." builds only those binaries, for the kits of one machine
-BINS=${LEMU_BINS:-"qemu-system-i386 qemu-system-ppc qemu-system-ppc64 qemu-system-alpha qemu-system-mips64el qemu-system-mips64 qemu-system-hppa qemu-system-sparc qemu-system-sparc64 qemu-system-m68k qemu-system-ia64 qemu-system-x86_64 qemu-system-arm qemu-system-aarch64"}
+BINS=${LEMU_BINS:-"qemu-system-i386 qemu-system-ppc qemu-system-ppc64 qemu-system-alpha qemu-system-mips64el qemu-system-mips64 qemu-system-hppa qemu-system-sparc qemu-system-sparc64 qemu-system-m68k qemu-system-m88k qemu-system-ia64 qemu-system-x86_64 qemu-system-arm qemu-system-aarch64"}
 TARGETS=$(for b in $BINS; do printf '%s-softmmu,' "${b#qemu-system-}"; done)
 if [ "$1" != --container ]; then
     [ $# -eq 3 ] || { echo "usage: $0 amd64|arm64 SRC OUT" >&2; exit 1; }

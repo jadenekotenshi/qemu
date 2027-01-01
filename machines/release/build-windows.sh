@@ -13,7 +13,7 @@
 # usage: build-windows.sh amd64|arm64 SRC OUT
 set -e
 # LEMU_BINS="qemu-system-ARCH ..." builds only those binaries, for the kits of one machine
-BINS=${LEMU_BINS:-"qemu-system-i386 qemu-system-ppc qemu-system-ppc64 qemu-system-alpha qemu-system-mips64el qemu-system-mips64 qemu-system-hppa qemu-system-sparc qemu-system-sparc64 qemu-system-m68k qemu-system-ia64 qemu-system-x86_64 qemu-system-arm qemu-system-aarch64"}
+BINS=${LEMU_BINS:-"qemu-system-i386 qemu-system-ppc qemu-system-ppc64 qemu-system-alpha qemu-system-mips64el qemu-system-mips64 qemu-system-hppa qemu-system-sparc qemu-system-sparc64 qemu-system-m68k qemu-system-m88k qemu-system-ia64 qemu-system-x86_64 qemu-system-arm qemu-system-aarch64"}
 TARGETS=$(for b in $BINS; do printf '%s-softmmu,' "${b#qemu-system-}"; done)
 if [ "$1" != --container ]; then
     [ $# -eq 3 ] && { [ "$1" = amd64 ] || [ "$1" = arm64 ]; } ||

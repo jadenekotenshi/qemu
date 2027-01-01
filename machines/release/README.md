@@ -2,7 +2,7 @@
 
 <!-- Copyright (c) 2026 Natalia Portillo <claunia@claunia.com> -->
 
-These scripts build QEMU once for all the kits: the fourteen binaries the
+These scripts build QEMU once for all the kits: the fifteen binaries the
 kits use, for macOS, Linux and Windows, each on x86-64 and on ARM64.
 Each machine's own `release/`
 folder then packs its kits from that one build. Without them, each of
@@ -41,6 +41,7 @@ compiles the same code 15 times, with slightly different features.
 | qemu-system-m68k | unistride21-stride440 | `../stride/release/mkrelease.sh` |
 | qemu-system-m68k | luna68k-unios140 | `../luna68k/release/mkrelease.sh` |
 | qemu-system-m68k | newsos32-pws1560, newsos33-nws1580, newsos41c-nws1250 | `../news/release/mkrelease.sh` |
+| qemu-system-m88k | luna88k-openbsd80, luna88k-netbsd31 | `../luna88k/release/mkrelease.sh` |
 | qemu-system-ia64 | hpux11v3rx2660, openvms84rx2660, w2k3ia64, w2k8ia64, aix51i2000, hpux1120i2000 | `../ia64/release/mkrelease.sh` |
 | qemu-system-arm | ar120a420, ro200a3000, riscix121r140, riscix121a540, ro310a5000, ro350rpc600, ro360rpc700, ro371rpcsa | `../acorn/release/mkrelease.sh` |
 | qemu-system-x86_64 | vms923x86 (private: not for osarchive), sol10-x86, sol11-x86, serenityos-x86_64 | `../pc/release/pack.sh` |
@@ -91,7 +92,7 @@ commit.
 - Each binary has every feature that any of the five machine builds had,
   and the RDP server (`-rdp`, see `ui/rdp/README.md`).
   qemu-system-hppa, qemu-system-i386, qemu-system-sparc,
-  qemu-system-sparc64, qemu-system-m68k, qemu-system-ia64,
+  qemu-system-sparc64, qemu-system-m68k, qemu-system-m88k, qemu-system-ia64,
   qemu-system-x86_64, qemu-system-arm and qemu-system-aarch64 get the same
   set. For macOS arm64, qemu-system-aarch64 also has HVF.
 - `build-mac.sh` prints the oldest macOS the binaries run on
@@ -151,7 +152,7 @@ from Rosetta. Check both macOS lists against the macOS baseline.
     sh stage.sh OUT STAGE
 
 `stage.sh` makes `STAGE` new. `STAGE/i386`, `STAGE/ppc`, `STAGE/ppc64`, `STAGE/alpha`,
-`STAGE/hppa`, `STAGE/sparc`, `STAGE/sparc64`, `STAGE/m68k`, `STAGE/ia64`, `STAGE/x86_64`, `STAGE/arm` and `STAGE/aarch64` each hold only their own binary, in the six
+`STAGE/hppa`, `STAGE/sparc`, `STAGE/sparc64`, `STAGE/m68k`, `STAGE/m88k`, `STAGE/ia64`, `STAGE/x86_64`, `STAGE/arm` and `STAGE/aarch64` each hold only their own binary, in the six
 platform folders. `STAGE/mips` links to the six platform folders of
 `OUT`. Give the pack scripts
 these folders in place of their own build, for example:
@@ -225,6 +226,8 @@ these folders in place of their own build, for example:
     sh ../ncr-tower/release/mkrelease.sh ncrunixv3 VMDIR STAGE/m68k ncrunixv3-tower32-lemu.tar.lz
     sh ../stride/release/mkrelease.sh VMDIR STAGE/m68k unistride21-stride440-lemu.tar.lz
     sh ../luna68k/release/mkrelease.sh VMDIR STAGE/m68k luna68k-unios140-lemu.tar.lz
+    sh ../luna88k/release/mkrelease.sh openbsd80 VMDIR STAGE/m88k luna88k-openbsd80-lemu.tar.lz
+    sh ../luna88k/release/mkrelease.sh netbsd31 VMDIR STAGE/m88k luna88k-netbsd31-lemu.tar.lz
     sh ../ia64/release/mkrelease.sh hpux1131 VMDIR STAGE/ia64 hpux11v3rx2660-lemu.tar.lz
     sh ../ia64/release/mkrelease.sh hpux1120 VMDIR STAGE/ia64 hpux1120i2000-lemu.tar.lz
     sh ../virt/release/mkrelease.sh pixp VMDIR STAGE/aarch64 pixp-arm64-lemu.tar.lz
