@@ -3,14 +3,14 @@
 # Pack a PC kit: the disks and firmware from VMDIR, run.sh, run.cmd and
 # README.txt from ../GUEST (ptx413: ../../sequent/ptx413), the binaries from
 # BINDIR
-# usage: pack.sh nt31|nt351|nt40|aix13|aix13tcf|dellunix|dellunix221|dellunix221apps|dellunix221ultimate|dgux|mpras|sinixz|unixware10|xenix234|ix20|isc22|isc30|isc40|isc41|icldrsnx|qnx221|qnx425|vms923|sol7|sol8|sol9|sol10|sol11|ptx413|serenity VMDIR BINDIR OUT.tar.lz
+# usage: pack.sh nt31|nt351|nt40|aix13|aix13tcf|dellunix|dellunix221|dellunix221apps|dellunix221ultimate|dgux|mpras|sinixz|unixware10|xenix234|ix20|isc22|isc30|isc40|isc41|icldrsnx|qnx215|qnx221|qnx425|vms923|sol7|sol8|sol9|sol10|sol11|ptx413|serenity VMDIR BINDIR OUT.tar.lz
 #   VMDIR   holds disk/DISK.qcow2 for each disk of the guest (GUEST.qcow2;
 #           aix13tcf: site1.qcow2 and site2.qcow2) and fw/928-n9.bin, for
 #           nt351 also fw/bios-nt351.bin (dellunix: fw/s3t64vp.bin only, the
 #           S3 Trio64V+ video BIOS; nt31: fw/bios-nt31.bin too; nt40: no fw/;
 #           dgux: fw/NCR307-810.BIN only, and the DG/UX install CD's .iso;
 #           sinixz: fw/aha1540b320_330.bin only; unixware10, xenix234, ix20,
-#           isc22, isc30, isc40, isc41, icldrsnx, qnx221, qnx425, ptx413 and sol7 to sol11, mpras: no fw/; vms923: no fw/,
+#           isc22, isc30, isc40, isc41, icldrsnx, qnx215, qnx221, qnx425, ptx413 and sol7 to sol11, mpras: no fw/; vms923: no fw/,
 #           serenity: no fw/ (OVMF keeps no settings),
 #           qnx425: also disk/node2.qcow2 to node4.qcow2, overlays of qnx425.qcow2,
 #           and nvram.fd, the OVMF variables); it is only read
@@ -35,6 +35,7 @@
 # isc40 makes isc40x86-lemu (INTERACTIVE UNIX 4.0, isapc),
 # isc41 makes isc41x86-lemu (INTERACTIVE UNIX 4.1, isapc),
 # icldrsnx makes icldrsnx77x86-lemu (ICL DRS/NX V7L7, SVR4.2, isapc),
+# qnx215 makes qnx215x86-lemu (QNX 2.15C),
 # qnx221 makes qnx221x86-lemu (QNX 2.21 with QNX Windows, 8514/A),
 # qnx425 makes qnx425x86-lemu (QNX 4.25 with Photon 1.14, VMware SVGA),
 # vms923 makes vms923x86-lemu (OpenVMS x86-64 V9.2-3, q35, UEFI; a private
@@ -45,7 +46,7 @@
 # ptx413 makes dynixptx413x86-lemu (Sequent DYNIX/ptx V4.1.3, sequent-symmetry).
 # serenity makes serenityos-x86_64-lemu (SerenityOS git master, i440fx, UEFI).
 set -e
-[ $# -eq 4 ] || { echo "usage: $0 nt31|nt351|nt40|aix13|aix13tcf|dellunix|dellunix221|dellunix221apps|dellunix221ultimate|dgux|mpras|sinixz|unixware10|xenix234|ix20|isc22|isc30|isc40|isc41|icldrsnx|qnx221|qnx425|vms923|sol7|sol8|sol9|sol10|sol11|ptx413|serenity VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
+[ $# -eq 4 ] || { echo "usage: $0 nt31|nt351|nt40|aix13|aix13tcf|dellunix|dellunix221|dellunix221apps|dellunix221ultimate|dgux|mpras|sinixz|unixware10|xenix234|ix20|isc22|isc30|isc40|isc41|icldrsnx|qnx215|qnx221|qnx425|vms923|sol7|sol8|sol9|sol10|sol11|ptx413|serenity VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 top=$(cd "$here/../../.." && pwd)
 g=$1 vm=$2 bin=$3 files= bz2= src=$here/../$1 more=
@@ -81,6 +82,7 @@ isc40) k=isc40x86-lemu disks=isc40 fw= roms="bios.bin vgabios.bin" ;;
 isc41) k=isc41x86-lemu disks=isc41 fw= roms="bios.bin vgabios.bin" ;;
 # isapc loads bios.bin, the ET4000 vgabios.bin; aha154x and wd8003 have no ROM
 icldrsnx) k=icldrsnx77x86-lemu disks=icldrsnx fw= roms="bios.bin vgabios.bin" ;;
+qnx215) k=qnx215x86-lemu disks=qnx215 fw= roms="bios-256k.bin vgabios-stdvga.bin" ;;
 # ibm8514 loads vgabios.bin
 qnx221) k=qnx221x86-lemu disks=qnx221 fw= roms="bios-256k.bin vgabios.bin" ;;
 # the VMware SVGA loads vgabios-vmware.bin, the PCnet efi-pcnet.rom

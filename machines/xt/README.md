@@ -1,7 +1,7 @@
 # IBM PC XT
 
 LEMU's `isapc` machine, made to look like an IBM PC XT (5160) for software
-that knows only the XT: PC/IX 1.0 so far.
+that knows only the XT: PC/IX 1.0, QNX 1.1 and QNX 1.2.
 
 ## The XT parts
 
@@ -12,14 +12,18 @@ that knows only the XT: PC/IX 1.0 so far.
 | `-option-rom ibm-xebec-62x0822-1985.bin` | IBM's BIOS for the adapter (4 KB). SeaBIOS runs it, and boots from the disk through it. |
 | `-vga std -global isa-vga.cga-crtc=on` | XT software sets the CGA's 6845 for 8-line characters. With cga-crtc, the VGA keeps its 80x25 timing while CR0-7 are locked, stretches CGA cursor lines to the 16-line cell, and wraps the text screen at 16 KB, with the CGA mirror at 0xbc000. |
 | `-global isa-fdc.fallback=120 -global isa-fdc.fixed-rate=on` | 5.25" drives (a drive that starts empty takes the fallback type: 144 makes a 360 KB image single-sided). The XT adapter has no data rate register, so fixed-rate turns the rate check off. |
+| `-global isa-serial.thre-kick=off` | COM1 and COM2 as an INS8250: turning on the transmit interrupt while THR is empty does not raise it. QNX 1.2 needs that. |
 
 ## Guests
 
 | Folder | Guest | Kit | Notes |
 |---|---|---|---|
 | pcix10 | PC/IX 1.0 (1984) | pcix10xt-lemu | Installed from the 19 floppies, see below. |
+| qnx11 | QNX 1.1 (1983) | qnx11xt-lemu | The free demo floppy, see below. |
+| qnx12 | QNX 1.2 (1984) | qnx12xt-lemu | On a hard disk, with the C compiler, see below. |
 
-Pack: `sh release/pack.sh pcix10 VMDIR STAGE/i386 OUT/pcix10xt-lemu.tar.lz`.
+Pack: `sh release/pack.sh pcix10 VMDIR STAGE/i386 OUT/pcix10xt-lemu.tar.lz`,
+the same with qnx11 and qnx12.
 
 ## PC/IX 1.0
 
@@ -35,3 +39,22 @@ Pack: `sh release/pack.sh pcix10 VMDIR STAGE/i386 OUT/pcix10xt-lemu.tar.lz`.
   it with `type=terminal`. `connect device=/dev/tty1` alone leaves the line
   in echo mode: PC/IX echoes the gateway's output back, and the gateway
   takes it for commands.
+
+## QNX 1.1
+
+- The only QNX 1.1 that we know of is the demo floppy (360 KB,
+  https://virtuallyfun.com/2020/10/05/qnx-1-1-demo-disk/). Log in as `demo`.
+- Its boot sector sets no stack: `qnx11/tools/fixboot.py` repairs that.
+- It reads the 9th sector of each track with an EOT of 8. LEMU's floppy
+  controller gives the sector, as the uPD765 does.
+
+## QNX 1.2
+
+- The disk is Mihai Gaitos' image, which boots from the hard disk
+  (https://hawk.ro): the kernel is behind the partition, at cylinder 301.
+- The kernel turns on all interrupts of COM1 before its device table is
+  ready. With an interrupt at that moment it hangs: use `thre-kick=off`.
+- COM1 is `$mdm` (`$tty3`). Two lines in `/config/sys.init` start a login there:
+  `stty baud=9600 >$mdm` and `ontty 3 login <$mdm &`. They must come before
+  `pri 15`, or the login gets the lowest priority, next to the clock.
+- `../pc/qnx221/tools/qnx2fs.py` reads and writes this disk too.
