@@ -45,3 +45,20 @@ news_68k_leds(uint64_t val) "0x%02"PRIx64
 news_68k_timer(uint64_t addr, uint64_t val) "reg %"PRIu64" <- 0x%02"PRIx64
 news_68k_fdc_read(uint64_t addr, unsigned val) "reg %"PRIu64" -> 0x%02x"
 news_68k_fdc_write(uint64_t addr, uint64_t val) "reg %"PRIu64" <- 0x%02"PRIx64
+
+# luna68k.c
+luna68k_leds(uint32_t val) "0x%08x"
+luna68k_open_bus(const char *name, uint64_t addr, unsigned size) "%s 0x%"PRIx64" size %u"
+
+# luna68k-ioc.c
+luna68k_ioc_host_write(uint64_t addr, uint64_t val) "mailbox reg %"PRIu64" <- 0x%"PRIx64
+luna68k_ioc_write(uint64_t val) "mailbox to the host 0x%02"PRIx64
+luna68k_ioc_dma(int in, uint64_t addr, uint32_t len) "to memory %d at 0x%"PRIx64", %u bytes"
+
+# luna68k-gpu.c
+luna68k_gpu_irq(int level) "level %d"
+luna68k_gpu_request(int n, uint32_t val) "request %d <- 0x%08x"
+luna68k_gpu_host_irq(uint32_t vector) "0x%08x"
+luna68k_gpu_command(uint32_t data) "0x%08x"
+luna68k_gpu_read(uint64_t addr, unsigned size, uint32_t val) "reg 0x%03"PRIx64" size %u = 0x%08x"
+luna68k_gpu_write(uint64_t addr, unsigned size, uint64_t val) "reg 0x%03"PRIx64" size %u <- 0x%08"PRIx64
