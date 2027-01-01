@@ -393,7 +393,7 @@ static bool mb89352_xfer_step(MB89352State *s)
         s->xfer = s->xfer_seen = false;
         return false;
     }
-    if (!s->tc && !term) {
+    if (!s->tc && !term && !s->xfer_empty) {
         if (in && s->fifo_len) {
             return false;       /* the host has to take the last bytes */
         }
@@ -405,6 +405,11 @@ static bool mb89352_xfer_step(MB89352State *s)
     }
     if (phase != (s->pctl & 7)) {
         mb89352_finish(s, INTS_SERVICE);
+        return false;
+    }
+    if (!s->tc && !term) {
+        /* a Transfer of no bytes: it only looks at the phase */
+        mb89352_finish(s, INTS_COMPLETE);
         return false;
     }
 
@@ -551,6 +556,7 @@ static void mb89352_command(MB89352State *s, uint8_t val)
         }
         s->xfer = s->xfer_seen = true;
         s->xfer_dma = !(val & SCMD_PROGRAM);
+        s->xfer_empty = !s->tc;
         s->fifo_len = 0;
         qemu_bh_schedule(s->bh);
         break;

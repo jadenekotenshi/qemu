@@ -42,6 +42,7 @@ struct MB89352State {
     bool selecting;         /* a Select command waits for the target */
     bool xfer;              /* a Transfer command runs */
     bool xfer_dma;
+    bool xfer_empty;        /* the Transfer began with a count of 0 */
     bool xfer_seen;         /* XFER IN PROGRESS, until the next interrupt */
     bool running;           /* inside mb89352_run() */
     uint8_t bh_ints;        /* interrupts to raise from the bottom half */
