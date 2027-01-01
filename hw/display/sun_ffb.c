@@ -435,6 +435,7 @@ struct FFBState {
     /* the start mode (properties), and the size the screen has now */
     uint16_t cfg_width, cfg_height, cfg_refresh;
     bool cfg_hires_3d;
+    uint8_t card_no;            /* 1: a second card */
     bool hires_3d;
     const FFBMode *mode;
     uint16_t width, height;
@@ -3150,21 +3151,27 @@ static void ffb_realize(DeviceState *dev, Error **errp)
                           FFB_REGS_SIZE);
     memory_region_add_subregion(&s->slot, FFB_KREG, &s->kreg);
 
-    memory_region_init_ram(&s->vram, obj, "ffb.vram", FFB_VRAM_SIZE, errp);
+    memory_region_init_ram(&s->vram, obj,
+                           s->card_no ? "ffb1.vram" : "ffb.vram",
+                           FFB_VRAM_SIZE, errp);
     if (*errp) {
         return;
     }
     memory_region_set_log(&s->vram, true, DIRTY_MEMORY_VGA);
     s->v = memory_region_get_ram_ptr(&s->vram);
     /* buffers B and C are reached only through the pixel processor */
-    memory_region_init_ram(&s->vram_b, obj, "ffb.vram-b", FFB_VRAM_SIZE, errp);
+    memory_region_init_ram(&s->vram_b, obj,
+                           s->card_no ? "ffb1.vram-b" : "ffb.vram-b",
+                           FFB_VRAM_SIZE, errp);
     if (*errp) {
         return;
     }
     /* what is drawn in it shows when a window lookup picks it */
     memory_region_set_log(&s->vram_b, true, DIRTY_MEMORY_VGA);
     s->vb = memory_region_get_ram_ptr(&s->vram_b);
-    memory_region_init_ram(&s->vram_c, obj, "ffb.vram-c", FFB_VRAM_SIZE, errp);
+    memory_region_init_ram(&s->vram_c, obj,
+                           s->card_no ? "ffb1.vram-c" : "ffb.vram-c",
+                           FFB_VRAM_SIZE, errp);
     if (*errp) {
         return;
     }
@@ -3422,6 +3429,8 @@ static const Property ffb_properties[] = {
     /* 0: 66 Hz at 1152x900 (Sun's default), else the size's highest rate */
     DEFINE_PROP_UINT16("refresh", FFBState, cfg_refresh, 0),
     DEFINE_PROP_BOOL("hires-3d", FFBState, cfg_hires_3d, false),
+    /* 1 for a second card, to tell its memory from the first one's */
+    DEFINE_PROP_UINT8("card", FFBState, card_no, 0),
 };
 
 static void ffb_class_init(ObjectClass *klass, const void *data)

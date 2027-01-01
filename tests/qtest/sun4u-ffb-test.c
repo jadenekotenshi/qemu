@@ -2427,11 +2427,39 @@ static void test_migrate_buffers(void)
     g_assert_cmpstr(lost->str, ==, "");
 }
 
+/*
+ * A second card in a machine (property card=1) has RAM blocks of its own
+ * names, so two cards can be saved with the machine. No machine here has
+ * two: this is the one card, told it is the second.
+ */
+static void test_card(void)
+{
+    QTestState *qts = qtest_init("-M sun4u -vga ffb");
+    char *info = qtest_hmp(qts, "info ramblock");
+
+    g_assert_nonnull(strstr(info, "ffb.vram"));
+    g_assert_nonnull(strstr(info, "ffb.vram-b"));
+    g_assert_nonnull(strstr(info, "ffb.vram-c"));
+    g_assert_null(strstr(info, "ffb1.vram"));
+    g_free(info);
+    qtest_quit(qts);
+
+    qts = qtest_init("-M sun4u -vga ffb -global sun-ffb.card=1");
+    info = qtest_hmp(qts, "info ramblock");
+    g_assert_nonnull(strstr(info, "ffb1.vram"));
+    g_assert_nonnull(strstr(info, "ffb1.vram-b"));
+    g_assert_nonnull(strstr(info, "ffb1.vram-c"));
+    g_assert_null(strstr(info, "ffb.vram"));
+    g_free(info);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
 
     qtest_add_func("/sun4u/ffb/dac", test_dac);
+    qtest_add_func("/sun4u/ffb/card", test_card);
     qtest_add_func("/sun4u/ffb/cursor", test_cursor);
     qtest_add_func("/sun4u/ffb/status", test_status);
     qtest_add_func("/sun4u/ffb/fill", test_fill);
