@@ -19,6 +19,9 @@ and `luna_68k_cmc` in one folder and give it with `-L`:
         -drive if=scsi,bus=0,unit=6,file=unios140.img,format=raw \
         -nic user,model=lance,net=200.10.10.0/24,host=200.10.10.1,hostfwd=tcp:127.0.0.1:2368-200.10.10.2:23
 
+`unios140/` has the scripts of the portable kit luna68k-unios140-lemu, and
+`release/mkrelease.sh` packs it.
+
 The machine boots from the disk with SCSI ID 6. UniOS needs about 20 seconds
 to the login.
 
@@ -54,10 +57,14 @@ to the login.
 - UniOS has no DHCP. Its address is in `/etc/hosts`: the host name of the disk
   is `td2`, 200.10.10.2. The `-nic` line above gives it a NAT network with
   these numbers. For another network, change the address in `/etc/hosts`.
+- UniOS has no default route. For computers behind the NAT:
+  `/etc/route add default 200.10.10.1 1`, also as the last line of
+  `/etc/rc.local`. It has no DNS either.
 - inetd has telnet, ftp, rsh and rlogin. There is no `ping` in UniOS.
 - telnet shows no `login:`. Type the user name after the first lines. `root`
   may log in only on the console: take another user, then `su`.
-- ftp takes only users with a password.
+- ftp takes only users with a password. It has only the active mode, which
+  slirp does not pass: a server outside refuses the PORT command of UniOS.
 - Measured with ftp: about 900 KB/s.
 
 ## Not there
