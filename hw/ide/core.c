@@ -1363,7 +1363,14 @@ static void ide_cd_change_cb(void *opaque, bool load, Error **errp)
     s->cdrom_changed = 1;
     s->events.new_media = true;
     s->events.eject_request = false;
-    ide_bus_set_irq(s->bus);
+    /*
+     * No INTRQ: a drive raises it only for a command, and the guest learns
+     * of the change from the next one (or GET EVENT STATUS NOTIFICATION).
+     * An INTRQ out of the blue is never cleared by a guest busy on the
+     * other channel of a controller whose channels share one PCI
+     * interrupt (the cmd646 on sun4u): the line stays up, and the guest
+     * takes interrupts without end.
+     */
 }
 
 static void ide_cd_eject_request_cb(void *opaque, bool force)
@@ -1374,7 +1381,7 @@ static void ide_cd_eject_request_cb(void *opaque, bool force)
     if (force) {
         s->tray_locked = false;
     }
-    ide_bus_set_irq(s->bus);
+    /* No INTRQ, as for a media change (ide_cd_change_cb()) */
 }
 
 static void ide_cmd_lba48_transform(IDEState *s, int lba48)

@@ -42,6 +42,7 @@
 #define CNTRL                0x51
 #define   CNTRL_EN_CH0       0x04
 #define   CNTRL_EN_CH1       0x08
+#define   CNTRL_DIS_RA1      0x80
 #define ARTTIM23             0x57
 #define    ARTTIM23_INTR_CH1 0x10
 #define MRDMODE              0x71
@@ -266,7 +267,15 @@ static void pci_cmd646_ide_realize(PCIDevice *dev, Error **errp)
 
     pci_conf[PCI_CLASS_PROG] = 0x8f;
 
-    pci_conf[CNTRL] = CNTRL_EN_CH0; // enable IDE0
+    /*
+     * CNTRL_DIS_RA1 (no read-ahead for drive 1) is set at reset on the
+     * machines with this chip: OpenBoot 3.31 for the Ultra 5/10 never
+     * writes CNTRL, and Linux 2.4 (ide-pci enablebits {0x51, 0x80, 0x80})
+     * takes that bit, not CNTRL_EN_CH1, as the enable of the secondary
+     * channel, yet finds the CD-ROM there. Without it Linux 2.4 never
+     * probes the secondary channel. QEMU has no read-ahead to turn off.
+     */
+    pci_conf[CNTRL] = CNTRL_EN_CH0 | CNTRL_DIS_RA1; /* enable IDE0 */
     if (d->secondary) {
         /* XXX: if not enabled, really disable the secondary IDE controller */
         pci_conf[CNTRL] |= CNTRL_EN_CH1; /* enable IDE1 */
