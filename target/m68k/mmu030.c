@@ -403,6 +403,12 @@ bool m68k_mmu030_get_phys(CPUM68KState *env, uint32_t addr, int access_type,
  * the restarted access to the fault address is mapped, once, to a page of
  * the CPU's address space 1, which gives the read the buffer's data and
  * drops the write. Atari System V does this for user reads of page 0.
+ *
+ * The data output buffer of the frame is always 0 here, so a handler that
+ * did a write has put a 0 there. The restarted instruction has the data: if
+ * its write is possible by now, it goes to the memory. UniOS does the write
+ * that got a SIGSEGV when the signal handler returns, and its Bourne shell
+ * takes more memory in this way.
  */
 static MemTxResult mmu030_df_read(void *opaque, hwaddr addr, uint64_t *data,
                                   unsigned size, MemTxAttrs attrs)
@@ -479,12 +485,20 @@ static bool mmu030_df_fill(CPUState *cs, vaddr address,
 {
     CPUM68KState *env = cpu_env(cs);
     MemTxAttrs attrs = { .secure = 1 };
+    hwaddr phys;
 
     if (!env->mmu030.df_on ||
         ((address ^ env->mmu030.df_addr) & TARGET_PAGE_MASK) ||
         qemu_access_type != (env->mmu030.df_write ? MMU_DATA_STORE
                                                   : MMU_DATA_LOAD) ||
         (mmu_idx == MMU_USER_IDX) != env->mmu030.df_user) {
+        return false;
+    }
+    if (env->mmu030.df_write &&
+        m68k_mmu030_get_phys(env, address, ACCESS_DATA | ACCESS_STORE |
+                             (env->mmu030.df_user ? 0 : ACCESS_SUPER),
+                             &phys)) {
+        env->mmu030.df_on = false;
         return false;
     }
     tlb_set_page_with_attrs(cs, address & TARGET_PAGE_MASK, 0, attrs,
