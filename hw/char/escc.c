@@ -31,6 +31,7 @@
 #include "migration/vmstate.h"
 #include "qemu/module.h"
 #include "hw/char/escc.h"
+#include "chardev/sunkbd.h"
 #include "standard-headers/linux/input-event-codes.h"
 #include "ui/console.h"
 
@@ -207,6 +208,7 @@
 static uint8_t sunkbd_layout_dip_switch(const char *sunkbd_layout);
 static void handle_kbd_command(ESCCChannelState *s, int val);
 static void sunmouse_send(ESCCChannelState *s);
+static void sunmouse_feed(ESCCChannelState *s);
 static int serial_can_receive(void *opaque);
 static void serial_receive_byte(ESCCChannelState *s, int ch);
 
@@ -263,7 +265,11 @@ static uint32_t get_queue(void *opaque)
     if (q->count > 0) {
         serial_receive_byte(s, 0);
     } else if (s->type == escc_mouse) {
-        /* The guest has caught up: send the motion that was held back */
+        /*
+         * The guest has caught up: the rest of the packet on the line, or
+         * the motion that was held back
+         */
+        sunmouse_feed(s);
         sunmouse_send(s);
     }
     return val;
@@ -472,16 +478,23 @@ static void escc_update_ext(ESCCChannelState *s)
             s->ext_ip = true;
         }
     }
+    if (s->brk_wait && (s->rregs[R_STATUS] & STATUS_BRK) && !s->ext_ip) {
+        /* RR0 shows the break, and no interrupt is there to reset */
+        s->brk_wait = false;
+    }
     escc_update_irq(s);
 }
 
 /*
  * A break ends one character time after it began (the chardev gives no
  * length), or the time the property break-ms says for a guest that polls
- * for it now and then, but not before the guest has reset the interrupt
- * that showed its start: the guest must see the bit go to 1 and back to 0.
- * The line back at mark leaves a NUL character in the receiver, as on a
- * real SCC; the drivers take it as part of the break.
+ * for it now and then, but not before RR0 has shown its start and the
+ * guest has reset the interrupt that showed it, if one did: the guest must
+ * see the bit go to 1 and back to 0. A start that shows only when the guest
+ * resets an earlier change, with the interrupt off by then (Linux's zs
+ * driver reloading the registers for another rate), has no interrupt to
+ * wait for. The line back at mark leaves a NUL character in the receiver,
+ * as on a real SCC; the drivers take it as part of the break.
  */
 static void escc_break_end(ESCCChannelState *s)
 {
@@ -490,6 +503,15 @@ static void escc_break_end(ESCCChannelState *s)
     }
     trace_escc_serial_break(CHN_C(s), 0);
     s->brk = false;
+    if (s->type == escc_mouse) {
+        /* The mouse's characters come from the queue: the NUL too */
+        if (s->wregs[W_RXCTRL] & RXCTRL_RXEN) {
+            put_queue(s, 0);
+        }
+        escc_update_ext(s);
+        sunmouse_feed(s);
+        return;
+    }
     if ((s->wregs[W_RXCTRL] & RXCTRL_RXEN) &&
         !(s->rregs[R_STATUS] & STATUS_RXAV)) {
         serial_receive_byte(s, 0);
@@ -513,6 +535,8 @@ static void escc_reset_ext(ESCCChannelState *s)
     s->rregs[R_STATUS] &= ~STATUS_ZERO;
     escc_break_end(s);
     escc_update_ext(s);
+    /* A break that showed only now, with the interrupt off, may be over */
+    escc_break_end(s);
     escc_update_dreq(s);
 }
 
@@ -591,6 +615,7 @@ static void escc_reset_chn(ESCCChannelState *s)
     memset(s->sunkbd_count, 0, sizeof(s->sunkbd_count));
     s->sunmouse_dx = s->sunmouse_dy = s->sunmouse_buttons = 0;
     s->sunmouse_dz = 0;
+    s->sunmouse_line_len = s->sunmouse_line_pos = 0;
     clear_queue(s);
 }
 
@@ -939,6 +964,13 @@ static void escc_mem_write(void *opaque, hwaddr addr,
             if (serial->txint_follows_ie && !(val & INTR_TXINT) && s->txint) {
                 clr_txint(s);
             }
+            /*
+             * An interrupt the guest enables with its condition there, a
+             * character it has not read, is pending at once: Linux's zs
+             * driver turns the interrupts off to set a new rate, and a
+             * character of the mouse can come meanwhile.
+             */
+            escc_update_irq(s);
             escc_update_brg(s);
             escc_update_dreq(s);
             break;
@@ -1186,8 +1218,7 @@ static void serial_receive_break(ESCCChannelState *s)
     trace_escc_serial_break(CHN_C(s), 1);
     if (!s->brk) {
         s->brk = true;
-        s->brk_wait = (s->wregs[W_INTR] & INTR_INTALL) &&
-                      (s->wregs[W_EXTINT] & EXTINT_BRKINT);
+        s->brk_wait = true;
         escc_update_ext(s);
     }
     timer_mod(s->brk_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
@@ -1563,11 +1594,44 @@ static void sunmouse_handle_event(DeviceState *dev, QemuConsole *src,
 #define SUNMOUSE_WHEEL 0x90
 
 /*
+ * Give the guest what its receiver takes of the packet on the line. A
+ * break waits until the guest has read the characters before it, and the
+ * rest of the packet until the break is over (escc_break_end()).
+ */
+static void sunmouse_feed(ESCCChannelState *s)
+{
+    while (s->sunmouse_line_pos < s->sunmouse_line_len) {
+        uint16_t c = s->sunmouse_line[s->sunmouse_line_pos];
+
+        if (c == SUN_SERIAL_RX_BREAK) {
+            if (s->queue.count || s->brk) {
+                return;
+            }
+            s->sunmouse_line_pos++;
+            serial_receive_break(s);
+            return;
+        }
+        if (s->queue.count >= ESCC_SERIO_QUEUE_SIZE) {
+            return;
+        }
+        put_queue(s, c);
+        s->sunmouse_line_pos++;
+    }
+}
+
+/*
  * Send the motion and the buttons as one packet. While the guest has two
- * packets or more to read, motion alone waits and adds up, so a burst of
- * host events can't fill the queue and leave the pointer behind the mouse.
- * get_queue() sends what waited, and what did not fit in one packet, once
- * the guest has read everything.
+ * packets or more to read, or the last packet is not all through, motion
+ * alone waits and adds up, so a burst of host events can't fill the queue
+ * and leave the pointer behind the mouse. get_queue() sends what waited,
+ * and what did not fit in one packet, once the guest has read everything.
+ * A packet that ends in a break is through when the break is over: no
+ * character crosses the line while it is at space, and the next packet
+ * comes at the rate the guest set at the break.
+ *
+ * The mouse sends at 1200 baud, 8N1, whatever the channel is set up for:
+ * at another rate the receiver gets what a real one would, other
+ * characters and breaks (sun_serial_rx()).
  */
 /*
  * Split a movement of -127 to 127 over the two pairs of a packet. Linux
@@ -1588,8 +1652,15 @@ static int sunmouse_first(int d)
 
 static void sunmouse_send(ESCCChannelState *s)
 {
-    int ch, dx, dy, dz;
+    static const int rx_bits[4] = { 5, 7, 6, 8 };    /* WR3 bits 7-6 */
+    QEMUSerialSetParams ssp;
+    uint8_t pkt[1 + SUNMOUSE_PACKET];
+    int n = 0, dx, dy, dz;
 
+    if (s->sunmouse_line_pos < s->sunmouse_line_len || s->brk) {
+        /* The last packet, or the break that ends it, is still on its way */
+        return;
+    }
     if (s->sunmouse_dx == 0 && s->sunmouse_dy == 0 && s->sunmouse_dz == 0 &&
         (s->sunmouse_buttons & 0x80) == 0) {
         /* Nothing to do after button event filter */
@@ -1608,31 +1679,36 @@ static void sunmouse_send(ESCCChannelState *s)
         dz = MAX(-7, MIN(7, s->sunmouse_dz));
         s->sunmouse_dz -= dz;
         trace_escc_sunmouse_wheel(dz);
-        put_queue(s, SUNMOUSE_WHEEL | (dz & 0xf));
-        if (s->sunmouse_dx == 0 && s->sunmouse_dy == 0 &&
-            (s->sunmouse_buttons & 0x80) == 0) {
-            return;
-        }
+        pkt[n++] = SUNMOUSE_WHEEL | (dz & 0xf);
+    }
+    if (s->sunmouse_dx || s->sunmouse_dy || (s->sunmouse_buttons & 0x80)) {
+        /* Clear our button event flag */
+        s->sunmouse_buttons &= ~0x80;
+        trace_escc_sunmouse_event(s->sunmouse_dx, s->sunmouse_dy,
+                                  s->sunmouse_buttons);
+        /* protocol start byte, no buttons pressed */
+        pkt[n++] = (0x80 | 0x7) ^ s->sunmouse_buttons;
+
+        /* SunOS adds both pairs in one signed byte: 127 is the most */
+        dx = MAX(-127, MIN(127, s->sunmouse_dx));
+        dy = MAX(-127, MIN(127, s->sunmouse_dy));
+        s->sunmouse_dx -= dx;
+        s->sunmouse_dy -= dy;
+
+        pkt[n++] = sunmouse_first(dx);
+        pkt[n++] = sunmouse_first(dy);
+        pkt[n++] = dx - sunmouse_first(dx);
+        pkt[n++] = dy - sunmouse_first(dy);
     }
 
-    /* Clear our button event flag */
-    s->sunmouse_buttons &= ~0x80;
-    trace_escc_sunmouse_event(s->sunmouse_dx, s->sunmouse_dy,
-                              s->sunmouse_buttons);
-    ch = 0x80 | 0x7; /* protocol start byte, no buttons pressed */
-    ch ^= s->sunmouse_buttons;
-    put_queue(s, ch);
-
-    /* SunOS adds both pairs in one signed byte: 127 is the most it takes */
-    dx = MAX(-127, MIN(127, s->sunmouse_dx));
-    dy = MAX(-127, MIN(127, s->sunmouse_dy));
-    s->sunmouse_dx -= dx;
-    s->sunmouse_dy -= dy;
-
-    put_queue(s, sunmouse_first(dx) & 0xff);
-    put_queue(s, sunmouse_first(dy) & 0xff);
-    put_queue(s, (dx - sunmouse_first(dx)) & 0xff);
-    put_queue(s, (dy - sunmouse_first(dy)) & 0xff);
+    escc_get_parameters(s, &ssp);
+    s->sunmouse_line_len = sun_serial_rx(pkt, n, ssp.speed,
+                                         rx_bits[s->wregs[W_RXCTRL] >> 6],
+                                         ssp.parity, s->sunmouse_line,
+                                         ESCC_SUNMOUSE_LINE);
+    s->sunmouse_line_pos = 0;
+    trace_escc_sunmouse_line(ssp.speed, s->sunmouse_line_len);
+    sunmouse_feed(s);
 }
 
 static void sunmouse_sync(DeviceState *dev)
@@ -1691,6 +1767,9 @@ static void escc_realize(DeviceState *dev, Error **errp)
                                            escc_break_timer, &s->chn[i]);
         s->chn[i].tx_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
                                           escc_tx_timer, &s->chn[i]);
+        if (s->chn[i].type == escc_mouse) {
+            s->chn[i].clock = s->frequency / 2;
+        }
         if (s->brg_zero_count && s->frequency) {
             s->chn[i].brg_hz = s->frequency;
             s->chn[i].brg_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
