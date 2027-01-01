@@ -166,9 +166,14 @@ static void tgt_msgin(MB89352State *s, uint8_t msg, int after)
 
 static void tgt_start_command(MB89352State *s)
 {
-    SCSIDevice *dev = scsi_device_find(&s->bus, 0, s->target, s->lun);
+    SCSIDevice *dev;
     int32_t len;
 
+    if (s->lun < 0) {
+        /* no IDENTIFY message: the LUN is in the command, as in SCSI-1 */
+        s->lun = s->cdb[1] >> 5;
+    }
+    dev = scsi_device_find(&s->bus, 0, s->target, s->lun);
     trace_mb89352_cdb(s->target, s->lun, s->cdb[0], s->cdb_len);
     s->req = false;
     s->sreq = scsi_req_new(dev ?: s->dev, s->tag++, s->lun, s->cdb,
@@ -306,7 +311,7 @@ static bool tgt_select(MB89352State *s)
     }
     s->connected = true;
     s->target = id;
-    s->lun = 0;
+    s->lun = -1;
     s->dev = dev;
     tgt_enter(s, s->atn ? PH_MSG_OUT : PH_COMMAND);
     return true;
