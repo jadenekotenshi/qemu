@@ -3,7 +3,7 @@
 # Pack a PC kit: the disks and firmware from VMDIR, run.sh, run.cmd and
 # README.txt from ../GUEST (ptx413: ../../sequent/ptx413), the binaries from
 # BINDIR
-# usage: pack.sh nt31|nt351|nt40|aix13|aix13tcf|dellunix|dellunix221|dellunix221apps|dellunix221ultimate|dgux|mpras|sinixz|unixware10|xenix234|ix20|isc22|isc30|isc40|isc41|icldrsnx|qnx215|qnx221|qnx425|vms923|sol7|sol8|sol9|sol10|sol11|ptx413|serenity|os42|ns33 VMDIR BINDIR OUT.tar.lz
+# usage: pack.sh nt31|nt351|nt40|aix13|aix13tcf|dellunix|dellunix221|dellunix221apps|dellunix221ultimate|dgux|mpras|sinixz|unixware10|xenix234|ix20|isc22|isc30|isc40|isc41|icldrsnx|qnx215|qnx221|qnx425|vms923|sol7|sol8|sol9|sol10|sol11|ptx413|serenity|os42|ns33|xv6 VMDIR BINDIR OUT.tar.lz
 #   VMDIR   holds disk/DISK.qcow2 for each disk of the guest (GUEST.qcow2;
 #           aix13tcf: site1.qcow2 and site2.qcow2) and fw/928-n9.bin, for
 #           nt351 also fw/bios-nt351.bin (dellunix: fw/s3t64vp.bin only, the
@@ -11,10 +11,11 @@
 #           dgux: fw/NCR307-810.BIN only, and the DG/UX install CD's .iso;
 #           sinixz, ns33: fw/aha1540b320_330.bin only; os42, unixware10, xenix234, ix20,
 #           isc22, isc30, isc40, isc41, icldrsnx, qnx215, qnx221, qnx425, ptx413 and sol7 to sol11, mpras: no fw/; vms923: no fw/,
-#           serenity: no fw/ (OVMF keeps no settings),
+#           serenity: no fw/ (OVMF keeps no settings), xv6: no disk/ and no fw/,
+#           but xv6.img, fs.img and LICENSE-xv6,
 #           qnx425: also disk/node2.qcow2 to node4.qcow2, overlays of qnx425.qcow2,
 #           and nvram.fd, the OVMF variables); it is only read
-#   BINDIR  STAGE/i386 of ../../release/stage.sh (vms923, sol10, sol11, serenity: STAGE/x86_64)
+#   BINDIR  STAGE/i386 of ../../release/stage.sh (vms923, sol10, sol11, serenity, xv6: STAGE/x86_64)
 # nt31 makes nt31x86-lemu, nt351 nt351x86-lemu, nt40 nt40x86-lemu, aix13 makes aix13ps2-lemu (AIX PS/2 1.3),
 # aix13tcf makes aix13ps2-tcf-lemu (two AIX PS/2 1.3 VMs as a TCF cluster),
 # dellunix makes dellunix22-lemu (Dell UNIX SVR4 Issue 2.2),
@@ -47,8 +48,9 @@
 # serenity makes serenityos-x86_64-lemu (SerenityOS git master, i440fx, UEFI).
 # os42 makes openstep42x86-lemu (OPENSTEP 4.2 for Intel), ns33 nextstep33x86-lemu
 # (NeXTSTEP 3.3 for Intel).
+# xv6 makes xv6-x86_64-lemu (MIT's teaching Unix, the 64-bit PC port).
 set -e
-[ $# -eq 4 ] || { echo "usage: $0 nt31|nt351|nt40|aix13|aix13tcf|dellunix|dellunix221|dellunix221apps|dellunix221ultimate|dgux|mpras|sinixz|unixware10|xenix234|ix20|isc22|isc30|isc40|isc41|icldrsnx|qnx215|qnx221|qnx425|vms923|sol7|sol8|sol9|sol10|sol11|ptx413|serenity|os42|ns33 VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
+[ $# -eq 4 ] || { echo "usage: $0 nt31|nt351|nt40|aix13|aix13tcf|dellunix|dellunix221|dellunix221apps|dellunix221ultimate|dgux|mpras|sinixz|unixware10|xenix234|ix20|isc22|isc30|isc40|isc41|icldrsnx|qnx215|qnx221|qnx425|vms923|sol7|sol8|sol9|sol10|sol11|ptx413|serenity|os42|ns33|xv6 VMDIR BINDIR OUT.tar.lz" >&2; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 top=$(cd "$here/../../.." && pwd)
 g=$1 vm=$2 bin=$3 files= bz2= src=$here/../$1 more=
@@ -110,6 +112,9 @@ serenity) k=serenityos-x86_64-lemu disks=serenity fw= roms=efi-e1000.rom
 os42) k=openstep42x86-lemu disks=os42 fw= roms="bios-256k.bin vgabios-stdvga.bin pxe-eepro100.rom" ;;
 # the ET4000 loads vgabios.bin; am79c965 has no ROM
 ns33) k=nextstep33x86-lemu disks=ns33 fw=aha1540b320_330.bin roms="bios-256k.bin vgabios.bin" ;;
+# raw images: a user can put those of their own make in their place
+xv6) k=xv6-x86_64-lemu disks= fw= roms="bios-256k.bin vgabios-stdvga.bin"
+    files="xv6.img fs.img LICENSE-xv6" ;;
 *) echo "$0: no guest $g" >&2; exit 1 ;;
 esac
 [ -f "$src/run.sh" ] || { echo "$0: no $src/run.sh" >&2; exit 1; }
