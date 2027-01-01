@@ -54,6 +54,37 @@ Both run with four CPUs. A disk installed on an Ultra 2 starts here after small 
   `/etc/initramfs-tools/modules` and run `update-initramfs -u`, or it does not find
   its disk. The network card is `enp0s1f1` in `/etc/network/interfaces`.
 
+X on Debian: the packages, the Creator's driver and the Xfce setting are in
+`machines/ultra2/README.md`. The packages may bring a newer kernel for one CPU, which
+GRUB then starts: set `GRUB_DEFAULT` to the `-smp` one. For the PGX64 install
+`xserver-xorg-video-mach64` and name it in `/etc/X11/xorg.conf.d/pgx64.conf`:
+
+```
+Section "Monitor"
+    Identifier "monitor"
+    HorizSync 30-94
+    VertRefresh 48-120
+EndSection
+Section "Device"
+    Identifier "pgx64"
+    Driver "mach64"
+    Option "RenderAccel" "off"
+EndSection
+Section "Screen"
+    Identifier "screen"
+    Device "pgx64"
+    Monitor "monitor"
+    DefaultDepth 24
+    SubSection "Display"
+        Depth 24
+        Modes "1280x1024"
+    EndSubSection
+EndSection
+```
+
+Without `RenderAccel off` the driver blends with the card's 3D engine, which is not
+emulated: thin letters and window edges are missing.
+
 ## What the guests needed
 
 | Symptom | Fix |
@@ -64,6 +95,7 @@ Both run with four CPUs. A disk installed on an Ultra 2 starts here after small 
 | Solaris 9: `Auto configure failed` in `format` | the disk has the mode page with its geometry |
 | NetBSD: `sd0(esiop0:0:0:0): command timeout`, and a minute lost each time | NetBSD acknowledges an interrupt after it starts the next command, and that one was done already: the SCSI chip waits with a second interrupt for the first one's acknowledge, 10 ms at most (`wait-intf`) |
 | Linux took no more input on ttya after a while | Linux answers a timeout next to a received block with another read command: the serial chip then reports the block again |
+| X.Org on the PGX64: a black square as the pointer | its image is in the last 1 KB of the card's memory, where the registers were also shown after the driver had turned them off there |
 | No driver for the second Creator | its FCode takes `upa-portid` from the card's address |
 
 ## Tested
@@ -91,6 +123,8 @@ On an Apple M-series Mac, with four CPUs:
 - Debian sid, Linux 7.0: console on ttya, the Creator and a PGX64; network, powers off. One,
   two and four jobs at once: 3.1, 3.4 and 3.3 s, and 4.1, 3.8 and 2.9 s. Four `tar`
   and `gzip` jobs of 480 MB with checksums.
+  X in 24 bits at 1280x1024 on the Creator and the PGX64: twm and Xfce, keyboard and
+  mouse, a picture of 65,536 colors without a wrong pixel.
 - Typing by a program on ttya, 2840 characters at a time: nothing lost on
   Solaris 9 and 10, NetBSD and Debian.
 - Idle: about 7% of a host core at the DVD's shell, 11% with the Java Desktop.
@@ -108,4 +142,5 @@ On an Apple M-series Mac, with four CPUs:
 - NetBSD empties the data cache of every CPU very often, 512 stores each time. That
   costs more here than on the real machine: the four `gzip` jobs took 485 s, and 3 minutes
   on Debian.
-- X on Debian, and FreeBSD and OpenBSD, have not been tried.
+- The PGX64 has no 3D engine.
+- FreeBSD and OpenBSD have not been tried.
