@@ -1,0 +1,22 @@
+The SunPC card's 5x86
+=====================
+
+86box/ has the files of 86Box's 386/486 interpreter that the card needs, and the
+headers that they include, unchanged:
+
+  https://github.com/86Box/86Box
+  commit 0d333ef402dbda3fa1d534607ad05745c8d816cc
+  GNU General Public License, version 2 or later: 86box/COPYING
+
+The rest is LEMU's:
+
+  86box/include/86box/version.h, which 86Box makes when it is built
+  sunpc_cpu.h   what hw/sbus/sunpc.c sees of it
+  glue.c        memory, ports, interrupts and the setup of a 133 MHz Am5x86
+  fpu.c         80-bit floating point: 86Box's files, and C for what is C++ there
+  stubs.c       other parts of 86Box that the core names but does not use here
+  vars.h.inc    86Box's global variables that are defined in files left out
+  prefix.h      renames all of its global names to sunpc86_*, for the linker
+
+For a newer 86Box copy the same files. The compiler and the linker then say what
+is missing in glue.c, stubs.c, vars.h.inc and prefix.h.

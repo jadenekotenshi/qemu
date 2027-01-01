@@ -6,6 +6,10 @@ config SUN_SWIFT
     select SUNHME_SBUS
     select SUN_FAS366
 
+config SUNPC
+    bool
+    select SBUS_CARD
+
 # the cards for the machines with SBus slots
 config SBUS_CARDS
     bool
@@ -15,4 +19,5 @@ config SBUS_CARDS
     select SUN_ISP
     select SUN_QE
     select SUN_SWIFT
+    select SUNPC
     select USB_SBUS

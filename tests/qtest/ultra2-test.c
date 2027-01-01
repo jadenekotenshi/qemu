@@ -1233,6 +1233,163 @@ static void test_sbus_isp(void)
     qtest_quit(qts);
 }
 
+#define SPC_CREG(r)     SBUS(0, 0x10000 + (r))
+#define SPC_SREG(r)     SBUS(0, 0x20000 + (r))
+#define SPC_CTL         SPC_CREG(0x00)
+#define SPC_HSK         SPC_CREG(0x04)
+#define SPC_FAULT       SPC_CREG(0x08)
+#define SPC_ADDR        SPC_CREG(0x20)
+#define SPC_CYCLE       SPC_CREG(0x24)
+#define SPC_WDATA       SPC_CREG(0x28)
+#define SPC_RDATA       SPC_CREG(0x38)
+
+/* the 5x86 runs by itself: wait for the cycle that it needs help with */
+static void sunpc_fault(QTestState *qts, uint32_t flag, uint32_t type,
+                        uint32_t addr)
+{
+    int i;
+
+    for (i = 0; i < 5000; i++) {
+        if (qtest_readl(qts, SPC_HSK) & 0x80000000) {
+            break;
+        }
+        g_usleep(1000);
+    }
+    g_assert_cmpint(i, <, 5000);
+    g_assert_cmphex(qtest_readl(qts, SPC_FAULT), ==, flag);
+    g_assert_cmphex(qtest_readl(qts, SPC_CYCLE), ==, type);
+    g_assert_cmphex(qtest_readl(qts, SPC_ADDR), ==, addr);
+}
+
+static void sunpc_wait_byte(QTestState *qts, uint64_t addr, uint8_t val)
+{
+    for (int i = 0; i < 5000 && qtest_readb(qts, addr) != val; i++) {
+        g_usleep(1000);
+    }
+    g_assert_cmphex(qtest_readb(qts, addr), ==, val);
+}
+
+/* The SunPC card: a program for its 5x86, with the Sun's side done here */
+static void test_sbus_sunpc(void)
+{
+    static const char *const names[] = { "SUNW,SunPC", NULL };
+    static const uint8_t code[] = {
+        0x31, 0xc0,                     /* xor ax, ax */
+        0x8e, 0xd0, 0x8e, 0xd8,         /* mov ss, ax; mov ds, ax */
+        0xbc, 0x00, 0x08,               /* mov sp, 0x800 */
+        0xba, 0x79, 0x03, 0xec,         /* mov dx, 0x379; in al, dx */
+        0xfe, 0xc0, 0xa2, 0x00, 0x09,   /* inc al; mov [0x900], al */
+        0xa2, 0x00, 0x50,               /* mov [0x5000], al */
+        0xba, 0x7a, 0x03,               /* mov dx, 0x37a */
+        0xb8, 0x78, 0x56, 0xef,         /* mov ax, 0x5678; out dx, ax */
+        0xdb, 0xe3,                     /* fninit */
+        0xd9, 0x2e, 0x0a, 0x09,         /* fldcw [0x90a] */
+        0xd9, 0xe8, 0xd9, 0xee,         /* fld1; fldz */
+        0xde, 0xf9, 0xfb, 0x9b,         /* fdivp; sti; fwait */
+        0xc6, 0x06, 0x04, 0x09, 0x56,   /* mov byte [0x904], 0x56 */
+        0xdb, 0x2e, 0x10, 0x09,         /* fld tbyte [0x910], a denormal */
+        0xd9, 0xfe, 0xdd, 0x3e, 0x1a, 0x09, /* fsin; fnstsw [0x91a] */
+        0x9b, 0xc6, 0x06, 0x05, 0x09, 0x57, /* fwait; mov byte [0x905], 0x57 */
+        0xf4, 0xeb, 0xfd,               /* hlt; jmp to the hlt */
+    };
+    static const uint8_t fpu_handler[] = {
+        0xe6, 0xf0, 0x9b,               /* out 0xf0, al; fwait */
+        0xdb, 0xe2, 0xcf,               /* fnclex; iret */
+    };
+    static const uint8_t handler[] = {
+        0xc6, 0x06, 0x02, 0x09, 0x34,   /* mov byte [0x902], 0x34 */
+        0xcf,                           /* iret */
+    };
+    static const uint32_t boot[] = { 0x001000ea, 0, 0, 0 };
+    QTestState *qts = qtest_init("-M ultra2 -nographic -serial null "
+                                 "-device sun-sunpc-sbus");
+
+    check_fcode(qts, 0, names);
+    map_dvma(qts);
+    /* the PC's memory: only its first 8 KB are there */
+    qtest_memset(qts, CMDBUF, 0, 0x2000);
+    qtest_memwrite(qts, CMDBUF + 0x1000, code, sizeof(code));
+    qtest_memwrite(qts, CMDBUF + 0x1100, handler, sizeof(handler));
+    qtest_memwrite(qts, CMDBUF + 0x1200, fpu_handler, sizeof(fpu_handler));
+    qtest_writew(qts, CMDBUF + 0x90a, 0x7b03);          /* unmask #Z */
+    qtest_writel(qts, CMDBUF + 0x910, 0x12345678);
+    qtest_writel(qts, CMDBUF + 0x55 * 4, 0x00110000);   /* 0000:1100 */
+    qtest_writel(qts, CMDBUF + 0x75 * 4, 0x00120000);   /* 0000:1200 */
+    qtest_writel(qts, SPC_SREG(0x00), 0xfff00000);
+    qtest_writel(qts, SPC_SREG(0x04), DVMA_CMD);
+
+    /* it asks for the code at its reset vector, a jump to 0000:1000 */
+    qtest_writel(qts, SPC_CTL, 0x0a000000);
+    for (int i = 0; i < ARRAY_SIZE(boot); i++) {
+        sunpc_fault(qts, 0x02000000, 0xf8000000, 0xfffffff0 + i * 4);
+        qtest_writel(qts, SPC_RDATA, boot[i]);
+        if (i == 3) {
+            qtest_writel(qts, SPC_CTL, 0x2a002000);     /* A20 off */
+        }
+        qtest_writel(qts, SPC_HSK, 0x40000000);
+    }
+
+    /* a port is read, and one written; the bytes are where the 5x86 has them */
+    sunpc_fault(qts, 0x00010000, 0x24000000, 0x379);
+    qtest_writel(qts, SPC_RDATA, 0x00004100);
+    qtest_writel(qts, SPC_HSK, 0x40000000);
+    /* a page that the IOMMU does not have is for the Sun to do */
+    sunpc_fault(qts, 0x02000000, 0x1e000000, 0x5000);
+    g_assert_cmphex(qtest_readl(qts, SPC_WDATA), ==, 0x42);
+    qtest_writel(qts, SPC_HSK, 0x40000000);
+    sunpc_fault(qts, 0x00010000, 0xc6000000, 0x37a);
+    g_assert_cmphex(qtest_readl(qts, SPC_WDATA), ==, 0x56780000);
+    g_assert_cmphex(qtest_readb(qts, CMDBUF + 0x900), ==, 0x42);
+    qtest_writel(qts, SPC_HSK, 0x40000000);
+
+    /* a floating point error is signalled until interrupt 13 is requested */
+    for (int i = 0; i < 5000; i++) {
+        if (qtest_readl(qts, SPC_HSK) & 0x04000000) {
+            break;
+        }
+        g_usleep(1000);
+    }
+    g_assert_cmphex(qtest_readl(qts, SPC_HSK) & 0x04000000, ==, 0x04000000);
+    g_assert_cmphex(qtest_readb(qts, CMDBUF + 0x904), ==, 0);
+    qtest_writel(qts, SPC_SREG(0x48), 0x04007508);
+    g_assert_cmphex(qtest_readl(qts, SPC_HSK) & 0x04000000, ==, 0);
+    qtest_writel(qts, SPC_SREG(0x40), 0);
+    qtest_writel(qts, SPC_CTL, 0x2a000000 | 0x75 << 17);
+    qtest_writel(qts, SPC_HSK, 0x00040000);
+    sunpc_fault(qts, 0x00010000, 0x16000000, 0xf0);
+    g_assert_cmphex(qtest_readl(qts, SPC_HSK) & 0x04000000, ==, 0);
+    qtest_writel(qts, SPC_HSK, 0x40000000);
+    sunpc_wait_byte(qts, CMDBUF + 0x904, 0x56);
+    g_assert_cmphex(qtest_readl(qts, SPC_HSK) & 0x04000000, ==, 0);
+    sunpc_wait_byte(qts, CMDBUF + 0x905, 0x57);
+    g_assert_cmphex(qtest_readb(qts, CMDBUF + 0x91a) & 0x3, ==, 0x2);
+
+    /* an interrupt with a vector gets it out of its halt */
+    qtest_writel(qts, SPC_CTL, 0x2a000000 | 0x55 << 17);
+    qtest_writel(qts, SPC_HSK, 0x00040000);
+    sunpc_wait_byte(qts, CMDBUF + 0x902, 0x34);
+
+    /* so does one through the card's interrupt controller, unless masked */
+    qtest_writeb(qts, CMDBUF + 0x902, 0);
+    qtest_writel(qts, CMDBUF + 0x59 * 4, 0x00110000);
+    qtest_writel(qts, SPC_CREG(0x40), 0x08000000);
+    qtest_writel(qts, SPC_SREG(0x3c), 0x02000000);
+    qtest_writel(qts, SPC_SREG(0x48), 0x02000058);
+    g_usleep(20000);
+    g_assert_cmphex(qtest_readb(qts, CMDBUF + 0x902), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, SPC_SREG(0x48)) >> 24, ==, 2);
+    qtest_writel(qts, SPC_SREG(0x3c), 0);
+    sunpc_wait_byte(qts, CMDBUF + 0x902, 0x34);
+    g_assert_cmphex(qtest_readl(qts, SPC_SREG(0x48)) >> 24, ==, 0);
+
+    /* the Sun can hold it, and a reset of the machine stops it */
+    qtest_writel(qts, SPC_CTL, 0x3a000000);
+    g_assert_cmphex(qtest_readl(qts, SPC_CYCLE) & 0x80, ==, 0x80);
+    qtest_system_reset(qts);
+    g_assert_cmphex(qtest_readl(qts, SPC_CTL), ==, 0);
+    qtest_quit(qts);
+}
+
 /* A Creator and two cg6 cards: each has its own video RAM */
 static void test_cg6_cards(void)
 {
@@ -1584,6 +1741,7 @@ int main(int argc, char **argv)
     qtest_add_func("/ultra2/sbus-le", test_sbus_le);
     qtest_add_func("/ultra2/sbus-qe", test_sbus_qe);
     qtest_add_func("/ultra2/sbus-isp", test_sbus_isp);
+    qtest_add_func("/ultra2/sbus-sunpc", test_sbus_sunpc);
     qtest_add_func("/ultra2/floppy", test_floppy);
     qtest_add_data_func("/ultra2/idle-mp/solaris9", NULL, test_idle_mp);
     qtest_add_data_func("/ultra2/idle-mp/solaris10", "10", test_idle_mp);
