@@ -286,6 +286,8 @@ static void test_late_byte(void)
     g_assert_cmphex(qtest_readb(qts, ISR0), ==, ISR0_RPF | ISR0_TIME);
     qtest_writeb(qts, CMDR, CMDR_RFRD);
     g_assert_cmphex(qtest_readb(qts, ISR0), ==, ISR0_RPF);
+    /* FreeBSD goes by this count, which was still that of the last block */
+    g_assert_cmpint(qtest_readb(qts, RBCL), ==, 32);
 
     /* a RFRD before the block is freed leaves nothing behind */
     qtest_writeb(qts, CMDR, CMDR_RFRD);

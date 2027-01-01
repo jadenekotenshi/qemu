@@ -172,6 +172,8 @@ static void sab82532_rx_update(SAB82532Channel *c)
     }
     if (c->rcount >= thr) {
         c->rblock = thr;
+        /* FreeBSD reads the count for a RPF too */
+        c->rbcl = thr;
         c->isr0 |= ISR0_RPF;
     } else if (c->rcount && !c->rtime) {
         c->rtime = true;
