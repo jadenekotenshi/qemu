@@ -42,6 +42,8 @@
 #define WAIT_PROGRESS_MS    5000
 #define PORT_RETRY_MS       500     /* between tries */
 #define PORT_SILENT_MS      5000    /* a try that hears nothing ends */
+#define PORT_QUIET_MS       15000   /* a try that heard text ends this long
+                                       after the last byte */
 #define PORT_ANSWER_MAX     4096
 #define PORT_SHOW_MAX       200
 
@@ -85,7 +87,10 @@ static const char vm_wait_tool[] =
     " gets its options answered as serial-connect does"
     " (terminal type VT100), so that it goes on to its banner; expect"
     " then matches the text that follows, without the telnet commands,"
-    " such as a login prompt.\","
+    " such as a login prompt. A try that hears nothing for 5 s ends and"
+    " the next begins; once the server talks, its try waits for the rest"
+    " until 15 s pass without a byte, as a busy guest's login prompt may"
+    " come late.\","
     "\"inputSchema\":{\"type\":\"object\",\"properties\":{"
     "\"vm\":{\"type\":\"string\",\"description\":\"until up and gone: the"
     " VM, a name or PID\"},"
@@ -1471,6 +1476,7 @@ typedef struct Wait {
     char *heard;                /* the last answer that did not match */
     bool last_heard;            /* the last try got that answer */
     int64_t try_start_ms;
+    int64_t last_rx_ms;         /* this try's last byte, or 0 */
     int64_t next_try_ms;
 } Wait;
 
@@ -1764,8 +1770,10 @@ static char *port_no_answer(Wait *w)
     }
     shown = show_bytes(w->answer->str, w->answer->len, PORT_SHOW_MAX);
     return g_strdup_printf("it answered \"%s\"%s, which does not match"
-                           " expect", shown,
-                           w->telnet ? " after its telnet options" : "");
+                           " expect, then sent nothing more for %.1f s",
+                           shown,
+                           w->telnet ? " after its telnet options" : "",
+                           (now_ms() - w->last_rx_ms) / 1000.0);
 }
 
 static void port_succeed(Wait *w)
@@ -1873,6 +1881,7 @@ static gboolean port_io(int fd, GIOCondition cond, gpointer opaque)
         return G_SOURCE_CONTINUE;
     }
     if (n > 0) {
+        w->last_rx_ms = now_ms();
         if (!w->telnet && port_is_telnet(buf, n)) {
             w->telnet = true;   /* the text before it stays in answer */
         }
@@ -1957,6 +1966,7 @@ static void port_try_start(Wait *w)
 
     w->tries++;
     w->try_start_ms = now_ms();
+    w->last_rx_ms = 0;
     g_string_truncate(w->answer, 0);
     w->got = 0;
     w->telnet = false;
@@ -2064,7 +2074,15 @@ static bool wait_check(Wait *w)
         }
         break;
     case WAIT_PORT:
-        if (w->fd >= 0 && now - w->try_start_ms >= PORT_SILENT_MS) {
+        /*
+         * A server that has begun to talk (a banner, telnet options) may
+         * take a while for the rest, such as a login prompt on a busy
+         * guest: keep its try while it talks.  A new try would start
+         * from the beginning, and load the guest with one more login.
+         */
+        if (w->fd >= 0 &&
+            (w->last_rx_ms ? now - w->last_rx_ms >= PORT_QUIET_MS
+                           : now - w->try_start_ms >= PORT_SILENT_MS)) {
             port_try_end(w, w->connected ? port_no_answer(w)
                             : g_strdup_printf("connecting to %s took more"
                                               " than 5 s", w->target));
