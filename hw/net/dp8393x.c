@@ -531,9 +531,34 @@ static void dp8393x_start_transmission(dp8393xState *s)
 {
     if (!s->tx_delay) {
         dp8393x_do_transmit_packets(s);
-    } else if (!timer_pending(s->tx_timer)) {
-        dp8393x_start_tx_timer(s);
+        return;
     }
+    if (timer_pending(s->tx_timer)) {
+        return;
+    }
+    if (s->regs[SONIC_CTDA] & SONIC_DESC_EOL) {
+        /* It had stopped at the end of the list: has the list grown? */
+        uint16_t link = dp8393x_get(s, dp8393x_ttda(s),
+                                    4 + 3 * s->regs[SONIC_TFC]);
+
+        if (link & SONIC_DESC_EOL) {
+            /*
+             * No: the packet that this command is for has gone already, right
+             * after the one before it. NEWS-OS links a packet, clears its
+             * status and then gives the command. If the host was busy, the
+             * packet went between the first two, and its status is lost. The
+             * driver would wait for it for ever: write the status again.
+             */
+            dp8393x_put(s, dp8393x_ttda(s), 0,
+                        (s->regs[SONIC_TCR] & 0x0fff) | SONIC_TCR_PTX);
+            s->regs[SONIC_CR] &= ~SONIC_CR_TXP;
+            s->regs[SONIC_ISR] |= SONIC_ISR_TXDN;
+            dp8393x_update_irq(s);
+            return;
+        }
+        s->regs[SONIC_CTDA] = link;
+    }
+    dp8393x_start_tx_timer(s);
 }
 
 static void dp8393x_do_halt_transmission(dp8393xState *s)
