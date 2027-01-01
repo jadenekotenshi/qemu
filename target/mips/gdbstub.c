@@ -95,11 +95,15 @@ int mips_cpu_gdb_read_register(CPUState *cs, GByteArray *mem_buf, int n)
 
 int mips_cpu_gdb_write_register(CPUState *cs, uint8_t *mem_buf, int n)
 {
-    const unsigned regsz = target_long_bits() / 8;
     CPUMIPSState *env = cpu_env(cs);
+    /* as mips_gdb_get_regl() gives them: a 32-bit CPU has 4-byte registers */
+    const unsigned regsz = mips_env_is_64bit(env) ? 8 : 4;
     uint64_t tmp;
 
     tmp = ldn_p(mem_buf, regsz);
+    if (regsz == 4) {
+        tmp = (int32_t)tmp;
+    }
 
     if (n < 32) {
         env->active_tc.gpr[n] = tmp;

@@ -124,6 +124,27 @@ static void test_io_reset(void)
     qtest_quit(qts);
 }
 
+/* register-write: a 32-bit CPU has 4-byte registers in this binary too */
+static void test_register_write(void)
+{
+    QTestState *qts = qtest_init("-accel tcg -machine none -cpu 24Kf"
+                                 " -S");
+    static const char *const values[] = { "0x8000", "0x80008000" };
+    int i;
+
+    for (i = 0; i < ARRAY_SIZE(values); i++) {
+        QDict *ret, *rsp = qtest_qmp(qts, "{'execute': 'register-write',"
+                                     " 'arguments': {'register': 'r2',"
+                                     " 'value': %s}}", values[i]);
+
+        g_assert(qdict_haskey(rsp, "return"));
+        ret = qdict_get_qdict(rsp, "return");
+        g_assert_cmpstr(qdict_get_str(ret, "after"), ==, values[i]);
+        qobject_unref(rsp);
+    }
+    qtest_quit(qts);
+}
+
 static void test_power_off(void)
 {
     QTestState *qts = qtest_init(NEWS_ARGS "-no-shutdown");
@@ -249,6 +270,9 @@ int main(int argc, char **argv)
     qtest_add_func("/news/idrom", test_idrom);
     qtest_add_func("/news/timer", test_timer);
     qtest_add_func("/news/io-reset", test_io_reset);
+    if (qtest_has_accel("tcg")) {
+        qtest_add_func("/news/register-write", test_register_write);
+    }
     qtest_add_func("/news/power-off", test_power_off);
     qtest_add_func("/news/scsi", test_scsi);
     qtest_add_func("/news/mouse", test_mouse);
