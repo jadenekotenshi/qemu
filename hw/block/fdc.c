@@ -1140,6 +1140,22 @@ static const VMStateDescription vmstate_fdc_strict_pio = {
     }
 };
 
+static bool fdc_seek_unit_needed(void *opaque)
+{
+    return ((FDCtrl *)opaque)->four_units;
+}
+
+static const VMStateDescription vmstate_fdc_seek_unit = {
+    .name = "fdc/seek_unit",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = fdc_seek_unit_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT8(seek_unit, FDCtrl),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 const VMStateDescription vmstate_fdc = {
     .name = "fdc",
     .version_id = 2,
@@ -1186,6 +1202,7 @@ const VMStateDescription vmstate_fdc = {
         &vmstate_fdc_overrun_timer,
         &vmstate_fdc_phase,
         &vmstate_fdc_strict_pio,
+        &vmstate_fdc_seek_unit,
         NULL
     }
 };

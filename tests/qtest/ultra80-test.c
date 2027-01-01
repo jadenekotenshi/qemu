@@ -175,11 +175,10 @@ static void test_scsi_dma(const void *opaque)
 }
 
 /* The floppy is unit 2: a seek has to say so, or OpenBoot asks forever */
-static void test_floppy_unit(void)
+static QTestState *start_floppy_seek(void)
 {
     static const uint8_t recalibrate[] = { 0x07, 0x02 };
     QTestState *qts = start("");
-    uint8_t st0;
 
     qtest_writeb(qts, FD(FD_DOR), 0);
     qtest_writeb(qts, FD(FD_DOR), 0x0c);
@@ -193,10 +192,57 @@ static void test_floppy_unit(void)
         qtest_writeb(qts, FD(FD_DATA), recalibrate[i]);
     }
     qtest_clock_step(qts, 1000000000);
+    return qts;
+}
+
+static void check_floppy_unit(QTestState *qts)
+{
+    uint8_t st0;
+
     qtest_writeb(qts, FD(FD_DATA), 0x08);
     st0 = qtest_readb(qts, FD(FD_DATA));
     g_assert_cmphex(st0 & 0x23, ==, 0x22);
+}
+
+static void test_floppy_unit(void)
+{
+    QTestState *qts = start_floppy_seek();
+
+    check_floppy_unit(qts);
     qtest_quit(qts);
+}
+
+/* The unit goes with a saved state */
+static void test_floppy_unit_migrate(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("ultra80-XXXXXX", NULL);
+    g_autofree char *state = g_strdup_printf("%s/state", dir);
+    g_autofree char *uri = g_strdup_printf("file:%s", state);
+    QTestState *qts = start_floppy_seek(), *to;
+    bool done = false;
+
+    qtest_qmp_assert_success(qts, "{ 'execute': 'migrate',"
+                             " 'arguments': { 'uri': %s } }", uri);
+    while (!done) {
+        QDict *rsp = qtest_qmp_assert_success_ref(qts,
+                                         "{ 'execute': 'query-migrate' }");
+        const char *status = qdict_get_try_str(rsp, "status");
+
+        g_assert_cmpstr(status, !=, "failed");
+        done = !g_strcmp0(status, "completed");
+        qobject_unref(rsp);
+        g_usleep(10000);
+    }
+    qtest_quit(qts);
+
+    to = start("-incoming defer");
+    qtest_qmp_assert_success(to, "{ 'execute': 'migrate-incoming',"
+                             " 'arguments': { 'uri': %s } }", uri);
+    qtest_qmp_eventwait(to, "RESUME");
+    check_floppy_unit(to);
+    qtest_quit(to);
+    unlink(state);
+    rmdir(dir);
 }
 
 /* SHUTDOWN stops the CPU, and only a reset starts it again */
@@ -331,6 +377,8 @@ int main(int argc, char **argv)
     qtest_add_func("/ultra80/two-creators", test_two_creators);
     qtest_add_func("/ultra80/pgx64-windows", test_pgx64_windows);
     qtest_add_func("/ultra80/floppy-unit", test_floppy_unit);
+    qtest_add_func("/ultra80/floppy-unit-migrate",
+                   test_floppy_unit_migrate);
     if (qtest_has_accel("tcg")) {
         qtest_add_func("/ultra80/shutdown", test_shutdown);
     }
