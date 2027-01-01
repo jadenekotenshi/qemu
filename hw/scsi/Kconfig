@@ -105,6 +105,10 @@ config VHOST_USER_SCSI
     select VHOST_SCSI_COMMON
     depends on VIRTIO && VHOST_USER && LINUX
 
+config MB89352
+    bool
+    select SCSI
+
 config WD33C93
     bool
     select SCSI

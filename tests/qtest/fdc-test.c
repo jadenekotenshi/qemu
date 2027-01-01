@@ -640,6 +640,41 @@ static void test_read_no_dma_1(void)
     g_assert(ret == 0);
 }
 
+/* A read that starts past EOT gets its sector: EOT is compared after it */
+static void test_read_past_eot(void)
+{
+    int64_t rd_bytes_before;
+    int i;
+
+    media_insert();
+    outb(FLOPPY_BASE + reg_dor, inb(FLOPPY_BASE + reg_dor) & ~0x08);
+    send_seek(0);
+    rd_bytes_before = floppy_blockstat("rd_bytes");
+
+    floppy_send(CMD_READ & ~0x80);      /* not multi-track */
+    floppy_send(0);                     /* head, drive */
+    floppy_send(0);                     /* cylinder */
+    floppy_send(0);                     /* head */
+    floppy_send(18);                    /* sector */
+    floppy_send(2);                     /* 512 bytes */
+    floppy_send(17);                    /* EOT */
+    floppy_send(0x1b);
+    floppy_send(0xff);
+
+    for (i = 0; i < 512; i++) {
+        assert_bit_set(inb(FLOPPY_BASE + reg_msr), BUSY | NONDMA | RQM | DIO);
+        inb(FLOPPY_BASE + reg_fifo);
+    }
+
+    g_assert(get_irq(FLOPPY_IRQ));
+    g_assert_cmpint(floppy_recv() & ST0_IC_MASK, ==, 0);
+    for (i = 0; i < 6; i++) {
+        floppy_recv();
+    }
+    assert_bit_clear(inb(FLOPPY_BASE + reg_msr), BUSY | DIO);
+    g_assert_cmpint(floppy_blockstat("rd_bytes") - rd_bytes_before, ==, 512);
+}
+
 static void test_read_no_dma_18(void)
 {
     uint8_t ret;
@@ -775,6 +810,7 @@ static const FDCTest fdc_tests[] = {
     { "/fdc/read_no_dma_1",     test_read_no_dma_1,     MACHINE_ONE_DRIVE },
     { "/fdc/read_no_dma_18",    test_read_no_dma_18,    MACHINE_ONE_DRIVE },
     { "/fdc/read_no_dma_19",    test_read_no_dma_19,    MACHINE_ONE_DRIVE },
+    { "/fdc/read_past_eot",     test_read_past_eot,     MACHINE_ONE_DRIVE },
     { "/fdc/fuzz-registers",    fuzz_registers,         MACHINE_ONE_DRIVE },
 };
 

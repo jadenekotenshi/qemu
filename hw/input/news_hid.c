@@ -60,6 +60,10 @@ OBJECT_DECLARE_SIMPLE_TYPE(NewsHIDState, NEWS_HID)
 #define KBD_LINE        32
 #define KBD_KEY_NS      (NANOSECONDS_PER_SECOND * 10 / 1200)
 
+/* the mouse sends its three bytes at the same speed */
+#define MOUSE_PACKET    3
+#define MOUSE_BYTE_NS   (NANOSECONDS_PER_SECOND * 10 / 1200)
+
 #define ST_FULL         0x01
 #define ST_READY        0x02
 
@@ -83,6 +87,8 @@ struct NewsHIDState {
 
     Fifo8 kbd_line;             /* 68k: keys the keyboard has yet to send */
     QEMUTimer *kbd_timer;
+    Fifo8 mouse_line;           /* what the mouse has yet to send of a packet */
+    QEMUTimer *mouse_timer;
 
     unsigned long down[BITS_TO_LONGS(Q_KEY_CODE__MAX)];
 
@@ -231,29 +237,50 @@ static const QemuInputHandler kbd_handler = {
 
 /* ---- mouse ------------------------------------------------------------- */
 
-static void mouse_send(NewsHIDState *s)
+/* Put what the mouse has to tell into its next packet. */
+static void mouse_packet(NewsHIDState *s)
 {
-    Fifo8 *f = &s->fifo[HID_MOUSE];
+    int dx = MAX(-127, MIN(127, s->dx));
+    int dy = MAX(-127, MIN(127, s->dy));
 
-    while (fifo8_num_free(f) >= 3 &&
-           (s->dx || s->dy || s->btnq_len)) {
-        int dx = MAX(-127, MIN(127, s->dx));
-        int dy = MAX(-127, MIN(127, s->dy));
-
-        s->dx -= dx;
-        s->dy -= dy;
-        /* a click is where the pointer was: motion goes first */
-        if (s->btnq_len && !s->dx && !s->dy) {
-            s->sent_buttons = s->btnq[0];
-            memmove(s->btnq, s->btnq + 1, --s->btnq_len);
-        }
-        fifo8_push(f, 0x80 | (dy < 0 ? 0x10 : 0) | (dx < 0 ? 0x08 : 0) |
-                      s->sent_buttons);
-        fifo8_push(f, dx & 0x7f);
-        fifo8_push(f, dy & 0x7f);
-        trace_news_hid_mouse(dx, dy, s->sent_buttons);
+    if (!s->dx && !s->dy && !s->btnq_len) {
+        return;
     }
-    hid_update(s, HID_MOUSE);
+    s->dx -= dx;
+    s->dy -= dy;
+    /* a click is where the pointer was: motion goes first */
+    if (s->btnq_len && !s->dx && !s->dy) {
+        s->sent_buttons = s->btnq[0];
+        memmove(s->btnq, s->btnq + 1, --s->btnq_len);
+    }
+    fifo8_push(&s->mouse_line, 0x80 | (dy < 0 ? 0x10 : 0) |
+                               (dx < 0 ? 0x08 : 0) | s->sent_buttons);
+    fifo8_push(&s->mouse_line, dx & 0x7f);
+    fifo8_push(&s->mouse_line, dy & 0x7f);
+    trace_news_hid_mouse(dx, dy, s->sent_buttons);
+}
+
+/*
+ * NEWS-OS 5.0 hands each byte to a soft interrupt, and drops a byte that is
+ * the same as one that still waits there. So the bytes must come no faster
+ * than from the real mouse, or a click without motion (0x81 0 0) is lost.
+ */
+static void mouse_line_send(void *opaque)
+{
+    NewsHIDState *s = opaque;
+
+    if (fifo8_is_empty(&s->mouse_line)) {
+        mouse_packet(s);
+    }
+    if (fifo8_is_empty(&s->mouse_line)) {
+        return;
+    }
+    if (!fifo8_is_full(&s->fifo[HID_MOUSE])) {
+        fifo8_push(&s->fifo[HID_MOUSE], fifo8_pop(&s->mouse_line));
+        hid_update(s, HID_MOUSE);
+    }
+    timer_mod(s->mouse_timer,
+              qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + MOUSE_BYTE_NS);
 }
 
 static void news_mouse_event(DeviceState *dev, QemuConsole *src,
@@ -302,14 +329,18 @@ static void mouse_sync(DeviceState *dev)
         s->btnq_len = 0;
         return;
     }
-    mouse_send(s);
+    if (!timer_pending(s->mouse_timer)) {
+        mouse_line_send(s);
+    }
 }
 
 static int mouse_backlog(DeviceState *dev)
 {
     NewsHIDState *s = NEWS_HID(dev);
 
-    return abs(s->dx) + abs(s->dy) + fifo8_num_used(&s->fifo[HID_MOUSE]);
+    return abs(s->dx) + abs(s->dy) + s->btnq_len +
+           fifo8_num_used(&s->mouse_line) +
+           fifo8_num_used(&s->fifo[HID_MOUSE]);
 }
 
 static const QemuInputHandler mouse_handler = {
@@ -326,11 +357,7 @@ static uint8_t hid_data(NewsHIDState *s, int n)
 {
     uint8_t val = fifo8_is_empty(&s->fifo[n]) ? 0 : fifo8_pop(&s->fifo[n]);
 
-    if (n == HID_MOUSE) {
-        mouse_send(s);
-    } else {
-        hid_update(s, n);
-    }
+    hid_update(s, n);
     return val;
 }
 
@@ -544,6 +571,8 @@ static void hid_reset(DeviceState *dev)
     }
     fifo8_reset(&s->kbd_line);
     timer_del(s->kbd_timer);
+    fifo8_reset(&s->mouse_line);
+    timer_del(s->mouse_timer);
     s->dx = s->dy = 0;
     s->btnq_len = 0;
     s->buttons = s->sent_buttons = 0;
@@ -572,6 +601,8 @@ static void hid_realize(DeviceState *dev, Error **errp)
     }
     fifo8_create(&s->kbd_line, KBD_LINE);
     s->kbd_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, kbd_line_send, s);
+    fifo8_create(&s->mouse_line, MOUSE_PACKET);
+    s->mouse_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, mouse_line_send, s);
     s->input[HID_KBD] = qemu_input_handler_register(dev, &kbd_handler);
     s->input[HID_MOUSE] = qemu_input_handler_register(dev, &mouse_handler);
 }
@@ -593,6 +624,25 @@ static const VMStateDescription vmstate_hid_line = {
     }
 };
 
+static bool vmstate_hid_mouse_line_needed(void *opaque)
+{
+    NewsHIDState *s = opaque;
+
+    return timer_pending(s->mouse_timer) || !fifo8_is_empty(&s->mouse_line);
+}
+
+static const VMStateDescription vmstate_hid_mouse_line = {
+    .name = TYPE_NEWS_HID "/mouse-line",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = vmstate_hid_mouse_line_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_FIFO8(mouse_line, NewsHIDState),
+        VMSTATE_TIMER_PTR(mouse_timer, NewsHIDState),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static const VMStateDescription vmstate_hid = {
     .name = TYPE_NEWS_HID,
     .version_id = 1,
@@ -607,6 +657,7 @@ static const VMStateDescription vmstate_hid = {
     },
     .subsections = (const VMStateDescription * const []) {
         &vmstate_hid_line,
+        &vmstate_hid_mouse_line,
         NULL
     }
 };

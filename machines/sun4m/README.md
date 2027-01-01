@@ -85,6 +85,15 @@ LEMU's sun4m also runs Solaris 2.1 to 9 better than QEMU does:
   `disp_getwork` and wakes it when another CPU lowers its interrupt level
   with work queued, at an interrupt, or after 10 ms
   (`-trace sparc_solaris_idle_mp_match`).
+- **More CPUs with Sun's PROM (SS-20, SS-10).** With `-smp 4` Sun's PROM
+  started and listed one CPU, as LEMU let the others run only when OpenBIOS
+  woke them. Now all start at reset, each reads its own module ID and has its
+  own MXCC registers, and the IOMMU's arbiter register stops and starts the
+  others. The PROM counts on a slow first CPU and on 1 ms being long, at
+  reset and when Solaris has it start a CPU. So LEMU holds the calling CPU
+  back until the other has had time on the host, and keeps its interrupts
+  pending meanwhile. Solaris 9 shows four CPUs in `psrinfo` and idles at a
+  few % of a host core. Not tried with an SS-10 PROM.
 - **More CPUs hung.** A write to `%psr` in a delay slot, as in Solaris's
   `splx`, did not end the translation block, so an interrupt it let in
   waited. Two CPUs running Solaris stopped within minutes (QEMU 8.2 and
@@ -103,8 +112,8 @@ LEMU's sun4m also runs Solaris 2.1 to 9 better than QEMU does:
   its CD (QEMU 10.1 and later).
 
 The qtests `sun4m-solaris-idle-test`, `sun4m-solaris-smp-idle-test`,
-`sun4m-pil-delay-slot-test`, `sun4m-apc-test` and `sun4m-mmu-nofault-test`
-check these, and `am53c974-test` (i386) the ESP.
+`sun4m-pil-delay-slot-test`, `sun4m-apc-test`, `sun4m-mmu-nofault-test` and
+`sun4m-smp-prom-test` check these, and `am53c974-test` (i386) the ESP.
 
 ## OpenBIOS
 
@@ -147,6 +156,11 @@ handler takes too. A real disk takes a while to answer; LEMU's answers at once.
 The option makes each interrupt of the SCSI chip come that many microseconds
 later.
 
+[os42/run.sh](os42/run.sh) and [ns33/run.sh](ns33/run.sh) start both systems
+on the SS-20 with it. Their README.txt files say how to install from your own
+CD. Their `nvram.bin` has the PROM's defaults with `diag-switch?` off: with an
+empty one the PROM starts from the network.
+
 - **It is off (0) by default.** Solaris, SunOS, Linux and the BSDs don't need
   it, and it slows the disk: these systems take four interrupts for a read.
 - **250 is the recommended value.** OPENSTEP 4.2 on an SS-20 makes about 750
@@ -168,7 +182,7 @@ run X11 on the SS-20. LEMU added what they need:
 | `-global sun-cg14.vram-size=4194304` | 4 MB of video RAM instead of 8 MB: the resolution follows the RAM, as on real boards (1152x900 instead of 1280x1024). `-g` picks 1024x768, 1152x900, 1280x1024, 1600x1280 or 1920x1080 |
 | `-vga cg6` | A cgsix (TGX+) with its own FCode, so OpenBIOS draws on it too: 8 bit colour, hardware cursor, the FBC blitter (`hw/display/cg6.c`). Sizes 1024x768, 1152x900 (default), 1280x1024, 1600x1200. NetBSD uses it with Xorg's `suncg6` driver; SunOS 4's and Solaris' X servers have what they draw with |
 | `-nic model=sun-hme-sbus` | An SBus Happy Meal Ethernet in slot 1 (`hme` is short for it), with the bit-banged MII that Solaris' `hme` driver uses. NetBSD and Solaris 2.6 bring it up. `-device sun-hme-sbus,slot=N` adds more |
-| Other SBus cards | `-device sun-qfe-sbus`, `sun-le-sbus`, `sun-qe-sbus`, `sun-gem-sbus`, `sun-isp-sbus` or `sun-swift-sbus`, each with `slot=N` (1 without it): see "SBus cards" in `machines/ultra2/README.md`. Tried on the SS-20 with Sun's PROM and the Solaris 7 CD: `qfe`, `hme` and `le`, a ping through each port |
+| Other SBus cards | `-device sun-qfe-sbus`, `sun-le-sbus`, `sun-qe-sbus`, `sun-gem-sbus`, `sun-isp-sbus`, `sun-swift-sbus` or `sun-sunpc-sbus`, each with `slot=N` (1 without it): see "SBus cards" in `machines/ultra2/README.md`. Tried on the SS-20 with Sun's PROM and the Solaris 7 CD: `qfe`, `hme` and `le`, a ping through each port |
 | USB | `-device sun-ehci-sbus,id=usb` (USB 2.0) or `sun-ohci-sbus` (1.1): a mouse with a wheel and disks in Solaris 8 and 9, see "USB" in `machines/ultra2/README.md` |
 | SS-20 audio | The DBRI and its CS4215 codec (`hw/audio/sun-dbri.c`). NetBSD and OPENSTEP play through it |
 | SS-5 parallel port | A register-only SBus `bpp`, so the ROM finds it (`hw/char/sun-bpp.c`) |

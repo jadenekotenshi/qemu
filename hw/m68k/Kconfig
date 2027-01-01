@@ -86,6 +86,25 @@ config MACII
     select ASC
     select NUBUS_AE6
 
+config ATARI_MFP
+    bool
+
+config LUNA68K
+    bool
+    default y
+    depends on M68K
+    select AM9513
+    select ATARI_MFP
+    select CPU_CLUSTER
+    select ESCC
+    select HD63450
+    select ISA_BUS
+    select MB89352
+    select MC146818RTC
+    select NEWS_LANCE
+    select SCN2681
+    select UPD7201
+
 config NEWS_68K
     bool
     default y
@@ -127,6 +146,7 @@ config ATARI_TT
     bool
     default y
     depends on M68K
+    select ATARI_MFP
     select FRAMEBUFFER
     select ESCC
     select SCSI

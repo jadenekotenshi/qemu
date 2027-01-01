@@ -2,19 +2,19 @@
  * Ethernet of the Sony NEWS workstations: an Am7990 with RAM of its own
  *
  * The CPU and the chip share 16 KiB of RAM; the chip sees nothing else.
+ * The OMRON LUNA-88K has the same with 128 KiB.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
 #include "qemu/osdep.h"
 #include "qemu/units.h"
+#include "qapi/error.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/net/news_lance.h"
 #include "migration/vmstate.h"
 #include "net/net.h"
 #include "pcnet.h"
-
-#define LANCE_RAM_SIZE  (16 * KiB)
 
 struct NewsLanceState {
     SysBusDevice parent_obj;
@@ -23,6 +23,7 @@ struct NewsLanceState {
     MemoryRegion regs;
     MemoryRegion ram_mr;
     uint8_t *ram;
+    uint32_t ram_size;
 };
 
 /*
@@ -37,7 +38,7 @@ static bool news_lance_dma_read(void *opaque, hwaddr addr, uint8_t *buf,
     int i;
 
     for (i = 0; i < len; i++) {
-        buf[i] = s->ram[((addr + i) ^ flip) & (LANCE_RAM_SIZE - 1)];
+        buf[i] = s->ram[((addr + i) ^ flip) & (s->ram_size - 1)];
     }
     return true;
 }
@@ -50,7 +51,7 @@ static bool news_lance_dma_write(void *opaque, hwaddr addr, uint8_t *buf,
     int i;
 
     for (i = 0; i < len; i++) {
-        s->ram[((addr + i) ^ flip) & (LANCE_RAM_SIZE - 1)] = buf[i];
+        s->ram[((addr + i) ^ flip) & (s->ram_size - 1)] = buf[i];
     }
     return true;
 }
@@ -97,11 +98,16 @@ static void news_lance_realize(DeviceState *dev, Error **errp)
     NewsLanceState *s = NEWS_LANCE(dev);
     SysBusDevice *sbd = SYS_BUS_DEVICE(dev);
 
+    if (!is_power_of_2(s->ram_size)) {
+        error_setg(errp, "ram-size must be a power of two");
+        return;
+    }
+
     memory_region_init_io(&s->regs, OBJECT(dev), &news_lance_ops, s,
                           "news-lance", 4);
     sysbus_init_mmio(sbd, &s->regs);
     if (!memory_region_init_ram(&s->ram_mr, OBJECT(dev), "news-lance.ram",
-                                LANCE_RAM_SIZE, errp)) {
+                                s->ram_size, errp)) {
         return;
     }
     s->ram = memory_region_get_ram_ptr(&s->ram_mr);
@@ -129,6 +135,7 @@ static const VMStateDescription vmstate_news_lance = {
 
 static const Property news_lance_properties[] = {
     DEFINE_NIC_PROPERTIES(NewsLanceState, lance.conf),
+    DEFINE_PROP_UINT32("ram-size", NewsLanceState, ram_size, 16 * KiB),
 };
 
 static void news_lance_class_init(ObjectClass *oc, const void *data)

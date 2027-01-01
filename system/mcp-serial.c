@@ -38,6 +38,7 @@
 #define SERIAL_RUN_BYTES    32768
 #define SERIAL_LINE_LIMIT   255
 #define SERIAL_PROMPT_MAX   256     /* the prompt: at most this far back */
+#define SERIAL_DROP_QUIET_MS 1000   /* the prompt with no marker: so long */
 #define SERIAL_QUIET_MS     100     /* before serial-run types */
 #define SERIAL_QUIET_MAX_MS 2000
 #define SERIAL_CONNECT_MS   15000
@@ -807,6 +808,7 @@ typedef struct McpSerialRun {
     int ms, me;                 /* where @end matched */
     char *status;               /* the exit status as printed, or "" */
     bool dropped;               /* back at the prompt with no end marker */
+    bool maybe_dropped;         /* the output ends with the prompt, for now */
     McpSerialPort *port;
     unsigned turn;              /* the serial-run that waits */
     bool lost;                  /* another serial-run took the port over */
@@ -900,7 +902,14 @@ static bool mcp_serial_run_found(McpSerialScan *s, void *opaque)
          * The prompt again at the end, after the echo, with no marker:
          * the shell left out the rest of the line.  The Bourne shell of
          * old Unix does that after an error in cd or another built-in.
+         * Output that is still coming can end with the prompt for a
+         * moment: root's "# " on a slow serial line, in the middle of a
+         * file with "# " comment lines.  So it counts only once no more
+         * output came for SERIAL_DROP_QUIET_MS: the wait then ends as
+         * quiet, and the caller sees maybe_dropped.
          */
+        r->maybe_dropped = false;
+        s->quiet_ms = 0;
         if (!plen || len < plen || strcmp(text + len - plen, r->prompt)) {
             return false;
         }
@@ -912,8 +921,9 @@ static bool mcp_serial_run_found(McpSerialScan *s, void *opaque)
         r->out = out;
         r->ms = len - plen;
         r->me = len;
-        r->dropped = true;
-        return true;
+        r->maybe_dropped = true;
+        s->quiet_ms = SERIAL_DROP_QUIET_MS;
+        return false;
     }
     g_match_info_fetch_pos(mi, 0, &r->ms, &r->me);
     r->out = mcp_serial_run_output(r, text, r->ms, true);
@@ -1521,6 +1531,11 @@ McpSerialRunResult *coroutine_fn qmp_serial_run(const char *port_name,
     mcp_serial_scan_init(&s);
     done = mcp_serial_wait(port, ctx, from, start_ms + timeout_ms, &s,
                            mcp_serial_run_found, &r) && !r.lost;
+    if (!done && !r.lost && s.quiet && r.maybe_dropped) {
+        /* the prompt stayed at the end, with no marker: see found() */
+        r.dropped = true;
+        done = true;
+    }
     ms = qemu_clock_get_ms(QEMU_CLOCK_REALTIME) - start_ms;
     if (ctx->cancelled) {
         /* the command runs on: the next serial-run waits for its end */

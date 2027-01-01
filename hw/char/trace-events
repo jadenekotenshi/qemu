@@ -54,6 +54,7 @@ escc_sunkbd_event_out(int ch) "Translated keycode 0x%2.2x"
 escc_kbd_command(int val) "Command %d"
 escc_sunmouse_event(int dx, int dy, int buttons_state) "dx=%d dy=%d buttons=0x%01x"
 escc_sunmouse_wheel(int dz) "dz=%d"
+escc_sunmouse_line(int baud, int n) "receiver at %d baud: %d characters and breaks"
 
 # imx_serial.c
 imx_serial_read(const char *chrname, uint64_t addr, uint64_t value) "%s:[0x%03" PRIu64 "] -> 0x%08" PRIx64

@@ -86,6 +86,13 @@ bool target_m68k(void);
 bool target_hexagon(void);
 
 /**
+ * target_m88k:
+ *
+ * Returns whether the target architecture is Motorola 88000.
+ */
+bool target_m88k(void);
+
+/**
  * target_or1k:
  *
  * Returns whether the target architecture is OpenRISC 1000.

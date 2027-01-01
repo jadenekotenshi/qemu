@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# HP-UX 7.0 on an HP 9000/370 (hp9k370): 68030 and 68882 at 33 MHz, 32 MB RAM.
+# HP-UX 7.0 on an HP 9000/370 (hp9k370): 68030 and 68882 at 33 MHz, 64 MB RAM.
 cd "$(dirname "$0")" || exit 1
 case "$(uname -s)-$(uname -m)" in
 Darwin-arm64) q=bin/macos-arm64/qemu-system-m68k ;;
@@ -25,7 +25,7 @@ display=
 [ "$gfx" = none ] && display="-display none"
 exec "$q" \
 	-name "HP-UX 7.0 68k HP9000/370" \
-	-M hp9k370,gfx="$gfx" -m 32 -L rom \
+	-M hp9k370,gfx="$gfx" -m 64 -L rom \
 	$display -serial mon:stdio \
 	-drive file=hpux70.qcow2,if=none,id=hd0,format=qcow2 \
 	-device scsi-hd,scsi-id=0,drive=hd0,vendor=HP,product=97548S \

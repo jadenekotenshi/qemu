@@ -594,6 +594,8 @@ static void ultra80_init(MachineState *machine)
     }
 
     hme = pci_new_multifunction(PCI_DEVFN(1, 1), "sunhme");
+    /* the board's hme has no ROM of its own */
+    qdev_prop_set_string(DEVICE(hme), "romfile", "");
     nd = qemu_find_nic_info("sunhme", true, NULL);
     if (nd) {
         qdev_set_nic_properties(DEVICE(hme), nd);
@@ -637,6 +639,8 @@ static void ultra80_init(MachineState *machine)
                 qdev_set_id(dev, g_strdup_printf("creator%d", i),
                             &error_fatal);
                 qdev_prop_set_uint8(dev, "card", i);
+                qdev_prop_set_uint16(dev, "width", 1280);
+                qdev_prop_set_uint16(dev, "height", 1024);
                 sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
                 sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, UPA_PORT(0x1e - i));
                 sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,

@@ -4,9 +4,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 ##
-# ===
+# ***
 # MCP
-# ===
+# ***
 #
 # Commands with the feature ``mcp`` are offered as tools to MCP
 # clients (AI agents) on the MCP monitor.  They are ordinary QMP

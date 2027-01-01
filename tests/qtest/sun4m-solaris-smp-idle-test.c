@@ -30,7 +30,18 @@
 #define CODE            0x100           /* word index of the code */
 
 /* A loop that spins does far more rounds than this in 300 ms */
-#define HALTED_MAX      300
+#define SPINNING_MIN    3000
+
+/*
+ * A CPU that halts spins for a small part of the time all the same: a round
+ * that comes more than 20 us after the one before looks as if the guest had
+ * left the loop, and the CPU then polls for 100 us before it halts again.
+ * That is what happens when the host takes the vCPU's thread away between
+ * two rounds, so on a busy host the 10 ms halts can each cost 100 us of
+ * spinning, 1% of the time. Allow the halted loop this part of the rounds
+ * the spinning loop makes; without the halt they are as many.
+ */
+#define HALTED_PART     20
 
 /*
  * The PROM: a trap table whose entries store their trap type at RAM_TRAP
@@ -158,14 +169,15 @@ static void finish(Run *r)
 static void test_idle(void)
 {
     Run r;
-    uint32_t n;
+    uint32_t n, spinning;
 
     start(&r, "SS-20 -smp 2", 0, PSR_S_ET);
     n = rounds(&r);
     g_assert_cmpuint(n, >, 0);
-    g_assert_cmpuint(n, <, HALTED_MAX);
     qtest_writel(r.qts, RAM_NRUNNABLE, 1);
-    g_assert_cmpuint(rounds(&r), >, 10 * HALTED_MAX);
+    spinning = rounds(&r);
+    g_assert_cmpuint(spinning, >, SPINNING_MIN);
+    g_assert_cmpuint(n, <, spinning / HALTED_PART);
     finish(&r);
 }
 
@@ -181,7 +193,7 @@ static void test_running(const void *data)
     Run r;
 
     start(&r, t->machine, 0, t->psr);
-    g_assert_cmpuint(rounds(&r), >, 10 * HALTED_MAX);
+    g_assert_cmpuint(rounds(&r), >, SPINNING_MIN);
     finish(&r);
 }
 

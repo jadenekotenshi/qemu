@@ -1,6 +1,6 @@
 /*
- * QTest: the power switch and the display of the Sony NEWS NWS-5000X and
- * NWS-4000, and the floppy of the NWS-4000
+ * QTest: the power switch, the bus reset and the display of the Sony NEWS
+ * NWS-5000X and NWS-4000, and the floppy of the NWS-4000
  *
  * What the DSC-32's engine draws, and what the card does with the CPU's writes
  * to its memory. And what the Power 9100 of the NWS-4000 draws for the X server
@@ -16,6 +16,8 @@
 #include "qobject/qdict.h"
 
 #define POWER           0x1f4c0000ULL
+#define BUS_RESET       0x1f4c0004ULL
+#define SONIC3_RX_RAM   0x1e50000cULL
 
 #define VRAM            0x10000000ULL
 #define STRIDE          2048
@@ -251,6 +253,22 @@ static void test_line(void)
     reg_write(qts, REG_POINT, XY(0, 6));
     reg_write(qts, REG_POINT, XY(6, 6));
     check_pixels(qts, 0, 6, "##.##...");
+    qtest_quit(qts);
+}
+
+/* The monitor resets what is on the APbus when it starts, not the memory */
+static void test_bus_reset(void)
+{
+    QTestState *qts = qtest_init("-machine nws5000x");
+
+    qtest_writel(qts, 0x1000, 0x12345678);
+    qtest_writel(qts, SONIC3_RX_RAM, 0x5678);
+    qtest_writel(qts, BUS_RESET, 1);
+    g_assert_cmphex(qtest_readl(qts, SONIC3_RX_RAM), ==, 0x5678);
+    qtest_writel(qts, BUS_RESET, 0);
+    qtest_writel(qts, BUS_RESET, 1);
+    g_assert_cmphex(qtest_readl(qts, SONIC3_RX_RAM), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, 0x1000), ==, 0x12345678);
     qtest_quit(qts);
 }
 
@@ -551,6 +569,7 @@ int main(int argc, char **argv)
                         test_power_off);
     qtest_add_data_func("/news-r4k/nws4000/power-off", "nws4000",
                         test_power_off);
+    qtest_add_func("/news-r4k/nws5000x/bus-reset", test_bus_reset);
     qtest_add_func("/news-r4k/dsc32/fill", test_fill);
     qtest_add_func("/news-r4k/dsc32/cpu", test_cpu);
     qtest_add_func("/news-r4k/dsc32/copy", test_copy);

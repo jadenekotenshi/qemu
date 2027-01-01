@@ -30,6 +30,7 @@ typedef struct AM9513Counter {
     int64_t start_ns;       /* when it was COUNT, while it runs */
     bool armed;
     bool toggle;            /* the output flip-flop */
+    bool from_load;         /* the next reload is not the hold register's */
 } AM9513Counter;
 
 struct AM9513State {
@@ -37,6 +38,7 @@ struct AM9513State {
 
     MemoryRegion mmio;
     uint32_t frequency;
+    bool fout_gate1;        /* the board wires FOUT to GATE 1 */
 
     AM9513Counter counter[AM9513_COUNTERS];
     uint16_t master_mode;

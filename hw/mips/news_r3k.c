@@ -120,6 +120,7 @@ struct NewsR3KState {
     int64_t itimer_period;
     uint16_t inten;
     uint16_t intst;
+    bool dma_line;              /* the DMAC's interrupt line */
     uint8_t debug;
     uint32_t dip;
     bool fdc_result;            /* an auxiliary command left a status byte */
@@ -145,6 +146,9 @@ static void news_set_irq(void *opaque, int n, int level)
     NewsR3KState *s = opaque;
 
     s->intst = deposit32(s->intst, n, 1, !!level);
+    if (n == NIRQ_DMA) {
+        s->dma_line = level;
+    }
     trace_news_r3k_irq(n, level, s->intst, s->inten);
     news_int_check(s);
 }
@@ -197,6 +201,13 @@ static void news_intc_write(void *opaque, hwaddr addr, uint64_t val,
         break;
     case 5:
         s->intst &= ~val;
+        if (s->dma_line) {
+            /*
+             * The DMAC still asks: the bit comes back. NetBSD resets the
+             * SCSI bus and clears all bits before it takes interrupts.
+             */
+            s->intst |= 1 << NIRQ_DMA;
+        }
         break;
     case 6:
         if ((val & 0xff) == 0xff) {
@@ -351,7 +362,8 @@ static uint64_t news_sw2_read(void *opaque, hwaddr addr, unsigned size)
 {
     NewsR3KState *s = opaque;
 
-    return extract32(s->dip, (3 - addr) * 8, 8);
+    /* a debugger's wide read of this small region goes past its end */
+    return extract32(s->dip, (3 - (addr & 3)) * 8, 8);
 }
 
 NEWS_BYTE_OPS(news_sw2_ops, news_sw2_read, news_ignore_write);
@@ -650,7 +662,7 @@ static void news_r3k_init(MachineState *machine)
     sysbus_mmio_map(sbd, 0, 0x1ff40000);
 
     s->lance = qdev_new(TYPE_NEWS_LANCE);
-    qemu_configure_nic_device(s->lance, true, "lance");
+    news_configure_nic(s->lance, "lance");
     sbd = SYS_BUS_DEVICE(s->lance);
     sysbus_realize_and_unref(sbd, &error_fatal);
     sysbus_mmio_map(sbd, 0, 0x1ff80000);

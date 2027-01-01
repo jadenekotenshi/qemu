@@ -341,7 +341,10 @@ static uint64_t r3000_isc_read(void *opaque, hwaddr addr, unsigned size)
     R3000Line l = r3000_line(cpu, addr);
     bool hit = *l.tag == r3000_tag_of(addr);
 
+    /* a word stored since IsC was set stays, also for other addresses */
     if (l.icache && !hit && *l.tag != r3000_invalid_tag(cpu) &&
+        cpu->r3000_iwgen[l.tag - cpu->r3000_tag[1]] !=
+        cpu->r3000_iso_gen + 1 &&
         r3000_mem_ldl(cpu, addr, MEMTXATTRS_UNSPECIFIED, l.data) == MEMTX_OK) {
         /* fetches are not modelled: the line holds the code that ran */
         *l.tag = r3000_tag_of(addr);
@@ -370,6 +373,8 @@ static void r3000_isc_write(void *opaque, hwaddr addr, uint64_t val,
         *l.tag = r3000_tag_of(addr);
         if (l.icache) {
             r3000_set_override(cpu, l, true);
+            cpu->r3000_iwgen[l.tag - cpu->r3000_tag[1]] =
+                cpu->r3000_iso_gen + 1;
         }
     } else {
         /* a partial-word store invalidates the line */
@@ -454,6 +459,7 @@ void r3000_cache_reset(MIPSCPU *cpu)
         memset(cpu->r3000_tag[c], 0, cpu->r3000_cache_size[c]);
     }
     memset(cpu->r3000_iover, 0, cpu->r3000_cache_size[1] / 4);
+    memset(cpu->r3000_iwgen, 0, cpu->r3000_cache_size[1]);
     cpu->r3000_noverride = 0;
     cpu->r3000_nbad = 0;
     cpu->r3000_dcache_stopping = false;
@@ -477,6 +483,7 @@ void r3000_cache_init(MIPSCPU *cpu)
         cpu->r3000_tag[c] = g_new0(uint32_t, cpu->r3000_cache_size[c] / 4);
     }
     cpu->r3000_iover = g_new0(bool, cpu->r3000_cache_size[1] / 4);
+    cpu->r3000_iwgen = g_new0(uint32_t, cpu->r3000_cache_size[1] / 4);
     memory_region_init_io(&cpu->r3000_isc, OBJECT(cpu),
                           &r3000_isc_ops[cpu->is_big_endian], cpu,
                           "r3000-isolated-cache", 4 * GiB);

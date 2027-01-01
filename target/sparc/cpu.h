@@ -501,6 +501,13 @@ typedef union {
    };
 } SparcV9MMU;
 #endif
+
+/* Why a CPU is kept off the MBus, see hw/sparc/sun4m.c */
+#define MBUS_STALL_ARBITER  1   /* its bit in the arbiter is clear */
+#define MBUS_STALL_HANDOVER 2   /* it has let another CPU go */
+#define MBUS_STALL_RESET    4   /* the PROM hasn't stopped it since a reset */
+#define MBUS_STALL_TIMER    8   /* another CPU measures its delay loop */
+
 struct CPUArchState {
     target_ulong gregs[8]; /* general registers */
     target_ulong *regwptr; /* pointer to current register window */
@@ -665,6 +672,10 @@ struct CPUArchState {
     uint64_t ifetch_hold_paddr;
     int ifetch_hold_prot;
     uint8_t ifetch_hold_lg_page_size;
+    /* Kept off the MBus by its arbiter: doesn't run (hw/sparc/sun4m.c) */
+    bool prom_smp;              /* Sun's PROM starts all the CPUs */
+    uint8_t mbus_stalled;
+    bool mbus_no_irq;           /* its interrupts stay pending for now */
     /* Halt in the idle loop of SunOS 4.1.4, see sunos_idle.c */
     bool sunos_idle;
     int64_t sunos_idle_since;   /* when the loop first found no work */

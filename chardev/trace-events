@@ -27,3 +27,7 @@ chr_socket_hangup(void *chrdev, const char *label) "chardev socket hangup %p (%s
 chr_socket_ws_handshake_err(void *chrdev, const char *label, const char *err) "chardev socket websock handshake error %p (%s): %s"
 chr_socket_tls_handshake_err(void *chrdev, const char *label, const char *err) "chardev socket TLS handshake error %p (%s): %s"
 chr_socket_tls_init_err(void *chrdev, const char *label, const char *err) "chardev socket TLS init error %p (%s): %s"
+
+# luna-kbd.c
+luna_kbd_key(uint8_t code, bool down) "key 0x%02x down %d"
+luna_kbd_command(uint8_t cmd) "command 0x%02x"

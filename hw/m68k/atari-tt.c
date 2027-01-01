@@ -864,8 +864,9 @@ static void atari_tt_init(MachineState *machine)
      * no blitter, the ACIAs and the FDC quiet, bit 7 the monitor */
     s->mfp = atari_mfp_new(s, 0x78 | (mono ? 0 : 0x80), serial_hd(0),
                            IRQ_MFP, 0xfffa00, true);
-    /* TT MFP: no disk in drive A (GPIP4), SCSI DMA, RTC and 5380 quiet */
-    s->ttmfp = atari_mfp_new(s, 0x7f, NULL, IRQ_TTMFP, 0xfffa80, false);
+    /* TT MFP: Serial 1 on its USART (the fourth -serial). GPIP: no disk in
+     * drive A (GPIP4), SCSI DMA, RTC and 5380 quiet */
+    s->ttmfp = atari_mfp_new(s, 0x7f, serial_hd(3), IRQ_TTMFP, 0xfffa80, false);
 
     /* video: a VME card's screen first */
     if (s->vme_video_type && !strcmp(s->vme_video_type, "crazydots2")) {
@@ -929,8 +930,9 @@ static void atari_tt_init(MachineState *machine)
                                                                    "scsi.0")));
     }
 
-    /* SCC: Modem 2 on channel A, Serial 2 on channel B. Channel A is at
-     * the lower address on the TT, channel B on QEMU's ESCC */
+    /* SCC: Serial 2 on channel A (the second -serial), Modem 2 on channel B
+     * (the third). Channel A is at the lower address on the TT, channel B
+     * on QEMU's ESCC */
     dev = qdev_new(TYPE_ESCC);
     s->scc = dev;
     qdev_prop_set_uint32(dev, "disabled", 0);

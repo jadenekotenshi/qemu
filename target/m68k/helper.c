@@ -269,6 +269,20 @@ static void m68k_set_ttr(CPUM68KState *env, int ttr, uint32_t val)
     }
 }
 
+/* The stack pointer in use is A7, and env->sp[] has an old value of it */
+static void m68k_movec_set_sp(CPUM68KState *env, int n, uint32_t val)
+{
+    env->sp[n] = val;
+    if (env->current_sp == n) {
+        env->aregs[7] = val;
+    }
+}
+
+static uint32_t m68k_movec_get_sp(CPUM68KState *env, int n)
+{
+    return env->current_sp == n ? env->aregs[7] : env->sp[n];
+}
+
 void HELPER(m68k_movec_to)(CPUM68KState *env, uint32_t reg, uint32_t val)
 {
     switch (reg) {
@@ -347,7 +361,7 @@ void HELPER(m68k_movec_to)(CPUM68KState *env, uint32_t reg, uint32_t val)
         if (m68k_feature(env, M68K_FEATURE_M68020)
          || m68k_feature(env, M68K_FEATURE_M68030)
          || m68k_feature(env, M68K_FEATURE_M68040)) {
-            env->sp[M68K_SSP] = val;
+            m68k_movec_set_sp(env, M68K_SSP, val);
             return;
         }
         break;
@@ -356,7 +370,7 @@ void HELPER(m68k_movec_to)(CPUM68KState *env, uint32_t reg, uint32_t val)
         if (m68k_feature(env, M68K_FEATURE_M68020)
          || m68k_feature(env, M68K_FEATURE_M68030)
          || m68k_feature(env, M68K_FEATURE_M68040)) {
-            env->sp[M68K_ISP] = val;
+            m68k_movec_set_sp(env, M68K_ISP, val);
             return;
         }
         break;
@@ -464,7 +478,7 @@ uint32_t HELPER(m68k_movec_from)(CPUM68KState *env, uint32_t reg)
         if (m68k_feature(env, M68K_FEATURE_M68020)
          || m68k_feature(env, M68K_FEATURE_M68030)
          || m68k_feature(env, M68K_FEATURE_M68040)) {
-            return env->sp[M68K_SSP];
+            return m68k_movec_get_sp(env, M68K_SSP);
         }
         break;
     /* MC680[234]0 */
@@ -472,7 +486,7 @@ uint32_t HELPER(m68k_movec_from)(CPUM68KState *env, uint32_t reg)
         if (m68k_feature(env, M68K_FEATURE_M68020)
          || m68k_feature(env, M68K_FEATURE_M68030)
          || m68k_feature(env, M68K_FEATURE_M68040)) {
-            return env->sp[M68K_ISP];
+            return m68k_movec_get_sp(env, M68K_ISP);
         }
         break;
     /* MC68040/MC68LC040 */

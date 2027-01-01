@@ -65,17 +65,21 @@
 #include "elf.h"
 #include "trace.h"
 #include "qom/object.h"
+#include "qom/compat-properties.h"
 
 #define KERNEL_LOAD_ADDR     0x00404000
 #define CMDLINE_ADDR         0x003ff000
 #define PROM_SIZE_MAX        (4 * MiB)
 #define PROM_VADDR           0x000ffd00000ULL
 #define PBM_SPECIAL_BASE     0x1fe00000000ULL
+/* A UPA port's space; 0x1f is the PCI host, 0x1e the graphics slot */
+#define UPA_PORT_BASE(port)  (0x1c000000000ULL + ((uint64_t)(port) << 33))
 #define PBM_MEM_BASE         0x1ff00000000ULL
 #define PBM_PCI_IO_BASE      (PBM_SPECIAL_BASE + 0x02000000ULL)
 #define PROM_FILENAME        "openbios-sparc64"
 /* Sun's OpenBoot for the Ultra 5/10: the sun4u machine's default */
 #define OBP_FILENAME         "ultra5-obp-3.31.bin"
+#define HME_ROM_FILENAME     "QEMU,hme.bin"
 #define NVRAM_SIZE           0x2000
 #define BIOS_CFG_IOPORT      0x510
 #define FW_CFG_SPARC64_WIDTH (FW_CFG_ARCH_LOCAL + 0x00)
@@ -1253,6 +1257,12 @@ static void sun4u_obp_pci_dev(PCIBus *bus, PCIDevice *d, void *opaque)
         pci_set_word(c + PCI_SUBSYSTEM_ID, 0);
         return;
     }
+    if (object_dynamic_cast(OBJECT(d), "sunhme") && !d->romfile) {
+        /* romfile= and the board's hme have an empty one */
+        warn_report("no %s, OpenBoot does not know the sunhme in slot %d",
+                    HME_ROM_FILENAME, PCI_SLOT(d->devfn));
+    }
+
     if ((c[PCI_HEADER_TYPE] & ~PCI_HEADER_TYPE_MULTI_FUNCTION) !=
         PCI_HEADER_TYPE_NORMAL ||
         pci_get_word(c + PCI_SUBSYSTEM_VENDOR_ID) !=
@@ -1282,6 +1292,26 @@ static void sun4u_obp_pci_machine_done(Notifier *notifier, void *data)
     pci_for_each_bus(s->bus, sun4u_obp_pci_bus, NULL);
 }
 
+/*
+ * OpenBoot has a driver for the board's hme only: a sunhme in a PCI slot
+ * (-device, -nic) brings its own FCode, in its expansion ROM, as Sun's
+ * cards do. OpenBIOS doesn't need it, and there the cards stay as they
+ * were, without the ROM. It is 64 KiB, as on the cards, whatever the size
+ * of the file: a migration needs the same size.
+ */
+static void sun4u_obp_hme_rom(void)
+{
+    g_autofree char *rom = qemu_find_file(QEMU_FILE_TYPE_BIOS,
+                                          HME_ROM_FILENAME);
+
+    /* without the file, see sun4u_obp_pci_dev() */
+    if (rom) {
+        object_register_sugar_prop("sunhme", "romfile", HME_ROM_FILENAME,
+                                   false);
+        object_register_sugar_prop("sunhme", "romsize", "65536", false);
+    }
+}
+
 void sun4u_obp_pci_ids(PCIBus *bus)
 {
     Sun4uObpPci *s = g_new0(Sun4uObpPci, 1);
@@ -1289,6 +1319,7 @@ void sun4u_obp_pci_ids(PCIBus *bus)
     s->bus = bus;
     s->machine_done.notify = sun4u_obp_pci_machine_done;
     qemu_add_machine_init_done_notifier(&s->machine_done);
+    sun4u_obp_hme_rom();
 }
 
 /*
@@ -1473,6 +1504,28 @@ static void sun4uv_init(MemoryRegion *address_space_mem,
         pci_create_simple(pci_busA, PCI_DEVFN(2, 0), "ati-rage-pro");
         vga_interface_created = true;
         break;
+    case VGA_FFB:
+        /*
+         * -vga ffb: a Creator3D in the UPA graphics slot, port 0x1e, whose
+         * FCode OpenBoot finds at the start of the port's space
+         */
+        if (hwdef->machine_id != sun4u_id) {
+            error_report("-vga ffb needs the sun4u machine (a UPA slot)");
+            exit(1);
+        }
+        dev = qdev_new("sun-ffb");
+        if (graphic_width || graphic_height) {
+            qdev_prop_set_uint16(dev, "width", graphic_width);
+            qdev_prop_set_uint16(dev, "height", graphic_height);
+        }
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, UPA_PORT_BASE(0x1e));
+        /* its vertical retrace: the Sabre's UPA64S graphics ino */
+        sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
+                           qdev_get_gpio_in_named(DEVICE(sabre), "pbm-irq",
+                                                  0x33));
+        vga_interface_created = true;
+        break;
     case VGA_NONE:
         break;
     default:
@@ -1487,6 +1540,8 @@ static void sun4uv_init(MemoryRegion *address_space_mem,
     if (nd) {
         pci_dev = pci_new_multifunction(PCI_DEVFN(1, 1), mc->default_nic);
         dev = &pci_dev->qdev;
+        /* the board's hme has no ROM of its own */
+        qdev_prop_set_string(dev, "romfile", "");
         qdev_set_nic_properties(dev, nd);
         pci_realize_and_unref(pci_dev, pci_busA, &error_fatal);
 
@@ -1506,6 +1561,7 @@ static void sun4uv_init(MemoryRegion *address_space_mem,
         qemu_macaddr_default_if_unset(&macaddr);
         pci_dev = pci_new_multifunction(PCI_DEVFN(1, 1), mc->default_nic);
         dev = &pci_dev->qdev;
+        qdev_prop_set_string(dev, "romfile", "");
         qdev_prop_set_macaddr(dev, "mac", macaddr.a);
         pci_realize_and_unref(pci_dev, pci_busA, &error_fatal);
         qemu_foreach_nic(sun4u_last_nic, &spare_nic);

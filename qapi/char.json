@@ -540,6 +540,8 @@
 #
 # @msmouse: emulated Microsoft serial mouse (since 1.5)
 #
+# @luna-kbd: emulated OMRON LUNA keyboard and mouse (since 11.2)
+#
 # @wctablet: emulated Wacom Penpartner serial tablet (since 2.9)
 #
 # @braille: Baum Braille device (since 1.5)
@@ -584,6 +586,7 @@
             'mux',
             'hub',
             'msmouse',
+            'luna-kbd',
             'wctablet',
             { 'name': 'braille', 'if': 'CONFIG_BRLAPI' },
             'testdev',
@@ -786,6 +789,7 @@
             'mux': 'ChardevMuxWrapper',
             'hub': 'ChardevHubWrapper',
             'msmouse': 'ChardevCommonWrapper',
+            'luna-kbd': 'ChardevCommonWrapper',
             'wctablet': 'ChardevCommonWrapper',
             'braille': { 'type': 'ChardevCommonWrapper',
                          'if': 'CONFIG_BRLAPI' },

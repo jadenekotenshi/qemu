@@ -3518,6 +3518,7 @@ static const struct {
     { "superh-cpu", "r15" },
     { "loongarch-cpu", "r3" },
     { "or1k-cpu", "r1" },
+    { "m88k-cpu", "r31" },
     { "microblaze-cpu", "r1" },
     { "rx-cpu", "r0" },
     { "tricore-cpu", "r26" },   /* a10 */

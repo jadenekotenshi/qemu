@@ -47,6 +47,7 @@
 #include "qemu/osdep.h"
 #include <math.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include "libqtest.h"
@@ -3320,6 +3321,31 @@ static void test_serial_run(void)
     g_assert_cmpint(qdict_get_int(ret, "lines"), ==, 2);
     qobject_unref(rsp);
 
+    /*
+     * Output that ends with the prompt for a moment goes on: a slow
+     * serial line in the middle of a file with "# " comment lines
+     */
+    {
+        g_autofree char *typed = NULL, *marker = NULL, *rest = NULL;
+        const char *m;
+
+        qtest_qmp_send(qts, "{'execute': 'serial-run', 'arguments':"
+                       " {'command': 'cat g'}}");
+        typed = shell_answer(qts, "# a\r\nhost # ");
+        g_usleep(300 * 1000);
+        m = g_strrstr(typed, "echo __lemu");
+        g_assert(m);
+        m += strlen("echo ");
+        marker = g_strndup(m, strchr(m, '$') - m);
+        rest = g_strdup_printf("b\r\n%s0__\r\nhost # ", marker);
+        uart_puts(qts, rest);
+        rsp = wait_reply(qts);
+        ret = qdict_get_qdict(rsp, "return");
+        g_assert_cmpint(qdict_get_int(ret, "exit-status"), ==, 0);
+        g_assert_cmpint(qdict_get_int(ret, "lines"), ==, 2);
+        qobject_unref(rsp);
+    }
+
     /* a command that is still running at the timeout */
     rsp = run(qts, "{'command': 'sleep 99', 'timeout-ms': 300}", "", NULL);
     ret = qdict_get_qdict(rsp, "return");
@@ -6472,7 +6498,8 @@ static void test_debug_trace(void)
                    " 'duration-ms': 200}");
     g_assert_cmpint(qdict_get_int(ret, "hits"), ==, 0);
     g_assert(qdict_get_bool(ret, "running"));
-    debug_summary_has(ret, " for 0.2 s: no hits; the guest runs on.");
+    /* not the time: a busy host takes a little longer than 0.2 s */
+    debug_summary_has(ret, " s: no hits; the guest runs on.");
     qobject_unref(ret);
 
     debug_check_error(qts, "debug-trace", "{}", "or more of them");
@@ -8640,6 +8667,67 @@ static void test_bridge_wait_telnet_greet(void)
 }
 
 /*
+ * A server that sends its banner at once and its login prompt 7 s later,
+ * as a telnetd on a guest that is still busy booting may do.  A try that
+ * ended 5 s after it began hung up before the prompt, again and again.
+ */
+static gpointer late_login_server(gpointer opaque)
+{
+    TelnetServer *ts = opaque;
+    int fd = telnet_accept(ts->fd);
+    struct pollfd pfd = { .fd = fd, .events = POLLIN };
+    char c;
+
+    TN_SEND(fd, "\r\nHP-UX hp9k370 7.0 A 9000/370\r\n\r\n");
+    if (poll(&pfd, 1, 7000) > 0 && recv(fd, &c, 1, 0) <= 0) {
+        ts->failed = g_strdup("vm-wait hung up before the login prompt");
+        goto out;
+    }
+    TN_SEND(fd, "login: ");
+    telnet_drain(ts, fd);
+out:
+    close(fd);
+    return NULL;
+}
+
+static void test_bridge_wait_late_login(void)
+{
+    TelnetServer ts = { 0 };
+    Bridge b;
+    g_autofree char *call = NULL;
+    g_autoptr(QDict) json = NULL;
+    QDict *ret;
+
+    ts.fd = telnet_listen(&ts.port, true);
+    ts.thread = g_thread_new("telnet", late_login_server, &ts);
+    bridge_start(&b);
+
+    call = g_strdup_printf("{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\":"
+                           " \"tools/call\", \"params\": {\"name\":"
+                           " \"vm-wait\", \"arguments\": {\"until\":"
+                           " \"port\", \"port\": %d, \"expect\": \"login:\","
+                           " \"timeout-ms\": 20000}}}", ts.port);
+    ret = bridge_call(&b, call);
+    g_test_message("vm-wait: %s", bridge_text(ret, 0));
+    g_assert(!qdict_get_bool(ret, "isError"));
+    json = qobject_to(QDict, qobject_from_json(bridge_text(ret, 1),
+                                               &error_abort));
+    g_assert(qdict_get_bool(json, "done"));
+    g_assert_cmpint(qdict_get_int(json, "tries"), ==, 1);
+    g_assert(strstr(qdict_get_str(json, "answer"), "9000/370"));
+    g_assert(strstr(qdict_get_str(json, "answer"), "login: "));
+    qobject_unref(ret);
+
+    bridge_stop(&b);
+    g_thread_join(ts.thread);
+    close(ts.fd);
+    if (ts.failed) {
+        g_test_message("telnet server: %s", ts.failed);
+        g_assert_not_reached();
+    }
+}
+
+/*
  * vm-wait until port with expect on a telnet port: it must answer the
  * options, or the server never shows the text expect waits for
  */
@@ -8920,6 +9008,8 @@ int main(int argc, char **argv)
     qtest_add_func("/mcp/bridge/wait-telnet", test_bridge_wait_telnet);
     qtest_add_func("/mcp/bridge/wait-telnet-greet",
                    test_bridge_wait_telnet_greet);
+    qtest_add_func("/mcp/bridge/wait-late-login",
+                   test_bridge_wait_late_login);
     qtest_add_func("/mcp/bridge/wrapper-pid", test_bridge_wrapper_pid);
     qtest_add_func("/mcp/bridge/older-vm", test_bridge_older_vm);
 

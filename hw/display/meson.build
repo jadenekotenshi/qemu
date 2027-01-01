@@ -94,7 +94,7 @@ system_ss.add(when: 'CONFIG_ATI_VGA', if_true: [files('radeon.c', 'radeon_2d.c',
                                                      'radeon_cp.c'),
                                                pixman])
 system_ss.add(when: 'CONFIG_ATI_RAGE_PRO', if_true: files('ati_rage_pro.c'))
-system_ss.add(when: 'CONFIG_S3_VGA', if_true: [files('s3_vga.c'), pixman])
+system_ss.add(when: 'CONFIG_S3_VGA', if_true: [files('s3_vga.c', 'bt485.c'), pixman])
 system_ss.add(when: 'CONFIG_NVIDIA_QUADRO2', if_true: files('nvidia_quadro2.c'))
 
 system_ss.add(when: [pvg, 'CONFIG_MAC_PVG_PCI'],     if_true: [files('apple-gfx.m', 'apple-gfx-pci.m')])

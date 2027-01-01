@@ -72,6 +72,7 @@ qtests_i386 = \
   (config_all_devices.has_key('CONFIG_AHA154X') ? ['aha154x-test'] : []) +                  \
   (config_all_devices.has_key('CONFIG_AHCI_ICH9') ? ['tco-test'] : []) +                    \
   (config_all_devices.has_key('CONFIG_VGA_CIRRUS') ? ['cirrus-vga-test'] : []) +            \
+  (config_all_devices.has_key('CONFIG_S3_VGA') ? ['s3-vision964-test'] : []) +              \
   (config_all_devices.has_key('CONFIG_FDC_ISA') ? ['fdc-test'] : []) +                      \
   (config_all_devices.has_key('CONFIG_PCKBD') ? ['i8042-test'] : []) +                      \
   (config_all_devices.has_key('CONFIG_I440FX') ? ['fw_cfg-test'] : []) +                    \
@@ -251,8 +252,13 @@ qtests_m68k = ['boot-serial-test', 'm68k-disas-test'] + \
                                                 'q800-absmouse-test'] : []) + \
   (config_all_devices.has_key('CONFIG_MACII') ? ['macii-test'] : []) + \
   (config_all_devices.has_key('CONFIG_NEWS_68K') ? ['news-68k-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_LUNA68K') ? ['luna68k-test'] : []) + \
   (config_all_devices.has_key('CONFIG_ATARI_TT') ? ['ataritt-seamless-test',
                                                    'ataritt-riebl-test'] : []) + \
+  qtests_filter
+
+qtests_m88k = \
+  (config_all_devices.has_key('CONFIG_LUNA88K') ? ['m88k-test'] : []) + \
   qtests_filter
 
 qtests_microblaze = ['boot-serial-test'] + \
@@ -308,6 +314,7 @@ qtests_sparc = ['prom-env-test', 'm48t59-test', 'boot-serial-test',
                 'sun4m-solaris-idle-test', 'sun4m-mmu-nofault-test',
                 'sun4m-pil-delay-slot-test',
                 'sun4m-solaris-smp-idle-test',
+                'sun4m-smp-prom-test',
                 'sun4m-linux-idle-test',
                 'sun4m-fsr-rd-test', 'sun4m-fpop-rs1-test',
                 'sun4m-cs4231-test',
@@ -335,7 +342,7 @@ qtests_sparc = ['prom-env-test', 'm48t59-test', 'boot-serial-test',
 qtests_sparc64 = \
   (config_all_devices.has_key('CONFIG_ISA_TESTDEV') ? ['endianness-test'] : []) +            \
   qtests_filter + \
-  ['prom-env-test', 'boot-serial-test', 'sun4u-cmd646-test',
+  ['prom-env-test', 'boot-serial-test', 'sun4u-cmd646-test', 'sun4u-ffb-test',
    'sun4u-idprom-test', 'sun4u-softint-test', 'sun4u-idle-test',
    'sun4u-sabre-irq-test', 'sun4u-sabre-reset-test',
    'sun4u-migration-test', 'sun4u-ultra5-test',
@@ -346,10 +353,14 @@ qtests_sparc64 = \
    'sun4u-powerdown-test',
    'sun4u-fp-disabled-test',
    'sun4u-mmu-context-test',
-   'sun4u-wintrap-test'] + \
+   'sun4u-wintrap-test',
+   'sun4u-sunmouse-test',
+   'sun4u-hme-rom-test',
+   'sun4u-sunhme-mac-test'] + \
   (config_all_devices.has_key('CONFIG_ULTRA2') ? ['ultra2-test'] : []) + \
   (config_all_devices.has_key('CONFIG_ULTRA80') ? ['ultra80-test'] : []) + \
-  (host_os != 'windows' ? ['sun4u-sunhme-reset-test', 'sun4u-sab82532-test'] : [])
+  (host_os != 'windows' ? ['sun4u-sunhme-reset-test', 'sun4u-sab82532-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_SUN4V_LDOM') and host_os != 'windows' ? ['sun4v-ldom-test'] : [])
 
 qtests_npcm7xx = \
   ['npcm7xx_adc-test',

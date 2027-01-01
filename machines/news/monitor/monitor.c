@@ -125,9 +125,9 @@ uint32_t number(const char *s, const char **end, int base)
         base = 16;
     }
     for (;; s++) {
+        int c = *s | 0x20;
         int d = *s >= '0' && *s <= '9' ? *s - '0' :
-                (*s | 0x20) >= 'a' && (*s | 0x20) <= 'f' ? (*s | 0x20) - 'a' + 10
-                                                         : 99;
+                c >= 'a' && c <= 'f' ? c - 'a' + 10 : 99;
 
         if (d >= (base ?: 10)) {
             break;
@@ -798,8 +798,8 @@ void monitor(void)
     print("\nNWS-4000 monitor of LEMU, %d MB\n"
           "%s%d-%02d-%02d %02d:%02d\n",
           ram_size >> 20, bcd(CLOCK(7)) < 70 ? "20" : "19", bcd(CLOCK(7)),
-          bcd(CLOCK(6) & 0x1f), bcd(CLOCK(5) & 0x3f), bcd(CLOCK(2) & 0x3f),
-          bcd(CLOCK(1)));
+          bcd(CLOCK(6) & 0x1f), bcd(CLOCK(5) & 0x3f), bcd(CLOCK(3) & 0x3f),
+          bcd(CLOCK(2) & 0x7f));
     disk_list();
     print("\n");
     if (DIP_SWITCHES & DIP_AUTOBOOT) {

@@ -427,11 +427,16 @@ static void serial_ioport_write(void *opaque, hwaddr addr, uint64_t val,
              * always toggles IER to all zeroes and back to all ones, so do the
              * same.
              *
+             * The INS8250 of the IBM PC's asynchronous adapter does not do
+             * this: there the interrupt comes only when THR gets empty.
+             * QNX 1.2 relies on that, so thre-kick can be turned off.
+             *
              * If IER.THRI is zero, thr_ipending is not used.  Set it to zero
              * so that the thr_ipending subsection is not migrated.
              */
             if (changed & UART_IER_THRI) {
-                if ((s->ier & UART_IER_THRI) && (s->lsr & UART_LSR_THRE)) {
+                if ((s->ier & UART_IER_THRI) && (s->lsr & UART_LSR_THRE) &&
+                    s->thre_kick) {
                     s->thr_ipending = 1;
                 } else {
                     s->thr_ipending = 0;
@@ -1024,6 +1029,7 @@ static const Property serial_properties[] = {
                       UART_MSR_DCD | UART_MSR_DSR | UART_MSR_CTS),
     DEFINE_PROP_BOOL("loopback-msr", SerialState, loopback_msr, false),
     DEFINE_PROP_BOOL("thre-defer", SerialState, thre_defer, false),
+    DEFINE_PROP_BOOL("thre-kick", SerialState, thre_kick, true),
     DEFINE_PROP_BOOL("fifo", SerialState, fifo, true),
 };
 

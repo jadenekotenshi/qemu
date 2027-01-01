@@ -47,7 +47,7 @@ or `netbsd614.img`, and `tos306us.img`).
 | Device | Source |
 |---|---|
 | Board: ST-RAM, TT-RAM, ROM, SCU, VME window, YM2149 and sound registers | `hw/m68k/atari-tt.c` |
-| Two MC68901 MFPs (ST and TT); the ST MFP serial port is `-serial` 0 | `atari-mfp.c` |
+| Two MC68901 MFPs (ST and TT); the ST MFP serial port is `-serial` 0, the TT MFP one (Serial 1) is `-serial` 3 | `atari-mfp.c` |
 | ACIA and IKBD: keyboard, mouse, clock | `atari-ikbd.c` |
 | TT video | `atari-ttvideo.c` |
 | MC146818 clock and NVRAM, 128 Hz interrupt | `atari-rtc.c` |

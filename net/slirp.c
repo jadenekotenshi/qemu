@@ -104,6 +104,9 @@ typedef struct SlirpState {
     Slirp *slirp;
     Notifier poll_notifier;
     Notifier exit_notifier;
+    /* in slirp_pollfds_poll(): see net_slirp_can_receive() */
+    bool polling;
+    bool held;
 #if defined(CONFIG_SMBD_COMMAND)
     gchar *smb_dir;
 #endif
@@ -264,9 +267,27 @@ static void net_slirp_cleanup(NetClientState *nc)
     QTAILQ_REMOVE(&slirp_stacks, s, entry);
 }
 
+/*
+ * slirp_pollfds_poll() walks through the sockets and sends packets to the
+ * guest. Some NICs (pcnet, LANCE) look for a packet to send when they receive
+ * one. slirp_input() could then free the socket that is next on the walk.
+ * So these packets wait in the queue until the walk is over.
+ */
+static bool net_slirp_can_receive(NetClientState *nc)
+{
+    SlirpState *s = DO_UPCAST(SlirpState, nc, nc);
+
+    if (s->polling) {
+        s->held = true;
+        return false;
+    }
+    return true;
+}
+
 static NetClientInfo net_slirp_info = {
     .type = NET_CLIENT_DRIVER_USER,
     .size = sizeof(SlirpState),
+    .can_receive = net_slirp_can_receive,
     .receive = net_slirp_receive,
     .cleanup = net_slirp_cleanup,
 };
@@ -476,8 +497,15 @@ static void net_slirp_poll_notify(Notifier *notifier, void *data)
         break;
     case MAIN_LOOP_POLL_OK:
     case MAIN_LOOP_POLL_ERR:
+        s->polling = true;
         slirp_pollfds_poll(s->slirp, poll->state == MAIN_LOOP_POLL_ERR,
                            net_slirp_get_revents, poll->pollfds);
+        s->polling = false;
+        /* only then: a flush wakes the main loop, which comes back here */
+        if (s->held) {
+            s->held = false;
+            qemu_flush_queued_packets(&s->nc);
+        }
         break;
     default:
         g_assert_not_reached();

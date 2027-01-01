@@ -88,3 +88,9 @@ news_lr4710_dma(int channel, bool to_mem, unsigned addr, int len) "channel %d to
 news_dmac3_read(int reg, unsigned val) "reg %d -> 0x%08x"
 news_dmac3_write(int reg, uint64_t val) "reg %d <- 0x%08"PRIx64
 news_dmac3_transfer(bool to_mem, unsigned addr, unsigned len) "to memory %d at 0x%08x, %u bytes"
+
+# hd63450.c
+hd63450_start(int channel, uint8_t ocr, uint32_t mar, uint16_t mtc) "channel %d operation 0x%02x memory 0x%08x count %u"
+hd63450_complete(int channel) "channel %d"
+hd63450_read(int channel, int reg, uint8_t val) "channel %d reg 0x%02x = 0x%02x"
+hd63450_write(int channel, int reg, uint8_t val) "channel %d reg 0x%02x = 0x%02x"

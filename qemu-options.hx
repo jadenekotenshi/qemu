@@ -2606,7 +2606,7 @@ SRST
 ERST
 
 DEF("vga", HAS_ARG, QEMU_OPTION_vga,
-    "-vga [std|cirrus|vmware|qxl|xenfb|tcx|cg3|cg14|cg6|virtio|ati|quadro2|none]\n"
+    "-vga [std|cirrus|vmware|qxl|xenfb|tcx|cg3|cg14|cg6|virtio|ati|quadro2|s3|s3vision|none]\n"
     "                select video card type\n", QEMU_ARCH_ALL)
 SRST
 ``-vga type``
@@ -2635,6 +2635,17 @@ SRST
 
     ``quadro2``
         NVIDIA Quadro2 Pro compatible adapter.
+
+    ``s3``
+        S3 Vision864 PCI card, as in the IBM 40p. On a PC it needs the
+        video BIOS of a real card.
+
+    ``s3vision``
+        S3 Vision964 PCI card with a Bt485 colour chip and 4 MB, like the
+        Diamond Stealth 64 VRAM. NeXTSTEP 3.3 shows 24-bit colour on it with
+        the Stealth 64 driver from its own CD. It works without the video
+        BIOS of a real card, which adds the VESA modes:
+        ``-device s3-v964,romfile=file``.
 
     ``qxl``
         QXL paravirtual graphic card. It is VGA compatible (including
@@ -4223,6 +4234,7 @@ DEF("chardev", HAS_ARG, QEMU_OPTION_chardev,
     "         [,localport=localport][,ipv4=on|off][,ipv6=on|off][,mux=on|off]\n"
     "         [,logfile=PATH][,logappend=on|off]\n"
     "-chardev msmouse,id=id[,mux=on|off][,logfile=PATH][,logappend=on|off]\n"
+    "-chardev luna-kbd,id=id[,mux=on|off][,logfile=PATH][,logappend=on|off]\n"
     "-chardev vc,id=id[[,width=width][,height=height]][[,cols=cols][,rows=rows]]\n"
     "         [,mux=on|off][,logfile=PATH][,logappend=on|off][,encoding=ENCODING]\n"
     "         [,ctrl-h=on|off]\n"
@@ -4426,6 +4438,10 @@ The available backends are:
 ``-chardev msmouse,id=id``
     Forward QEMU's emulated msmouse events to the guest. ``msmouse``
     does not take any options.
+
+``-chardev luna-kbd,id=id``
+    The keyboard and mouse of an OMRON LUNA workstation, for the serial
+    port that the machine has for it. It does not take any options.
 
 ``-chardev hub,id=id,chardevs.0=id[,chardevs.N=id]``
     Explicitly create chardev backend hub device with the possibility
@@ -5154,6 +5170,9 @@ SRST
     ``msmouse``
         Three button serial mouse. Configure the guest to use Microsoft
         protocol.
+
+    ``luna-kbd``
+        The keyboard and mouse of an OMRON LUNA workstation.
 
     ``bbs[:dir]``
         The LEMU BBS: a ``lemu>`` command line for the guest's terminal

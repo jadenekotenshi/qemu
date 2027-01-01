@@ -403,6 +403,12 @@ bool m68k_mmu030_get_phys(CPUM68KState *env, uint32_t addr, int access_type,
  * the restarted access to the fault address is mapped, once, to a page of
  * the CPU's address space 1, which gives the read the buffer's data and
  * drops the write. Atari System V does this for user reads of page 0.
+ *
+ * The data output buffer of the frame is always 0 here, so a handler that
+ * did a write has put a 0 there. The restarted instruction has the data: if
+ * its write is possible by now, it goes to the memory. UniOS does the write
+ * that got a SIGSEGV when the signal handler returns, and its Bourne shell
+ * takes more memory in this way.
  */
 static MemTxResult mmu030_df_read(void *opaque, hwaddr addr, uint64_t *data,
                                   unsigned size, MemTxAttrs attrs)
@@ -479,12 +485,20 @@ static bool mmu030_df_fill(CPUState *cs, vaddr address,
 {
     CPUM68KState *env = cpu_env(cs);
     MemTxAttrs attrs = { .secure = 1 };
+    hwaddr phys;
 
     if (!env->mmu030.df_on ||
         ((address ^ env->mmu030.df_addr) & TARGET_PAGE_MASK) ||
         qemu_access_type != (env->mmu030.df_write ? MMU_DATA_STORE
                                                   : MMU_DATA_LOAD) ||
         (mmu_idx == MMU_USER_IDX) != env->mmu030.df_user) {
+        return false;
+    }
+    if (env->mmu030.df_write &&
+        m68k_mmu030_get_phys(env, address, ACCESS_DATA | ACCESS_STORE |
+                             (env->mmu030.df_user ? 0 : ACCESS_SUPER),
+                             &phys)) {
+        env->mmu030.df_on = false;
         return false;
     }
     tlb_set_page_with_attrs(cs, address & TARGET_PAGE_MASK, 0, attrs,
@@ -519,6 +533,25 @@ void m68k_mmu030_fault_ssw(CPUM68KState *env, uint32_t addr, int size,
     env->mmu.ar = addr;
 }
 
+/* See atc_limit in struct ArchCPU */
+static void mmu030_atc_add(CPUState *cs, vaddr address, int mmu_idx)
+{
+    M68kCPU *cpu = M68K_CPU(cs);
+    uint32_t tag = (address & TARGET_PAGE_MASK) | mmu_idx;
+    uint32_t old;
+
+    for (int i = 0; i < M68030_ATC_ENTRIES; i++) {
+        if (cpu->atc[i] == tag) {
+            return;
+        }
+    }
+    old = cpu->atc[cpu->atc_next];
+    cpu->atc[cpu->atc_next] = tag;
+    cpu->atc_next = (cpu->atc_next + 1) % M68030_ATC_ENTRIES;
+    tlb_flush_page_by_mmuidx(cs, old & TARGET_PAGE_MASK,
+                             1 << (old & ~TARGET_PAGE_MASK));
+}
+
 bool m68k_mmu030_tlb_fill(CPUState *cs, vaddr address, int size,
                           MMUAccessType qemu_access_type, int mmu_idx,
                           bool probe, uintptr_t retaddr)
@@ -528,6 +561,7 @@ bool m68k_mmu030_tlb_fill(CPUState *cs, vaddr address, int size,
     hwaddr phys;
     int prot;
     target_ulong page_size;
+    uint16_t mmusr;
 
     if (!probe && mmu030_df_fill(cs, address, qemu_access_type, mmu_idx)) {
         return true;
@@ -550,7 +584,10 @@ bool m68k_mmu030_tlb_fill(CPUState *cs, vaddr address, int size,
     }
 
     if (mmu030_translate(env, address, access_type, !probe, &phys, &prot,
-                         &page_size, NULL)) {
+                         &page_size, &mmusr)) {
+        if (M68K_CPU(cs)->atc_limit && !(mmusr & MMUSR_T)) {
+            mmu030_atc_add(cs, address, mmu_idx);
+        }
         /*
          * The QEMU page of address, at the physical address it maps to:
          * QEMU looks a page smaller than its own up again on each access.
@@ -565,7 +602,6 @@ bool m68k_mmu030_tlb_fill(CPUState *cs, vaddr address, int size,
     }
 
     if (qemu_loglevel_mask(CPU_LOG_MMU)) {
-        uint16_t mmusr;
         uint32_t desc;
 
         mmusr = mmu030_walk(env, address, access_type, 7, false, &phys, &prot,

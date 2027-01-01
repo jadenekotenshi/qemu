@@ -26,6 +26,8 @@ qemu-system-sparc64 -M ultra80 -smp 4 -m 1024 \
   cards boot Solaris once with `boot -r`. X takes several screens:
   `Xsun :0 -dev /dev/fbs/ffb0 -dev /dev/fbs/ffb1 -dev /dev/fbs/m640`. Each screen is a
   view of the LEMU window (Ctrl-Alt-1, Ctrl-Alt-2 and so on, or its View menu).
+- More network cards: `-netdev user,id=n2,net=10.0.9.0/24 -device sunhme,addr=4,netdev=n2`.
+  Solaris gives every `hme` the machine's address unless `local-mac-address?` is `true`.
 - `-nographic`, or `-vga none`: no screen and no keyboard, so the console is on
   ttya.
 - PCI slots: devices 2, 4 and 5 on the 33 MHz bus (`bus=pciB`), and device 1 on the
@@ -122,7 +124,8 @@ On an Apple M-series Mac, with four CPUs:
 - OpenBoot with one to four CPUs and up to 4 GB; the Creator, a PGX64 or ttya.
 - Solaris 10 1/13: installed by hand from its DVD, boots from disk, restarts and powers
   off; network (`hme`, user mode); the Java Desktop in 24 bits on the Creator and on
-  a PGX64; X on two Creators, and on two Creators and two PGX64s together.
+  a PGX64; X on two Creators, and on two Creators and two PGX64s together; a second
+  `hme` is found.
 - Solaris 9 (Update 8 DVD): installed by hand (52 minutes on a busy host), boots from
   disk, network, powers off; CDE in 24 bits on the Creator. One, two and four jobs at
   once: 5.9, 6.1 and 6.9 s for the calculation, 6.4, 7.1 and 7.6 s for starting programs.

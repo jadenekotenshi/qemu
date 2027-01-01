@@ -44,6 +44,7 @@
 #include "hw/i2c/i2c.h"
 #include "hw/i2c/bitbang_i2c.h"
 #include "hw/display/i2c-ddc.h"
+#include "bt485.h"
 #include "qom/object.h"
 #include "trace.h"
 #include "qemu/log.h"
@@ -53,6 +54,7 @@
 
 #define TYPE_S3_TRIO "s3-trio"
 #define TYPE_S3_V864 "s3-v864"
+#define TYPE_S3_V964 "s3-v964"
 
 enum {
     REG_DISP_STAT      = 0x00,
@@ -187,6 +189,9 @@ typedef struct S3TrioState {
     PortioList portio;
     bool crtc_seq_shared;
     uint8_t dac_mask;
+    Bt485State bt485; /* Vision964 only */
+    bool bt485_lut_active;
+    uint8_t bt485_lut[3][256];
 
     bitbang_i2c_interface bbi2c;
     I2CDDCState i2cddc;
@@ -278,14 +283,27 @@ typedef struct S3TrioState {
 typedef struct S3TrioClass {
     PCIDeviceClass parent_class;
     bool vision864;
+    bool vision964;
 } S3TrioClass;
 
 OBJECT_DECLARE_TYPE(S3TrioState, S3TrioClass, S3_TRIO)
 
+/* A Vision964 board has VRAM and a separate colour chip, here a Bt485. */
+static inline bool s3_is_vision964(S3TrioState *s)
+{
+    return S3_TRIO_GET_CLASS(s)->vision964;
+}
+
 static inline bool s3_is_vision864(S3TrioState *s)
 {
-    return s->model == S3_MODEL_VISION864 ||
-           S3_TRIO_GET_CLASS(s)->vision864;
+    return !s3_is_vision964(s) &&
+           (s->model == S3_MODEL_VISION864 ||
+            S3_TRIO_GET_CLASS(s)->vision864);
+}
+
+static inline bool s3_is_vision(S3TrioState *s)
+{
+    return s3_is_vision864(s) || s3_is_vision964(s);
 }
 
 /* FIXME: remove forward declarations */
@@ -304,6 +322,7 @@ static void s3_trio_update_irq(S3TrioState *s);
 static bool s3_cursor_enabled(S3TrioState *s);
 static uint32_t s3_cursor_addr(S3TrioState *s);
 static int s3_pixel_bytes(S3TrioState *s);
+static void s3_trio_update_cursor_shadow(S3TrioState *s);
 
 #define min_axis_pcnt mfc[0]
 #define scissors_t    mfc[1]
@@ -327,7 +346,7 @@ static void s3_trio_update_lfb(S3TrioState *s)
     uint32_t base = (s->vga.cr[0x59] << 24) | (s->vga.cr[0x5a] << 16);
     unsigned code = s->vga.cr[0x58] & 0x03;
     uint64_t size = code < 3 ? law_size[code] :
-                    (s3_is_vision864(s) ? 8 * MiB : 4 * MiB);
+                    (s3_is_vision(s) ? 8 * MiB : 4 * MiB);
     bool enable = (s->vga.cr[0x58] & 0x10) || (s->advfunc_cntl & 0x10);
 
     if (size > memory_region_size(&s->vga.vram)) {
@@ -446,6 +465,10 @@ static int s3_pixel_depth(S3TrioState *s)
 {
     unsigned fmt = (s->vga.cr[0x67] >> 4) & 0xf;
 
+    if (s3_is_vision964(s)) {
+        /* Without the pixel port this is a plain VGA mode. */
+        return bt485_pixel_port(&s->bt485) ? bt485_bpp(&s->bt485) : 0;
+    }
     if (s3_is_vision864(s)) {
         switch (fmt) {
         case 2:
@@ -489,8 +512,8 @@ static bool s3_enhanced_mode(S3TrioState *s)
 /* ADVFUNC_CNTL bit 0 without CR3A bit 4 always displays packed 8 bpp. */
 static int s3_display_bpp(S3TrioState *s)
 {
-    if (!(s->vga.cr[0x3a] & 0x10) && (s->vga.cr[0x31] & 0x08) &&
-        (s->advfunc_cntl & 0x01)) {
+    if (!s3_is_vision964(s) && !(s->vga.cr[0x3a] & 0x10) &&
+        (s->vga.cr[0x31] & 0x08) && (s->advfunc_cntl & 0x01)) {
         return 8;
     }
     return s3_pixel_depth(s);
@@ -1419,9 +1442,9 @@ static void s3_do_cmd_polygon(S3TrioState *s, int cmd)
     int bpp = s3_pixel_bytes(s);
     int x_count;
 
-    if (!s3_is_vision864(s)) {
+    if (!s3_is_vision(s)) {
         qemu_log_mask(LOG_UNIMP,
-                      "s3_trio: polygon/trapezoid only on vision864 path\n");
+                      "s3_trio: polygon/trapezoid only on Vision chips\n");
         do_cmd_done(s);
         return;
     }
@@ -1636,6 +1659,46 @@ static void s3_trio_enable_writeb(void *opaque, uint32_t addr, uint32_t val)
     trace_s3_vga_enable_writeb(addr, val);
 }
 
+/* CR55 bits 1-0 drive the Bt485's RS3 and RS2 pins (CR43 bit 1 is RS2). */
+static unsigned s3_bt485_reg(S3TrioState *s, uint32_t addr)
+{
+    static const uint8_t rs[4] = {
+        [VGA_PEL_MSK - VGA_PEL_MSK] = 2,
+        [VGA_PEL_IR - VGA_PEL_MSK] = 3,
+        [VGA_PEL_IW - VGA_PEL_MSK] = 0,
+        [VGA_PEL_D - VGA_PEL_MSK] = 1,
+    };
+    unsigned high = s->vga.cr[0x55] & 3;
+
+    if (!high) {
+        high = (s->vga.cr[0x43] >> 1) & 1;
+    }
+    return high << 2 | rs[addr - VGA_PEL_MSK];
+}
+
+/*
+ * The Bt485 looks up true-colour pixels in the palette too, one table for
+ * each of red, green and blue. Drivers put a gamma curve there.
+ */
+static void s3_bt485_update(S3TrioState *s)
+{
+    bool active = false;
+    int i, c;
+
+    s->vga.dac_8bit = bt485_dac_8bit(&s->bt485);
+    for (i = 0; i < 256; i++) {
+        for (c = 0; c < 3; c++) {
+            uint8_t val = s->vga.palette[(i & s->dac_mask) * 3 + c];
+
+            s->bt485_lut[c][i] = s->vga.dac_8bit ? val : c6_to_8(val);
+            active |= s->bt485_lut[c][i] != i;
+        }
+    }
+    s->bt485_lut_active = active && bt485_palette_lookup(&s->bt485);
+    s->vga.full_update_gfx = true;
+    s3_trio_update_cursor_shadow(s);
+}
+
 /*
  * The RAMDAC has one address register for reads and writes.  A read-index
  * write points it at the following entry, as does the first byte of each
@@ -1645,6 +1708,9 @@ static uint32_t s3_dac_read(S3TrioState *s, uint32_t addr)
 {
     uint32_t val;
 
+    if (s3_is_vision964(s) && s3_bt485_reg(s, addr) >= 4) {
+        return bt485_read(&s->bt485, s3_bt485_reg(s, addr));
+    }
     if (addr == VGA_PEL_MSK) {
         return s->dac_mask;
     }
@@ -1658,11 +1724,28 @@ static uint32_t s3_dac_read(S3TrioState *s, uint32_t addr)
 
 static void s3_dac_write(S3TrioState *s, uint32_t addr, uint32_t val)
 {
+    if (s3_is_vision964(s)) {
+        unsigned reg = s3_bt485_reg(s, addr);
+
+        if (reg >= 4) {
+            /* s3_cursor_invalidate() notices changes of the cursor. */
+            if (bt485_write(&s->bt485, reg, val)) {
+                s3_bt485_update(s);
+            }
+            return;
+        }
+        if (addr == VGA_PEL_IW || addr == VGA_PEL_IR) {
+            bt485_set_addr(&s->bt485, val);
+        }
+    }
     if (addr == VGA_PEL_MSK) {
         s->dac_mask = val;
-        return;
+    } else {
+        vga_ioport_write(&s->vga, addr, val);
     }
-    vga_ioport_write(&s->vga, addr, val);
+    if (s3_is_vision964(s) && (addr == VGA_PEL_MSK || addr == VGA_PEL_D)) {
+        s3_bt485_update(s);
+    }
     if (addr == VGA_PEL_IR) {
         s->vga.dac_write_index = val + 1;
     }
@@ -1686,8 +1769,11 @@ static void s3_trio_dac_ioport_writeb(void *opaque, uint32_t addr, uint32_t val)
      * V864's RAMDAC is 8 bits per channel, but VGA-compatible software
      * writes 6-bit palette values and expects the RAMDAC expands.  Take
      * the two conventions apart from the values themselves by 0x3f.
+     * The Bt485 of a Vision964 has a register for it.
      */
-    if (addr == 0x2ec) {
+    if (s3_is_vision964(s)) {
+        /* set by s3_bt485_update() */
+    } else if (addr == 0x2ec) {
         s->vga.dac_8bit = 0;
     } else if (addr == 0x2ed && val > 0x3f) {
         s->vga.dac_8bit = 1;
@@ -2360,10 +2446,12 @@ static uint32_t s3_trio_vga_ioport_read(void *opaque, uint32_t addr)
             val = 0x88;
             break;
         case 0x2e:
-            val = s3_is_vision864(s) ? 0xc1 : 0x10;
+            val = s3_is_vision964(s) ? 0xd0 :
+                  s3_is_vision864(s) ? 0xc1 : 0x10;
             break;
         case 0x30:
-            val = s3_is_vision864(s) ? 0xc1 : 0xe0;
+            val = s3_is_vision964(s) ? 0xd0 :
+                  s3_is_vision864(s) ? 0xc1 : 0xe0;
             break;
         case 0x36:
         {
@@ -2378,7 +2466,7 @@ static uint32_t s3_trio_vga_ioport_read(void *opaque, uint32_t addr)
             break;
         }
         case 0x55:
-            val = s->ddc_reg;
+            val = s3_is_vision964(s) ? s->vga.cr[0x55] : s->ddc_reg;
             break;
         case 0x45:
             /* reading CR45 resets both cursor color stack pointers */
@@ -2426,7 +2514,15 @@ static uint32_t s3_trio_vga_ioport_read(void *opaque, uint32_t addr)
         }
         break;
     case VGA_PEL_MSK:
-        val = s->dac_mask;
+    case VGA_PEL_IR:
+    case VGA_PEL_IW:
+        if (s3_is_vision964(s)) {
+            val = s3_dac_read(s, addr);
+        } else if (addr == VGA_PEL_MSK) {
+            val = s->dac_mask;
+        } else {
+            val = vga_ioport_read(&s->vga, addr);
+        }
         break;
     case VGA_PEL_D:
         val = s3_dac_read(s, addr);
@@ -2476,7 +2572,7 @@ static void s3_trio_update_mmio_window(S3TrioState *s)
 
 static void s3_trio_update_cursor_shadow(S3TrioState *s)
 {
-    s->vga.force_shadow = s3_cursor_enabled(s);
+    s->vga.force_shadow = s3_cursor_enabled(s) || s->bt485_lut_active;
 }
 
 static void s3_trio_vga_ioport_write(void *opaque, uint32_t addr, uint32_t val)
@@ -2524,6 +2620,11 @@ static void s3_trio_vga_ioport_write(void *opaque, uint32_t addr, uint32_t val)
             bool scl = val & 0x01;
             bool sda = val & 0x02;
 
+            if (s3_is_vision964(s)) {
+                /* Register select pins of the Bt485, not a DDC port */
+                vga_ioport_write(&s->vga, addr, val);
+                break;
+            }
             scl = bitbang_i2c_set(&s->bbi2c, BITBANG_I2C_SCL, scl);
             sda = bitbang_i2c_set(&s->bbi2c, BITBANG_I2C_SDA, sda);
             s->ddc_reg = (val & 0x03) | (scl ? 0x04 : 0) | (sda ? 0x08 : 0);
@@ -2611,12 +2712,17 @@ static void s3_trio_vga_ioport_write(void *opaque, uint32_t addr, uint32_t val)
         }
         break;
     case VGA_PEL_MSK:
-        s->dac_mask = val;
+        s3_dac_write(s, addr, val);
         break;
     case VGA_PEL_IR:
         s3_dac_write(s, addr, val);
         break;
     default:
+        if (s3_is_vision964(s) &&
+            (addr == VGA_PEL_IW || addr == VGA_PEL_D)) {
+            s3_dac_write(s, addr, val);
+            break;
+        }
         if (addr == VGA_PEL_IW) {
             s->vga.dac_8bit = 0;
         } else if (addr == VGA_PEL_D && val > 0x3f) {
@@ -2745,6 +2851,9 @@ static bool s3_trio_native_mode(VGACommonState *s)
 {
     S3TrioState *st = container_of(s, S3TrioState, vga);
 
+    if (s3_is_vision964(st)) {
+        return bt485_pixel_port(&st->bt485);
+    }
     if (!s3_enhanced_mode(st)) {
         return false;
     }
@@ -2814,7 +2923,15 @@ static void s3_trio_get_resolution(VGACommonState *s, int *pwidth, int *pheight)
     if (s->cr[0x43] & 0x80) {
         w <<= 1;
     }
-    if (s3_enhanced_mode(st)) {
+    if (s3_is_vision964(st)) {
+        /*
+         * The Bt485 takes as many pixels per clock as its port is wide, and
+         * its doubled clock shows twice as many as the CRTC counts.
+         */
+        if (bt485_pixel_port(&st->bt485) && bt485_clock_doubled(&st->bt485)) {
+            w <<= 1;
+        }
+    } else if (s3_enhanced_mode(st)) {
         switch (s3_display_bpp(st)) {
         case 15:
         case 16:
@@ -2900,10 +3017,29 @@ static int s3_trio_post_load(void *opaque, int version_id)
                                         &s->mmio_window);
         }
     }
+    if (s3_is_vision964(s)) {
+        s3_bt485_update(s);
+    }
     s3_trio_update_lfb(s);
     s3_trio_update_irq(s);
     return 0;
 }
+
+static bool s3_bt485_needed(void *opaque)
+{
+    return s3_is_vision964(opaque);
+}
+
+static const VMStateDescription vmstate_s3_bt485 = {
+    .name = TYPE_S3_TRIO "/bt485",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = s3_bt485_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_STRUCT(bt485, S3TrioState, 1, vmstate_bt485, Bt485State),
+        VMSTATE_END_OF_LIST()
+    },
+};
 
 static VMStateDescription vmstate_s3_trio = {
     .name = TYPE_S3_TRIO,
@@ -2996,6 +3132,10 @@ static VMStateDescription vmstate_s3_trio = {
         VMSTATE_UINT8_V(dac_mask, S3TrioState, 4),
         VMSTATE_END_OF_LIST()
     },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_s3_bt485,
+        NULL
+    },
 };
 
 static const Property s3_trio_properties[] = {
@@ -3015,8 +3155,10 @@ static void s3_trio_reset(DeviceState *d)
     }
 
     vga_common_reset(&s->vga);
+    bt485_reset(&s->bt485);
 
     s->vga.force_shadow = false;
+    s->bt485_lut_active = false;
     s->cursor_fg_pos = 0;
     s->cursor_bg_pos = 0;
     s->last_cursor_on = false;
@@ -3030,8 +3172,8 @@ static void s3_trio_reset(DeviceState *d)
 
     /* Power-on strap values, as in 86Box s3_init(). */
     s->vga.cr[0x37] = 0xe5; /* PCI configuration register 2 */
-    if (s->crtc_seq_shared) {
-        s->vga.cr[0x5a] = 0x0a; /* Vision864 linear base low byte */
+    if (s3_is_vision(s)) {
+        s->vga.cr[0x5a] = 0x0a; /* Vision linear base low byte */
     }
 
     /*
@@ -3070,6 +3212,9 @@ static void s3_trio_reset(DeviceState *d)
 
 static bool s3_cursor_enabled(S3TrioState *s)
 {
+    if (s3_is_vision964(s)) {
+        return bt485_cursor_enabled(&s->bt485);
+    }
     return s->vga.cr[0x45] & 1;
 }
 
@@ -3244,7 +3389,20 @@ static void s3_cursor_invalidate(VGACommonState *vga)
     int x = s3_cursor_x(s);
     int y = s3_cursor_y(s);
     uint32_t addr = s3_cursor_addr(s);
-    uint32_t hash = on ? s3_cursor_hash(s) : 0;
+    uint32_t hash;
+
+    if (s3_is_vision964(s)) {
+        QemuCursorState cs;
+
+        bt485_cursor_state(&s->bt485, &cs);
+        x = cs.x;
+        y = cs.y;
+        addr = 0;
+        hash = qemu_cursor_shape(cs.shape, s->bt485.cursor_color,
+                                 sizeof(s->bt485.cursor_color));
+    } else {
+        hash = on ? s3_cursor_hash(s) : 0;
+    }
 
     if (s->last_cursor_on == on && s->last_cursor_x == x &&
         s->last_cursor_y == y && s->last_cursor_addr == addr &&
@@ -3253,11 +3411,11 @@ static void s3_cursor_invalidate(VGACommonState *vga)
     }
 
     if (s->last_cursor_on) {
-        vga_invalidate_scanlines(vga, s->last_cursor_y,
-                                 s->last_cursor_y + 64);
+        vga_invalidate_scanlines(vga, MAX(0, s->last_cursor_y),
+                                 MAX(0, s->last_cursor_y + 64));
     }
     if (on) {
-        vga_invalidate_scanlines(vga, y, y + 64);
+        vga_invalidate_scanlines(vga, MAX(0, y), MAX(0, y + 64));
     }
     s->last_cursor_on = on;
     s->last_cursor_x = x;
@@ -3275,7 +3433,20 @@ static void s3_cursor_draw_line(VGACommonState *vga, uint8_t *d, int scr_y)
     uint32_t fg, bg;
     uint32_t *dst = (uint32_t *)d;
 
+    if (s->bt485_lut_active) {
+        for (px = 0; px < width; px++) {
+            uint32_t v = dst[px];
+
+            dst[px] = rgb_to_pixel32(s->bt485_lut[0][(v >> 16) & 0xff],
+                                     s->bt485_lut[1][(v >> 8) & 0xff],
+                                     s->bt485_lut[2][v & 0xff]);
+        }
+    }
     if (!s3_cursor_enabled(s) || width <= 0) {
+        return;
+    }
+    if (s3_is_vision964(s)) {
+        bt485_cursor_draw_line(&s->bt485, dst, width, scr_y);
         return;
     }
 
@@ -3332,6 +3503,11 @@ static bool s3_cursor_state(VGACommonState *vga, QemuCursorState *cs)
     S3TrioState *s = container_of(vga, S3TrioState, vga);
     uint32_t addr = s3_cursor_addr(s);
     size_t len = MIN(1024, vga->vram_size - addr);
+
+    if (s3_is_vision964(s)) {
+        bt485_cursor_state(&s->bt485, cs);
+        return true;
+    }
 
     cs->visible = s3_cursor_enabled(s);
     cs->x = s3_cursor_x(s) - s3_cursor_start_x(s);
@@ -3393,8 +3569,8 @@ static void s3_trio_realize(PCIDevice *dev, Error **errp)
     s3_trio_skip_missing_vgabios(dev);
 
     if (s->vga.vram_size_mb == 0) {
-        /* The Vision864 board has at most 4 MB of video memory. */
-        s->vga.vram_size_mb = s3_is_vision864(s) ? 4 : 8;
+        /* Vision864 boards have at most 4 MB, and most Vision964 ones too. */
+        s->vga.vram_size_mb = s3_is_vision(s) ? 4 : 8;
     }
     s->crtc_seq_shared = s3_is_vision864(s);
 
@@ -3472,6 +3648,23 @@ static void s3_v864_class_init(ObjectClass *klass, const void *data)
     sc->vision864 = true;
 }
 
+static void s3_v964_class_init(ObjectClass *klass, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(klass);
+    PCIDeviceClass *k = PCI_DEVICE_CLASS(klass);
+    S3TrioClass *sc = S3_TRIO_CLASS(klass);
+
+    /*
+     * Modelled on the Diamond Stealth 64 VRAM.  QEMU's own VGA BIOS is
+     * enough for text and plain VGA modes, so no ROM of a real board is
+     * needed by systems whose driver sets the other modes itself.
+     */
+    k->device_id = PCI_DEVICE_ID_S3_VISION964;
+    k->romfile = "vgabios-stdvga.bin";
+    dc->desc = "S3 Vision964 VGA with Bt485";
+    sc->vision964 = true;
+}
+
 static const TypeInfo s3_trio_info = {
     .name          = TYPE_S3_TRIO,
     .parent        = TYPE_PCI_DEVICE,
@@ -3491,10 +3684,17 @@ static const TypeInfo s3_v864_info = {
     .class_init    = s3_v864_class_init,
 };
 
+static const TypeInfo s3_v964_info = {
+    .name          = TYPE_S3_V964,
+    .parent        = TYPE_S3_TRIO,
+    .class_init    = s3_v964_class_init,
+};
+
 static void s3_register_types(void)
 {
     type_register_static(&s3_trio_info);
     type_register_static(&s3_v864_info);
+    type_register_static(&s3_v964_info);
 }
 
 type_init(s3_register_types)

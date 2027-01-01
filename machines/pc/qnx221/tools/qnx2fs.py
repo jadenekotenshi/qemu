@@ -189,10 +189,11 @@ class FS:
 
     @staticmethod
     def olddate(t):
+        """The date as QNX 1 keeps it, which FILES shows: 4 bits of year, so 1995 at most."""
         g = time.gmtime(t)
-        y = min(g.tm_year - 1980, 127)
-        return ((y << 9) | (g.tm_mon << 5) | g.tm_mday,
-                (g.tm_hour << 11) | (g.tm_min << 5) | g.tm_sec // 2)
+        y = min(max(g.tm_year - 1980, 0), 15)
+        return ((y << 12) | (g.tm_mon << 8) | (g.tm_mday << 1) | (g.tm_hour >= 12),
+                g.tm_hour % 12 * 3600 + g.tm_min * 60 + min(g.tm_sec, 59))
 
     def newentry(s, name, chain, size, t, attr, perms, gperms):
         first, last, blks, nx = chain

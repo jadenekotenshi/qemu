@@ -6,22 +6,28 @@
 # Feature set = everything the 40p, 7006, pseries, jensen and rm200 builds had;
 # qemu-system-hppa (HP B160L), qemu-system-i386 (PC), qemu-system-sparc
 # (SPARCstation 5), qemu-system-sparc64 (Ultra 5), qemu-system-m68k
-# (Quadra 800), qemu-system-ia64 (Itanium), qemu-system-x86_64 (PC, q35),
-# qemu-system-arm (Acorn Archimedes) and qemu-system-aarch64 (virt) get the same.
+# (Quadra 800), qemu-system-m88k (LUNA-88K), qemu-system-ia64 (Itanium),
+# qemu-system-x86_64 (PC, q35), qemu-system-arm (Acorn Archimedes) and
+# qemu-system-aarch64 (virt) get the same.
 # usage: build-linux.sh amd64|arm64 SRC OUT
 set -e
 # LEMU_BINS="qemu-system-ARCH ..." builds only those binaries, for the kits of one machine
-BINS=${LEMU_BINS:-"qemu-system-i386 qemu-system-ppc qemu-system-ppc64 qemu-system-alpha qemu-system-mips64el qemu-system-mips64 qemu-system-hppa qemu-system-sparc qemu-system-sparc64 qemu-system-m68k qemu-system-ia64 qemu-system-x86_64 qemu-system-arm qemu-system-aarch64"}
+BINS=${LEMU_BINS:-"qemu-system-i386 qemu-system-ppc qemu-system-ppc64 qemu-system-alpha qemu-system-mips64el qemu-system-mips64 qemu-system-hppa qemu-system-sparc qemu-system-sparc64 qemu-system-m68k qemu-system-m88k qemu-system-ia64 qemu-system-x86_64 qemu-system-arm qemu-system-aarch64"}
 TARGETS=$(for b in $BINS; do printf '%s-softmmu,' "${b#qemu-system-}"; done)
 if [ "$1" != --container ]; then
     [ $# -eq 3 ] || { echo "usage: $0 amd64|arm64 SRC OUT" >&2; exit 1; }
     mkdir -p "$3"
     sh "$(dirname "$0")/get-libaaruformat.sh" "$2"
     c=$(sh "$(dirname "$0")/cpus.sh" docker)
-    exec docker run --rm --platform "linux/$1" --cpus "$c" -e "LEMU_BUILD_CPUS=$c" -e "LEMU_BINS=$LEMU_BINS" \
+    # LEMU_BUILD_RAM=1: the container's files in memory, for a full Docker disk
+    opts= ram=
+    if [ "$LEMU_BUILD_RAM" = 1 ]; then
+        opts=$(sh "$(dirname "$0")/ram.sh" --docker) ram="sh /work/ram.sh"
+    fi
+    exec docker run --rm $opts --platform "linux/$1" --cpus "$c" -e "LEMU_BUILD_CPUS=$c" -e "LEMU_BINS=$LEMU_BINS" \
         -e "PKGVERSION=$(git -C "$2" describe --match 'v*' --dirty 2>/dev/null)" \
         -v "$(cd "$2" && pwd):/src:ro" -v "$(cd "$(dirname "$0")" && pwd):/work:ro" \
-        -v "$(cd "$3" && pwd):/out" almalinux:9 sh /work/build-linux.sh --container
+        -v "$(cd "$3" && pwd):/out" almalinux:9 $ram sh /work/build-linux.sh --container
 fi
 out=/out/linux-$(uname -m)
 dnf -y -q install epel-release dnf-plugins-core

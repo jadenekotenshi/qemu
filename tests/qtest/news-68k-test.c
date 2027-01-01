@@ -311,8 +311,12 @@ static void test_1580_board(void)
     g_assert_cmphex(qtest_readl(qts, 0x1000), ==, 0x12345678);
     qtest_quit(qts);
 
+    /* Without a MAC address of the user's it gets one with Sony's prefix */
     qts = qtest_init(NEWS1580_ARGS "-machine model=pws1560");
     g_assert_cmphex(idrom_byte(qts, D_IDROM, 0), ==, D_MODEL_PWS1560);
+    for (i = 0; i < 3; i++) {
+        g_assert_cmphex(idrom_byte(qts, D_IDROM, 8 + i), ==, mac[i]);
+    }
     qtest_quit(qts);
 }
 
