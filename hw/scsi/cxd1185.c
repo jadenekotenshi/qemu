@@ -701,6 +701,14 @@ static uint64_t cxd_read(void *opaque, hwaddr addr, unsigned size)
 
     switch (addr) {
     case 0x0:
+        if ((s->status & ST_CIP) && !s->running) {
+            /*
+             * The driver polls for the end of its command.  NetBSD's gives
+             * up after some reads, and takes a status byte that did not come
+             * yet as GOOD: do not let it wait for the main loop.
+             */
+            cxd_run(s);
+        }
         val = s->status;
         break;
     case 0x1:
