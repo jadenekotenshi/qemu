@@ -1,4 +1,14 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
+config LUNA88K
+    bool
+    default y
+    depends on M88K
+    select FRAMEBUFFER
+    select M48T59
+    select MB89352
+    select NEWS_LANCE
+    select UPD7201
+
 config MC88200
     bool

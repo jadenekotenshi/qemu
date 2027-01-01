@@ -257,6 +257,10 @@ qtests_m68k = ['boot-serial-test', 'm68k-disas-test'] + \
                                                    'ataritt-riebl-test'] : []) + \
   qtests_filter
 
+qtests_m88k = \
+  (config_all_devices.has_key('CONFIG_LUNA88K') ? ['m88k-test'] : []) + \
+  qtests_filter
+
 qtests_microblaze = ['boot-serial-test'] + \
   qtests_filter
 
