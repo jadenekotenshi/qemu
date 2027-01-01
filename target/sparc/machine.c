@@ -223,27 +223,6 @@ static const VMStateDescription vmstate_fp_pending = {
 };
 
 /*
- * A CPU halted in the multiprocessor idle loop of Solaris waits for a kick
- * or a timer that the destination doesn't have: wake it there, it looks
- * for work and halts again.
- */
-static bool solaris_idle_mp_needed(void *opaque)
-{
-    SPARCCPU *cpu = opaque;
-    return cpu->env.solaris_idle_mp_halted;
-}
-
-static int solaris_idle_mp_post_load(void *opaque, int version_id)
-{
-    SPARCCPU *cpu = opaque;
-
-    if (cpu->env.solaris_idle_mp_halted) {
-        cpu->env.solaris_idle_kick = true;
-    }
-    return 0;
-}
-
-/*
  * The SuperSPARC store buffer diagnostic registers: sent only when the
  * guest has written them (Sun's boot PROMs do, OpenBIOS and the operating
  * systems don't), so that other streams still load on older QEMU.
@@ -317,6 +296,28 @@ static const VMStateDescription vmstate_cache_diag = {
         VMSTATE_END_OF_LIST()
     },
 };
+#endif
+
+/*
+ * A CPU halted in the multiprocessor idle loop of Solaris waits for a kick
+ * or a timer that the destination doesn't have: wake it there, it looks
+ * for work and halts again.
+ */
+static bool solaris_idle_mp_needed(void *opaque)
+{
+    SPARCCPU *cpu = opaque;
+    return cpu->env.solaris_idle_mp_halted;
+}
+
+static int solaris_idle_mp_post_load(void *opaque, int version_id)
+{
+    SPARCCPU *cpu = opaque;
+
+    if (cpu->env.solaris_idle_mp_halted) {
+        cpu->env.solaris_idle_kick = true;
+    }
+    return 0;
+}
 
 static const VMStateDescription vmstate_solaris_idle_mp = {
     .name = "cpu/solaris_idle_mp",
@@ -329,7 +330,6 @@ static const VMStateDescription vmstate_solaris_idle_mp = {
         VMSTATE_END_OF_LIST()
     },
 };
-#endif
 
 static int cpu_pre_save(void *opaque)
 {
@@ -554,6 +554,7 @@ const VMStateDescription vmstate_sparc_cpu = {
 #else
     .subsections = (const VMStateDescription * const []) {
         &vmstate_sparc64_irq,
+        &vmstate_solaris_idle_mp,
         &vmstate_sparc64_ivec_out,
         &vmstate_sparc64_ivec_queue,
         NULL

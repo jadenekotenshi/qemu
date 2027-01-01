@@ -63,6 +63,9 @@
  *     allows between rounds, so it is halted at the first call; woken,
  *     the call and one round of the loop run before the next halt.
  *
+ * With more than one CPU Solaris runs another loop, which is halted in
+ * solaris_idle_mp.c. The other guests are halted with one CPU only.
+ *
  * At the call helper_sparc64_idle() halts the CPU when the word is 0,
  * interrupts are enabled at level 0 and none is pending: the call is
  * where the kernel would stop the processor if it could. QEMU's sun4u has
@@ -145,17 +148,16 @@ static bool sparc64_idle_polled(CPUSPARCState *env)
 }
 
 /*
- * Read a 4- or 8-byte kernel word that the loop has just loaded; false if
- * it is not mapped RAM. With one CPU nothing can take the TLB entry away
- * between the load and here.
+ * The host address of a 4- or 8-byte kernel word that the loop has just
+ * loaded; NULL if it is not mapped RAM. Each CPU changes its own TLB only, so
+ * nothing can take the entry away between the load and here.
  *
  * A probe that finds no mapping has still walked the guest's TLB, which
  * records the miss or the fault as for a trap: the exception and the
  * D-MMU's tag access, fault status and fault address registers. No trap
  * follows here, so put them back.
  */
-static bool sparc64_idle_read(CPUSPARCState *env, target_ulong addr,
-                              int size, uint64_t *val)
+static void *sparc64_idle_host(CPUSPARCState *env, target_ulong addr, int size)
 {
     CPUState *cs = env_cpu(env);
     int32_t exception_index = cs->exception_index;
@@ -166,7 +168,7 @@ static bool sparc64_idle_read(CPUSPARCState *env, target_ulong addr,
     int flags;
 
     if (addr & (size - 1)) {
-        return false;
+        return NULL;
     }
     flags = probe_access_flags(env, addr, size, MMU_DATA_LOAD,
                                cpu_mmu_index(cs, false), true, &host, 0);
@@ -175,8 +177,27 @@ static bool sparc64_idle_read(CPUSPARCState *env, target_ulong addr,
         env->dmmu.tag_access = tag_access;
         env->dmmu.sfsr = sfsr;
         env->dmmu.sfar = sfar;
-        return false;
+        return NULL;
     }
+    return host;
+}
+
+/* The same for the disp_nrunnable of a CPU, see solaris_idle_mp.c */
+uint32_t *sparc_solaris_idle_host(CPUSPARCState *env, target_ulong addr)
+{
+    uint32_t *host = sparc64_idle_host(env, addr, 4);
+
+    if (host) {
+        qatomic_set(&env->solaris_idle_nr, host);
+    }
+    return host;
+}
+
+static bool sparc64_idle_read(CPUSPARCState *env, target_ulong addr,
+                              int size, uint64_t *val)
+{
+    void *host = sparc64_idle_host(env, addr, size);
+
     if (!host) {
         return false;
     }

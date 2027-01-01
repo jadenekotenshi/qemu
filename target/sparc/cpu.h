@@ -671,9 +671,18 @@ struct CPUArchState {
     int64_t sunos_idle_last;    /* when the loop last found no work */
     /* Halt in the idle loop of Solaris 2.x, see solaris_idle.c */
     bool solaris_idle;
+    /* Halt in the idle loop of Linux 2.2 to 2.6, see linux_idle.c */
+    bool linux_idle;
+    int64_t linux_idle_since;   /* when the loop first found no work */
+    int64_t linux_idle_last;    /* when the loop last found no work */
+#endif
+#if !defined(CONFIG_USER_ONLY)
+    /*
+     * Halt in the multiprocessor idle loop of Solaris, see solaris_idle_mp.c
+     * (solaris_idle.c has the first two as well)
+     */
     int64_t solaris_idle_since; /* when the loop first found no work */
     int64_t solaris_idle_last;  /* when the loop last found no work */
-    /* Halt in the multiprocessor idle loop of Solaris 2.x, likewise */
     bool solaris_idle_mp;
     bool solaris_idle_mp_halted;  /* halted there */
     uint8_t solaris_idle_mp_timeout; /* how the timer ended the last halt */
@@ -681,10 +690,6 @@ struct CPUArchState {
     uint32_t *solaris_idle_nr;    /* host address of disp_nrunnable */
     target_ulong solaris_idle_va; /* its address in the kernel */
     QEMUTimer *solaris_idle_timer;
-    /* Halt in the idle loop of Linux 2.2 to 2.6, see linux_idle.c */
-    bool linux_idle;
-    int64_t linux_idle_since;   /* when the loop first found no work */
-    int64_t linux_idle_last;    /* when the loop last found no work */
 #endif
     float_status fp_status;
 #if defined(TARGET_SPARC64)
@@ -947,11 +952,15 @@ target_ulong cpu_get_psr(CPUSPARCState *env1);
 void cpu_put_psr(CPUSPARCState *env1, target_ulong val);
 void cpu_put_psr_icc(CPUSPARCState *env1, target_ulong val);
 void cpu_put_psr_raw(CPUSPARCState *env1, target_ulong val);
-#if !defined(TARGET_SPARC64) && !defined(CONFIG_USER_ONLY)
-/* solaris_idle.c */
+#ifndef CONFIG_USER_ONLY
+/* solaris_idle_mp.c */
 void sparc_solaris_idle_mp_leave(CPUSPARCState *env);
 void sparc_solaris_idle_mp_poke(CPUSPARCState *env);
 void sparc_solaris_idle_mp_reset(CPUSPARCState *env);
+/* solaris_idle.c, sparc64_idle.c */
+uint32_t *sparc_solaris_idle_host(CPUSPARCState *env, target_ulong addr);
+#endif
+#if !defined(TARGET_SPARC64) && !defined(CONFIG_USER_ONLY)
 /* linux_idle.c */
 bool sparc_linux_idle_code(CPUSPARCState *env, target_ulong addr,
                            uint32_t *insn);

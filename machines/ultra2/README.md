@@ -18,11 +18,11 @@ an installed disk.
 ## Options
 
 - `-m 512`, 1024, 1536 or 2048: OpenBoot counts memory in groups of 512 MB.
-- `-smp 2`: the second CPU. Solaris keeps an idle CPU spinning, as on the
-  real machine: with two, an idle guest takes about 1.7 host cores.
-- With one CPU LEMU halts it in the idle loop, as on sun4u: under 3% of a
-  host core. `-M ultra2,idle-halt=off` turns that off. It is not done with two
-  CPUs: a halted one could miss the work the other gives it.
+- `-smp 2`: the second CPU.
+- An idle CPU spins on the real machine. LEMU halts it in the guest's idle
+  loop: an idle guest takes under 3% of a host core with one CPU, and 2 to 7%
+  with two. With two this works for Solaris 2.6 to 10 only; other guests then
+  keep almost two host cores busy. `-M ultra2,idle-halt=off` turns it off.
 - Screen: `-vga cg6` (the default, 1152x900, 8 bits; `-g` takes the other
   sizes of the card) or `-M ultra2,creator=on` (1280x1024, 24 bits). With a
   screen the console is there, with a Sun type 5 keyboard and mouse.
