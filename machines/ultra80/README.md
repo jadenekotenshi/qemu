@@ -43,16 +43,32 @@ See `machines/ultra2/README.md`; it is the same here, also the fonts that an ins
 by hand of Solaris 10 leaves out. A disk installed on an Ultra 2 does not start as it
 is: its `/dev` has the names of that machine's devices.
 
-## NetBSD and Linux
+## The BSDs and Linux
 
-Both run with four CPUs. A disk installed on an Ultra 2 starts here after small changes:
+NetBSD, OpenBSD and Debian run with four CPUs, FreeBSD 12.4 best with one (see below). A
+disk installed on an Ultra 2 starts here after small changes:
 
 - NetBSD 11.1: nothing for the disk, but the network card may need its name changed
   in `/etc/rc.conf`, and `/etc/fstab` must not list disks that are not there. For X on
   the Creator use the `sunffb` driver.
+- OpenBSD 8.0 and FreeBSD 12.4: nothing.
 - Debian (sparc64 port): before the move add `sym53c8xx` and `sunhme` to
   `/etc/initramfs-tools/modules` and run `update-initramfs -u`, or it does not find
   its disk. The network card is `enp0s1f1` in `/etc/network/interfaces`.
+
+X on OpenBSD: unpack the four X sets from the install CD and restart. For the Creator name
+the `wsfb` driver in `/etc/X11/xorg.conf`, as on the Ultra 2. For the PGX64 name `mach64`
+and put `machdep.allowaperture=1` in `/etc/sysctl.conf`, or X stops with `Unable to map mmio
+aperture`. FreeBSD has no X for sparc64 any more.
+
+FreeBSD panics with `trap: memory address not aligned` soon after the start of the other
+CPUs: in 17 of 27 starts with `-smp 4` on a busy host, in 1 of 15 with `-smp 2`. This is
+a race in FreeBSD, not in LEMU. `cpu_switch` in `sys/sparc64/sparc64/swtch.S` loads the
+new thread's `PCB_SP` and `PCB_PC` first, and only then waits until the other CPU has
+let go of the thread, so it can get the old values. On a real machine the other CPU is
+done long before; here the host may stop it in between. With the two loads repeated after
+the wait, in a patched copy of the kernel, none of 18 starts with four CPUs panicked, and
+the 4 that were left to go on reached the login. Use `-smp 1` for the kernel as released.
 
 X on Debian: the packages, the Creator's driver and the Xfce setting are in
 `machines/ultra2/README.md`. The packages may bring a newer kernel for one CPU, which
@@ -95,6 +111,7 @@ emulated: thin letters and window edges are missing.
 | Solaris 9: `Auto configure failed` in `format` | the disk has the mode page with its geometry |
 | NetBSD: `sd0(esiop0:0:0:0): command timeout`, and a minute lost each time | NetBSD acknowledges an interrupt after it starts the next command, and that one was done already: the SCSI chip waits with a second interrupt for the first one's acknowledge, 10 ms at most (`wait-intf`) |
 | Linux took no more input on ttya after a while | Linux answers a timeout next to a received block with another read command: the serial chip then reports the block again |
+| FreeBSD lost part of what was typed or pasted on ttya | it reads the length of a full block too, which was still that of the last partial one |
 | X.Org on the PGX64: a black square as the pointer | its image is in the last 1 KB of the card's memory, where the registers were also shown after the driver had turned them off there |
 | No driver for the second Creator | its FCode takes `upa-portid` from the card's address |
 
@@ -125,8 +142,14 @@ On an Apple M-series Mac, with four CPUs:
   and `gzip` jobs of 480 MB with checksums.
   X in 24 bits at 1280x1024 on the Creator and the PGX64: twm and Xfce, keyboard and
   mouse, a picture of 65,536 colors without a wrong pixel.
+- OpenBSD 8.0 (`GENERIC.MP`): console on ttya, the Creator and a PGX64; network, powers
+  off; X in 24 bits on both cards with keyboard and mouse. One and four jobs at once: 2.6
+  and 3.4 s for a calculation. Four `gzip` and `gunzip` jobs of 60 MB with checksums.
+- FreeBSD 12.4: console on ttya, the Creator and a PGX64, with the keyboard; network, powers
+  off. With four CPUs and the patched kernel, one and four jobs at once: 7.6 and 17.5 s
+  for a calculation on a busy host; four `gzip` and `gunzip` jobs with checksums.
 - Typing by a program on ttya, 2840 characters at a time: nothing lost on
-  Solaris 9 and 10, NetBSD and Debian.
+  Solaris 9 and 10, NetBSD, OpenBSD, FreeBSD and Debian.
 - Idle: about 7% of a host core at the DVD's shell, 11% with the Java Desktop.
 
 ## Limits
@@ -138,9 +161,13 @@ On an Apple M-series Mac, with four CPUs:
 - Small writes through pipes are slower than on a two-CPU Ultra 2: 20000 blocks of 512
   bytes through three programs took 3.0 s against 1.6 s (Solaris 9 DVD, busy host). The
   cause has not been looked into.
-- NetBSD and Linux keep a host core busy per CPU, also when idle.
+- The BSDs and Linux keep a host core busy per CPU, also when idle.
 - NetBSD empties the data cache of every CPU very often, 512 stores each time. That
   costs more here than on the real machine: the four `gzip` jobs took 485 s, and 3 minutes
   on Debian.
 - The PGX64 has no 3D engine.
-- FreeBSD and OpenBSD have not been tried.
+- Two starts of FreeBSD with one CPU, typed at all the way, stood still: one took no more
+  input, in the other a program lost its `%g7` and trapped for ever. Neither came back in
+  15 more such starts, and the cause is not known.
+- OpenBoot shows the sound chip that is not there. FreeBSD says `pcm0: timeout waiting for
+  autocalibration` and goes on; on OpenBSD turn `sndiod` off (`rcctl disable sndiod`).
