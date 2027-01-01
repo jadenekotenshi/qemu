@@ -12,6 +12,7 @@
 #include "hw/core/irq.h"
 #include "hw/isa/isa.h"
 #include "hw/i386/pc.h"
+#include "target/i386/cpu.h"
 #include "trace.h"
 #include "qom/object.h"
 
@@ -45,7 +46,16 @@ static uint64_t port92_read(void *opaque, hwaddr addr,
     Port92State *s = opaque;
     uint32_t ret;
 
-    ret = s->outport;
+    /*
+     * The keyboard controller drives the same A20 line, and the last write
+     * wins. Show the line as it is: SeaBIOS writes here only if the bit it
+     * reads is wrong, and INT 15h AH=87h copied to the wrong megabyte after
+     * a guest had turned A20 off through the keyboard controller.
+     */
+    ret = s->outport & ~2;
+    if (X86_CPU(first_cpu)->env.a20_mask & (1 << 20)) {
+        ret |= 2;
+    }
     trace_port92_read(ret);
 
     return ret;

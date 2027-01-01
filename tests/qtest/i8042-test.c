@@ -1,5 +1,5 @@
 /*
- * QTest for the interrupts of the PS/2 controller
+ * QTest for the interrupts and the A20 line of the PS/2 controller
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -9,6 +9,7 @@
 
 #define DATA        0x60
 #define STATUS      0x64
+#define PORT92      0x92
 #define MOUSE_IRQ   12
 
 #define STAT_OBF        0x01
@@ -103,6 +104,27 @@ static void test_hold_polled_timeout(void)
     qtest_end();
 }
 
+/*
+ * The PS/2 controller and port 92h drive one A20 line. Port 92h shows the
+ * line, also when the PS/2 controller was the last to change it.
+ */
+static void test_a20(void)
+{
+    qtest_start("-machine pc");
+    outb(PORT92, 0x02);
+    g_assert_cmphex(inb(PORT92) & 0x02, ==, 0x02);
+    outb(STATUS, 0xdd);
+    g_assert_cmphex(inb(PORT92) & 0x02, ==, 0);
+    outb(STATUS, 0xdf);
+    g_assert_cmphex(inb(PORT92) & 0x02, ==, 0x02);
+    outb(STATUS, 0xdd);
+    outb(PORT92, 0x02);
+    g_assert_cmphex(inb(PORT92) & 0x02, ==, 0x02);
+    outb(PORT92, 0);
+    g_assert_cmphex(inb(PORT92) & 0x02, ==, 0);
+    qtest_end();
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -112,5 +134,6 @@ int main(int argc, char **argv)
     qtest_add_func("/i8042/mouse-irq/hold/polled", test_hold_polled);
     qtest_add_func("/i8042/mouse-irq/hold/polled-timeout",
                    test_hold_polled_timeout);
+    qtest_add_func("/i8042/a20", test_a20);
     return g_test_run();
 }
