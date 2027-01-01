@@ -5,7 +5,7 @@ This is the demo floppy that Quantum gave away. Its screen says: make as many co
 QNX boots from the floppy in a few seconds. At Login: type demo.
 A menu opens. F1 to F9 choose a line. 0 and Enter leave a text, F10 leaves a submenu. F3, Inside the QNX Operating System, has the most: multi-tasking, messages between tasks with pictures, file structure, benchmarks.
 The demo has no shell prompt and no other user. For a QNX 1 with a shell and a C compiler, see qnx12xt-lemu (QNX 1.2).
-F9 copies the disk. For a second floppy, type change fd1 FILE.img raw in the QEMU monitor (the terminal that started run.sh). FILE.img is a 360 KB image.
+F9 copies the disk. First type change fd1 FILE.img raw in the QEMU monitor (the terminal that started run.sh); FILE.img is a 360 KB file, such as a copy of qnx11.img. F9 asks how many 320K floppy drives you have: 2. It formats the second disk, then copies.
 To stop, quit QEMU. There is no shutdown.
 The demo always runs tasks in the background (the counter of games at the top right), so it uses one host core all the time.
 qnx11.img is the original floppy with 9 bytes changed in its boot sector: the boot loader set no stack of its own, and the kernel that it loads overwrote the stack of QEMU's BIOS. Now it puts the stack at 1000:fe00.

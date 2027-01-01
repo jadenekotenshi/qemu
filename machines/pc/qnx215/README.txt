@@ -3,10 +3,10 @@ QNX 2.15C (Quantum Software Systems, 1989) with the C86 compiler, on QEMU's PC (
 Run ./run.sh (macOS 26+ arm64 or 13+ x86_64, Linux x86_64/aarch64 with glibc 2.34+ and X11/XWayland) or run.cmd (Windows 10+ x64 or arm64).
 QNX boots by itself from the hard disk in a few seconds. At Login: type / for the superuser, or qnx. There are no passwords.
 COM1: telnet localhost 10215 gives a second login. The port listens on this computer only.
-QNX 2 in short: ^ is the parent directory, files or ls lists files, tsk shows the tasks, slay NAME kills one, query 3 shows the free space, ed FILE is the editor, more shows a file, locate is grep, COMMAND ? shows the help of a command. 3:/ is the hard disk, 1:/ the floppy. A text file ends its lines with RS (0x1e).
+QNX 2 in short: ^ is the parent directory, files or ls lists files, tsk shows the tasks, slay NAME kills one, query 3 shows the free space, ed FILE is the editor, more shows a file, locate is grep, COMMAND ? shows the help of a command. 3:/ is the hard disk. A text file ends its lines with RS (0x1e).
 C: cc hello.c makes the program hello.
-expl /expl/qnx2.15 tells what is new in 2.15.
-Floppies: type change fd0 FILE.img raw in the QEMU monitor (the terminal that started run.sh). QNX 2 has its own file system: https://github.com/tenox7/lemu has machines/pc/qnx221/tools/qnx2fs.py, which reads and writes it on the host (Python 3). In QNX: files 1:/
+expl qnx2.15 tells what is new in 2.15.
+No floppies: QNX 2.15 that started from the hard disk cannot read the floppy drive of QEMU. To move files, quit QEMU and use qnx2fs.py on the host (Python 3; https://github.com/tenox7/lemu, machines/pc/qnx221/tools). It needs a raw disk: qemu-img convert -O raw qnx215.qcow2 qnx215.img, then for example qnx2fs.py put -t qnx215.img hello.c /hello.c (-t for text files) or qnx2fs.py extract qnx215.img DIR, then qemu-img convert -O qcow2 qnx215.img qnx215.qcow2.
 To stop, close your programs, wait a few seconds, then quit QEMU. There is no shutdown command.
 An idle VM uses about 2% of a host core.
 No network in this kit. For QNX 2 with TCP/IP, QNX Windows and a web browser, see qnx221x86-lemu (QNX 2.21).
