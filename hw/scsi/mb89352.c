@@ -864,8 +864,15 @@ static int mb89352_post_load(void *opaque, int version_id)
     if (s->fifo_len > MB89352_FIFO || s->bdid > 7) {
         return -EINVAL;
     }
-    /* the command on the bus is not saved: the target is gone */
-    s->xfer = s->xfer_seen = false;
+    /*
+     * The command on the bus is not saved.  The host sees that the target
+     * left the bus too early, and does the command again.
+     */
+    if (s->connected) {
+        s->connected = false;
+        s->xfer = s->xfer_seen = false;
+        mb89352_disconnected(s);
+    }
     return 0;
 }
 
@@ -887,6 +894,7 @@ static const VMStateDescription vmstate_mb89352 = {
         VMSTATE_UINT8_ARRAY(fifo, MB89352State, MB89352_FIFO),
         VMSTATE_UINT8(fifo_len, MB89352State),
         VMSTATE_BOOL(selecting, MB89352State),
+        VMSTATE_BOOL(connected, MB89352State),
         VMSTATE_TIMER_PTR(timeout, MB89352State),
         VMSTATE_END_OF_LIST()
     },
