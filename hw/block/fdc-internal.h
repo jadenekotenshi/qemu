@@ -119,6 +119,12 @@ struct FDCtrl {
      * the rate, so this turns the media rate check off.
      */
     bool fixed_rate;
+    /*
+     * A read or write that ends on the last sector of a track reports the
+     * next track. Without an implied seek the chip does not set Seek End
+     * in ST0 then. MINIX takes the bit for an error.
+     */
+    bool no_wrap_seek;
     bool specify_nd;
     /* a new command drops an interrupt that was never sensed */
     bool cmd_drops_irq;

@@ -13,6 +13,7 @@ that knows only the XT: PC/IX 1.0, QNX 1.1 and QNX 1.2.
 | `-vga std -global isa-vga.cga-crtc=on` | XT software sets the CGA's 6845 for 8-line characters. With cga-crtc, the VGA keeps its 80x25 timing while CR0-7 are locked, stretches CGA cursor lines to the 16-line cell, and wraps the text screen at 16 KB, with the CGA mirror at 0xbc000. |
 | `-global isa-fdc.fallback=120 -global isa-fdc.fixed-rate=on` | 5.25" drives (a drive that starts empty takes the fallback type: 144 makes a 360 KB image single-sided). The XT adapter has no data rate register, so fixed-rate turns the rate check off. |
 | `-global isa-serial.thre-kick=off` | COM1 and COM2 as an INS8250: turning on the transmit interrupt while THR is empty does not raise it. QNX 1.2 needs that. |
+| `-global isa-fdc.no-wrap-seek=on` | A transfer that ends on the last sector of a track does not set Seek End in ST0. MINIX 1.x and 2.0 take that bit for an error and print "Unrecoverable disk error" at the end of each track. |
 
 ## Guests
 
