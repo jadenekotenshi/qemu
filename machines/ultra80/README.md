@@ -43,7 +43,18 @@ See `machines/ultra2/README.md`; it is the same here, also the fonts that an ins
 by hand of Solaris 10 leaves out. A disk installed on an Ultra 2 does not start as it
 is: its `/dev` has the names of that machine's devices.
 
-## What OpenBoot and Solaris needed
+## NetBSD and Linux
+
+Both run with four CPUs. A disk installed on an Ultra 2 starts here after small changes:
+
+- NetBSD 11.1: nothing for the disk, but the network card may need its name changed
+  in `/etc/rc.conf`, and `/etc/fstab` must not list disks that are not there. For X on
+  the Creator use the `sunffb` driver.
+- Debian (sparc64 port): before the move add `sym53c8xx` and `sunhme` to
+  `/etc/initramfs-tools/modules` and run `update-initramfs -u`, or it does not find
+  its disk. The network card is `enp0s1f1` in `/etc/network/interfaces`.
+
+## What the guests needed
 
 | Symptom | Fix |
 |---|---|
@@ -51,6 +62,8 @@ is: its `/dev` has the names of that machine's devices.
 | OpenBoot asked for the floppy's interrupt status forever | the drive is unit 2, and a seek has to report that (`four-units`) |
 | `data overrun: got too much data from target`, then no disk | the SCSI chip waits during SYNCHRONIZE CACHE (`wait-complete`) |
 | Solaris 9: `Auto configure failed` in `format` | the disk has the mode page with its geometry |
+| NetBSD: `sd0(esiop0:0:0:0): command timeout`, and a minute lost each time | NetBSD acknowledges an interrupt after it starts the next command, and that one was done already: the SCSI chip waits with a second interrupt for the first one's acknowledge, 10 ms at most (`wait-intf`) |
+| Linux took no more input on ttya after a while | Linux answers a timeout next to a received block with another read command: the serial chip then reports the block again |
 | No driver for the second Creator | its FCode takes `upa-portid` from the card's address |
 
 ## Tested
@@ -71,6 +84,15 @@ On an Apple M-series Mac, with four CPUs:
   starting 200 programs per job 4.1, 4.7 and 6.4 s.
 - Four `gzip` and `gunzip` jobs with checksums, also with a `migrate` to a file and
   back in the middle.
+- NetBSD 11.1: console on ttya, the Creator and a PGX64; network, powers off; X in 24 bits
+  on the Creator with keyboard and mouse. One, two and four jobs at once: 8.8, 8.5 and
+  7.5 s for a calculation, 6.1, 7.7 and 9.4 s for starting programs. Four `tar` and
+  `gzip` jobs of 450 MB with checksums.
+- Debian sid, Linux 7.0: console on ttya, the Creator and a PGX64; network, powers off. One,
+  two and four jobs at once: 3.1, 3.4 and 3.3 s, and 4.1, 3.8 and 2.9 s. Four `tar`
+  and `gzip` jobs of 480 MB with checksums.
+- Typing by a program on ttya, 2840 characters at a time: nothing lost on
+  Solaris 9 and 10, NetBSD and Debian.
 - Idle: about 7% of a host core at the DVD's shell, 11% with the Java Desktop.
 
 ## Limits
@@ -82,4 +104,8 @@ On an Apple M-series Mac, with four CPUs:
 - Small writes through pipes are slower than on a two-CPU Ultra 2: 20000 blocks of 512
   bytes through three programs took 3.0 s against 1.6 s (Solaris 9 DVD, busy host). The
   cause has not been looked into.
-- BSD and Linux have not been tried.
+- NetBSD and Linux keep a host core busy per CPU, also when idle.
+- NetBSD empties the data cache of every CPU very often, 512 stores each time. That
+  costs more here than on the real machine: the four `gzip` jobs took 485 s, and 3 minutes
+  on Debian.
+- X on Debian, and FreeBSD and OpenBSD, have not been tried.
