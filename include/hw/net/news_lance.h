@@ -10,7 +10,7 @@
 #include "hw/core/sysbus.h"
 #include "qom/object.h"
 
-/* MMIO: 0 the chip's two registers, 1 its 16 KiB of RAM */
+/* MMIO: 0 the chip's two registers, 1 its RAM, of the size "ram-size" */
 #define TYPE_NEWS_LANCE "news-lance"
 OBJECT_DECLARE_SIMPLE_TYPE(NewsLanceState, NEWS_LANCE)
 
