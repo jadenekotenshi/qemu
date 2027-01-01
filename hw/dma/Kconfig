@@ -1,3 +1,6 @@
+config HD63450
+    bool
+
 config RC4030
     bool
 
