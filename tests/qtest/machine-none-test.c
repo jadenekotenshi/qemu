@@ -33,6 +33,7 @@ static struct arch2cpu cpus_map[] = {
     { "m68k", "m5206" },
     { "microblaze", "any" },
     { "mips", "4Kc" },
+    { "m88k", "mc88100" },
     { "mipsel", "I7200" },
     { "mips64", "20Kc" },
     { "mips64el", "I6500" },

@@ -79,6 +79,11 @@ bool target_hexagon(void)
     return target_arch() == SYS_EMU_TARGET_HEXAGON;
 }
 
+bool target_m88k(void)
+{
+    return target_arch() == SYS_EMU_TARGET_M88K;
+}
+
 bool target_or1k(void)
 {
     return target_arch() == SYS_EMU_TARGET_OR1K;

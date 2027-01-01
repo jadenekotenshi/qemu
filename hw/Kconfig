@@ -60,6 +60,7 @@ source ia64/Kconfig
 source i386/Kconfig
 source loongarch/Kconfig
 source m68k/Kconfig
+source m88k/Kconfig
 source microblaze/Kconfig
 source mips/Kconfig
 source or1k/Kconfig
