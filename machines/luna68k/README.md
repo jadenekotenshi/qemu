@@ -1,8 +1,8 @@
 # OMRON LUNA-68K
 
 `qemu-system-m68k -M luna68k`: the OMRON LUNA SX-9100 of 1989, a UNIX
-workstation with a 68030 at 20 MHz, a 1280x1024 screen, SCSI and Ethernet. It
-runs UniOS-U 1.40, OMRON's UNIX System V, with X11 and TCP/IP.
+workstation with a 68030 at 20 MHz, a 1280x1024 screen with 256 colors, SCSI
+and Ethernet. It runs UniOS-U 1.40, OMRON's UNIX System V, with X11 and TCP/IP.
 
 Four CPUs run their own firmware: the 68030, a 68000 on the I/O board, a 68020
 on the graphics board, which is the console's terminal, and a 68020 on the
@@ -43,7 +43,12 @@ to the login.
   Start again: `cd /; sync; /etc/uadmin 2 1`. Both work only on the console:
   leave X11 first.
 - X11: `/usr/bin/X11/xinit /usr/bin/X11/kterm -- /usr/bin/X11/Xsx :0 >& /dev/null`.
-  The pointer must be over a window to type there.
+  The pointer must be over a window to type there. The kit has this as `startx`.
+- X11 is Release 3 with 256 colors (PseudoColor, 8 planes). Color pictures come out
+  slanted if their width is not a multiple of 32: a bug of OMRON's, in Xlib and the
+  server. Archaic and Micropolis Legacy have a way around it.
+- `uwm` takes every click in a window, and the program gets none. The `.uwmrc` of the
+  kit gives `uwm` only the clicks with Ctrl.
 - Without `>& /dev/null`, the next shutdown hangs, and then the kernel panics
   ("iinactive"). That is a bug of UniOS: X11 sets the console to "append", so
   the login shell keeps `/dev/console` locked while it waits for a command.

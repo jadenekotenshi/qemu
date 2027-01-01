@@ -10,7 +10,7 @@ Linux-aarch64) q=bin/linux-aarch64/qemu-system-m68k ;;
 *) echo "No QEMU binary for $(uname -sm)" >&2; exit 1 ;;
 esac
 # Log in as root, no password. Shut down with: cd /; /etc/shutdown -y -g0 -i0
-# X11: /usr/bin/X11/xinit /usr/bin/X11/kterm -- /usr/bin/X11/Xsx :0 >& /dev/null
+# X11: startx. There: simcity, or archaic & for the web.
 # The six ROM files are in roms. This terminal is the QEMU monitor. See README.txt.
 # Network (NAT): telnet 127.0.0.1 2368, type demo (there is no "login:"), then su. rsh: port 2370.
 exec "$q" \
