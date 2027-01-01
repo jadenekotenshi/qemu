@@ -32,6 +32,10 @@ void luna68k_cpu_start(M68kCPU *cpu, const uint8_t *rom);
  */
 void luna68k_cpu_irq(M68kCPU *cpu, int level);
 
+/* The sleep of a board whose program has an idle loop and no STOP */
+void luna68k_cpu_sleep(M68kCPU *cpu);
+void luna68k_cpu_wake(M68kCPU *cpu);
+
 /* Read a ROM file from the -L directories, every STEP bytes from OFFSET on */
 bool luna68k_load_rom(const char *name, uint8_t *rom, size_t size,
                       size_t offset, size_t step, Error **errp);

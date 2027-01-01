@@ -116,13 +116,10 @@ struct Luna68kCMCState {
 
 static void cmc_idle_round(Luna68kCMCState *s)
 {
-    CPUState *cs = CPU(s->cpu);
-
     if (++s->idle_rounds >= IDLE_ROUNDS) {
         /* when it is only the tick that ends the sleep */
         s->idle_rounds = IDLE_ROUNDS - IDLE_ROUNDS_TICK;
-        cs->halted = 1;
-        cpu_exit(cs);
+        luna68k_cpu_sleep(s->cpu);
     }
 }
 
@@ -189,6 +186,7 @@ static int cmc_iack(void *opaque, int level)
     Luna68kCMCState *s = opaque;
 
     trace_luna68k_cmc_iack(level);
+    luna68k_cpu_wake(s->cpu);
     if (level != cmc_level[CMC_IRQ_TICK]) {
         s->idle_rounds = 0;
     }

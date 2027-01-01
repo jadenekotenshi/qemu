@@ -47,6 +47,7 @@ news_68k_fdc_read(uint64_t addr, unsigned val) "reg %"PRIu64" -> 0x%02x"
 news_68k_fdc_write(uint64_t addr, uint64_t val) "reg %"PRIu64" <- 0x%02"PRIx64
 
 # luna68k.c
+luna68k_cpu_wake(int cpu) "CPU %d: an interrupt as it went to sleep"
 luna68k_leds(uint32_t val) "0x%08x"
 luna68k_open_bus(const char *name, uint64_t addr, unsigned size) "%s 0x%"PRIx64" size %u"
 

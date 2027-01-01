@@ -182,6 +182,7 @@ static int gpu_iack(void *opaque, int level)
     Luna68kGPUState *s = opaque;
     int vector = -1;
 
+    luna68k_cpu_wake(s->cpu);
     s->led_same = 0;
     if (level == 2) {
         vector = atari_mfp_iack(s->mfp);
@@ -609,9 +610,8 @@ static void gpu_led_write(void *opaque, hwaddr addr, uint64_t val,
                           unsigned size)
 {
     Luna68kGPUState *s = opaque;
-    CPUState *cs = CPU(s->cpu);
 
-    if (addr || cs != current_cpu) {
+    if (addr || CPU(s->cpu) != current_cpu) {
         return;
     }
     if (val != s->led || s->cpu->env.sr & SR_S) {
@@ -619,8 +619,7 @@ static void gpu_led_write(void *opaque, hwaddr addr, uint64_t val,
         s->led_same = 0;
     } else if (++s->led_same >= IDLE_LED_WRITES) {
         s->led_same = 0;
-        cs->halted = 1;
-        cpu_exit(cs);
+        luna68k_cpu_sleep(s->cpu);
     }
 }
 

@@ -182,6 +182,7 @@ static int ioc_iack(void *opaque, int level)
 {
     Luna68kIOCState *s = opaque;
 
+    luna68k_cpu_wake(s->cpu);
     s->irqs++;
     if (level == 2) {
         ioc_find_idle(s);
@@ -199,7 +200,6 @@ static int ioc_iack(void *opaque, int level)
 static bool ioc_exception(void *opaque, CPUM68KState *env, int excp)
 {
     Luna68kIOCState *s = opaque;
-    CPUState *cs = env_cpu(env);
 
     if (excp != EXCP_ILLEGAL || !s->idle_pc || env->pc != s->idle_pc) {
         return false;
@@ -209,8 +209,7 @@ static bool ioc_exception(void *opaque, CPUM68KState *env, int excp)
     env->pc += 2;
     /* a whole turn since the last interrupt: nothing is left to do */
     if (s->irqs == s->irqs_seen) {
-        cs->halted = 1;
-        cpu_exit(cs);
+        luna68k_cpu_sleep(s->cpu);
     }
     s->irqs_seen = s->irqs;
     return true;

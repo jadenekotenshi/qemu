@@ -198,6 +198,27 @@ void luna68k_cpu_irq(M68kCPU *cpu, int level)
     }
 }
 
+/*
+ * For the boards whose firmware has an idle loop and no STOP.  The CPU can
+ * still take an interrupt between this and its halt, and then it must not
+ * sleep in the handler: each acknowledge calls luna68k_cpu_wake().
+ */
+void luna68k_cpu_sleep(M68kCPU *cpu)
+{
+    CPU(cpu)->halted = 1;
+    cpu_exit(CPU(cpu));
+}
+
+void luna68k_cpu_wake(M68kCPU *cpu)
+{
+    CPUState *cs = CPU(cpu);
+
+    if (cs->halted) {
+        trace_luna68k_cpu_wake(cs->cpu_index);
+        cs->halted = 0;
+    }
+}
+
 bool luna68k_load_rom(const char *name, uint8_t *rom, size_t size,
                       size_t offset, size_t step, Error **errp)
 {
