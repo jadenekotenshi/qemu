@@ -501,6 +501,13 @@ typedef union {
    };
 } SparcV9MMU;
 #endif
+
+/* Why a CPU is kept off the MBus, see hw/sparc/sun4m.c */
+#define MBUS_STALL_ARBITER  1   /* its bit in the arbiter is clear */
+#define MBUS_STALL_HANDOVER 2   /* it has let another CPU go */
+#define MBUS_STALL_RESET    4   /* the PROM hasn't stopped it since a reset */
+#define MBUS_STALL_TIMER    8   /* another CPU measures its delay loop */
+
 struct CPUArchState {
     target_ulong gregs[8]; /* general registers */
     target_ulong *regwptr; /* pointer to current register window */

@@ -353,11 +353,9 @@ static void cpu_kick_irq(SPARCCPU *cpu)
  * After a reset the first CPU also has to stop the others before they get
  * far. All start at once there, but here a CPU's thread may start late, so
  * the others wait until the PROM has stopped them once.
+ *
+ * The reasons for a CPU to stand still are the MBUS_STALL_* bits.
  */
-#define MBUS_STALL_ARBITER  1   /* its bit in the arbiter is clear */
-#define MBUS_STALL_HANDOVER 2   /* it has let another CPU go */
-#define MBUS_STALL_RESET    4   /* the PROM hasn't stopped it since a reset */
-#define MBUS_STALL_TIMER    8   /* another CPU measures its delay loop */
 
 /* host CPU time the others get while that CPU stands still */
 #define MBUS_HANDOVER_NS    (10 * SCALE_MS)

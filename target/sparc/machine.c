@@ -331,6 +331,54 @@ static const VMStateDescription vmstate_solaris_idle_mp = {
     },
 };
 
+#ifndef TARGET_SPARC64
+/*
+ * A CPU that the MBus arbiter of the SS-10 and SS-20 keeps off the bus. The
+ * reset before a load stops all but the first, so a stream without this
+ * lets them go. The waits of a handover in the PROM end here, as their
+ * timers stay behind: the PROM then only lacks the help on a busy host.
+ */
+static bool mbus_stalled_needed(void *opaque)
+{
+    SPARCCPU *cpu = opaque;
+
+    return cpu->env.mbus_stalled != 0;
+}
+
+static int mbus_stalled_post_load(void *opaque, int version_id)
+{
+    SPARCCPU *cpu = opaque;
+    CPUState *cs = CPU(cpu);
+
+    cpu->env.mbus_stalled &= MBUS_STALL_ARBITER | MBUS_STALL_RESET;
+    if (!cpu->env.mbus_stalled) {
+        cpu_reset_interrupt(cs, CPU_INTERRUPT_HALT);
+        cs->halted = 0;
+    }
+    return 0;
+}
+
+static const VMStateDescription vmstate_mbus_stalled = {
+    .name = "cpu/mbus_stalled",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = mbus_stalled_needed,
+    .post_load = mbus_stalled_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT8(env.mbus_stalled, SPARCCPU),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
+static int cpu_pre_load(void *opaque)
+{
+    SPARCCPU *cpu = opaque;
+
+    cpu->env.mbus_stalled = 0;
+    return 0;
+}
+#endif
+
 static int cpu_pre_save(void *opaque)
 {
     SPARCCPU *cpu = opaque;
@@ -443,6 +491,9 @@ const VMStateDescription vmstate_sparc_cpu = {
     .name = "cpu",
     .version_id = SPARC_VMSTATE_VER,
     .minimum_version_id = SPARC_VMSTATE_VER,
+#ifndef TARGET_SPARC64
+    .pre_load = cpu_pre_load,
+#endif
     .pre_save = cpu_pre_save,
     .fields = (const VMStateField[]) {
         VMSTATE_UINTTL_ARRAY(env.gregs, SPARCCPU, 8),
@@ -546,6 +597,7 @@ const VMStateDescription vmstate_sparc_cpu = {
     .subsections = (const VMStateDescription * const []) {
         &vmstate_fq,
         &vmstate_fp_pending,
+        &vmstate_mbus_stalled,
         &vmstate_solaris_idle_mp,
         &vmstate_sbuf_diag,
         &vmstate_cache_diag,
