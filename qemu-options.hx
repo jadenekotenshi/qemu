@@ -2606,7 +2606,7 @@ SRST
 ERST
 
 DEF("vga", HAS_ARG, QEMU_OPTION_vga,
-    "-vga [std|cirrus|vmware|qxl|xenfb|tcx|cg3|cg14|cg6|virtio|ati|quadro2|none]\n"
+    "-vga [std|cirrus|vmware|qxl|xenfb|tcx|cg3|cg14|cg6|virtio|ati|quadro2|s3|s3vision|none]\n"
     "                select video card type\n", QEMU_ARCH_ALL)
 SRST
 ``-vga type``
@@ -2635,6 +2635,17 @@ SRST
 
     ``quadro2``
         NVIDIA Quadro2 Pro compatible adapter.
+
+    ``s3``
+        S3 Vision864 PCI card, as in the IBM 40p. On a PC it needs the
+        video BIOS of a real card.
+
+    ``s3vision``
+        S3 Vision964 PCI card with a Bt485 colour chip and 4 MB, like the
+        Diamond Stealth 64 VRAM. NeXTSTEP 3.3 shows 24-bit colour on it with
+        the Stealth 64 driver from its own CD. It works without the video
+        BIOS of a real card, which adds the VESA modes:
+        ``-device s3-v964,romfile=file``.
 
     ``qxl``
         QXL paravirtual graphic card. It is VGA compatible (including
