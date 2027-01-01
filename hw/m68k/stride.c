@@ -74,6 +74,7 @@
 #include "system/address-spaces.h"
 #include "system/block-backend.h"
 #include "system/blockdev.h"
+#include "system/qtest.h"
 #include "system/reset.h"
 #include "system/runstate.h"
 #include "system/system.h"
@@ -915,7 +916,7 @@ static void stride_load_rom(StrideState *s, const char *name)
     if (size == ROM_SIZE / 2) {
         /* the smaller chips are there twice */
         memcpy(rom + size, rom, size);
-    } else if (size != ROM_SIZE) {
+    } else if (size != ROM_SIZE && !qtest_enabled()) {
         error_report("stride: cannot load the boot ROM %s: 16 or 32 KB, the "
                      "even bytes from one chip and the odd ones from the "
                      "other", name);
