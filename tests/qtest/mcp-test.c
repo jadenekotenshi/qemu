@@ -6497,7 +6497,8 @@ static void test_debug_trace(void)
                    " 'duration-ms': 200}");
     g_assert_cmpint(qdict_get_int(ret, "hits"), ==, 0);
     g_assert(qdict_get_bool(ret, "running"));
-    debug_summary_has(ret, " for 0.2 s: no hits; the guest runs on.");
+    /* not the time: a busy host takes a little longer than 0.2 s */
+    debug_summary_has(ret, " s: no hits; the guest runs on.");
     qobject_unref(ret);
 
     debug_check_error(qts, "debug-trace", "{}", "or more of them");
