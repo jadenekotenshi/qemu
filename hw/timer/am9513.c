@@ -13,10 +13,16 @@
  * each access.
  *
  * Modelled are the counters with an internal clock that reload from the
- * load register (modes A, D and the like), once or again and again, up or
- * down, binary, with the outputs they drive.  The hold register as a
- * second reload value, gates, BCD counting, the alarm comparators and
- * the FOUT output are not: such modes are logged.
+ * load register (modes A, D and the like) or from the hold and the load
+ * register in turn (modes G and J), once or again and again, up or down,
+ * binary, with the outputs they drive.  Gates, BCD counting and the alarm
+ * comparators are not: such modes are logged.  FOUT is only there as the
+ * clock of counters with GATE 1 as their source, on boards that wire the
+ * two pins together (property "fout-gate1").
+ *
+ * A counter has a timer of the host only while something listens to its
+ * output.  The others, such as baud rates and memory refresh, are worked
+ * out when the program looks at them.
  *
  * The output follows CM2-CM0 of the mode: off, a pulse at the terminal
  * count (too short to see here: it is off at once), or a flip-flop that
@@ -52,33 +58,58 @@
 #define CM_SOURCE(m)        (((m) >> 8) & 15)
 #define CM_GATE             0xe000
 
+/* sources of counters and FOUT */
+#define SOURCE_GATE1        6
+#define SOURCE_F1           11
+
 #define CM_RESET            0x0b00  /* F1, count down once, output low */
 
 /* the master mode register */
 #define MM_SCALER_BCD       0x8000
 #define MM_POINTER_OFF      0x4000
 #define MM_BUS16            0x2000
+#define MM_FOUT_OFF         0x1000
+#define MM_FOUT_DIVIDER(m)  (((m) >> 8) & 15)
+#define MM_FOUT_SOURCE(m)   (((m) >> 4) & 15)
 
 /* data pointer groups and elements */
 #define GROUP_CONTROL       7
 enum { ELEMENT_MODE, ELEMENT_LOAD, ELEMENT_HOLD, ELEMENT_HOLD_CYCLE };
+
+/* F1 to F5 */
+static uint32_t am9513_f_hz(AM9513State *s, unsigned n)
+{
+    uint32_t scale = s->master_mode & MM_SCALER_BCD ? 10 : 16;
+    uint32_t hz = s->frequency;
+
+    while (n-- > 1) {
+        hz /= scale;
+    }
+    return hz;
+}
+
+static uint32_t am9513_fout_hz(AM9513State *s)
+{
+    unsigned source = MM_FOUT_SOURCE(s->master_mode);
+    unsigned divider = MM_FOUT_DIVIDER(s->master_mode);
+
+    if (s->master_mode & MM_FOUT_OFF || (source && source < SOURCE_F1)) {
+        return 0;
+    }
+    return am9513_f_hz(s, source ? source - SOURCE_F1 + 1 : 1) /
+           (divider ? divider : 16);
+}
 
 /* The clock of a counter, 0 if it is not one that we have */
 static uint32_t am9513_source_hz(AM9513Counter *c)
 {
     AM9513State *s = c->chip;
     unsigned source = CM_SOURCE(c->mode);
-    uint32_t scale = s->master_mode & MM_SCALER_BCD ? 10 : 16;
-    uint32_t hz = s->frequency;
 
-    if (source < 11) {
-        return 0;
+    if (source == SOURCE_GATE1 && s->fout_gate1) {
+        return am9513_fout_hz(s);
     }
-    /* F1 to F5 */
-    while (source-- > 11) {
-        hz /= scale;
-    }
-    return hz;
+    return source < SOURCE_F1 ? 0 : am9513_f_hz(s, source - SOURCE_F1 + 1);
 }
 
 static bool am9513_output(AM9513Counter *c)
@@ -107,17 +138,64 @@ static uint32_t am9513_left(AM9513Counter *c, uint16_t count)
     return left ? left : 0x10000;
 }
 
+/* The terminal count: the next round begins */
+static void am9513_reload(AM9513Counter *c)
+{
+    bool hold = c->mode & CM_RELOAD_HOLD && !c->from_load;
+
+    c->toggle = !c->toggle;
+    c->count = hold ? c->hold : c->load;
+    c->from_load = hold;
+    if (!(c->mode & CM_REPEAT) && !hold) {
+        c->armed = false;
+    }
+}
+
+static bool am9513_has_listener(AM9513Counter *c)
+{
+    return c->out && !c->unused;
+}
+
 static void am9513_run(AM9513Counter *c, int64_t start_ns)
 {
     uint32_t hz = am9513_source_hz(c);
 
     c->start_ns = start_ns;
-    if (!hz) {
+    if (!hz || !am9513_has_listener(c)) {
         timer_del(c->timer);
         return;
     }
     timer_mod(c->timer, start_ns +
-              muldiv64(am9513_left(c, c->count), NANOSECONDS_PER_SECOND, hz));
+              muldiv64_round_up(am9513_left(c, c->count),
+                                NANOSECONDS_PER_SECOND, hz));
+}
+
+/* Bring a counter without a timer up to date */
+static void am9513_sync(AM9513Counter *c)
+{
+    uint32_t hz = am9513_source_hz(c);
+    uint64_t gone, done = 0;
+    bool first = true;
+
+    if (!c->armed || !hz || am9513_has_listener(c)) {
+        return;
+    }
+    gone = muldiv64(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - c->start_ns, hz,
+                    NANOSECONDS_PER_SECOND);
+    while (c->armed && gone - done >= am9513_left(c, c->count)) {
+        done += am9513_left(c, c->count);
+        am9513_reload(c);
+        if (first && c->armed && c->mode & CM_REPEAT) {
+            /* two rounds leave everything as it was: skip all such pairs */
+            bool hold = c->mode & CM_RELOAD_HOLD && !c->from_load;
+            uint32_t two = am9513_left(c, c->count) +
+                           am9513_left(c, hold ? c->hold : c->load);
+
+            done += (gone - done) / two * two;
+            first = false;
+        }
+    }
+    c->start_ns += muldiv64(done, NANOSECONDS_PER_SECOND, hz);
 }
 
 /* The count now */
@@ -126,6 +204,7 @@ static uint16_t am9513_count(AM9513Counter *c)
     uint32_t hz = am9513_source_hz(c);
     int64_t gone;
 
+    am9513_sync(c);
     if (!c->armed || !hz) {
         return c->count;
     }
@@ -139,6 +218,14 @@ static void am9513_stop(AM9513Counter *c)
     c->count = am9513_count(c);
     c->armed = false;
     timer_del(c->timer);
+}
+
+/* Go on from here with the count as it is now */
+static void am9513_rerun(AM9513Counter *c)
+{
+    if (c->armed) {
+        am9513_run(c, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    }
 }
 
 static void am9513_terminal_count(void *opaque)
@@ -155,9 +242,8 @@ static void am9513_terminal_count(void *opaque)
                                   NANOSECONDS_PER_SECOND, hz);
     trace_am9513_terminal_count((int)(c - s->counter) + 1);
 
-    c->toggle = !c->toggle;
-    c->count = c->load;
-    if (c->mode & CM_REPEAT) {
+    am9513_reload(c);
+    if (c->armed) {
         int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
         int64_t period = muldiv64(am9513_left(c, c->count),
                                   NANOSECONDS_PER_SECOND, hz);
@@ -167,10 +253,19 @@ static void am9513_terminal_count(void *opaque)
             when = now;
         }
         am9513_run(c, when);
-    } else {
-        c->armed = false;
     }
     am9513_update_output(c);
+}
+
+void am9513_set_output_used(AM9513State *s, int counter, bool used)
+{
+    AM9513Counter *c = &s->counter[counter - 1];
+
+    if (c->unused == used) {
+        c->count = am9513_count(c);
+        c->unused = !used;
+        am9513_rerun(c);
+    }
 }
 
 static void am9513_set_mode(AM9513Counter *c, uint16_t val)
@@ -178,15 +273,14 @@ static void am9513_set_mode(AM9513Counter *c, uint16_t val)
     int n = c - c->chip->counter + 1;
 
     trace_am9513_mode(n, val);
-    if (val & (CM_BCD | CM_RELOAD_HOLD | CM_SPECIAL_GATE | CM_GATE)) {
+    if (val & (CM_BCD | CM_SPECIAL_GATE | CM_GATE)) {
         qemu_log_mask(LOG_UNIMP, "am9513: mode 0x%04x of counter %d\n", val,
                       n);
     }
     c->count = am9513_count(c);
     c->mode = val;
-    if (c->armed) {
-        am9513_run(c, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
-    }
+    c->from_load = false;
+    am9513_rerun(c);
     am9513_update_output(c);
 }
 
@@ -257,14 +351,22 @@ static void am9513_data_write(AM9513State *s, uint16_t val)
             am9513_set_mode(c, val);
             break;
         case ELEMENT_LOAD:
+            am9513_sync(c);
             c->load = val;
             break;
         default:
+            am9513_sync(c);
             c->hold = val;
             break;
         }
     } else if (group == GROUP_CONTROL && element == 2) {
+        for (int i = 0; i < AM9513_COUNTERS; i++) {
+            s->counter[i].count = am9513_count(&s->counter[i]);
+        }
         s->master_mode = val;
+        for (int i = 0; i < AM9513_COUNTERS; i++) {
+            am9513_rerun(&s->counter[i]);
+        }
         s->pointer_off = val & MM_POINTER_OFF;
         s->bus16 = val & MM_BUS16;
     } else {
@@ -286,6 +388,7 @@ static void am9513_master_reset(AM9513State *s)
         c->load = c->hold = c->count = 0;
         c->armed = false;
         c->toggle = false;
+        c->from_load = false;
         am9513_update_output(c);
     }
     s->master_mode = 0;
@@ -298,7 +401,6 @@ static void am9513_master_reset(AM9513State *s)
 
 static void am9513_command(AM9513State *s, uint8_t cmd)
 {
-    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     bool disarm = (cmd & 0xe0) == 0x80 || (cmd & 0xe0) == 0xc0;
     bool load = (cmd & 0xe0) == 0x40 || (cmd & 0xe0) == 0x60;
     bool arm = (cmd & 0xe0) == 0x20 || (cmd & 0xe0) == 0x60;
@@ -317,6 +419,7 @@ static void am9513_command(AM9513State *s, uint8_t cmd)
 
         if ((cmd >= 0xe0 && cmd < 0xf0) && n >= 1 && n <= AM9513_COUNTERS) {
             /* clear (E1-E5) or set (E9-ED) the output flip-flop */
+            am9513_sync(&s->counter[n - 1]);
             s->counter[n - 1].toggle = cmd & 8;
             am9513_update_output(&s->counter[n - 1]);
         } else if (cmd >= 0xf1 && cmd <= 0xf5) {
@@ -324,9 +427,7 @@ static void am9513_command(AM9513State *s, uint8_t cmd)
             AM9513Counter *c = &s->counter[n - 1];
 
             c->count = am9513_count(c) + (c->mode & CM_COUNT_UP ? 1 : -1);
-            if (c->armed) {
-                am9513_run(c, now);
-            }
+            am9513_rerun(c);
         } else if (cmd == 0xe0 || cmd == 0xe8) {
             s->pointer_off = cmd == 0xe8;
         } else if (cmd == 0xe7 || cmd == 0xef) {
@@ -352,14 +453,14 @@ static void am9513_command(AM9513State *s, uint8_t cmd)
             am9513_stop(c);
         }
         if (load) {
+            am9513_sync(c);
             c->count = c->load;
-            if (c->armed) {
-                am9513_run(c, now);
-            }
+            c->from_load = false;
+            am9513_rerun(c);
         }
         if (arm && !c->armed) {
             c->armed = true;
-            am9513_run(c, now);
+            am9513_rerun(c);
         }
     }
 }
@@ -374,6 +475,7 @@ static uint64_t am9513_read(void *opaque, hwaddr addr, unsigned size)
         uint16_t val = 0xff00;
 
         for (int i = 0; i < AM9513_COUNTERS; i++) {
+            am9513_sync(&s->counter[i]);
             val |= am9513_output(&s->counter[i]) << (i + 1);
         }
         return val | s->high_byte;
@@ -446,6 +548,42 @@ static void am9513_init(Object *obj)
     }
 }
 
+static bool am9513_from_load_needed(void *opaque)
+{
+    AM9513Counter *c = opaque;
+
+    return c->from_load;
+}
+
+static const VMStateDescription vmstate_am9513_from_load = {
+    .name = "am9513-counter/from-load",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = am9513_from_load_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BOOL(from_load, AM9513Counter),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static bool am9513_unused_needed(void *opaque)
+{
+    AM9513Counter *c = opaque;
+
+    return c->unused;
+}
+
+static const VMStateDescription vmstate_am9513_unused = {
+    .name = "am9513-counter/unused",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = am9513_unused_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BOOL(unused, AM9513Counter),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static const VMStateDescription vmstate_am9513_counter = {
     .name = "am9513-counter",
     .version_id = 1,
@@ -460,6 +598,11 @@ static const VMStateDescription vmstate_am9513_counter = {
         VMSTATE_BOOL(armed, AM9513Counter),
         VMSTATE_BOOL(toggle, AM9513Counter),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_am9513_from_load,
+        &vmstate_am9513_unused,
+        NULL
     }
 };
 
@@ -483,6 +626,7 @@ static const VMStateDescription vmstate_am9513 = {
 
 static const Property am9513_properties[] = {
     DEFINE_PROP_UINT32("frequency", AM9513State, frequency, 4915200),
+    DEFINE_PROP_BOOL("fout-gate1", AM9513State, fout_gate1, false),
 };
 
 static void am9513_class_init(ObjectClass *oc, const void *data)
