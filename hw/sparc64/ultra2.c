@@ -755,6 +755,8 @@ static void ultra2_init(MachineState *machine)
 
     if (graphics && ULTRA2_MACHINE(machine)->creator) {
         dev = qdev_new("sun-ffb");
+        qdev_prop_set_uint16(dev, "width", 1280);
+        qdev_prop_set_uint16(dev, "height", 1024);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, FFB_BASE);
         sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,

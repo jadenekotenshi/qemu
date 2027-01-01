@@ -337,7 +337,7 @@ qtests_sparc = ['prom-env-test', 'm48t59-test', 'boot-serial-test',
 qtests_sparc64 = \
   (config_all_devices.has_key('CONFIG_ISA_TESTDEV') ? ['endianness-test'] : []) +            \
   qtests_filter + \
-  ['prom-env-test', 'boot-serial-test', 'sun4u-cmd646-test',
+  ['prom-env-test', 'boot-serial-test', 'sun4u-cmd646-test', 'sun4u-ffb-test',
    'sun4u-idprom-test', 'sun4u-softint-test', 'sun4u-idle-test',
    'sun4u-sabre-irq-test', 'sun4u-sabre-reset-test',
    'sun4u-migration-test', 'sun4u-ultra5-test',

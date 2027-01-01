@@ -12,6 +12,7 @@ config SUN4U
     select SUN4U_IOMMU
     select M48T59
     select ATI_RAGE_PRO
+    select SUN_FFB
     select ISA_BUS
     select FDC_ISA
     select SERIAL_ISA

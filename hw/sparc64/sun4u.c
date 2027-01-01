@@ -70,6 +70,8 @@
 #define PROM_SIZE_MAX        (4 * MiB)
 #define PROM_VADDR           0x000ffd00000ULL
 #define PBM_SPECIAL_BASE     0x1fe00000000ULL
+/* A UPA port's space; 0x1f is the PCI host, 0x1e the graphics slot */
+#define UPA_PORT_BASE(port)  (0x1c000000000ULL + ((uint64_t)(port) << 33))
 #define PBM_MEM_BASE         0x1ff00000000ULL
 #define PBM_PCI_IO_BASE      (PBM_SPECIAL_BASE + 0x02000000ULL)
 #define PROM_FILENAME        "openbios-sparc64"
@@ -1447,6 +1449,28 @@ static void sun4uv_init(MemoryRegion *address_space_mem,
          * comes in its expansion ROM.
          */
         pci_create_simple(pci_busA, PCI_DEVFN(2, 0), "ati-rage-pro");
+        vga_interface_created = true;
+        break;
+    case VGA_FFB:
+        /*
+         * -vga ffb: a Creator3D in the UPA graphics slot, port 0x1e, whose
+         * FCode OpenBoot finds at the start of the port's space
+         */
+        if (hwdef->machine_id != sun4u_id) {
+            error_report("-vga ffb needs the sun4u machine (a UPA slot)");
+            exit(1);
+        }
+        dev = qdev_new("sun-ffb");
+        if (graphic_width || graphic_height) {
+            qdev_prop_set_uint16(dev, "width", graphic_width);
+            qdev_prop_set_uint16(dev, "height", graphic_height);
+        }
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, UPA_PORT_BASE(0x1e));
+        /* its vertical retrace: the Sabre's UPA64S graphics ino */
+        sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
+                           qdev_get_gpio_in_named(DEVICE(sabre), "pbm-irq",
+                                                  0x33));
         vga_interface_created = true;
         break;
     case VGA_NONE:
