@@ -31,7 +31,8 @@ extern int autostart;
 typedef enum {
     VGA_NONE, VGA_STD, VGA_CIRRUS, VGA_ATI, VGA_VMWARE, VGA_XENFB, VGA_QXL,
     VGA_TCX, VGA_CG3, VGA_CG14, VGA_CG6, VGA_DEVICE, VGA_VIRTIO, VGA_NVIDIA_QUADRO2,
-    VGA_S3,
+    /* select_vgahw() matches prefixes, so "s3vision" comes before "s3" */
+    VGA_S3VISION, VGA_S3,
     VGA_TYPE_MAX,
 } VGAInterfaceType;
 
