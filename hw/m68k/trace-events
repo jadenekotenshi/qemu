@@ -55,6 +55,11 @@ luna68k_ioc_host_write(uint64_t addr, uint64_t val) "mailbox reg %"PRIu64" <- 0x
 luna68k_ioc_write(uint64_t val) "mailbox to the host 0x%02"PRIx64
 luna68k_ioc_dma(int in, uint64_t addr, uint32_t len) "to memory %d at 0x%"PRIx64", %u bytes"
 
+# luna68k-cmc.c
+luna68k_cmc_host_write(uint64_t addr, unsigned request) "reg 0x%02"PRIx64" request 0x%04x"
+luna68k_cmc_control(uint64_t val, unsigned answer) "0x%04"PRIx64" answer 0x%04x"
+luna68k_cmc_iack(int level) "level %d"
+
 # luna68k-gpu.c
 luna68k_gpu_irq(int level) "level %d"
 luna68k_gpu_request(int n, uint32_t val) "request %d <- 0x%08x"

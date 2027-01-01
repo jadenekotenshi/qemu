@@ -96,10 +96,12 @@ config LUNA68K
     select AM9513
     select ATARI_MFP
     select CPU_CLUSTER
+    select ESCC
     select HD63450
     select ISA_BUS
     select MB89352
     select MC146818RTC
+    select NEWS_LANCE
     select SCN2681
     select UPD7201
 

@@ -9,9 +9,11 @@
 #include "libqtest.h"
 #include "qobject/qdict.h"
 
-#define MACHINE_ID      0x20200000ULL
+#define CMC_SHARED_RAM  0x20200000ULL
+#define CMC_REQUEST     0x30000810ULL
 #define BOARD_ID        0x30000ba0ULL
 #define SHARED_RAM      0x20280000ULL
+#define ROM_ETHERNET    0x4001ffd8ULL
 #define LEDS            0x78000000ULL
 #define LED_RUN_OFF     0x01000000
 
@@ -73,18 +75,42 @@ static void test_registers(void)
 {
     QTestState *qts = qtest_init("-machine luna68k");
 
-    g_assert_cmphex(qtest_readl(qts, MACHINE_ID), ==, 1);
-    g_assert_cmphex(qtest_readw(qts, MACHINE_ID), ==, 0);
-    g_assert_cmphex(qtest_readw(qts, MACHINE_ID + 2), ==, 1);
-    g_assert_cmphex(qtest_readb(qts, MACHINE_ID + 2), ==, 0);
-    g_assert_cmphex(qtest_readb(qts, MACHINE_ID + 3), ==, 1);
     g_assert_cmphex(qtest_readl(qts, BOARD_ID), ==, 0x400000);
+    g_assert_cmphex(qtest_readw(qts, BOARD_ID), ==, 0x40);
+    g_assert_cmphex(qtest_readw(qts, BOARD_ID + 2), ==, 0);
     g_assert_cmphex(qtest_readb(qts, BOARD_ID + 1), ==, 0x40);
 
     qtest_writel(qts, SHARED_RAM + 0x1000, 0x12345678);
     g_assert_cmphex(qtest_readw(qts, SHARED_RAM + 0x1002), ==, 0x5678);
     qtest_writel(qts, GPU_SHARED_RAM + 0x1000, 0x9abcdef0);
     g_assert_cmphex(qtest_readb(qts, GPU_SHARED_RAM + 0x1001), ==, 0xbc);
+    qtest_quit(qts);
+}
+
+/* The RAM that the Ethernet board shares, and the address in the boot ROM */
+static void test_ethernet(void)
+{
+    QTestState *qts = qtest_init("-machine luna68k "
+                                 "-nic user,model=lance,"
+                                 "mac=02:00:01:68:ab:cd");
+    char text[7] = "", digits[13] = "";
+    uint16_t sum = 0;
+
+    qtest_writel(qts, CMC_SHARED_RAM + 0x3fffc, 0x12345678);
+    g_assert_cmphex(qtest_readw(qts, CMC_SHARED_RAM + 0x3fffe), ==, 0x5678);
+    g_assert_cmphex(qtest_readb(qts, CMC_SHARED_RAM + 0x3fffd), ==, 0x34);
+    qtest_writew(qts, CMC_SHARED_RAM, 0x4001);
+    qtest_writew(qts, CMC_REQUEST, 1);
+    g_assert_cmphex(qtest_readw(qts, CMC_SHARED_RAM), ==, 0x4001);
+
+    qtest_memread(qts, ROM_ETHERNET, text, 6);
+    g_assert_cmpstr(text, ==, "ENADDR");
+    qtest_memread(qts, ROM_ETHERNET + 8, digits, 12);
+    g_assert_cmpstr(digits, ==, "02000168ABCD");
+    for (int i = 0; i < 26; i += 2) {
+        sum ^= qtest_readw(qts, ROM_ETHERNET + i);
+    }
+    g_assert_cmphex(sum, ==, 0);
     qtest_quit(qts);
 }
 
@@ -260,6 +286,7 @@ int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     qtest_add_func("/luna68k/registers", test_registers);
+    qtest_add_func("/luna68k/ethernet", test_ethernet);
     qtest_add_func("/luna68k/frame-buffer", test_frame_buffer);
     qtest_add_func("/luna68k/scsi", test_scsi);
     qtest_add_func("/luna68k/power-off", test_power_off);

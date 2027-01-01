@@ -5,13 +5,13 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  *
- * A 68030 at 25 MHz on a VME bus, with an I/O controller (luna68k-ioc.c) and
- * a graphics board (luna68k-gpu.c) that have a 680x0 and firmware of their
- * own.  The real firmware of all three runs here.  The fourth board, CMC,
- * with the Ethernet and another 68020, is not modelled.
+ * A 68030 at 25 MHz on a VME bus, with an I/O controller (luna68k-ioc.c), a
+ * graphics board (luna68k-gpu.c) and a communications board (luna68k-cmc.c)
+ * that have a 680x0 and firmware of their own.  The real firmware of all four
+ * runs here.
  *
  *   00000000  RAM
- *   20200000  reads as 1
+ *   20200000  the CMC's shared RAM, 30000810 its registers
  *   20280000  the IOC's shared RAM, 30000800 its registers
  *   30000ba0  board number: below 40 UniOS swaps in pages of another size
  *   40000000  boot ROM, 128 KiB, and again at 41000000
@@ -26,9 +26,9 @@
  * Bit 21 of the LED register is the request of level 1, until the program
  * clears it.  Bit 24 is the RUN LED: to turn it off is the power off.
  *
- * ROMs, in the -L directories, under the names of MAME's set "luna":
+ * ROMs, in the -L directories, under the names of MAME's sets:
  * 0283__ac__8117__1.05.ic88, 8145__h__3.24.ic108, 8145__l__3.24.ic100,
- * jaw-2500__rom0__v1.21.rom0 and jaw-2500__rom1__v1.21.rom1.
+ * 8112_v1_1.ic54, jaw-2500__rom0__v1.21.rom0 and jaw-2500__rom1__v1.21.rom1.
  *
  * Written from MAME's luna_68k.cpp, which is Copyright (c) Patrick
  * Mackinlay and Olivier Galibert, BSD-3-Clause.
@@ -63,6 +63,7 @@
 #define ROM_MIRROR          0x41000000
 #define ROM_SIZE            (128 * KiB)
 #define ROM_DELAY_LOOP      0x80
+#define ROM_MAC             0x1ffd8     /* "ENADDR", the digits, a checksum */
 
 #define TURN_NS             (2 * SCALE_MS)
 #define SIO_BASE            0x50000000
@@ -90,11 +91,13 @@ enum {
     /* level 4, the first one wins, in the order of LUNA_IOC_IRQ_* */
     LIRQ_IOC,
     LIRQ_VIDEO = LIRQ_IOC + LUNA_IOC_IRQS,
+    LIRQ_CMC,
     LIRQ_TIMER1, LIRQ_TIMER2, LIRQ_SOFT, LIRQ_SIO,
     LIRQ_COUNT
 };
 
 #define LIRQ_LEVEL4         ((1u << LIRQ_TIMER1) - 1)
+#define CMC_VECTOR          0x42
 
 #define TYPE_LUNA68K_MACHINE MACHINE_TYPE_NAME("luna68k")
 OBJECT_DECLARE_SIMPLE_TYPE(Luna68kState, LUNA68K_MACHINE)
@@ -110,7 +113,6 @@ struct Luna68kState {
     MemoryRegion rtc_io;
     MemoryRegion dip_io;
     MemoryRegion led_io;
-    MemoryRegion id_io;
     MemoryRegion board_io;
     MemoryRegion isa_mem;
     MemoryRegion isa_io;
@@ -131,7 +133,7 @@ struct Luna68kState {
     bool serial_console;
 };
 
-/* -------- what all three CPUs need -------- */
+/* -------- what all four CPUs need -------- */
 
 M68kCPU *luna68k_cpu_new(Object *owner, CPUClusterState *cluster, int id,
                          const char *type, MemoryRegion *memory)
@@ -208,8 +210,9 @@ bool luna68k_load_rom(const char *name, uint8_t *rom, size_t size,
     if (!path || load_image_size(path, buf, size) != size) {
         error_setg(errp, "could not load the %" PRIu64 " KiB ROM '%s'",
                    (uint64_t)(size / KiB), name);
-        error_append_hint(errp, "Put the files of MAME's ROM set \"luna\" in "
-                          "a directory and name it with -L.\n");
+        error_append_hint(errp, "Put the files of MAME's ROM sets \"luna\" and "
+                          "\"luna_68k_cmc\" in a directory and name it with "
+                          "-L.\n");
         return false;
     }
     for (size_t i = 0; i < size; i++) {
@@ -273,6 +276,12 @@ static void luna68k_set_irq(void *opaque, int n, int level)
     case LIRQ_VIDEO:
         s->video_vector = level;
         break;
+    case LIRQ_CMC:
+        /* a pulse that the acknowledge ends */
+        if (!level) {
+            return;
+        }
+        break;
     case LIRQ_TIMER2:
         /* a flip-flop that the edge sets and the acknowledge clears */
         if (!edge) {
@@ -305,6 +314,11 @@ static int luna68k_vector4(Luna68kState *s)
     }
     if (n == LIRQ_IOC + LUNA_IOC_IRQ_MAILBOX) {
         return luna68k_ioc_iack(s->ioc);
+    }
+    if (n == LIRQ_CMC) {
+        s->lines &= ~(1 << LIRQ_CMC);
+        luna68k_update(s);
+        return CMC_VECTOR;
     }
     return n == LIRQ_VIDEO ? s->video_vector : vectors[n - LIRQ_IOC];
 }
@@ -503,7 +517,7 @@ static void luna68k_machine_reset(void *opaque)
     Luna68kState *s = opaque;
 
     s->leds = UINT32_MAX;
-    s->lines &= ~(1 << LIRQ_TIMER2 | 1 << LIRQ_SOFT);
+    s->lines &= ~(1 << LIRQ_TIMER2 | 1 << LIRQ_SOFT | 1 << LIRQ_CMC);
     luna68k_cpu_start(s->cpu, memory_region_get_ram_ptr(&s->rom));
 }
 
@@ -536,6 +550,24 @@ static void luna68k_rom_patch(uint8_t *rom)
     if (!memcmp(rom + ROM_DELAY_LOOP, loop, sizeof(loop))) {
         memcpy(rom + ROM_DELAY_LOOP, loop32, sizeof(loop32));
     }
+}
+
+/* UniOS reads its Ethernet address in the boot ROM */
+static void luna68k_rom_mac(uint8_t *rom, const uint8_t *mac)
+{
+    uint8_t *p = rom + ROM_MAC;
+    uint16_t sum = 0;
+
+    memset(p, 0, 26);
+    memcpy(p, "ENADDR", 6);
+    for (int i = 0; i < 6; i++) {
+        p[8 + 2 * i] = "0123456789ABCDEF"[mac[i] >> 4];
+        p[9 + 2 * i] = "0123456789ABCDEF"[mac[i] & 15];
+    }
+    for (int i = 0; i < 24; i += 2) {
+        sum ^= lduw_be_p(p + i);
+    }
+    stw_be_p(p + 24, sum);
 }
 
 static void luna68k_rom_init(Luna68kState *s)
@@ -593,9 +625,6 @@ static void luna68k_small_init(Luna68kState *s)
     memory_region_init_io(&s->led_io, OBJECT(s), &luna68k_led_ops, s,
                           "luna68k.led", 4);
     memory_region_add_subregion(mem, LED_BASE, &s->led_io);
-    memory_region_init_io(&s->id_io, OBJECT(s), &luna68k_const_ops,
-                          (void *)1, "luna68k.id", 4);
-    memory_region_add_subregion(mem, 0x20200000, &s->id_io);
     memory_region_init_io(&s->board_io, OBJECT(s), &luna68k_const_ops,
                           (void *)0x400000, "luna68k.board", 4);
     memory_region_add_subregion_overlap(mem, 0x30000ba0, &s->board_io, 1);
@@ -693,6 +722,15 @@ static void luna68k_init(MachineState *machine)
     sysbus_mmio_map(sbd, 2, 0xe1f00000);
     qdev_connect_gpio_out_named(dev, "host-irq", 0, s->irq[LIRQ_VIDEO]);
     s->gpu_nvram = luna68k_gpu_nvram(LUNA68K_GPU(dev));
+
+    dev = qdev_new(TYPE_LUNA68K_CMC);
+    sbd = SYS_BUS_DEVICE(dev);
+    sysbus_realize_and_unref(sbd, &error_fatal);
+    sysbus_mmio_map(sbd, 0, 0x20200000);
+    sysbus_mmio_map_overlap(sbd, 1, 0x30000810, 1);
+    sysbus_connect_irq(sbd, 0, s->irq[LIRQ_CMC]);
+    luna68k_rom_mac(memory_region_get_ram_ptr(&s->rom),
+                    luna68k_cmc_mac(LUNA68K_CMC(dev)));
 
     luna68k_nvram_load(s);
     if (s->nvram_file) {

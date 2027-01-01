@@ -1,5 +1,5 @@
 /*
- * OMRON LUNA-68K: the two boards with a CPU of their own
+ * OMRON LUNA-68K: the three boards with a CPU of their own
  *
  * Copyright (c) 2026 LEMU contributors
  *
@@ -87,5 +87,17 @@ OBJECT_DECLARE_SIMPLE_TYPE(Luna68kGPUState, LUNA68K_GPU)
 /* The board's settings, which a battery keeps */
 #define LUNA68K_GPU_NVRAM_SIZE 256
 uint8_t *luna68k_gpu_nvram(Luna68kGPUState *s);
+
+/*
+ * CMC, the communications board: a 68020, and Ethernet.
+ *
+ * MMIO 0 is the RAM that the two CPUs share, MMIO 1 the registers, which
+ * only the host writes.  Sysbus IRQ 0 is a pulse: the board's request.
+ */
+#define TYPE_LUNA68K_CMC "luna68k-cmc"
+OBJECT_DECLARE_SIMPLE_TYPE(Luna68kCMCState, LUNA68K_CMC)
+
+/* The Ethernet address, for the host's ROM */
+const uint8_t *luna68k_cmc_mac(Luna68kCMCState *s);
 
 #endif
