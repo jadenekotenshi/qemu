@@ -3320,6 +3320,31 @@ static void test_serial_run(void)
     g_assert_cmpint(qdict_get_int(ret, "lines"), ==, 2);
     qobject_unref(rsp);
 
+    /*
+     * Output that ends with the prompt for a moment goes on: a slow
+     * serial line in the middle of a file with "# " comment lines
+     */
+    {
+        g_autofree char *typed = NULL, *marker = NULL, *rest = NULL;
+        const char *m;
+
+        qtest_qmp_send(qts, "{'execute': 'serial-run', 'arguments':"
+                       " {'command': 'cat g'}}");
+        typed = shell_answer(qts, "# a\r\nhost # ");
+        g_usleep(300 * 1000);
+        m = g_strrstr(typed, "echo __lemu");
+        g_assert(m);
+        m += strlen("echo ");
+        marker = g_strndup(m, strchr(m, '$') - m);
+        rest = g_strdup_printf("b\r\n%s0__\r\nhost # ", marker);
+        uart_puts(qts, rest);
+        rsp = wait_reply(qts);
+        ret = qdict_get_qdict(rsp, "return");
+        g_assert_cmpint(qdict_get_int(ret, "exit-status"), ==, 0);
+        g_assert_cmpint(qdict_get_int(ret, "lines"), ==, 2);
+        qobject_unref(rsp);
+    }
+
     /* a command that is still running at the timeout */
     rsp = run(qts, "{'command': 'sleep 99', 'timeout-ms': 300}", "", NULL);
     ret = qdict_get_qdict(rsp, "return");
