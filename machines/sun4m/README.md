@@ -85,6 +85,15 @@ LEMU's sun4m also runs Solaris 2.1 to 9 better than QEMU does:
   `disp_getwork` and wakes it when another CPU lowers its interrupt level
   with work queued, at an interrupt, or after 10 ms
   (`-trace sparc_solaris_idle_mp_match`).
+- **More CPUs with Sun's PROM (SS-20, SS-10).** With `-smp 4` Sun's PROM
+  started and listed one CPU, as LEMU let the others run only when OpenBIOS
+  woke them. Now all start at reset, each reads its own module ID and has its
+  own MXCC registers, and the IOMMU's arbiter register stops and starts the
+  others. The PROM counts on a slow first CPU and on 1 ms being long, at
+  reset and when Solaris has it start a CPU. So LEMU holds the calling CPU
+  back until the other has had time on the host, and keeps its interrupts
+  pending meanwhile. Solaris 9 shows four CPUs in `psrinfo` and idles at a
+  few % of a host core. Not tried with an SS-10 PROM.
 - **More CPUs hung.** A write to `%psr` in a delay slot, as in Solaris's
   `splx`, did not end the translation block, so an interrupt it let in
   waited. Two CPUs running Solaris stopped within minutes (QEMU 8.2 and
@@ -103,8 +112,8 @@ LEMU's sun4m also runs Solaris 2.1 to 9 better than QEMU does:
   its CD (QEMU 10.1 and later).
 
 The qtests `sun4m-solaris-idle-test`, `sun4m-solaris-smp-idle-test`,
-`sun4m-pil-delay-slot-test`, `sun4m-apc-test` and `sun4m-mmu-nofault-test`
-check these, and `am53c974-test` (i386) the ESP.
+`sun4m-pil-delay-slot-test`, `sun4m-apc-test`, `sun4m-mmu-nofault-test` and
+`sun4m-smp-prom-test` check these, and `am53c974-test` (i386) the ESP.
 
 ## OpenBIOS
 

@@ -81,6 +81,8 @@ struct SLAVIO_TIMERState {
     uint32_t cputimer_mode;
     CPUTimerState cputimer[MAX_CPUS + 1];
     TimerContext timer_context[MAX_CPUS + 1];
+    /* a CPU's counter was given a limit (1) or set to run freely (0) */
+    qemu_irq cpu_limit[MAX_CPUS];
 };
 
 #define SYS_TIMER_SIZE 0x14
@@ -334,6 +336,9 @@ static void slavio_timer_mem_writel(void *opaque, hwaddr addr,
             }
         }
         ptimer_transaction_commit(t->timer);
+        if (timer_index > 0 && !slavio_timer_is_user(tc)) {
+            qemu_set_irq(s->cpu_limit[timer_index - 1], t->limit != 0);
+        }
         break;
     case TIMER_COUNTER:
         if (slavio_timer_is_user(tc)) {
@@ -498,6 +503,21 @@ static void slavio_timer_reset(DeviceState *d)
     s->cputimer_mode = 0;
 }
 
+/*
+ * The board asks for this while a CPU sets its timer's limit: the first
+ * interrupt comes after 100 ms, not after the limit.
+ */
+#define TIMER_LATE_NS (100 * SCALE_MS)
+
+static void slavio_timer_cpu_late(void *opaque, int n, int level)
+{
+    CPUTimerState *t = &SLAVIO_TIMER(opaque)->cputimer[n + 1];
+
+    ptimer_transaction_begin(t->timer);
+    ptimer_set_count(t->timer, TIMER_LATE_NS / TIMER_PERIOD);
+    ptimer_transaction_commit(t->timer);
+}
+
 static void slavio_timer_init(Object *obj)
 {
     SLAVIO_TIMERState *s = SLAVIO_TIMER(obj);
@@ -527,6 +547,9 @@ static void slavio_timer_init(Object *obj)
 
         sysbus_init_irq(dev, &s->cputimer[i].irq);
     }
+    qdev_init_gpio_out_named(DEVICE(obj), s->cpu_limit, "cpu-limit", MAX_CPUS);
+    qdev_init_gpio_in_named(DEVICE(obj), slavio_timer_cpu_late, "cpu-late",
+                            MAX_CPUS);
 }
 
 static void slavio_timer_finalize(Object *obj)

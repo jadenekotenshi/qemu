@@ -30,6 +30,7 @@
 #include "qemu/datadir.h"
 #include "target/sparc/cpu.h"
 #include "exec/target_page.h"
+#include "exec/translation-block.h"
 #include "hw/core/sysbus.h"
 #include "hw/sbus/sbus_card.h"
 #include "qemu/error-report.h"
@@ -58,6 +59,7 @@
 #include "hw/misc/unimp.h"
 #include "system/address-spaces.h"
 #include "hw/core/irq.h"
+#include "system/tcg.h"
 #include "hw/core/or-irq.h"
 #include "hw/core/split-irq.h"
 #include "hw/core/loader.h"
@@ -137,6 +139,7 @@ struct sun4m_hwdef {
     uint8_t esp_cfg2_mask;      /* if set: the bits the ESP's config 2 keeps */
     bool esp_cdb_lun;           /* no IDENTIFY: the ESP's LUN from the CDB */
     bool mbus_mxcc;             /* an MXCC's registers in its MBus space */
+    bool prom_smp;              /* Sun's PROM starts all the CPUs */
     bool prom_config;           /* Sun's PROM: its configuration area */
 };
 
@@ -312,9 +315,429 @@ static void cpu_kick_irq(SPARCCPU *cpu)
     CPUSPARCState *env = &cpu->env;
     CPUState *cs = CPU(cpu);
 
-    cs->halted = 0;
+    if (!env->mbus_stalled) {
+        cs->halted = 0;
+    }
     cpu_check_irqs(env);
     qemu_cpu_kick(cs);
+}
+
+/*
+ * The M-to-S chip's arbiter enable register has a bit for each MBus module.
+ * A CPU whose bit is clear doesn't get the bus and stands still, wherever
+ * it is, until the bit is set. The boot PROM's first CPU holds the others
+ * that way while it prepares what they read next, then lets them go one by
+ * one.
+ *
+ * It doesn't wait for them, it only runs some thousand words of Forth and
+ * then looks for the answer or goes on. That takes a SuperSPARC much longer
+ * than the other CPU needs for its part, but QEMU only about 1 ms, in which
+ * the other CPU's thread may not even have run. So the first CPU stands
+ * still itself until the others have had some time on the host: when it
+ * writes the register with other CPUs' bits set, and when it asks them for
+ * a sign of life in the NVRAM. After that it runs slowly for its next few
+ * ms of work, as that includes the command for the CPU it let go.
+ *
+ * A kernel also calls the PROM to start CPUs, and it is the same there, but
+ * any CPU that runs already may do it. It waits only for the one it let go,
+ * as the others may be idle and use no time, and until that one is in the
+ * kernel. Solaris also parks the other CPUs in the PROM while it prints with
+ * it, or for a break, and wakes them the same way. A CPU that isn't parked yet
+ * by then would stay there for good, so wait for that, too.
+ *
+ * At the PROM's start the CPU then measures its delay loop with a 1 ms timer
+ * interrupt, and the first to finish masks the interrupts of all. So the
+ * others stand still from when the PROM sets a CPU's timer until it stops
+ * it, and get their time afterwards.
+ *
+ * After a reset the first CPU also has to stop the others before they get
+ * far. All start at once there, but here a CPU's thread may start late, so
+ * the others wait until the PROM has stopped them once.
+ */
+#define MBUS_STALL_ARBITER  1   /* its bit in the arbiter is clear */
+#define MBUS_STALL_HANDOVER 2   /* it has let another CPU go */
+#define MBUS_STALL_RESET    4   /* the PROM hasn't stopped it since a reset */
+#define MBUS_STALL_TIMER    8   /* another CPU measures its delay loop */
+
+/* host CPU time the others get while that CPU stands still */
+#define MBUS_HANDOVER_NS    (10 * SCALE_MS)
+#define MBUS_HANDOVER_TURNS 30      /* then it gets so many turns */
+#define MBUS_HANDOVER_TURN_US 1000  /* of this length */
+#define MBUS_HANDOVER_GAP_NS SCALE_MS   /* and the others this between them */
+#define MBUS_HANDOVER_POLL_US 500
+/* seen in the kernel for this long, it is out of the PROM */
+#define MBUS_HANDOVER_LEFT_NS (100 * SCALE_US)
+/* it goes on after this anyway: at first, and between its turns */
+#define MBUS_HANDOVER_MAX_US 2000000
+#define MBUS_HANDOVER_GAP_MAX_US 200000
+
+static QEMUTimer *mbus_handover_timer;
+static SPARCCPU *mbus_handover_cpu;     /* the one that lets others go */
+static int mbus_handover_turns;
+static int64_t mbus_handover_need;      /* host CPU time to wait for */
+static int64_t mbus_handover_deadline;
+static uint32_t mbus_handover_for;      /* the CPUs it waits for */
+static bool mbus_handover_leaves;       /* it still has to leave the PROM */
+static bool mbus_handover_parks;        /* the others go into the PROM */
+static struct {
+    int64_t first, last;                /* host CPU time of its thread */
+    bool asked;
+    bool in_kernel;
+} mbus_time[MAX_CPUS];
+
+/* at the latest, the others go on after this */
+#define PROM_TIMER_US       100000
+static QEMUTimer *prom_timer_timer;
+static bool prom_timer_in_handover;
+
+static void cpu_mbus_stall(SPARCCPU *cpu, uint8_t why)
+{
+    cpu->env.mbus_stalled |= why;
+    cpu_interrupt(CPU(cpu), CPU_INTERRUPT_HALT);
+}
+
+static void cpu_mbus_resume(SPARCCPU *cpu, uint8_t why)
+{
+    CPUState *cs = CPU(cpu);
+
+    cpu->env.mbus_stalled &= ~why;
+    if (!cpu->env.mbus_stalled) {
+        cpu_reset_interrupt(cs, CPU_INTERRUPT_HALT);
+        cs->halted = 0;
+        qemu_cpu_kick(cs);
+    }
+}
+
+static void mbus_handover_mod(int64_t us)
+{
+    timer_mod(mbus_handover_timer, qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) + us);
+}
+
+/*
+ * The CPU runs one instruction at a time. The turns alone aren't
+ * enough: on a busy host the end of one can come late.
+ */
+static void mbus_handover_slow(bool slow)
+{
+    const uint32_t flags = CF_NO_GOTO_TB | CF_NO_GOTO_PTR | 1;
+    CPUState *cs = CPU(mbus_handover_cpu);
+
+    if (slow) {
+        cs->tcg_cflags |= flags;
+    } else {
+        cs->tcg_cflags &= ~flags;
+    }
+}
+
+/*
+ * Solaris doesn't switch threads during a call of the PROM, and doesn't look
+ * afterwards whether an interrupt asked for that. The CPU just started does
+ * ask for it, and as the call takes so much longer here, that would be lost
+ * until the next interrupt, which only the first CPU gets often. So a CPU
+ * that calls the PROM gets its interrupts when it is back in the kernel.
+ */
+static void mbus_handover_no_irq(bool no_irq)
+{
+    CPUSPARCState *env = &mbus_handover_cpu->env;
+
+    if (env->mbus_no_irq != no_irq) {
+        env->mbus_no_irq = no_irq;
+        cpu_check_irqs(env);
+    }
+}
+
+static void mbus_handover_end(void)
+{
+    timer_del(mbus_handover_timer);
+    mbus_handover_leaves = false;
+    mbus_handover_parks = false;
+    mbus_handover_slow(false);
+    mbus_handover_no_irq(false);
+    if (mbus_handover_cpu->env.mbus_stalled & MBUS_STALL_HANDOVER) {
+        cpu_mbus_resume(mbus_handover_cpu, MBUS_STALL_HANDOVER);
+    }
+}
+
+/* The PROM runs at its physical address first, then here */
+#define PROM_VADDR          0xffd00000
+#define KERNEL_VADDR        0xf0000000
+
+static bool prom_addr(target_ulong addr)
+{
+    return addr < KERNEL_VADDR || addr >= PROM_VADDR;
+}
+
+/* The PROM is in charge, not a kernel with its own trap table that calls it */
+static bool prom_runs(CPUState *cs)
+{
+    CPUSPARCState *env = cpu_env(cs);
+
+    return prom_addr(env->pc) && prom_addr(env->tbr);
+}
+
+/* Runs in the CPU's thread */
+static void mbus_time_sample(CPUState *cs, run_on_cpu_data data)
+{
+    int n = cs->cpu_index;
+    struct timespec ts;
+
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    mbus_time[n].last = ts.tv_sec * NANOSECONDS_PER_SECOND + ts.tv_nsec;
+    if (mbus_time[n].first < 0) {
+        mbus_time[n].first = mbus_time[n].last;
+    }
+    mbus_time[n].in_kernel = !prom_addr(cpu_env(cs)->pc);
+    mbus_time[n].asked = false;
+}
+
+/* The CPU stands still until those it let go have run for @need ns */
+static void mbus_handover_wait(int64_t need, int64_t max_us)
+{
+    int i;
+
+    cpu_mbus_stall(mbus_handover_cpu, MBUS_STALL_HANDOVER);
+    for (i = 0; i < MAX_CPUS; i++) {
+        mbus_time[i].first = -1;
+        mbus_time[i].in_kernel = false;
+    }
+    /* they share a thread */
+    mbus_handover_need = qemu_tcg_mttcg_enabled() ?
+                         need : need * current_machine->smp.cpus;
+    mbus_handover_deadline = qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) + max_us;
+    mbus_handover_mod(MBUS_HANDOVER_POLL_US);
+}
+
+static bool mbus_handover_waits(void)
+{
+    bool waits = false;
+    CPUState *cs;
+
+    if (qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) >= mbus_handover_deadline) {
+        return false;
+    }
+    CPU_FOREACH(cs) {
+        int n = cs->cpu_index;
+        uint8_t stalled = SPARC_CPU(cs)->env.mbus_stalled;
+
+        if (!(mbus_handover_for & (1u << n)) ||
+            (stalled & (MBUS_STALL_ARBITER | MBUS_STALL_RESET))) {
+            continue;
+        }
+        if (mbus_handover_parks) {
+            if (mbus_time[n].in_kernel) {
+                mbus_time[n].first = -1;
+            }
+        } else if (mbus_time[n].in_kernel || (cs->halted && !stalled)) {
+            continue;
+        }
+        if (mbus_time[n].first >= 0 &&
+            mbus_time[n].last - mbus_time[n].first >= mbus_handover_need) {
+            continue;
+        }
+        waits = true;
+        if (!mbus_time[n].asked) {
+            mbus_time[n].asked = true;
+            async_run_on_cpu(cs, mbus_time_sample, RUN_ON_CPU_NULL);
+        }
+    }
+    return waits;
+}
+
+/* A kernel has all the CPUs it wanted */
+static bool mbus_handover_done(void)
+{
+    int i;
+
+    for (i = 0; i < MAX_CPUS; i++) {
+        if ((mbus_handover_for & (1u << i)) && !mbus_time[i].in_kernel) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* True once the CPU has run for a while since it was seen in the kernel */
+static bool mbus_handover_left(void)
+{
+    CPUState *cs = CPU(mbus_handover_cpu);
+    int n = cs->cpu_index;
+
+    if (qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) >= mbus_handover_deadline) {
+        return true;
+    }
+    if (mbus_time[n].asked) {
+        return false;
+    }
+    if (!mbus_time[n].in_kernel) {
+        mbus_time[n].first = -1;
+    } else if (mbus_time[n].last - mbus_time[n].first >=
+               MBUS_HANDOVER_LEFT_NS) {
+        return true;
+    }
+    mbus_time[n].asked = true;
+    async_run_on_cpu(cs, mbus_time_sample, RUN_ON_CPU_NULL);
+    return false;
+}
+
+/* Interrupt 15 for @cpu: the PROM parks it, if that comes from the PROM */
+static void mbus_handover_park(SPARCCPU *cpu)
+{
+    CPUState *cs = CPU(cpu);
+
+    if (!mbus_handover_timer || !current_cpu || current_cpu == cs ||
+        !prom_addr(cpu_env(current_cpu)->pc) || prom_runs(current_cpu)) {
+        return;
+    }
+    mbus_handover_end();
+    mbus_handover_cpu = SPARC_CPU(current_cpu);
+    mbus_handover_for = 1u << cs->cpu_index;
+    mbus_handover_parks = true;
+    mbus_handover_turns = 0;
+    mbus_handover_no_irq(true);
+    mbus_handover_wait(MBUS_HANDOVER_LEFT_NS, MBUS_HANDOVER_MAX_US);
+}
+
+static void mbus_handover_start(void)
+{
+    mbus_handover_leaves = false;
+    mbus_handover_parks = false;
+    mbus_handover_no_irq(!prom_runs(CPU(mbus_handover_cpu)));
+    mbus_handover_turns = MBUS_HANDOVER_TURNS;
+    mbus_handover_wait(MBUS_HANDOVER_NS, MBUS_HANDOVER_MAX_US);
+}
+
+static void mbus_handover_tick(void *opaque)
+{
+    if (mbus_handover_leaves) {
+        if (mbus_handover_left()) {
+            mbus_handover_end();
+        } else {
+            mbus_handover_mod(MBUS_HANDOVER_POLL_US);
+        }
+        return;
+    }
+    if (!(mbus_handover_cpu->env.mbus_stalled & MBUS_STALL_HANDOVER)) {
+        mbus_handover_wait(MBUS_HANDOVER_GAP_NS, MBUS_HANDOVER_GAP_MAX_US);
+        return;
+    }
+    if (mbus_handover_waits()) {
+        mbus_handover_mod(MBUS_HANDOVER_POLL_US);
+        return;
+    }
+    if (mbus_handover_turns-- > 0 && !mbus_handover_done()) {
+        mbus_handover_slow(true);
+        cpu_mbus_resume(mbus_handover_cpu, MBUS_STALL_HANDOVER);
+        mbus_handover_mod(MBUS_HANDOVER_TURN_US);
+    } else if (mbus_handover_cpu->env.mbus_no_irq) {
+        mbus_handover_slow(false);
+        cpu_mbus_resume(mbus_handover_cpu, MBUS_STALL_HANDOVER);
+        mbus_handover_leaves = true;
+        mbus_time[CPU(mbus_handover_cpu)->cpu_index].in_kernel = false;
+        mbus_handover_deadline = qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) +
+                                 MBUS_HANDOVER_MAX_US;
+        mbus_handover_mod(MBUS_HANDOVER_POLL_US);
+    } else {
+        mbus_handover_end();
+    }
+}
+
+/*
+ * The register was written (or reset): the CPU's bit is now @level. The
+ * first CPU, whose bit is always set, is told first.
+ */
+static void cpu_set_mbus_grant(void *opaque, int n, int level)
+{
+    SPARCCPU *cpu = opaque;
+    /* in the PROM's self-test the others write the register as well */
+    bool handover = current_cpu &&
+                    (current_cpu == first_cpu || !prom_runs(current_cpu));
+    int n_cpu = CPU(cpu)->cpu_index;
+
+    if (CPU(cpu) == first_cpu) {
+        if (handover) {
+            bool waits = timer_pending(mbus_handover_timer) &&
+                         !mbus_handover_leaves && !mbus_handover_parks;
+
+            mbus_handover_end();
+            mbus_handover_cpu = SPARC_CPU(current_cpu);
+            if (prom_runs(current_cpu)) {
+                mbus_handover_for = ~1u;
+            } else if (!waits) {
+                mbus_handover_for = 0;
+            }
+            mbus_handover_for &= ~(1u << current_cpu->cpu_index);
+        }
+        return;
+    }
+    if (!level) {
+        if (current_cpu) {
+            cpu->env.mbus_stalled &= ~MBUS_STALL_RESET;
+        }
+        cpu_mbus_stall(cpu, MBUS_STALL_ARBITER);
+        return;
+    }
+    if (cpu->env.mbus_stalled & MBUS_STALL_ARBITER) {
+        cpu_mbus_resume(cpu, MBUS_STALL_ARBITER);
+        /* a kernel wants only this one, the others may be idle */
+        mbus_handover_for |= 1u << n_cpu;
+    } else if (handover && !prom_runs(current_cpu) &&
+               current_cpu != CPU(cpu) && prom_addr(cpu->env.pc)) {
+        /* or it wants to wake those it has parked */
+        mbus_handover_for |= 1u << n_cpu;
+    }
+    if (!cpu->env.mbus_stalled && handover &&
+        (mbus_handover_for & (1u << n_cpu))) {
+        mbus_handover_start();
+    }
+}
+
+static void prom_timer_end(void *opaque)
+{
+    CPUState *cs;
+
+    timer_del(prom_timer_timer);
+    CPU_FOREACH(cs) {
+        if (SPARC_CPU(cs)->env.mbus_stalled & MBUS_STALL_TIMER) {
+            cpu_mbus_resume(SPARC_CPU(cs), MBUS_STALL_TIMER);
+        }
+    }
+    if (prom_timer_in_handover) {
+        prom_timer_in_handover = false;
+        mbus_handover_start();
+    }
+}
+
+/* CPU @n's timer got a limit (@level 1) or runs freely (0) */
+static void prom_timer_set(void *opaque, int n, int level)
+{
+    CPUState *cs;
+
+    if (!level) {
+        prom_timer_end(NULL);
+        return;
+    }
+    if (!current_cpu || current_cpu->cpu_index != n ||
+        !prom_runs(current_cpu) ||
+        cpu_env(current_cpu)->psrpil != 15) {
+        return;
+    }
+    /*
+     * It measures its delay loop: it now lets the interrupt in and then sets
+     * the limit again, and would wait forever for one that came in between.
+     */
+    qemu_irq_raise(qdev_get_gpio_in_named(opaque, "cpu-late", n));
+    CPU_FOREACH(cs) {
+        if (cs != current_cpu) {
+            cpu_mbus_stall(SPARC_CPU(cs), MBUS_STALL_TIMER);
+        }
+    }
+    if (current_cpu == CPU(mbus_handover_cpu) &&
+        timer_pending(mbus_handover_timer)) {
+        mbus_handover_end();
+        prom_timer_in_handover = true;
+    }
+    timer_mod(prom_timer_timer, qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) +
+                                PROM_TIMER_US);
 }
 
 static void cpu_set_irq(void *opaque, int irq, int level)
@@ -326,11 +749,54 @@ static void cpu_set_irq(void *opaque, int irq, int level)
         trace_sun4m_cpu_set_irq_raise(irq);
         env->pil_in |= 1 << irq;
         cpu_kick_irq(cpu);
+        if (irq == 15) {
+            mbus_handover_park(cpu);
+        }
     } else {
         trace_sun4m_cpu_set_irq_lower(irq);
         env->pil_in &= ~(1 << irq);
         cpu_check_irqs(env);
     }
+}
+
+/*
+ * The PROM's mailboxes: a byte of the NVRAM for each CPU. The first CPU
+ * writes 0xff to the others', and those that are there change it.
+ */
+#define PROM_MAILBOX        0xf
+
+static uint64_t prom_mailbox_read(void *opaque, hwaddr addr, unsigned size)
+{
+    return NVRAM_GET_CLASS(opaque)->read(opaque, PROM_MAILBOX + addr);
+}
+
+static void prom_mailbox_write(void *opaque, hwaddr addr, uint64_t val,
+                               unsigned size)
+{
+    NVRAM_GET_CLASS(opaque)->write(opaque, PROM_MAILBOX + addr, val);
+    /* not in its self-test, where they don't answer or it waits long */
+    if (current_cpu && current_cpu == first_cpu && prom_runs(current_cpu) &&
+        cpu_env(current_cpu)->pc >= PROM_VADDR) {
+        mbus_handover_end();
+        mbus_handover_cpu = SPARC_CPU(current_cpu);
+        mbus_handover_for = ~1u;
+        mbus_handover_start();
+    }
+}
+
+static const MemoryRegionOps prom_mailbox_ops = {
+    .read = prom_mailbox_read,
+    .write = prom_mailbox_write,
+    .impl.min_access_size = 1,
+    .impl.max_access_size = 1,
+    .endianness = DEVICE_BIG_ENDIAN,
+};
+
+static void mbus_handover_reset(void *opaque)
+{
+    mbus_handover_end();
+    timer_del(prom_timer_timer);
+    prom_timer_in_handover = false;
 }
 
 static void sun4m_cpu_reset(void *opaque)
@@ -339,6 +805,13 @@ static void sun4m_cpu_reset(void *opaque)
     CPUState *cs = CPU(cpu);
 
     cpu_reset(cs);
+    cpu->env.mbus_stalled &= ~(MBUS_STALL_HANDOVER | MBUS_STALL_TIMER);
+    if (cpu->env.prom_smp && cs->cpu_index != 0) {
+        cpu->env.mbus_stalled |= MBUS_STALL_RESET;
+    }
+    if (cpu->env.mbus_stalled) {
+        cs->halted = 1;
+    }
 }
 
 static void cpu_halt_signal(void *opaque, int irq, int level)
@@ -549,9 +1022,10 @@ static DeviceState *slavio_intctl_init(hwaddr addr,
 #define SYS_TIMER_OFFSET      0x10000ULL
 #define CPU_TIMER_OFFSET(cpu) (0x1000ULL * cpu)
 
-static void slavio_timer_init_all(hwaddr addr, qemu_irq master_irq,
-                                  qemu_irq *cpu_irqs, unsigned int num_cpus,
-                                  bool read_ahead)
+static DeviceState *slavio_timer_init_all(hwaddr addr, qemu_irq master_irq,
+                                          qemu_irq *cpu_irqs,
+                                          unsigned int num_cpus,
+                                          bool read_ahead)
 {
     DeviceState *dev;
     SysBusDevice *s;
@@ -569,6 +1043,7 @@ static void slavio_timer_init_all(hwaddr addr, qemu_irq master_irq,
         sysbus_mmio_map(s, i + 1, addr + (hwaddr)CPU_TIMER_OFFSET(i));
         sysbus_connect_irq(s, i + 1, cpu_irqs[i]);
     }
+    return dev;
 }
 
 static qemu_irq  slavio_system_powerdown;
@@ -1247,7 +1722,8 @@ static bool sun4m_cpu_store_error(void *opaque, hwaddr addr, unsigned size,
 }
 
 static DeviceState *cpu_devinit(const char *cpu_type, unsigned int id,
-                                uint64_t prom_addr, bool buserr_trap)
+                                uint64_t prom_addr, bool buserr_trap,
+                                bool prom_smp)
 {
     SPARCCPU *cpu;
     CPUSPARCState *env;
@@ -1258,13 +1734,16 @@ static DeviceState *cpu_devinit(const char *cpu_type, unsigned int id,
     cpudev = DEVICE(cpu);
 
     qemu_register_reset(sun4m_cpu_reset, cpu);
-    object_property_set_bool(OBJECT(cpu), "start-powered-off", id != 0,
+    env->prom_smp = prom_smp;
+    object_property_set_bool(OBJECT(cpu), "start-powered-off",
+                             id != 0 && !prom_smp,
                              &error_abort);
     if (buserr_trap) {
         object_property_set_bool(OBJECT(cpu), "buserr-trap", true,
                                  &error_abort);
     }
     qdev_init_gpio_in_named(cpudev, cpu_set_irq, "pil", MAX_PILS);
+    qdev_init_gpio_in_named(cpudev, cpu_set_mbus_grant, "mbus-grant", 1);
     qdev_realize_and_unref(cpudev, NULL, &error_fatal);
     cpu_sparc_set_id(env, id);
     env->prom_addr = prom_addr;
@@ -1524,6 +2003,11 @@ static void sun4m_hw_init(MachineState *machine)
     HostMemoryBackend *ram_memdev = machine->memdev;
     MACAddr hostid;
     uint64_t max_ram = hwdef->max_ram ? hwdef->max_ram : hwdef->max_mem;
+    g_autofree char *prom_name = g_path_get_basename(machine->firmware ?:
+                                                     PROM_FILENAME);
+    /* OpenBIOS starts the other CPUs itself, with an interrupt */
+    bool prom_smp = hwdef->prom_smp &&
+                    !g_str_has_prefix(prom_name, "openbios");
 
     if (machine->ram_size > max_ram) {
         error_report("Too much memory for this machine: %" PRId64 ","
@@ -1535,7 +2019,7 @@ static void sun4m_hw_init(MachineState *machine)
     /* init CPUs */
     for(i = 0; i < smp_cpus; i++) {
         cpus[i] = cpu_devinit(machine->cpu_type, i, hwdef->slavio_base,
-                              hwdef->sbus_bus_errors);
+                              hwdef->sbus_bus_errors, prom_smp);
         /* With more CPUs, one gives another work without an interrupt */
         SPARC_CPU(cpus[i])->env.sunos_idle = sun4m_sunos_idle && smp_cpus == 1;
         SPARC_CPU(cpus[i])->env.solaris_idle = sun4m_solaris_idle &&
@@ -1590,6 +2074,19 @@ static void sun4m_hw_init(MachineState *machine)
                        slavio_irq[30]);
     sun4m_iommu_dev = iommu;
     memcpy(sun4m_slavio_irq, slavio_irq, sizeof(slavio_irq));
+
+    if (prom_smp) {
+        mbus_handover_timer = timer_new_us(QEMU_CLOCK_VIRTUAL,
+                                           mbus_handover_tick, NULL);
+        mbus_handover_cpu = SPARC_CPU(cpus[0]);
+        qemu_register_reset(mbus_handover_reset, NULL);
+        for (i = 0; i < smp_cpus; i++) {
+            qdev_connect_gpio_out_named(DEVICE(iommu), "mbus-grant", i,
+                                        qdev_get_gpio_in_named(cpus[i],
+                                                               "mbus-grant",
+                                                               0));
+        }
+    }
 
     if (hwdef->sbus_bus_errors) {
         for (i = 0; i < smp_cpus; i++) {
@@ -1791,15 +2288,19 @@ static void sun4m_hw_init(MachineState *machine)
          * memory; their meaning is unknown, so most of the window is a plain
          * register file. The MXCC registers at 0xa00 and up are the real
          * ones, which is how the ROM learns the module's version and cache
-         * configuration.
+         * configuration. Each module has its own 16 MB of MBus space, and
+         * with more CPUs the ROM reads the other modules' registers too.
          */
-        Sun4mMctl *m = g_new0(Sun4mMctl, 1);
+        for (i = 0; i < smp_cpus; i++) {
+            Sun4mMctl *m = g_new0(Sun4mMctl, 1);
 
-        m->env = &SPARC_CPU(cpus[0])->env;
-        memory_region_init_io(&m->io, NULL, &sun4m_mctl_ops, m, "sun4m.mctl",
-                              0x1000);
-        memory_region_add_subregion(get_system_memory(), hwdef->mctl_base,
-                                    &m->io);
+            m->env = &SPARC_CPU(cpus[i])->env;
+            memory_region_init_io(&m->io, NULL, &sun4m_mctl_ops, m,
+                                  "sun4m.mctl", 0x1000);
+            memory_region_add_subregion(get_system_memory(),
+                                        hwdef->mctl_base + ((hwaddr)i << 24),
+                                        &m->io);
+        }
     }
 
     dev = qdev_new("sysbus-m48t08");
@@ -1811,9 +2312,28 @@ static void sun4m_hw_init(MachineState *machine)
     sysbus_connect_irq(s, 0, slavio_irq[0]);
     sysbus_mmio_map(s, 0, hwdef->nvram_base);
     nvram = NVRAM(dev);
+    if (prom_smp && smp_cpus > 1) {
+        MemoryRegion *mailbox = g_new(MemoryRegion, 1);
 
-    slavio_timer_init_all(hwdef->counter_base, slavio_irq[19], slavio_cpu_irq,
-                          smp_cpus, hwdef->timer_read_ahead);
+        memory_region_init_io(mailbox, NULL, &prom_mailbox_ops, nvram,
+                              "sun4m.prom-mailbox", smp_cpus);
+        memory_region_add_subregion_overlap(get_system_memory(),
+                                            hwdef->nvram_base + PROM_MAILBOX,
+                                            mailbox, 1);
+    }
+
+    dev = slavio_timer_init_all(hwdef->counter_base, slavio_irq[19],
+                                slavio_cpu_irq, smp_cpus,
+                                hwdef->timer_read_ahead);
+    if (prom_smp) {
+        prom_timer_timer = timer_new_us(QEMU_CLOCK_VIRTUAL, prom_timer_end,
+                                        NULL);
+        for (i = 0; i < smp_cpus; i++) {
+            qdev_connect_gpio_out_named(dev, "cpu-limit", i,
+                                        qemu_allocate_irq(prom_timer_set,
+                                                          dev, i));
+        }
+    }
 
     /* Slavio TTYA (base+4, Linux ttyS0) is the first QEMU serial device
        Slavio TTYB (base+0, Linux ttyS1) is the second QEMU serial device */
@@ -2286,6 +2806,7 @@ static void ss10_class_init(ObjectClass *oc, const void *data)
         .dbri_prom_at_0 = true,
         .dbri_speakerbox = true,
         .mctl_base    = 0xff8c00000ULL,
+        .prom_smp = true,
         .vsimm        = {
             {
                 .reg_base  = 0x94000000ULL,
@@ -2470,6 +2991,7 @@ static void ss20_class_init(ObjectClass *oc, const void *data)
         .dbri_base    = 0xee0000000ULL,
         .sx_base      = 0xf80000000ULL,
         .mctl_base    = 0xff8c00000ULL,
+        .prom_smp = true,
         .vsimm        = {
             {
                 .reg_base  = 0x9c000000ULL,

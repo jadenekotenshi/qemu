@@ -809,6 +809,11 @@ static void sparc_restore_state_to_opc(CPUState *cs,
 #ifndef CONFIG_USER_ONLY
 static bool sparc_cpu_has_work(CPUState *cs)
 {
+#ifndef TARGET_SPARC64
+    if (cpu_env(cs)->mbus_stalled) {
+        return false;
+    }
+#endif
     /* Work queued for a CPU halted in the Solaris idle loop */
     if (qatomic_read(&cpu_env(cs)->solaris_idle_kick)) {
         return true;
