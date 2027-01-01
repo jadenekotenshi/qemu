@@ -1,0 +1,89 @@
+From: Hans Christian Winther-Sorensen <hc@wsh.no>
+Date: Sun, 27 Dec 2026 06:00:00 +0000
+Subject: [PATCH] sparc64: give each sunhme its local-mac-address
+
+A sunhme node had no local-mac-address, so the clients had only the
+machine's address, /idprom's, for it: with two cards Solaris's hme and
+NetBSD's hme gave both the first card's. -prom-env
+local-mac-address?=true did set the variable in /options, but a client
+that finds it true looks for the property next, and there was none.
+
+OpenBoot has the property in each card's node, from the card's VPD. Set
+it here from the card's MAC address registers, as sungem_config_cb()
+does. QEMU's sunhme has the address there after a reset once it keeps
+its address registers over one; before that they are 0, and the node
+stays as it was.
+
+Give /options local-mac-address? too, false by default as on a real
+Ultra 5/10: Solaris and NetBSD then use the machine's address as before,
+and -prom-env or setenv makes them use the cards' own. Being a
+variable that OpenBIOS knows, it takes true and false only.
+---
+diff --git a/drivers/pci.c b/drivers/pci.c
+index 1aa0f66..8716cbd 100644
+--- a/drivers/pci.c
++++ b/drivers/pci.c
+@@ -852,11 +852,51 @@ int eth_config_cb (const pci_config_t *config)
+         return 0;
+ }
+ 
++#ifdef CONFIG_SPARC64
++#define HME_REG_SIZE	0x8000
++#define HME_MAC_ADDR2	(0x6318UL/4)	/* bytes 4 and 5 */
++#define HME_MAC_ADDR1	(0x631cUL/4)	/* bytes 2 and 3 */
++#define HME_MAC_ADDR0	(0x6320UL/4)	/* bytes 0 and 1 */
++
++/*
++ * The card's own address, as OpenBoot has it in each card's node. QEMU has
++ * it in the MAC address registers after a reset; one that doesn't has 0
++ * there, and the node then has no address, as before. A client uses it
++ * when local-mac-address? is true, else the machine's (/idprom).
++ */
++static void sunhme_local_mac(const pci_config_t *config, phandle_t ph)
++{
++	volatile uint32_t *mmio;
++	uint32_t val[3];
++	uint8_t mac[6];
++	ucell virt;
++	int i;
++
++	virt = ob_pci_map(config->assigned[0], HME_REG_SIZE);
++	mmio = (volatile uint32_t *)(uintptr_t)virt;
++	val[0] = __le32_to_cpu(mmio[HME_MAC_ADDR0]);
++	val[1] = __le32_to_cpu(mmio[HME_MAC_ADDR1]);
++	val[2] = __le32_to_cpu(mmio[HME_MAC_ADDR2]);
++	ob_pci_unmap(virt, HME_REG_SIZE);
++
++	if (!(val[0] | val[1] | val[2])) {
++		return;
++	}
++	for (i = 0; i < 6; i++) {
++		mac[i] = val[i / 2] >> (i & 1 ? 0 : 8);
++	}
++	set_property(ph, "local-mac-address", (char *)mac, 6);
++}
++#endif
++
+ int sunhme_config_cb(const pci_config_t *config)
+ {
+ 	phandle_t ph = get_cur_dev();
+ 	
+ 	set_int_property(ph, "hm-rev", 0x21);
++#ifdef CONFIG_SPARC64
++	sunhme_local_mac(config, ph);
++#endif
+ 	
+ 	return eth_config_cb(config);
+ }
+diff --git a/forth/admin/nvram.fs b/forth/admin/nvram.fs
+index b03204a..cb5a843 100644
+--- a/forth/admin/nvram.fs
++++ b/forth/admin/nvram.fs
+@@ -361,6 +361,7 @@ s" false"    s" ttyb-rts-dtr-off"      bool-config
+ s" 4000"     s" load-base"          int-config
+ s" false"    s" little-endian?"       bool-config
+ s" false"    s" ps2-mouse?"           bool-config
++s" false"    s" local-mac-address?"   bool-config
+ [THEN]
+ 
+ \ --- ??? ---
