@@ -2,7 +2,7 @@
 
 `qemu-system-m88k -M luna88k`: the first LUNA-88K, with one MC88100 at
 25 MHz, two MC88200, 64 MiB RAM, a 1280x1024 screen, SCSI and Ethernet.
-It runs NetBSD 3.1/luna88k with the X server.
+It runs NetBSD 3.1/luna88k and OpenBSD 8.0/luna88k, both with the X server.
 
 ## Start
 
@@ -26,11 +26,31 @@ ID, so a second hard disk takes the name `sd0` from it.
 | Option of `-M luna88k` | |
 |---|---|
 | `serial-console=on` | console on the serial port; also with `-nographic` |
-| `autoboot=off` | the ROM stays at its prompt |
-| `planes=1`, `4`, `8` | depth of the screen; the X server of NetBSD needs 1 |
+| `autoboot=off` | the ROM stays at its prompt, and the loader of OpenBSD at `boot>` |
+| `planes=1`, `4`, `8` | depth of the screen; the X server of NetBSD needs 1, that of OpenBSD works with 1 and with 8 |
 | `dipsw2=N` | the second row of DIP switches, 8 bits |
 
 The keyboard is Japanese: `(` is Shift-8, and `:` is the key right of `;`.
+
+## Kits
+
+`netbsd31/` and `openbsd80/` have the run scripts of the portable kits,
+`release/mkrelease.sh` packs them (see `../release/README.md`).
+
+## Install OpenBSD 8.0
+
+- The ROM reads only file systems with blocks of 8 KiB or less. The
+  installer makes the root file system like that, but `miniroot80.img` has
+  16 KiB: the ROM says `This file-system no support`. Put `boot` and `bsd.rd`
+  on another disk, such as a copy of a NetBSD disk, and start them from
+  there: `b sd(0,0,0)oboot` (a file `boot` of NetBSD is there already), then
+  `boot /bsd.rd`.
+- The new disk has to be a second disk with another SCSI ID. After the
+  install give it ID 6. `fstab` has disk UIDs, so it does not change.
+- `bsd.rd` cannot read a CD-ROM. Install over the network: `http`.
+- The random relinking at each start takes two minutes. The kit has
+  `library_aslr=NO` in `/etc/rc.conf.local`, and
+  `/usr/share/relink/kernel` has the name `kernel.off`.
 
 ## Not there
 

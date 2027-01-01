@@ -68,7 +68,7 @@ kit, so their `run.sh` is an example.
 | HP A400 (PA-RISC 2.0, PA-8700, 64-bit) | [HP-UX 11i v3](machines/hppa/hpux11v3/run.sh) |
 | HP 9000/715 (PA-RISC 1.1, PA-7100LC) | [HP-UX 9.05](machines/hppa/hpux905/run.sh), [HP-UX 9.07](machines/hppa/hpux907/run.sh) ([with OpenView NNM](machines/hppa/hpux907nnm/run.sh)) |
 | OMRON LUNA-68K (68030) | [UniOS-U 1.40](machines/luna68k/unios140/run.sh) |
-| OMRON LUNA-88K (MC88100) | [NetBSD 3.1](machines/luna88k/netbsd31/run.sh) |
+| OMRON LUNA-88K (MC88100) | [NetBSD 3.1](machines/luna88k/netbsd31/run.sh), [OpenBSD 8.0](machines/luna88k/openbsd80/run.sh) |
 | HP 9000/370 (68030) | [HP-UX 9.10](machines/hp300/hpux910/run.sh) |
 | HP i2000 (Itanium) | [AIX 5.1](machines/ia64/aix51/run.sh), [HP-UX 11.20](machines/ia64/hpux1120/run.sh) |
 | HP Integrity rx2660 (Itanium 2) | [HP-UX 11i v3](machines/ia64/hpux1131/run.sh), [OpenVMS 8.4](machines/ia64/vms84/run.sh) |
