@@ -31,7 +31,6 @@ typedef struct AM9513Counter {
     bool armed;
     bool toggle;            /* the output flip-flop */
     bool from_load;         /* the next reload is not the hold register's */
-    bool unused;            /* see am9513_set_output_used() */
 } AM9513Counter;
 
 struct AM9513State {
@@ -50,11 +49,5 @@ struct AM9513State {
     bool high_byte;         /* an 8-bit bus takes the high byte next */
     uint16_t latch;         /* and has the low one here */
 };
-
-/*
- * Tell the chip that its board ignores the output of a counter (1 to 5) for
- * now, so that it does not wake the host at each terminal count.
- */
-void am9513_set_output_used(AM9513State *s, int counter, bool used);
 
 #endif

@@ -25,10 +25,10 @@
  * out when the program looks at them.
  *
  * The output follows CM2-CM0 of the mode: off, a pulse at the terminal
- * count (too short to see here: it is off at once), or a flip-flop that
- * changes at each terminal count.  Commands set and clear the flip-flop,
- * so that boards can take the output as an interrupt request that lasts
- * until the program sets it back.
+ * count (on and off at once, for boards that keep the edge), or a flip-flop
+ * that changes at each terminal count.  Commands set and clear the
+ * flip-flop, so that boards can take the output as an interrupt request
+ * that lasts until the program sets it back.
  *
  * Reference: AMD Am9513A data sheet and "The Am9513A/Am9513 System Timing
  * Controller" technical manual.
@@ -153,7 +153,7 @@ static void am9513_reload(AM9513Counter *c)
 
 static bool am9513_has_listener(AM9513Counter *c)
 {
-    return c->out && !c->unused;
+    return c->out;
 }
 
 static void am9513_run(AM9513Counter *c, int64_t start_ns)
@@ -254,18 +254,13 @@ static void am9513_terminal_count(void *opaque)
         }
         am9513_run(c, when);
     }
-    am9513_update_output(c);
-}
-
-void am9513_set_output_used(AM9513State *s, int counter, bool used)
-{
-    AM9513Counter *c = &s->counter[counter - 1];
-
-    if (c->unused == used) {
-        c->count = am9513_count(c);
-        c->unused = !used;
-        am9513_rerun(c);
+    switch (c->mode & CM_OUTPUT) {
+    case CM_OUT_PULSE_HIGH:
+    case CM_OUT_PULSE_LOW:
+        qemu_set_irq(c->out, !am9513_output(c));
+        break;
     }
+    am9513_update_output(c);
 }
 
 static void am9513_set_mode(AM9513Counter *c, uint16_t val)
@@ -566,24 +561,6 @@ static const VMStateDescription vmstate_am9513_from_load = {
     }
 };
 
-static bool am9513_unused_needed(void *opaque)
-{
-    AM9513Counter *c = opaque;
-
-    return c->unused;
-}
-
-static const VMStateDescription vmstate_am9513_unused = {
-    .name = "am9513-counter/unused",
-    .version_id = 1,
-    .minimum_version_id = 1,
-    .needed = am9513_unused_needed,
-    .fields = (const VMStateField[]) {
-        VMSTATE_BOOL(unused, AM9513Counter),
-        VMSTATE_END_OF_LIST()
-    }
-};
-
 static const VMStateDescription vmstate_am9513_counter = {
     .name = "am9513-counter",
     .version_id = 1,
@@ -601,7 +578,6 @@ static const VMStateDescription vmstate_am9513_counter = {
     },
     .subsections = (const VMStateDescription * const []) {
         &vmstate_am9513_from_load,
-        &vmstate_am9513_unused,
         NULL
     }
 };
