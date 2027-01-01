@@ -13,9 +13,14 @@
  * The model sends a frame as soon as XF is given. Received bytes go to
  * the receive FIFO: at the threshold of RFC it gives RPF (OpenBoot uses
  * a threshold of 1), with fewer bytes a timeout (TIME) at once; RFRD then
- * gives TCD with the count in RBCL. RMC frees the bytes. Baud rates, flow
- * control and the modem lines do not matter to a chardev; CTS reads as
- * asserted.
+ * gives TCD with the count in RBCL. RMC frees the bytes. Flow control and
+ * the modem lines do not matter to a chardev; CTS reads as asserted.
+ *
+ * The receiver takes one character per character time at the programmed
+ * rate, however many the chardev has waiting. NetBSD's polled console
+ * (sabtty_cngetc(), in ddb) takes one character and frees all that the
+ * FIFO holds: with a whole pasted line there at once it lost all but the
+ * first character. The transmitter is not paced.
  *
  * A masked interrupt is held, not lost: unless VIS is set in IPC, ISR0
  * and ISR1 show only the unmasked bits and a read clears only those, and
@@ -35,15 +40,20 @@
 #include "migration/vmstate.h"
 #include "qemu/log.h"
 #include "qemu/module.h"
+#include "qemu/timer.h"
 #include "trace.h"
 
 /* register offsets in a channel (read / write) */
 #define R_FIFO   0x00   /* RFIFO / XFIFO, 0x20 bytes */
 #define R_STAR   0x20   /* status / CMDR command */
 #define R_MODE   0x22
+#define R_DAFO   0x27   /* data format */
 #define R_RFC    0x28   /* receive frame configuration */
 #define R_RBCL   0x2a   /* receive byte count / XBCL */
 #define R_RBCH   0x2b
+#define R_CCR0   0x2c   /* channel configuration */
+#define R_CCR1   0x2d
+#define R_CCR2   0x2e
 #define R_VSTR   0x34   /* version / BGR baud rate */
 #define W_TIC    0x35   /* transmit immediate character */
 #define R_GIS    0x38   /* global interrupt status / IVA */
@@ -53,6 +63,7 @@
 #define R_PVR    0x3c
 #define R_PIS    0x3d   /* port interrupt status / PIM mask */
 #define R_PCR    0x3e
+#define R_CCR4   0x3f
 
 /* STAR */
 #define STAR_XFW   0x40 /* XFIFO write enable */
@@ -71,6 +82,19 @@
 #define ISR0_TCD   0x80 /* termination character / timeout: RBCL is valid */
 #define ISR0_TIME  0x40
 #define ISR0_RPF   0x01 /* receive pool full */
+
+/* DAFO */
+#define DAFO_STOP  0x20 /* two stop bits */
+#define DAFO_PARE  0x04 /* parity bit */
+#define DAFO_CHL   0x03 /* 8 data bits less this */
+
+/* CCR0, CCR1, CCR2, CCR4: the clock */
+#define CCR0_PU    0x80 /* power up */
+#define CCR1_BCR   0x08 /* 16 clocks a bit */
+#define CCR1_CM    0x07 /* clock mode; 7: the baud rate generator */
+#define CCR2_BR    0xc0 /* BR9 and BR8, over BGR */
+#define CCR2_BDF   0x20 /* the generator divides by BGR, not by 1 */
+#define CCR4_EBRG  0x40 /* BR is a mantissa (6 bits) and an exponent (4) */
 
 /* RFC */
 #define RFC_RFDF   0x10 /* a status byte after each character */
@@ -92,6 +116,8 @@
 #define GIS_ISB0   0x01
 
 #define SAB82532_VERSION 0x02   /* V3.2 */
+
+#define SAB82532_XTAL    29491200       /* Hz, on Sun's boards */
 
 static void sab82532_update_irq(SAB82532State *s)
 {
@@ -132,6 +158,38 @@ static uint8_t sab82532_gis(SAB82532State *s)
         gis |= GIS_ISB1;
     }
     return gis;
+}
+
+/* How long a character takes on the line at the programmed rate */
+static int64_t sab82532_char_time_ns(SAB82532State *s, SAB82532Channel *c)
+{
+    uint8_t dafo = c->reg[R_DAFO], ccr1 = c->reg[R_CCR1];
+    unsigned int bits = 1 + 8 - (dafo & DAFO_CHL) + !!(dafo & DAFO_PARE) +
+                        (dafo & DAFO_STOP ? 2 : 1);
+    unsigned int br = c->reg[R_VSTR] | (c->reg[R_CCR2] & CCR2_BR) << 2;
+    uint64_t clocks = 1;        /* of the crystal, for a bit */
+
+    if (!(c->reg[R_CCR0] & CCR0_PU) || (ccr1 & CCR1_CM) != CCR1_CM) {
+        /* no rate that we know */
+        return muldiv64(bits, NANOSECONDS_PER_SECOND, 9600);
+    }
+    if (c->reg[R_CCR4] & CCR4_EBRG) {
+        clocks = ((br & 0x3f) + 1ULL) << (br >> 6);
+    } else if (c->reg[R_CCR2] & CCR2_BDF) {
+        clocks = (br + 1) * 2;
+    }
+    if (ccr1 & CCR1_BCR) {
+        clocks *= 16;
+    }
+    return muldiv64(bits * clocks, NANOSECONDS_PER_SECOND, SAB82532_XTAL);
+}
+
+/* The next character may arrive */
+static void sab82532_rx_timer(void *opaque)
+{
+    SAB82532Channel *c = opaque;
+
+    qemu_chr_fe_accept_input(&c->chr);
 }
 
 static void sab82532_rx_reset(SAB82532Channel *c)
@@ -337,10 +395,14 @@ static int sab82532_can_receive(SAB82532Channel *c)
 {
     int room = SAB82532_FIFO_SIZE - c->rcount;
 
-    return c->reg[R_RFC] & RFC_RFDF ? room / 2 : room;
+    if (timer_pending(c->rx_timer)) {
+        return 0;               /* a character is on the line */
+    }
+    return room >= (c->reg[R_RFC] & RFC_RFDF ? 2 : 1);
 }
 
-static void sab82532_receive(SAB82532Channel *c, const uint8_t *buf, int size)
+static void sab82532_receive(SAB82532State *s, SAB82532Channel *c,
+                             const uint8_t *buf, int size)
 {
     bool status = c->reg[R_RFC] & RFC_RFDF;
 
@@ -353,24 +415,25 @@ static void sab82532_receive(SAB82532Channel *c, const uint8_t *buf, int size)
             c->rfifo[c->rcount++] = 0;  /* no parity or framing error */
         }
     }
+    timer_mod(c->rx_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                           sab82532_char_time_ns(s, c));
     c->rtime = false;
     sab82532_rx_update(c);
+    sab82532_update_irq(s);
 }
 
 static void sab82532_receive_a(void *opaque, const uint8_t *buf, int size)
 {
     SAB82532State *s = opaque;
 
-    sab82532_receive(&s->chn[0], buf, size);
-    sab82532_update_irq(s);
+    sab82532_receive(s, &s->chn[0], buf, size);
 }
 
 static void sab82532_receive_b(void *opaque, const uint8_t *buf, int size)
 {
     SAB82532State *s = opaque;
 
-    sab82532_receive(&s->chn[1], buf, size);
-    sab82532_update_irq(s);
+    sab82532_receive(s, &s->chn[1], buf, size);
 }
 
 static void sab82532_break(SAB82532State *s, int n, QEMUChrEvent event)
@@ -413,6 +476,7 @@ static void sab82532_reset(DeviceState *dev)
     for (int i = 0; i < 2; i++) {
         SAB82532Channel *c = &s->chn[i];
 
+        timer_del(c->rx_timer);
         memset(c->reg, 0, sizeof(c->reg));
         c->imr0 = c->imr1 = 0xff;
         c->isr0 = c->isr1 = 0;
@@ -428,6 +492,10 @@ static void sab82532_realize(DeviceState *dev, Error **errp)
 {
     SAB82532State *s = SAB82532(dev);
 
+    for (int i = 0; i < 2; i++) {
+        s->chn[i].rx_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
+                                          sab82532_rx_timer, &s->chn[i]);
+    }
     qemu_chr_fe_set_handlers(&s->chn[0].chr, sab82532_can_receive_a,
                              sab82532_receive_a, sab82532_event_a, NULL, s,
                              NULL, true);
@@ -445,6 +513,24 @@ static void sab82532_init(Object *obj)
     sysbus_init_mmio(sbd, &s->iomem);
     sysbus_init_irq(sbd, &s->irq);
 }
+
+static bool sab82532_rx_timer_needed(void *opaque)
+{
+    SAB82532Channel *c = opaque;
+
+    return timer_pending(c->rx_timer);
+}
+
+static const VMStateDescription vmstate_sab82532_rx_timer = {
+    .name = "sab82532_chn/rx_timer",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = sab82532_rx_timer_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_TIMER_PTR(rx_timer, SAB82532Channel),
+        VMSTATE_END_OF_LIST()
+    }
+};
 
 static const VMStateDescription vmstate_sab82532_chn = {
     .name = "sab82532_chn",
@@ -465,6 +551,10 @@ static const VMStateDescription vmstate_sab82532_chn = {
         VMSTATE_UINT8(imr1, SAB82532Channel),
         VMSTATE_UINT8_ARRAY(reg, SAB82532Channel, 0x40),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_sab82532_rx_timer,
+        NULL
     }
 };
 

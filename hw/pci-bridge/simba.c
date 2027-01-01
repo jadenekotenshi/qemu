@@ -82,9 +82,16 @@ static void simba_apb_maps(PCIDevice *d)
     pci_set_word(c + PCI_MEMORY_BASE, (base >> 16) & PCI_MEMORY_RANGE_MASK);
     pci_set_word(c + PCI_MEMORY_LIMIT, (limit >> 16) & PCI_MEMORY_RANGE_MASK);
 
-    /* the maps cover prefetchable memory too */
-    pci_set_word(c + PCI_PREF_MEMORY_BASE, PCI_PREF_RANGE_MASK & 0xffff);
-    pci_set_word(c + PCI_PREF_MEMORY_LIMIT, 0);
+    /*
+     * the maps cover prefetchable memory too; the range's type bits are
+     * read-only (64-bit), and a saved VM must load with them
+     */
+    pci_set_word(c + PCI_PREF_MEMORY_BASE, (PCI_PREF_RANGE_MASK & 0xffff) |
+                 (pci_get_word(c + PCI_PREF_MEMORY_BASE) &
+                  PCI_PREF_RANGE_TYPE_MASK));
+    pci_set_word(c + PCI_PREF_MEMORY_LIMIT,
+                 pci_get_word(c + PCI_PREF_MEMORY_LIMIT) &
+                 PCI_PREF_RANGE_TYPE_MASK);
     pci_set_long(c + PCI_PREF_BASE_UPPER32, 0);
     pci_set_long(c + PCI_PREF_LIMIT_UPPER32, 0);
 
