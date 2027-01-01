@@ -11,7 +11,8 @@
  * RI to GPIP pins, for RTS/CTS flow control and modems.
  *
  * The registers are at the odd bytes: register n at 2n + 1. The even
- * bytes give a bus error.
+ * bytes give a bus error. With the property "every-byte" register n is at
+ * byte n, as on the graphics board of the OMRON LUNA-68K.
  *
  * Timers run on the virtual clock. A timer only has a QEMU timer while
  * its interrupt is enabled; otherwise its counter is worked out when it
@@ -34,8 +35,6 @@
 #include "migration/vmstate.h"
 
 OBJECT_DECLARE_SIMPLE_TYPE(AtariMFPState, ATARI_MFP)
-
-#define MFP_XTAL        2457600
 
 enum {
     R_GPIP, R_AER, R_DDR, R_IERA, R_IERB, R_IPRA, R_IPRB, R_ISRA, R_ISRB,
@@ -81,6 +80,8 @@ struct AtariMFPState {
     SysBusDevice parent_obj;
 
     MemoryRegion mr;
+    uint32_t xtal;          /* the timers' clock (property) */
+    bool every_byte;        /* register n is at n, not at 2n + 1 (property) */
     qemu_irq irq;
     CharFrontend chr;
     QEMUTimer *tx_timer;
@@ -202,9 +203,9 @@ static void mfp_gpio_in(void *opaque, int n, int level)
 
 /* ---- timers ---- */
 
-static int64_t xtal_now(void)
+static int64_t xtal_now(AtariMFPState *s)
 {
-    return muldiv64(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), MFP_XTAL,
+    return muldiv64(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), s->xtal,
                     NANOSECONDS_PER_SECOND);
 }
 
@@ -280,12 +281,12 @@ static void timer_schedule(AtariMFPState *s, int n)
     }
     c = t->counter ? t->counter : 256;
     when = t->ref + (int64_t)c * timer_prescale(t);
-    timer_mod(t->timer, muldiv64(when, NANOSECONDS_PER_SECOND, MFP_XTAL) + 1);
+    timer_mod(t->timer, muldiv64(when, NANOSECONDS_PER_SECOND, s->xtal) + 1);
 }
 
 static void timer_expire(AtariMFPState *s, int n)
 {
-    timer_sync(s, n, xtal_now());
+    timer_sync(s, n, xtal_now(s));
     timer_schedule(s, n);
 }
 
@@ -301,7 +302,7 @@ static void timer_d_cb(void *opaque) { timer_expire(opaque, 3); }
  */
 static void timers_sync(AtariMFPState *s)
 {
-    int64_t now = xtal_now();
+    int64_t now = xtal_now(s);
 
     for (int n = 0; n < 4; n++) {
         timer_sync(s, n, now);
@@ -318,7 +319,7 @@ static void timers_schedule(AtariMFPState *s)
 static void timer_set_mode(AtariMFPState *s, int n, uint8_t mode)
 {
     MFPTimer *t = &s->t[n];
-    int64_t now = xtal_now();
+    int64_t now = xtal_now(s);
 
     timer_sync(s, n, now);
     if (mode != t->mode) {
@@ -330,14 +331,14 @@ static void timer_set_mode(AtariMFPState *s, int n, uint8_t mode)
 
 static uint8_t timer_read(AtariMFPState *s, int n)
 {
-    timer_sync(s, n, xtal_now());
+    timer_sync(s, n, xtal_now(s));
     return s->t[n].counter;
 }
 
 static void timer_write(AtariMFPState *s, int n, uint8_t val)
 {
     MFPTimer *t = &s->t[n];
-    int64_t now = xtal_now();
+    int64_t now = xtal_now(s);
 
     timer_sync(s, n, now);
     t->data = val;
@@ -378,7 +379,7 @@ static int64_t usart_char_ns(AtariMFPState *s)
         uint64_t div = (uint64_t)timer_prescale(t) * timer_reload(t) * 2 *
                        ((s->ucr & 0x80) ? 16 : 1);
 
-        ns = muldiv64(10 * div, NANOSECONDS_PER_SECOND, MFP_XTAL);
+        ns = muldiv64(10 * div, NANOSECONDS_PER_SECOND, s->xtal);
     }
     /* at most 40 us (25 KB/s): a real 19200 line would make transfers slow */
     return MIN(MAX(ns, 20000), 40000);
@@ -400,7 +401,7 @@ static void usart_update_params(AtariMFPState *s)
     }
     div = (uint64_t)timer_prescale(t) * timer_reload(t) * 2 *
           ((s->ucr & 0x80) ? 16 : 1);
-    p.speed = MFP_XTAL / div;
+    p.speed = s->xtal / div;
     p.parity = !(s->ucr & 0x04) ? 'N' : (s->ucr & 0x02) ? 'E' : 'O';
     p.data_bits = 8 - ((s->ucr >> 5) & 3);
     p.stop_bits = (s->ucr & 0x18) == 0x08 ? 1 : 2;
@@ -711,22 +712,27 @@ static void mfp_reg_write(AtariMFPState *s, int r, uint8_t val)
     }
 }
 
+/* The register at an address, or -1 */
+static int mfp_reg(AtariMFPState *s, hwaddr addr)
+{
+    hwaddr r = s->every_byte ? addr : addr >> 1;
+
+    return (s->every_byte || (addr & 1)) && r < R_MAX ? r : -1;
+}
+
 static MemTxResult mfp_read(void *opaque, hwaddr addr, uint64_t *data,
                             unsigned size, MemTxAttrs attrs)
 {
     AtariMFPState *s = opaque;
     uint64_t v = 0;
 
-    if (size == 1 && !(addr & 1)) {
+    if (size == 1 && !s->every_byte && !(addr & 1)) {
         return MEMTX_DECODE_ERROR;
     }
     for (unsigned i = 0; i < size; i++) {
-        hwaddr a = addr + i;
-        uint8_t b = 0xff;
+        int r = mfp_reg(s, addr + i);
+        uint8_t b = r < 0 ? 0xff : mfp_reg_read(s, r);
 
-        if ((a & 1) && (a >> 1) < R_MAX) {
-            b = mfp_reg_read(s, a >> 1);
-        }
         v = (v << 8) | b;
     }
     *data = v;
@@ -738,15 +744,14 @@ static MemTxResult mfp_write(void *opaque, hwaddr addr, uint64_t data,
 {
     AtariMFPState *s = opaque;
 
-    if (size == 1 && !(addr & 1)) {
+    if (size == 1 && !s->every_byte && !(addr & 1)) {
         return MEMTX_DECODE_ERROR;
     }
     for (unsigned i = 0; i < size; i++) {
-        hwaddr a = addr + i;
-        uint8_t b = data >> (8 * (size - 1 - i));
+        int r = mfp_reg(s, addr + i);
 
-        if ((a & 1) && (a >> 1) < R_MAX) {
-            mfp_reg_write(s, a >> 1, b);
+        if (r >= 0) {
+            mfp_reg_write(s, r, data >> (8 * (size - 1 - i)));
         }
     }
     return MEMTX_OK;
@@ -775,7 +780,7 @@ static void mfp_reset(DeviceState *dev)
         s->t[n].mode = 0;
         s->t[n].data = 0;
         s->t[n].counter = 0;
-        s->t[n].ref = xtal_now();
+        s->t[n].ref = xtal_now(s);
         timer_del(s->t[n].timer);
     }
     s->scr = s->ucr = 0;
@@ -898,6 +903,8 @@ static const VMStateDescription vmstate_mfp = {
 
 static const Property mfp_properties[] = {
     DEFINE_PROP_CHR("chardev", AtariMFPState, chr),
+    DEFINE_PROP_UINT32("xtal", AtariMFPState, xtal, 2457600),
+    DEFINE_PROP_BOOL("every-byte", AtariMFPState, every_byte, false),
     DEFINE_PROP_UINT8("gpip-init", AtariMFPState, gpip_init, 0xff),
     DEFINE_PROP_INT32("cts-pin", AtariMFPState, cts_pin, -1),
     DEFINE_PROP_INT32("dcd-pin", AtariMFPState, dcd_pin, -1),

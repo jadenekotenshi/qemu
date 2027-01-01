@@ -86,6 +86,9 @@ config MACII
     select ASC
     select NUBUS_AE6
 
+config ATARI_MFP
+    bool
+
 config NEWS_68K
     bool
     default y
@@ -127,6 +130,7 @@ config ATARI_TT
     bool
     default y
     depends on M68K
+    select ATARI_MFP
     select FRAMEBUFFER
     select ESCC
     select SCSI
