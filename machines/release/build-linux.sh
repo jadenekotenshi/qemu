@@ -19,10 +19,15 @@ if [ "$1" != --container ]; then
     mkdir -p "$3"
     sh "$(dirname "$0")/get-libaaruformat.sh" "$2"
     c=$(sh "$(dirname "$0")/cpus.sh" docker)
-    exec docker run --rm --platform "linux/$1" --cpus "$c" -e "LEMU_BUILD_CPUS=$c" -e "LEMU_BINS=$LEMU_BINS" \
+    # LEMU_BUILD_RAM=1: the container's files in memory, for a full Docker disk
+    opts= ram=
+    if [ "$LEMU_BUILD_RAM" = 1 ]; then
+        opts=$(sh "$(dirname "$0")/ram.sh" --docker) ram="sh /work/ram.sh"
+    fi
+    exec docker run --rm $opts --platform "linux/$1" --cpus "$c" -e "LEMU_BUILD_CPUS=$c" -e "LEMU_BINS=$LEMU_BINS" \
         -e "PKGVERSION=$(git -C "$2" describe --match 'v*' --dirty 2>/dev/null)" \
         -v "$(cd "$2" && pwd):/src:ro" -v "$(cd "$(dirname "$0")" && pwd):/work:ro" \
-        -v "$(cd "$3" && pwd):/out" almalinux:9 sh /work/build-linux.sh --container
+        -v "$(cd "$3" && pwd):/out" almalinux:9 $ram sh /work/build-linux.sh --container
 fi
 out=/out/linux-$(uname -m)
 dnf -y -q install epel-release dnf-plugins-core

@@ -21,11 +21,16 @@ if [ "$1" != --container ]; then
     mkdir -p "$3"
     sh "$(dirname "$0")/get-libaaruformat.sh" "$2"
     c=$(sh "$(dirname "$0")/cpus.sh" docker)
-    exec docker run --rm --cpus "$c" -e "LEMU_BUILD_CPUS=$c" -e "LEMU_BINS=$LEMU_BINS" -e "WIN=$1" \
+    # LEMU_BUILD_RAM=1: the container's files in memory, for a full Docker disk
+    opts= ram=
+    if [ "$LEMU_BUILD_RAM" = 1 ]; then
+        opts=$(sh "$(dirname "$0")/ram.sh" --docker) ram="sh /work/ram.sh"
+    fi
+    exec docker run --rm $opts --cpus "$c" -e "LEMU_BUILD_CPUS=$c" -e "LEMU_BINS=$LEMU_BINS" -e "WIN=$1" \
         -e "PKGVERSION=$(git -C "$2" describe --match 'v*' --dirty 2>/dev/null)" \
         -v "$(cd "$2" && pwd):/src:ro" -v "$(cd "$(dirname "$0")" && pwd):/work:ro" \
         -v "$(cd "$3" && pwd):/out" registry.fedoraproject.org/fedora:43 \
-        sh /work/build-windows.sh --container
+        $ram sh /work/build-windows.sh --container
 fi
 case $WIN in
 amd64) out=/out/windows-x86_64 t=x86_64-w64-mingw32 ;;

@@ -65,6 +65,10 @@ commit.
   `sh build-windows.sh arm64 ../.. OUT`.
 - A build uses 4 CPUs, so the computer stays usable. For more, set
   `LEMU_BUILD_CPUS`, e.g. `LEMU_BUILD_CPUS=8 sh buildall.sh ../.. OUT`.
+- If Docker's disk is full, set `LEMU_BUILD_RAM=1`: the Linux and Windows
+  builds and `ltest-ppc.sh` then keep the container's files in memory
+  (`ram.sh`). The container gets the `SYS_ADMIN` capability for it, and the
+  images must already be there.
 - For the kits of one machine only, name the binaries in `LEMU_BINS`, e.g.
   `LEMU_BINS=qemu-system-aarch64 sh buildall.sh ../.. OUT`. `stage.sh` then
   stages only those.
