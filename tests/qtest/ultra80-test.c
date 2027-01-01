@@ -125,6 +125,11 @@ static void le_writel(QTestState *qts, uint64_t addr, uint32_t val)
     qtest_writel(qts, addr, bswap32(val));
 }
 
+static uint32_t le_readl(QTestState *qts, uint64_t addr)
+{
+    return bswap32(qtest_readl(qts, addr));
+}
+
 /*
  * A SCSI channel runs SCRIPTS out of its own RAM, a PCI address below 2 GB,
  * and copies from main memory, above that and through the IOMMU. Then it
@@ -267,6 +272,50 @@ static void test_two_creators(void)
     qtest_quit(qts);
 }
 
+/*
+ * The PGX64's registers lie over the last 2 KiB of its 8 MiB, in both halves
+ * of the aperture. BUS_CNTL turns them off, and the memory is there then.
+ */
+static void test_pgx64_windows(void)
+{
+    uint64_t fb = PCI_MEM_B + 0x1000000, half = 0x800000;
+    uint64_t block1 = fb + half - 0x800, block0 = fb + half - 0x400;
+    uint64_t bus_cntl = PCI_MEM_B + 0x2000000 + 0x4a0;
+    QTestState *qts = start("-device ati-rage-pro,vram-mb=8,addr=2");
+    uint32_t bus, reg0, reg1;
+
+    g_assert_cmphex(qtest_readl(qts, CONFIG(2, 0, 0)), ==,
+                    bswap32(0x47501002));
+    le_writel(qts, CONFIG(2, 0, 0x10), 0x1000000);
+    le_writel(qts, CONFIG(2, 0, 0x18), 0x2000000);
+    le_writel(qts, CONFIG(2, 0, 0x04), 0x2);
+
+    bus = le_readl(qts, bus_cntl) | (1u << 27);
+    le_writel(qts, bus_cntl, bus);
+    g_assert_cmphex(le_readl(qts, block0 + 0xa0), ==,
+                    le_readl(qts, bus_cntl));
+    reg0 = le_readl(qts, block0);
+    reg1 = le_readl(qts, block1);
+
+    /* block 1 off alone, then both */
+    le_writel(qts, bus_cntl, bus & ~(1u << 27));
+    le_writel(qts, block1, 0x11223344);
+    g_assert_cmphex(le_readl(qts, block1), ==, 0x11223344);
+    g_assert_cmphex(le_readl(qts, block0), ==, reg0);
+
+    le_writel(qts, bus_cntl, bus | (1u << 4));
+    le_writel(qts, block0, 0x55667788);
+    g_assert_cmphex(le_readl(qts, block0), ==, 0x55667788);
+    g_assert_cmphex(le_readl(qts, block0 + half), ==, 0x55667788);
+    g_assert_cmphex(le_readl(qts, block1 + half), ==, 0x11223344);
+
+    /* and back: the registers did not take those values */
+    le_writel(qts, bus_cntl, bus);
+    g_assert_cmphex(le_readl(qts, block0), ==, reg0);
+    g_assert_cmphex(le_readl(qts, block1), ==, reg1);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -280,6 +329,7 @@ int main(int argc, char **argv)
     qtest_add_data_func("/ultra80/scsi-dma/1", GINT_TO_POINTER(1),
                         test_scsi_dma);
     qtest_add_func("/ultra80/two-creators", test_two_creators);
+    qtest_add_func("/ultra80/pgx64-windows", test_pgx64_windows);
     qtest_add_func("/ultra80/floppy-unit", test_floppy_unit);
     if (qtest_has_accel("tcg")) {
         qtest_add_func("/ultra80/shutdown", test_shutdown);

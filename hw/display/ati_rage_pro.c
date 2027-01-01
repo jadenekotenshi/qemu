@@ -233,6 +233,7 @@ struct RageProState {
     MemoryRegion vram;
     uint8_t *vram_ptr;
     MemoryRegion bar0, bar0_bg, half_ram[2], half_swap[2], half_regs[2];
+    MemoryRegion half_block[2][2];      /* of half_regs: [half][block] */
     MemoryRegion io, mmregs;
     uint32_t vram_mb, vram_size;
 
@@ -437,9 +438,19 @@ static void rp_crtc_timer(void *opaque)
 
 /* ---- the frame buffer ---- */
 
+/* BUS_CNTL's APER_REG_DIS turns both windows off, block 1 needs EXT_REG_EN */
+static bool rp_window_on(RageProState *s, int block)
+{
+    uint32_t bus = s->regs[BUS_CNTL];
+
+    return !(bus & BUS_APER_REG_DIS) && (block == 0 || (bus & BUS_EXT_REG_EN));
+}
+
 /*
  * Each half of the aperture maps the frame buffer straight while MEM_CNTL
- * swaps no bytes in it, else through rp_swap_ops.
+ * swaps no bytes in it, else through rp_swap_ops. A register window that is
+ * off leaves the memory there: X.Org's driver has the image of the pointer
+ * in the last 1 KiB.
  */
 static void rp_update_apertures(RageProState *s)
 {
@@ -448,6 +459,10 @@ static void rp_update_apertures(RageProState *s)
 
         memory_region_set_enabled(&s->half_ram[i], !swap);
         memory_region_set_enabled(&s->half_swap[i], swap);
+        for (int block = 0; block < 2; block++) {
+            memory_region_set_enabled(&s->half_block[i][block],
+                                      rp_window_on(s, block));
+        }
     }
 }
 
@@ -1316,6 +1331,7 @@ static void rp_reg_write(RageProState *s, unsigned index, uint32_t value,
     case BUS_CNTL:
         s->regs[index] = (merged & ~BUS_READ_ONLY & ~BUS_ONE_SHOTS) |
                          (old & BUS_READ_ONLY);
+        rp_update_apertures(s);
         break;
     case MEM_CNTL:
         s->regs[index] = merged;
@@ -1415,25 +1431,12 @@ static void rp_regs_write(RageProState *s, uint32_t offset, unsigned size,
  * The upper half's window swaps bytes as MEM_CNTL swaps that half's memory
  * (an Ultra 10's PROM diagnostics walk the scratch registers there).
  */
-static bool rp_window_on(RageProState *s, hwaddr addr)
-{
-    uint32_t bus = s->regs[BUS_CNTL];
-
-    if (bus & BUS_APER_REG_DIS) {
-        return false;
-    }
-    return (addr & 0x400) || (bus & BUS_EXT_REG_EN);
-}
-
 static uint64_t rp_window_read(RageProState *s, hwaddr addr, unsigned size,
                                bool upper)
 {
     unsigned x = upper ? rp_swap_xor(s, true) : 0;
     uint64_t v = 0;
 
-    if (!rp_window_on(s, addr)) {
-        return 0;
-    }
     if (x == 0) {
         return rp_regs_read(s, addr, size);
     }
@@ -1451,9 +1454,6 @@ static void rp_window_write(RageProState *s, hwaddr addr, uint64_t value,
 {
     unsigned x = upper ? rp_swap_xor(s, true) : 0;
 
-    if (!rp_window_on(s, addr)) {
-        return;
-    }
     if (x == 0) {
         rp_regs_write(s, addr, size, value);
     } else if (size == 4 && x == 3) {
@@ -1912,8 +1912,17 @@ static void rp_realize(PCIDevice *pdev, Error **errp)
         memory_region_init_io(&s->half_regs[i], OBJECT(s), &rp_window_ops[i], s,
                               i ? "ati-rage-pro.big-regs" :
                                   "ati-rage-pro.little-regs", 0x800);
-        memory_region_add_subregion_overlap(&s->bar0, base + RP_HALF - 0x800,
-                                            &s->half_regs[i], 2);
+        for (int block = 0; block < 2; block++) {
+            hwaddr at = block ? 0 : 0x400;
+
+            memory_region_init_alias(&s->half_block[i][block], OBJECT(s),
+                                     block ? "ati-rage-pro.block1" :
+                                             "ati-rage-pro.block0",
+                                     &s->half_regs[i], at, 0x400);
+            memory_region_add_subregion_overlap(&s->bar0,
+                                                base + RP_HALF - 0x800 + at,
+                                                &s->half_block[i][block], 2);
+        }
     }
     memory_region_init_io(&s->io, OBJECT(s), &rp_io_ops, s,
                           "ati-rage-pro.io", 0x100);
