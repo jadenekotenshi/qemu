@@ -176,6 +176,12 @@ struct LSIState {
     bool reject_sdtr;
     bool select_continue;
     bool wait_complete;
+    /*
+     * SCRIPTS that raise INTF while the last one is not acknowledged pause
+     * until it is, see lsi_intf_wait()
+     */
+    bool wait_intf;
+    int64_t intf_deadline;
     bool disconnect_on_data_wait;
     bool task_attributes;
     bool answer_negotiation;
@@ -352,6 +358,7 @@ static void lsi_soft_reset(LSIState *s)
     s->msg_action = LSI_MSG_ACTION_COMMAND;
     s->msg_len = 0;
     s->waiting = LSI_NOWAIT;
+    s->intf_deadline = 0;
     s->sto_pending = false;
     s->own_selection = false;
     s->dsa = 0;
@@ -1642,10 +1649,38 @@ static void lsi_script_leave(LSIState *s)
     object_unref(s);
 }
 
+/*
+ * A driver may start the next command before it acknowledges the interrupt
+ * of the last one. NetBSD's esiop does. A real disk needs far longer than
+ * that, but here the next command can be done first, on another host thread:
+ * the acknowledge then clears both interrupts and the driver waits for the
+ * second command forever. Hold the second INTF until the first is
+ * acknowledged; not for long, as a driver may only look at its memory.
+ */
+#define LSI_INTF_WAIT_US 10000
+
+static bool lsi_intf_wait(LSIState *s)
+{
+    int64_t now = qemu_clock_get_us(QEMU_CLOCK_VIRTUAL);
+
+    if (s->wait_intf && s->istat0 & LSI_ISTAT0_INTF) {
+        if (!s->intf_deadline) {
+            s->intf_deadline = now + LSI_INTF_WAIT_US;
+        }
+        if (now < s->intf_deadline) {
+            s->waiting = LSI_WAIT_SCRIPTS;
+            lsi_scripts_timer_start(s, s->intf_deadline - now);
+            return true;
+        }
+    }
+    s->intf_deadline = 0;
+    return false;
+}
+
 static void lsi_execute_script(LSIState *s)
 {
     PCIDevice *pci_dev = PCI_DEVICE(s);
-    uint32_t insn;
+    uint32_t insn, insn_dsp;
     uint32_t addr, addr_high;
     int opcode;
     int insn_processed = 0;
@@ -1683,6 +1718,7 @@ again:
         lsi_script_leave(s);
         return;
     }
+    insn_dsp = s->dsp;
     insn = read_dword(s, s->dsp);
     if (!insn) {
         /* If we receive an empty opcode increment the DSP by 4 bytes
@@ -2132,6 +2168,11 @@ again:
                 case 3: /* Interrupt */
                     trace_lsi_execute_script_tc_interrupt(s->dsps);
                     if ((insn & (1 << 20)) != 0) {
+                        if (lsi_intf_wait(s)) {
+                            s->dsp = insn_dsp;
+                            lsi_script_leave(s);
+                            return;
+                        }
                         s->istat0 |= LSI_ISTAT0_INTF;
                         lsi_update_irq(s);
                     } else {
@@ -2470,6 +2511,7 @@ static void lsi_reset_begin(LSIState *s)
 
 static void lsi_reg_writeb(LSIState *s, int offset, uint8_t val)
 {
+    uint8_t sigp;
 #define CASE_SET_REG24(name, addr) \
     case addr    : s->name &= 0xffffff00; s->name |= val;       break; \
     case addr + 1: s->name &= 0xffff00ff; s->name |= val << 8;  break; \
@@ -2559,6 +2601,7 @@ static void lsi_reg_writeb(LSIState *s, int offset, uint8_t val)
         return;
     CASE_SET_REG32(dsa, 0x10)
     case 0x14: /* ISTAT0 */
+        sigp = s->istat0 & LSI_ISTAT0_SIGP;
         s->istat0 = (s->istat0 & 0x0f) | (val & 0xf0);
         if (val & LSI_ISTAT0_SRST) {
             device_cold_reset(DEVICE(s));
@@ -2570,6 +2613,12 @@ static void lsi_reg_writeb(LSIState *s, int offset, uint8_t val)
         if (val & LSI_ISTAT0_INTF) {
             s->istat0 &= ~LSI_ISTAT0_INTF;
             lsi_update_irq(s);
+            if (s->intf_deadline && s->waiting == LSI_WAIT_SCRIPTS) {
+                /* the SCRIPTS have not seen a SIGP of the pause yet */
+                s->istat0 |= sigp;
+                lsi_execute_script(s);
+                break;
+            }
         }
         if (s->waiting == LSI_WAIT_RESELECT && val & LSI_ISTAT0_SIGP) {
             trace_lsi_awoken();
@@ -3148,6 +3197,8 @@ static const Property lsi_properties[] = {
      * SYNCHRONIZE CACHE and has no data routine for it.
      */
     DEFINE_PROP_BOOL("wait-complete", LSIState, wait_complete, false),
+    /* An INTF waits, up to 10 ms, until the last one is acknowledged. */
+    DEFINE_PROP_BOOL("wait-intf", LSIState, wait_intf, false),
     /*
      * Disconnect when a command waits for data (the default).  Off: the
      * target stays connected until the data or the status comes.

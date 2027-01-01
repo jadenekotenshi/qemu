@@ -611,6 +611,8 @@ static void ultra80_init(MachineState *machine)
         qdev_prop_set_uint8(DEVICE(scsi), "pci-revision", 0x14);
         /* Solaris takes DATA IN during SYNCHRONIZE CACHE for an overrun */
         qdev_prop_set_bit(DEVICE(scsi), "wait-complete", true);
+        /* NetBSD acknowledges an interrupt after it starts a new command */
+        qdev_prop_set_bit(DEVICE(scsi), "wait-intf", true);
         pci_realize_and_unref(scsi, busb, &error_fatal);
         /* one chip, a 53C876: its second function has INTB# */
         pci_config_set_interrupt_pin(scsi->config, 1 + i);

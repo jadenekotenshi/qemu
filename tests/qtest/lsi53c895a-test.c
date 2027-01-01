@@ -30,6 +30,7 @@
 #define  ISTAT0_DIP     0x01
 #define  ISTAT0_SIP     0x02
 #define  ISTAT0_INTF    0x04
+#define  ISTAT0_SIGP    0x20
 #define  ISTAT0_SRST    0x40
 #define DSP             0x2c
 #define DSPS            0x30
@@ -636,6 +637,46 @@ static void add_tests(const char *prefix, const char *props)
     }
 }
 
+/*
+ * With wait-intf a second INTF waits for the acknowledge of the first: a
+ * driver that starts a command before it acknowledges the last interrupt
+ * would clear both. A SIGP that comes in that pause must not get lost, and
+ * the pause ends by itself.
+ */
+static void test_wait_intf(void)
+{
+    Hba h;
+
+    hba_start(&h, ",wait-intf=on", "");
+    script_new(&h);
+    script(&h, INTFLY, 0);
+    script(&h, INTFLY, 0);
+    script(&h, WAIT_RESELECT, SCRIPT_PA + 0x800);
+    h.end = SCRIPT_PA + 0x800;
+    script(&h, INT, 0x51);
+
+    script_start(&h);
+    g_assert_cmphex(reg_read(&h, ISTAT0), ==, ISTAT0_INTF);
+    reg_write(&h, ISTAT0, ISTAT0_SIGP);
+    g_assert_cmphex(reg_read(&h, ISTAT0), ==, ISTAT0_INTF | ISTAT0_SIGP);
+    reg_write(&h, ISTAT0, ISTAT0_INTF);
+    g_assert_cmphex(reg_read(&h, ISTAT0) & ISTAT0_INTF, ==, ISTAT0_INTF);
+    g_assert_cmphex(script_wait(&h), ==, 0x51);
+    chip_reset(&h);
+
+    script_new(&h);
+    script(&h, INTFLY, 0);
+    script(&h, INTFLY, 0);
+    script(&h, INT, 0x52);
+    script_start(&h);
+    qtest_clock_step(h.qts, 9 * 1000 * 1000);
+    g_assert_cmphex(reg_read(&h, ISTAT0), ==, ISTAT0_INTF);
+    qtest_clock_step(h.qts, 2 * 1000 * 1000);
+    g_assert_cmphex(reg_read(&h, ISTAT0), ==, ISTAT0_INTF | ISTAT0_DIP);
+    g_assert_cmphex(script_wait(&h), ==, 0x52);
+    hba_stop(&h);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -643,6 +684,8 @@ int main(int argc, char **argv)
     if (qtest_has_device("lsi53c895a") && qtest_has_device("scsi-hd")) {
         add_tests("", "");
         add_tests("task-attributes/", TASK_ATTRIBUTES);
+        qtest_add_func("lsi53c895a/wait-intf", test_wait_intf);
     }
+
     return g_test_run();
 }
