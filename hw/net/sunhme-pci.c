@@ -27,8 +27,10 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/net/sunhme.h"
 #include "qemu/module.h"
+#include "net/eth.h"
 #include "system/system.h"
 #include "qom/object.h"
+#include "qemu/bswap.h"
 
 #define TYPE_SUNHME "sunhme"
 OBJECT_DECLARE_SIMPLE_TYPE(SunHMEPCIState, SUNHME)
@@ -47,6 +49,49 @@ static const Property sunhme_pci_properties[] = {
 static void sunhme_pci_set_irq(void *opaque, int level)
 {
     pci_set_irq(PCI_DEVICE(opaque), level);
+}
+
+/*
+ * A card in a PCI slot has its Ethernet address in the Vital Product Data
+ * of its expansion ROM, where its FCode, and the drivers of systems without
+ * Open Firmware, find it. The ROM's file is the same for every card, so put
+ * the data past its image, and their offset into the PCI Data Structure:
+ * one resource (0x90) with the keyword NA, whose length is big-endian on
+ * Sun's cards. A ROM with VPD of its own is left alone.
+ */
+#define SUNHME_VPD_OFFSET 0x800
+
+static void sunhme_pci_write_vpd(SunHMEPCIState *s)
+{
+    PCIDevice *pci_dev = PCI_DEVICE(s);
+    uint8_t vpd[] = { 0x90, 0x00, 0x09, 'N', 'A', 6, 0, 0, 0, 0, 0, 0, 0x79 };
+    uint8_t *rom, *pcir;
+    uint32_t size, off, len;
+
+    if (!pci_dev->has_rom) {
+        return;
+    }
+    rom = memory_region_get_ram_ptr(&pci_dev->rom);
+    size = memory_region_size(&pci_dev->rom);
+    off = lduw_le_p(rom + 0x18);
+    if (lduw_le_p(rom) != 0xaa55 || off + 0x18 > size ||
+        size < SUNHME_VPD_OFFSET + sizeof(vpd)) {
+        return;
+    }
+    pcir = rom + off;
+    len = lduw_le_p(pcir + 0x10) * 512;
+    off = lduw_le_p(pcir + 0x08);
+    if (memcmp(pcir, "PCIR", 4) || len > SUNHME_VPD_OFFSET ||
+        (off && off != SUNHME_VPD_OFFSET)) {
+        return;
+    }
+
+    memcpy(vpd + 6, s->hme.conf.macaddr.a, ETH_ALEN);
+    if (memcmp(rom + SUNHME_VPD_OFFSET, vpd, sizeof(vpd)) || !off) {
+        stw_le_p(pcir + 0x08, SUNHME_VPD_OFFSET);
+        memcpy(rom + SUNHME_VPD_OFFSET, vpd, sizeof(vpd));
+        memory_region_set_dirty(&pci_dev->rom, 0, size);
+    }
 }
 
 static void sunhme_pci_realize(PCIDevice *pci_dev, Error **errp)
@@ -72,7 +117,13 @@ static void sunhme_pci_instance_init(Object *obj)
 
 static void sunhme_pci_reset(DeviceState *ds)
 {
-    sunhme_core_reset(&SUNHME(ds)->hme);
+    SunHMEPCIState *s = SUNHME(ds);
+
+    sunhme_core_reset(&s->hme);
+    /* for OpenBIOS: without a ROM the card has its address nowhere else */
+    sunhme_core_load_macaddr(&s->hme);
+    /* the ROM's file is loaded after realize */
+    sunhme_pci_write_vpd(s);
 }
 
 static const VMStateDescription vmstate_hme = {
