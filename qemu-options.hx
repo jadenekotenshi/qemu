@@ -4234,6 +4234,7 @@ DEF("chardev", HAS_ARG, QEMU_OPTION_chardev,
     "         [,localport=localport][,ipv4=on|off][,ipv6=on|off][,mux=on|off]\n"
     "         [,logfile=PATH][,logappend=on|off]\n"
     "-chardev msmouse,id=id[,mux=on|off][,logfile=PATH][,logappend=on|off]\n"
+    "-chardev luna-kbd,id=id[,mux=on|off][,logfile=PATH][,logappend=on|off]\n"
     "-chardev vc,id=id[[,width=width][,height=height]][[,cols=cols][,rows=rows]]\n"
     "         [,mux=on|off][,logfile=PATH][,logappend=on|off][,encoding=ENCODING]\n"
     "         [,ctrl-h=on|off]\n"
@@ -4437,6 +4438,10 @@ The available backends are:
 ``-chardev msmouse,id=id``
     Forward QEMU's emulated msmouse events to the guest. ``msmouse``
     does not take any options.
+
+``-chardev luna-kbd,id=id``
+    The keyboard and mouse of an OMRON LUNA workstation, for the serial
+    port that the machine has for it. It does not take any options.
 
 ``-chardev hub,id=id,chardevs.0=id[,chardevs.N=id]``
     Explicitly create chardev backend hub device with the possibility
@@ -5165,6 +5170,9 @@ SRST
     ``msmouse``
         Three button serial mouse. Configure the guest to use Microsoft
         protocol.
+
+    ``luna-kbd``
+        The keyboard and mouse of an OMRON LUNA workstation.
 
     ``bbs[:dir]``
         The LEMU BBS: a ``lemu>`` command line for the guest's terminal

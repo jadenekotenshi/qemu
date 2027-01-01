@@ -38,6 +38,7 @@ system_ss.add(files(
     'bbs-xymodem.c',
     'bbs-zmodem.c',
     'char-bbs.c',
+    'luna-kbd.c',
     'msmouse.c',
     'serial-ip.c',
     'sunkbd.c',
