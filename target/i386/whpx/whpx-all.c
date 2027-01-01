@@ -22,6 +22,7 @@
 #include "system/runstate.h"
 #include "qemu/main-loop.h"
 #include "qemu/memalign.h"
+#include "qemu/range.h"
 #include "hw/core/boards.h"
 #include "hw/intc/ioapic.h"
 #include "hw/intc/i8259.h"
@@ -1241,6 +1242,374 @@ static int whpx_handle_portio(CPUState *cpu,
     return 0;
 }
 
+/*
+ * Carrying on with the guest's instructions after an I/O exit; see
+ * io-burst.c.inc.
+ */
+
+#include "io-burst.c.inc"
+
+#define BURST_MAX_INSNS   4096          /* in one go */
+#define BURST_IDLE_INSNS  48            /* without any I/O */
+#define BURST_MAX_NS      200000
+#define BURST_TLB         8
+
+static const WHV_REGISTER_NAME whpx_burst_regs[] = {
+    WHvX64RegisterRax, WHvX64RegisterRcx, WHvX64RegisterRdx, WHvX64RegisterRbx,
+    WHvX64RegisterRsp, WHvX64RegisterRbp, WHvX64RegisterRsi, WHvX64RegisterRdi,
+    WHvX64RegisterRip, WHvX64RegisterRflags,
+    /* only read */
+    WHvX64RegisterEs, WHvX64RegisterCs, WHvX64RegisterSs, WHvX64RegisterDs,
+    WHvX64RegisterFs, WHvX64RegisterGs,
+    WHvX64RegisterCr0, WHvX64RegisterCr3, WHvX64RegisterCr4,
+    /* only with Hyper-V enlightenments; the last one */
+    WHvRegisterGuestOsId,
+};
+#define BURST_WRITTEN 10
+
+typedef struct WhpxBurst {
+    CPUState *cpu;
+    uint32_t cr0, cr3, cr4;
+    bool user;
+    int io;                             /* device accesses so far */
+    struct {
+        uint32_t page;
+        uint64_t gpa;
+        bool valid, write, ram;
+    } tlb[BURST_TLB];
+} WhpxBurst;
+
+/*
+ * Bursts are not worth it where the guest does one access and goes on to
+ * something else. Those places are remembered, and tried again ever more
+ * rarely. There is one CPU, so nothing else uses this.
+ */
+static struct {
+    uint32_t eip;
+    uint8_t skip, wait;
+} whpx_burst_seen[256];
+
+static bool burst_translate(Burst *b, uint32_t linear, bool write,
+                            uint64_t *gpa)
+{
+    WhpxBurst *w = b->opaque;
+    uint32_t page = linear >> 12, pde, pte;
+    int n = page % BURST_TLB;
+    uint64_t to;
+    hwaddr xlat, len = 1;
+    MemoryRegion *mr;
+    MemTxResult res;
+
+    if (w->tlb[n].valid && w->tlb[n].page == page &&
+        (w->tlb[n].write || !write)) {
+        *gpa = w->tlb[n].gpa | (linear & 0xfff);
+        return true;
+    }
+
+    if (w->cr0 & CR0_PG_MASK) {
+        uint32_t need = PG_PRESENT_MASK | PG_ACCESSED_MASK |
+                        (w->user ? PG_USER_MASK : 0) |
+                        (write && (w->user || (w->cr0 & CR0_WP_MASK)) ?
+                         PG_RW_MASK : 0);
+        uint32_t dirty = write ? PG_DIRTY_MASK : 0;
+
+        pde = address_space_ldl_le(&address_space_memory,
+                                   (w->cr3 & ~0xfffu) | (linear >> 22) << 2,
+                                   MEMTXATTRS_UNSPECIFIED, &res);
+        if (res != MEMTX_OK || (pde & need) != need) {
+            return false;
+        }
+        if ((pde & PG_PSE_MASK) && (w->cr4 & CR4_PSE_MASK)) {
+            /* not the bits for memory above 4 GB */
+            if ((pde & dirty) != dirty || (pde & 0x3fe000)) {
+                return false;
+            }
+            to = (pde & 0xffc00000) | (linear & 0x3ff000);
+        } else {
+            pte = address_space_ldl_le(&address_space_memory,
+                                       (pde & ~0xfffu) | (page & 0x3ff) << 2,
+                                       MEMTXATTRS_UNSPECIFIED, &res);
+            if (res != MEMTX_OK || (pte & (need | dirty)) != (need | dirty)) {
+                return false;
+            }
+            to = pte & ~0xfffu;
+        }
+    } else {
+        to = linear & ~0xfffu;
+    }
+
+    /* With the irqchip in the kernel, this page never gets to QEMU. */
+    if (to == APIC_DEFAULT_ADDRESS ||
+        to == (cpu_get_apic_base(X86_CPU(w->cpu)->apic_state) & ~0xfffull)) {
+        return false;
+    }
+
+    WITH_RCU_READ_LOCK_GUARD() {
+        mr = address_space_translate(&address_space_memory, to, &xlat, &len,
+                                     write, MEMTXATTRS_UNSPECIFIED);
+        w->tlb[n].ram = memory_region_is_ram(mr);
+    }
+    w->tlb[n].page = page;
+    w->tlb[n].gpa = to;
+    w->tlb[n].write = write;
+    w->tlb[n].valid = true;
+    *gpa = to | (linear & 0xfff);
+    return true;
+}
+
+static void whpx_burst_count(WhpxBurst *w, uint64_t gpa)
+{
+    for (int i = 0; i < BURST_TLB; i++) {
+        if (w->tlb[i].valid && w->tlb[i].gpa == (gpa & ~0xfffull)) {
+            w->io += !w->tlb[i].ram;
+            return;
+        }
+    }
+}
+
+static bool burst_fetch_page(Burst *b, uint32_t linear)
+{
+    WhpxBurst *w = b->opaque;
+    uint64_t gpa;
+
+    b->code_valid = false;
+    if (!burst_translate(b, linear, false, &gpa) ||
+        !w->tlb[(linear >> 12) % BURST_TLB].ram ||
+        address_space_read(&address_space_memory, gpa, MEMTXATTRS_UNSPECIFIED,
+                           b->code, sizeof(b->code)) != MEMTX_OK) {
+        return false;
+    }
+    b->code_page = linear;
+    b->code_gpa = gpa;
+    b->code_valid = true;
+    return true;
+}
+
+static uint32_t burst_load(Burst *b, uint64_t gpa, int size)
+{
+    uint8_t buf[4] = { 0xff, 0xff, 0xff, 0xff };
+
+    whpx_burst_count(b->opaque, gpa);
+    if (address_space_read(&address_space_memory, gpa, MEMTXATTRS_UNSPECIFIED,
+                           buf, size) == MEMTX_DECODE_ERROR) {
+        memset(buf, 0xff, sizeof(buf));
+    }
+    return ldl_le_p(buf) & burst_mask(size);
+}
+
+static void burst_store(Burst *b, uint64_t gpa, uint32_t val, int size)
+{
+    uint8_t buf[4];
+
+    stl_le_p(buf, val);
+    whpx_burst_count(b->opaque, gpa);
+    address_space_write(&address_space_memory, gpa, MEMTXATTRS_UNSPECIFIED,
+                        buf, size);
+    if (b->code_valid && (gpa & ~0xfffull) == b->code_gpa) {
+        b->code_valid = false;
+    }
+}
+
+/*
+ * These devices read the guest's registers and change them, so they need the
+ * processor's to be right: VMware's port and the one of KVM's vAPIC.
+ */
+static bool burst_port_ok(Burst *b, uint16_t port, int size)
+{
+    return !ranges_overlap(port, size, 0x5658, 1) &&
+           !ranges_overlap(port, size, 0x7e, 2);
+}
+
+static uint32_t burst_in(Burst *b, uint16_t port, int size)
+{
+    WhpxBurst *w = b->opaque;
+    uint8_t buf[4] = { 0 };
+
+    w->io++;
+    handle_io(w->cpu, port, buf, 0, size, 1);
+    return ldl_le_p(buf) & burst_mask(size);
+}
+
+static void burst_out(Burst *b, uint16_t port, uint32_t val, int size)
+{
+    WhpxBurst *w = b->opaque;
+    uint8_t buf[4];
+
+    stl_le_p(buf, val);
+    w->io++;
+    handle_io(w->cpu, port, buf, 1, size, 1);
+}
+
+static bool whpx_burst_segment(Burst *b, int n, WHV_X64_SEGMENT_REGISTER *s,
+                               bool real)
+{
+    bool code = s->SegmentType & 8;
+
+    if (n == R_CS && s->Long) {
+        return false;
+    }
+    b->seg[n].base = s->Base;
+    b->seg[n].limit = s->Limit;
+    b->seg[n].big = s->Default;
+    b->seg[n].readable = s->Present && s->NonSystemSegment &&
+                         (real || !code || (s->SegmentType & 2));
+    b->seg[n].writable = s->Present && s->NonSystemSegment &&
+                         (real || (!code && (s->SegmentType & 2)));
+    if (!code && (s->SegmentType & 4)) {        /* expands down */
+        b->seg[n].readable = b->seg[n].writable = false;
+    }
+    return true;
+}
+
+/*
+ * Does the instruction that caused the exit, and those after it for as long
+ * as they use devices. Returns false with nothing done if this isn't for it.
+ */
+static bool whpx_io_burst(CPUState *cpu, WHV_RUN_VP_EXIT_CONTEXT *exit_ctx)
+{
+    static Burst burst;                 /* too large for the stack */
+    static bool single, asked;
+    struct whpx_state *whpx = &whpx_global;
+    WHV_X64_VP_EXECUTION_STATE state = exit_ctx->VpContext.ExecutionState;
+    WHV_REGISTER_VALUE v[ARRAY_SIZE(whpx_burst_regs)];
+    Burst *b = &burst;
+    WhpxBurst w = { .cpu = cpu };
+    uint32_t eip = exit_ctx->VpContext.Rip;
+    uint32_t flags = exit_ctx->VpContext.Rflags;
+    uint32_t place = eip + (uint32_t)exit_ctx->VpContext.Cs.Base;
+    int slot = (place ^ (place >> 8)) & 0xff, done, last_io = 0, seen = 0;
+    int64_t start;
+    HRESULT hr;
+
+    if (!asked) {
+        single = current_machine->smp.max_cpus == 1;
+        asked = true;
+    }
+    if (!whpx->io_burst || !single || cpu->vcpu_dirty ||
+        state.EferLma || state.DebugActive || state.InterruptionPending ||
+        state.InterruptShadow || (flags & (TF_MASK | VM_MASK)) ||
+        (state.Cr0Am && (flags & AC_MASK) && state.Cpl == 3) ||
+        (whpx->breakpoints.breakpoints &&
+         whpx->breakpoints.breakpoints->used > 0)) {
+        return false;
+    }
+
+    if (whpx_burst_seen[slot].eip == place) {
+        if (whpx_burst_seen[slot].wait) {
+            whpx_burst_seen[slot].wait--;
+            return false;
+        }
+    } else {
+        whpx_burst_seen[slot].eip = place;
+        whpx_burst_seen[slot].skip = 0;
+        whpx_burst_seen[slot].wait = 0;
+    }
+
+    /* if refused below; else set at the end */
+    whpx_burst_seen[slot].wait = 127;
+
+    hr = whp_dispatch.WHvGetVirtualProcessorRegisters(
+        whpx->partition, cpu->cpu_index, whpx_burst_regs,
+        ARRAY_SIZE(whpx_burst_regs) - !whpx->hyperv_enlightenments_enabled, v);
+    if (FAILED(hr)) {
+        return false;
+    }
+
+    /*
+     * A guest that knows Hyper-V can have it put pages over its memory, such
+     * as the one for hypercalls. They can't be seen from here. It has to say
+     * what it is before that.
+     */
+    if (whpx->hyperv_enlightenments_enabled &&
+        v[ARRAY_SIZE(whpx_burst_regs) - 1].Reg64) {
+        return false;
+    }
+
+    w.cr0 = v[16].Reg64;
+    w.cr3 = v[17].Reg64;
+    w.cr4 = v[18].Reg64;
+    w.user = state.Cpl == 3;
+    if (w.cr4 & CR4_PAE_MASK) {
+        return false;
+    }
+    for (int i = 0; i < 6; i++) {
+        if (!whpx_burst_segment(b, i, &v[10 + i].Segment, !state.Cr0Pe)) {
+            return false;
+        }
+    }
+    for (int i = 0; i < 8; i++) {
+        b->r[i] = v[i].Reg64;
+    }
+    b->eip = eip;
+    b->flags = flags & ~RF_MASK;
+    b->io_allowed = !state.Cr0Pe || state.Cpl <= ((flags >> IOPL_SHIFT) & 3);
+    b->opaque = &w;
+    b->code_valid = false;
+
+    start = get_clock();
+    for (done = 0; done < BURST_MAX_INSNS; done++) {
+        if (done && (qatomic_read(&cpu->exit_request) ||
+                     cpu->vcpu_dirty ||
+                     ((flags & IF_MASK) &&
+                      qatomic_read(&cpu->interrupt_request)))) {
+            break;
+        }
+        if (!burst_step(b)) {
+            break;
+        }
+        if (w.io != seen) {
+            seen = w.io;
+            last_io = done;
+        } else if (done - last_io >= BURST_IDLE_INSNS) {
+            done++;
+            break;
+        }
+        if ((done & 31) == 31 && get_clock() - start > BURST_MAX_NS) {
+            done++;
+            break;
+        }
+    }
+
+    if (w.io < 2) {
+        whpx_burst_seen[slot].skip = MIN(whpx_burst_seen[slot].skip * 2 + 1,
+                                         127);
+    } else {
+        whpx_burst_seen[slot].skip = 0;
+    }
+    whpx_burst_seen[slot].wait = whpx_burst_seen[slot].skip;
+    if (!done) {
+        return false;
+    }
+
+    if (cpu->vcpu_dirty) {
+        /*
+         * A device that isn't in burst_port_ok() looked at the registers and
+         * got those of the exit. The ones that count are here.
+         */
+        CPUX86State *env = &X86_CPU(cpu)->env;
+
+        for (int i = 0; i < 8; i++) {
+            env->regs[i] = b->r[i];
+        }
+        env->eip = b->eip;
+        env->eflags = b->flags;
+        rflags_to_lflags(env);
+        return true;
+    }
+
+    for (int i = 0; i < 8; i++) {
+        v[i].Reg64 = b->r[i];
+    }
+    v[8].Reg64 = b->eip;
+    v[9].Reg64 = b->flags;
+    hr = whp_dispatch.WHvSetVirtualProcessorRegisters(
+        whpx->partition, cpu->cpu_index, whpx_burst_regs, BURST_WRITTEN, v);
+    if (FAILED(hr)) {
+        error_report("WHPX: Failed to set registers after I/O, hr=%08lx", hr);
+    }
+    return true;
+}
+
 static void whpx_segment_to_x86_descriptor(CPUState *cpu, WHV_X64_SEGMENT_REGISTER* reg,
                                    struct x86_segment_descriptor *desc)
 {
@@ -2405,10 +2774,22 @@ int whpx_vcpu_run(CPUState *cpu)
 
         switch (vcpu->exit_ctx.ExitReason) {
         case WHvRunVpExitReasonMemoryAccess:
+            if (exclusive_step_mode == WHPX_STEP_NONE &&
+                !cpu_single_stepping(cpu) &&
+                whpx_io_burst(cpu, &vcpu->exit_ctx)) {
+                ret = 0;
+                break;
+            }
             ret = whpx_handle_mmio(cpu, &vcpu->exit_ctx);
             break;
 
         case WHvRunVpExitReasonX64IoPortAccess:
+            if (exclusive_step_mode == WHPX_STEP_NONE &&
+                !cpu_single_stepping(cpu) &&
+                whpx_io_burst(cpu, &vcpu->exit_ctx)) {
+                ret = 0;
+                break;
+            }
             ret = whpx_handle_portio(cpu, &vcpu->exit_ctx);
             break;
 
@@ -3061,6 +3442,16 @@ static void whpx_set_ssd(Object *obj, int value, Error **errp)
 }
 
 
+static bool whpx_get_io_burst(Object *obj, Error **errp)
+{
+    return whpx_global.io_burst;
+}
+
+static void whpx_set_io_burst(Object *obj, bool value, Error **errp)
+{
+    whpx_global.io_burst = value;
+}
+
 void whpx_arch_accel_class_init(ObjectClass *oc)
 {
     object_class_property_add_enum(oc, "ignore-unknown-msr", "OnOffAuto",
@@ -3077,6 +3468,10 @@ void whpx_arch_accel_class_init(ObjectClass *oc)
                                    &OnOffAuto_type_info, NULL, whpx_set_ssd);
     object_class_property_set_description(oc, "ssd",
         "Separate security domain");
+    object_class_property_add_bool(oc, "io-burst", whpx_get_io_burst,
+                                   whpx_set_io_burst);
+    object_class_property_set_description(oc, "io-burst",
+        "Interpret loops around I/O of 16 and 32 bit guests with one CPU");
 }
 
 int whpx_accel_init(AccelState *as, MachineState *ms)

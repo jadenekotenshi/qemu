@@ -51,6 +51,7 @@ struct whpx_state {
 
     bool ignore_unknown_msr;
     bool intercept_msr_gp;
+    bool io_burst;
 };
 
 extern struct whpx_state whpx_global;
